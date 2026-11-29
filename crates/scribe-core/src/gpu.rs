@@ -180,7 +180,7 @@ fn probe_inputs(host: &dyn Host) -> Option<ProbeInputs> {
     if !cfg!(windows) {
         return None;
     }
-    let model = crate::model_manager::smallest_downloaded_model_path_with(host)?;
+    let model = crate::model_manager::smallest_downloaded_model_path(host)?;
     let executable =
         crate::whisper::resolve_bundled_executable_with(host, "whisper-cli.exe").ok()?;
     Some(ProbeInputs { model, executable })

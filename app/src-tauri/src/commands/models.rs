@@ -12,7 +12,7 @@ use crate::{error::CommandError, gpu::GpuProbe, model_manager, models::ModelInfo
 #[tauri::command]
 pub async fn open_models_folder(core: tauri::State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::open_models_folder_with(core.host().as_ref())
+        model_manager::open_models_folder(core.host().as_ref())
     })
     .await
 }
@@ -22,7 +22,7 @@ pub async fn list_models(core: tauri::State<'_, Core>) -> Result<Vec<ModelInfo>,
     off_main_core(core.inner().clone(), move |core| {
         let state = core.backend();
         let db = state.db()?;
-        model_manager::list_models_with(core.host().as_ref(), &db, state.model_downloads())
+        model_manager::list_models(core.host().as_ref(), &db, state.model_downloads())
     })
     .await
 }
@@ -33,7 +33,7 @@ pub async fn download_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::download_model_with(core.host().as_ref(), core.backend(), &model_id)
+        model_manager::download_model(core.host().as_ref(), core.backend(), &model_id)
     })
     .await
 }
@@ -61,7 +61,7 @@ pub async fn retry_model_download(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::retry_model_download_with(core.host().as_ref(), core.backend(), &model_id)
+        model_manager::retry_model_download(core.host().as_ref(), core.backend(), &model_id)
     })
     .await
 }
@@ -72,7 +72,7 @@ pub async fn delete_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::delete_model_announced_with(
+        model_manager::delete_model_announced(
             core.host().as_ref(),
             core.backend(),
             &model_id,
@@ -89,7 +89,7 @@ pub async fn select_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::select_model_announced_with(
+        model_manager::select_model_announced(
             core.host().as_ref(),
             core.backend(),
             &model_id,

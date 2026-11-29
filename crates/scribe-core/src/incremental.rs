@@ -532,8 +532,8 @@ fn segment_context(
 ) -> Result<SegmentContext, String> {
     let db = state.db().map_err(|error| error.message)?;
     let settings = db.get_settings().map_err(|error| error.message)?;
-    let (model_id, model_path) = model_manager::session_model_path_with(host, &db, session_id)
-        .map_err(|error| error.message)?;
+    let (model_id, model_path) =
+        model_manager::session_model_path(host, &db, session_id).map_err(|error| error.message)?;
 
     Ok(SegmentContext {
         engine: crate::models::catalog_model(&model_id)

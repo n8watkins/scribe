@@ -37,7 +37,7 @@ fn the_models_folder_is_where_tauri_put_it() {
         let app = app_for(flavor);
         let host = RecordingHost::new(resolve_paths(&app).unwrap(), flavor);
         assert_eq!(
-            model_manager::models_dir_with(&host),
+            model_manager::models_dir(&host),
             app.path().app_data_dir().unwrap().join("models"),
             "{flavor:?}"
         );
