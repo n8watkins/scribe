@@ -420,7 +420,7 @@ pub fn run() {
             // write a missing one, and follow the switch in Windows' Startup
             // apps list when the user changed it there (see autostart.rs).
             if let Some(value) =
-                autostart::reconcile_at_launch_with(host.as_ref(), settings.launch_at_startup)
+                autostart::reconcile_at_launch(host.as_ref(), settings.launch_at_startup)
             {
                 settings.launch_at_startup = value;
                 db.save_settings(&settings)?;
@@ -1042,7 +1042,7 @@ mod startup_order_tests {
         let setup = &source[start..end];
         let steps = [
             "Database::open(",
-            "autostart::reconcile_at_launch_with(",
+            "autostart::reconcile_at_launch(",
             "BackendState::new(",
             "data_hygiene::run_startup_maintenance_with(",
             "child_guard::init(",

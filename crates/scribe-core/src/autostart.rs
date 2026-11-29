@@ -9,8 +9,8 @@
 //! removing it (the `StartupApproved\Run` value). Scribe follows that switch:
 //!
 //! - Scribe writes or switches on the entry only at launch
-//!   ([`reconcile_at_launch_with`], and only from the installed copy) and when
-//!   the user flips "Launch at startup" in Scribe ([`apply_with`]).
+//!   ([`reconcile_at_launch`], and only from the installed copy) and when
+//!   the user flips "Launch at startup" in Scribe ([`apply`]).
 //! - It never switches on an entry that Windows has off, with one exception:
 //!   an entry that points at a program that no longer exists (left by a
 //!   release before v0.8.0 renamed `app.exe` to `Scribe.exe`) is rewritten
@@ -19,7 +19,7 @@
 //!   the owner's PC two such entries were switched off by a program 5 ms apart.
 //! - Otherwise "Launch at startup" mirrors Windows' switch: at launch, when the
 //!   window is focused and when the tray menu is about to open
-//!   ([`follow_windows_switch_with`], which never writes the entry).
+//!   ([`follow_windows_switch`], which never writes the entry).
 //!
 //! macOS and Linux keep the behaviour they had before: no start flag, and the
 //! stored setting is applied at launch.
@@ -37,7 +37,7 @@ pub const SIGN_IN_FLAG: &str = "--minimized";
 /// The publishers whose `Software\<publisher>\<product>` key may record the
 /// install folder: the one releases before the publisher change used (the
 /// installer hooks read it as a fallback, then remove it) and the current one
-/// (see [`reconcile_at_launch_with`]).
+/// (see [`reconcile_at_launch`]).
 pub const PREVIOUS_PUBLISHER: &str = "natkins";
 pub const PUBLISHER: &str = "n8builds.dev";
 
@@ -159,7 +159,7 @@ fn dev_build_error() -> CommandError {
 /// Writes or removes the entry for the setting the user just chose in Scribe
 /// (the settings switch or the tray menu). Development builds refuse, so they
 /// never point the entry at a build folder.
-pub fn apply_with(host: &dyn Host, enabled: bool) -> Result<(), CommandError> {
+pub fn apply(host: &dyn Host, enabled: bool) -> Result<(), CommandError> {
     if cfg!(debug_assertions) {
         return Err(dev_build_error());
     }
@@ -187,7 +187,7 @@ fn write_entry(host: &dyn Host, enabled: bool) -> Result<(), CommandError> {
 /// and returns the value "Launch at startup" should take when Windows'
 /// switch differs from `wanted`. Development builds do nothing.
 #[cfg(windows)]
-pub fn reconcile_at_launch_with(host: &dyn Host, wanted: bool) -> Option<bool> {
+pub fn reconcile_at_launch(host: &dyn Host, wanted: bool) -> Option<bool> {
     if cfg!(debug_assertions) {
         return None;
     }
@@ -224,7 +224,7 @@ pub fn reconcile_at_launch_with(host: &dyn Host, wanted: bool) -> Option<bool> {
 /// At launch on macOS and Linux, as before this change: the stored setting is
 /// applied to the login entry.
 #[cfg(not(windows))]
-pub fn reconcile_at_launch_with(host: &dyn Host, wanted: bool) -> Option<bool> {
+pub fn reconcile_at_launch(host: &dyn Host, wanted: bool) -> Option<bool> {
     if cfg!(debug_assertions) {
         return None;
     }
@@ -244,7 +244,7 @@ pub fn reconcile_at_launch_with(host: &dyn Host, wanted: bool) -> Option<bool> {
 /// The value "Launch at startup" should take to follow Windows' switch, when
 /// it differs from `wanted`. Never writes the entry. Always `None` on macOS
 /// and Linux and in development builds.
-pub fn follow_windows_switch_with(host: &dyn Host, wanted: bool) -> Option<bool> {
+pub fn follow_windows_switch(host: &dyn Host, wanted: bool) -> Option<bool> {
     if cfg!(debug_assertions) || !cfg!(windows) {
         return None;
     }
@@ -711,10 +711,10 @@ mod tests {
     #[test]
     fn a_development_build_leaves_the_entry_alone() {
         let host = recording_host();
-        let error = apply_with(&host, true).unwrap_err();
+        let error = apply(&host, true).unwrap_err();
         assert_eq!(error.code, "autostart_dev_build");
-        assert_eq!(reconcile_at_launch_with(&host, true), None);
-        assert_eq!(follow_windows_switch_with(&host, false), None);
+        assert_eq!(reconcile_at_launch(&host, true), None);
+        assert_eq!(follow_windows_switch(&host, false), None);
         assert!(host.calls().is_empty());
     }
 
