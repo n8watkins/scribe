@@ -281,7 +281,7 @@ pub fn run() {
                     log::warn!("Scribe is still starting; ignored {:?}", command);
                     return;
                 };
-                command.run_with(&core);
+                command.run(&core);
                 return;
             }
             // The sign-in entry firing while Scribe already runs (started by
@@ -467,7 +467,7 @@ pub fn run() {
             // Offer Scribe's live dictation state to external tools over an
             // in-process loopback HTTP+SSE server. Additive and best-effort: a
             // bind failure must never block the app, so log and carry on.
-            let dictation_server = match state_server::start_with(host.clone()) {
+            let dictation_server = match state_server::start(host.clone()) {
                 Ok(server) => {
                     log::info!("Dictation-state interface on {}", server.base_url());
                     Some(server)
@@ -528,7 +528,7 @@ pub fn run() {
                     watch_host.emit(events::CoreEvent::ReplacementsChanged(info.clone()));
                     // Back the edited file up with the notes, when backup is on.
                     if let Some(core) = watch_cell.get() {
-                        replacements_file::notify_backup_with(&core);
+                        replacements_file::notify_backup(&core);
                     }
                 });
             }
@@ -561,12 +561,12 @@ pub fn run() {
             // Builds made for the end-to-end tests can record a WAV file in
             // place of the microphone (see test_audio for the gates).
             #[cfg(feature = "e2e-audio")]
-            test_audio::activate_with(host.as_ref());
+            test_audio::activate(host.as_ref());
 
             // Seed the on-disk status file with the startup (Idle) state so a
             // second app (T-Hub) always has a file to read, even before the
             // first dictation.
-            status_file::publish_idle_with(host.as_ref());
+            status_file::publish_idle(host.as_ref());
 
             // `--self-test-transcribe <audio> <result>` (the release smoke
             // test) transcribes one file through the normal path, writes the
@@ -605,7 +605,7 @@ pub fn run() {
                     let _ = std::thread::Builder::new()
                         .name("launch-at-startup".into())
                         .spawn(move || {
-                            if let Err(error) = settings_store::sync_launch_at_startup_with(&core) {
+                            if let Err(error) = settings_store::sync_launch_at_startup(&core) {
                                 log::warn!(
                                     "Could not follow Windows' Startup apps switch. {}",
                                     error.message
@@ -1047,7 +1047,7 @@ mod startup_order_tests {
             "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
             "WarmTranscriber::new_with(",
-            "state_server::start_with(",
+            "state_server::start(",
             "CoreCell::new()",
             "NoteSyncWorker::spawn_with(cell.clone())",
             "DictationWorker::spawn_on(cell.clone())",
@@ -1060,7 +1060,7 @@ mod startup_order_tests {
             "hotkeys::setup_with(",
             "tray::setup(",
             "create_config_windows(app)",
-            "status_file::publish_idle_with(",
+            "status_file::publish_idle(",
             "self_test::spawn_with(",
             "sync_with_settings(",
         ];
@@ -1089,7 +1089,7 @@ mod startup_order_tests {
         assert_eq!(setup.matches("app.manage(").count(), 1);
         let handler = source.find("tauri_plugin_single_instance::init(").unwrap();
         let remote = handler + source[handler..].find("RemoteCommand::parse").unwrap();
-        let guard = remote + source[remote..].find("command.run_with(&core)").unwrap();
+        let guard = remote + source[remote..].find("command.run(&core)").unwrap();
         assert!(
             source[remote..guard].contains("try_state::<Core>()"),
             "a remote command must wait for the Core"

@@ -7,7 +7,7 @@ use crate::{
     app_state::{AppEvent, AppStateSnapshot, AppStatus},
     backend::BackendState,
     core::Core,
-    dictation_state::emit_state_snapshot_with,
+    dictation_state::emit_state_snapshot,
     error::CommandError,
     events::CoreEvent,
     host::Host,
@@ -414,7 +414,7 @@ fn paste_transcript_text(
     );
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
-            emit_state_snapshot_with(core, snapshot)
+            emit_state_snapshot(core, snapshot)
         });
 
         // The paste hotkey can fire while one of our own windows is focused;
@@ -539,7 +539,7 @@ fn copy_and_paste_transcript_text(
     );
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
-            emit_state_snapshot_with(core, snapshot)
+            emit_state_snapshot(core, snapshot)
         });
 
         system.set_clipboard_text(&transcript.text)?;
@@ -867,7 +867,7 @@ pub struct OutputFailedPayload {
 
 /// Shows Pasting while a paste runs, when the dictation state was Ready, and
 /// goes back to Ready when dropped. `publish` sends each new state out; the
-/// paste paths pass `dictation_state::emit_state_snapshot_with` (the `audio`
+/// paste paths pass `dictation_state::emit_state_snapshot` (the `audio`
 /// lane's).
 struct PasteStateGuard<'a, F: Fn(&AppStateSnapshot)> {
     state: &'a BackendState,
@@ -1634,7 +1634,7 @@ mod tests {
     }
 
     /// The default paste after a dictation: the state shows Pasting around
-    /// every step of the borrow (published through `emit_state_snapshot_with`),
+    /// every step of the borrow (published through `emit_state_snapshot`),
     /// then Ready, then the outcome is announced.
     #[test]
     fn a_clipboard_paste_runs_between_pasting_and_ready() {

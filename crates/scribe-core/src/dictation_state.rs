@@ -113,7 +113,7 @@ impl DictationSnapshot {
 ///   1. emit the `scribe:app-state` Tauri event to the webview,
 ///   2. mirror the snapshot to the on-disk status file (the file fallback),
 ///   3. broadcast it to the in-process HTTP+SSE server, if it is running.
-pub fn emit_state_snapshot_with(core: &Core, snapshot: &AppStateSnapshot) {
+pub fn emit_state_snapshot(core: &Core, snapshot: &AppStateSnapshot) {
     Parts::of(core).publish(snapshot);
 }
 
@@ -179,7 +179,7 @@ fn publish_snapshot(
     snapshot: &AppStateSnapshot,
 ) {
     host.emit(CoreEvent::AppState(snapshot.clone()));
-    crate::status_file::publish_with(host, snapshot);
+    crate::status_file::publish(host, snapshot);
     if let Some(server) = server {
         server.publish(snapshot);
     }

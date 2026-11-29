@@ -42,11 +42,11 @@ impl RemoteCommand {
 
     /// Acts as the matching hotkey would. The shell's single-instance handler
     /// drops the command before the `Core` exists.
-    pub fn run_with(self, core: &Core) {
+    pub fn run(self, core: &Core) {
         self.run_on(core);
     }
 
-    /// [`RemoteCommand::run_with`] on what the hotkey edges act through, so
+    /// [`RemoteCommand::run`] on what the hotkey edges act through, so
     /// tests can run it without a `Core`.
     fn run_on(self, target: &(impl ActionTarget + ?Sized)) {
         log::info!("Running {self:?} from the command line");

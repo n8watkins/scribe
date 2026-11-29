@@ -12,9 +12,9 @@ use crate::{
     db::transcript_audio_missing,
     error::CommandError,
     import::{load_transcript_import, ImportReport, TranscriptImportPreview},
-    replacements_file::{notify_backup_with, open_replacements_file_with, replacements_error},
+    replacements_file::{self, notify_backup, replacements_error},
     settings::AppSettings,
-    settings_store::patch_settings_now_with,
+    settings_store::patch_settings_now,
     stats::BasicStats,
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
     Core,
@@ -38,7 +38,7 @@ pub async fn patch_settings(
     patch: serde_json::Map<String, serde_json::Value>,
 ) -> Result<AppSettings, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        patch_settings_now_with(core, &patch)
+        patch_settings_now(core, &patch)
     })
     .await
 }
@@ -544,7 +544,7 @@ pub async fn add_replacements(
 ) -> Result<crate::replacements_file::AddReport, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
         let report = core.replacements().add(&rows).map_err(replacements_error)?;
-        notify_backup_with(core);
+        notify_backup(core);
         Ok(report)
     })
     .await
@@ -561,7 +561,7 @@ pub async fn remove_replacement(
             .replacements()
             .remove(&row)
             .map_err(replacements_error)?;
-        notify_backup_with(core);
+        notify_backup(core);
         Ok(info)
     })
     .await
@@ -571,7 +571,7 @@ pub async fn remove_replacement(
 #[tauri::command]
 pub async fn open_replacements_file(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        open_replacements_file_with(core)
+        replacements_file::open_replacements_file(core)
     })
     .await
 }

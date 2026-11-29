@@ -661,7 +661,7 @@ pub fn save_connected_login(
     let mut settings = state.db()?.get_settings()?;
     settings.github_account_login = login;
     state.db()?.save_settings(&settings)?;
-    settings_store::emit_changed_with(host, &settings);
+    settings_store::emit_changed(host, &settings);
     Ok(settings)
 }
 
@@ -681,7 +681,7 @@ pub fn reset_backup_settings(
     state
         .db()?
         .save_settings_and_clear_github_activity(&settings)?;
-    settings_store::emit_changed_with(host, &settings);
+    settings_store::emit_changed(host, &settings);
     Ok(settings)
 }
 
