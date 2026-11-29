@@ -155,7 +155,7 @@ It is done when `lib.rs` setup calls `app.manage(` exactly once (for the `Core`,
 | 4 | `sweep` | merged: #172 |
 | 4b | `test-seams` | merged: #174 |
 | 5 | `drop-tauri` | merged: #173 |
-| 6 | `rename` | in review: #175 |
+| 6 | `rename` | in review: #176 |
 
 A step starts when the steps before it are merged, and merges main into its branch before it merges.
 Each step follows "Rules every remaining step keeps" and "Definition of done for every step", and these names stay as they are until step 6: the types `Core` holds (`DictationWorker`, `WarmTranscriber`, `HotkeyRuntimeState`, `BackendState`, `ReplacementStore`, `NoteSyncWorker`, `DictationServer`), each a cheap `Clone` handle, and the signatures `Core::shutdown` calls (`DictationServer::shutdown`, `WarmTranscriber::shutdown`, `status_file::publish_idle`).
@@ -429,7 +429,7 @@ It starts after step 4 and runs in parallel with step 4b.
 ### Step 6: `rename`
 
 **Owns:** every engine file, and the shell files that call a renamed function.
-It started when steps 4b and 5 were merged, and it is in review as #175.
+It started when steps 4b and 5 were merged, and it is in review as #176.
 
 **Result:** every function the list below does not keep lost its `_with` suffix, each renamed on its own with its callers and the workspace compiled after each group, in one commit per group of modules.
 The following needed more than the suffix:
