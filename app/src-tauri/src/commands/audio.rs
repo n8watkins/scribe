@@ -16,7 +16,7 @@ use crate::{
 pub async fn list_microphones(
     core: tauri::State<'_, Core>,
 ) -> Result<Vec<MicrophoneInfo>, CommandError> {
-    off_main_core(core.inner().clone(), audio::list_microphones_with).await
+    off_main_core(core.inner().clone(), audio::list_microphones).await
 }
 
 /// Starts a dictation from the dashboard. Runs on the dictation worker, so it
@@ -63,14 +63,14 @@ pub async fn record_test_clip(
     duration_ms: Option<u64>,
 ) -> Result<RecordingResult, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        audio::record_test_clip_with(core, duration_ms)
+        audio::record_test_clip(core, duration_ms)
     })
     .await
 }
 
 #[tauri::command]
 pub async fn get_test_clip_audio(core: tauri::State<'_, Core>) -> Result<String, CommandError> {
-    off_main_core(core.inner().clone(), audio::get_test_clip_audio_with).await
+    off_main_core(core.inner().clone(), audio::get_test_clip_audio).await
 }
 
 /// Transcribes a user-picked audio/video file. Async so the (possibly
