@@ -48,8 +48,7 @@ pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileRes
     let (settings, model_id, model_path) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
-        let (model_id, model_path) =
-            model_manager::selected_model_path_with(core.host().as_ref(), &db)?;
+        let (model_id, model_path) = model_manager::selected_model_path(core.host().as_ref(), &db)?;
         (settings, model_id, model_path)
     };
 

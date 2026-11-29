@@ -1258,7 +1258,7 @@ fn desired_config(shared: &Shared, settings: &AppSettings) -> Option<EngineConfi
     let state = shared.backend.as_ref()?;
     let (model_id, model_path) = {
         let db = state.db().ok()?;
-        crate::model_manager::selected_model_path_with(host, &db).ok()?
+        crate::model_manager::selected_model_path(host, &db).ok()?
     };
     let request = WhisperRequest::for_settings(&model_id, model_path, PathBuf::new(), settings);
     Some(EngineConfig::for_request(&request))

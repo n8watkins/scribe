@@ -229,7 +229,7 @@ fn transcribe_recording_inner(
     let settings = state.db()?.get_settings()?;
     let (model_id, model_path) = {
         let db = state.db()?;
-        model_manager::session_model_path_with(host, &db, &recording.session_id)?
+        model_manager::session_model_path(host, &db, &recording.session_id)?
     };
     let language = whisper_language(&settings.language);
 

@@ -146,7 +146,7 @@ fn ensure_selected_model(
             .map_err(|error| error.message)?
             .selected_model_id
             .unwrap_or_else(|| crate::models::DEFAULT_MODEL_ID.to_string());
-        let present = model_manager::selected_model_path_with(host, &db).is_ok();
+        let present = model_manager::selected_model_path(host, &db).is_ok();
         (model_id, present)
     };
     result.model_id = Some(model_id.clone());
@@ -154,7 +154,7 @@ fn ensure_selected_model(
         return Ok(());
     }
     log::info!("Self-test: downloading model {}", model_id);
-    model_manager::download_model_with(host, state, &model_id)
+    model_manager::download_model(host, state, &model_id)
         .map(|_| ())
         .map_err(|error| error.message)
 }
