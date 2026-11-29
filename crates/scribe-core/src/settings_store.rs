@@ -216,7 +216,7 @@ impl SettingsEffects for AppEffects<'_> {
     }
 
     fn set_transform_enabled(&self, enabled: bool) {
-        hotkeys::set_transform_enabled_with(self.core, enabled);
+        hotkeys::set_transform_enabled(self.core, enabled);
     }
 
     fn replace_hotkeys(
@@ -224,7 +224,7 @@ impl SettingsEffects for AppEffects<'_> {
         previous: &HotkeySettings,
         next: &HotkeySettings,
     ) -> Result<Vec<HotkeyRegistrationFailure>, CommandError> {
-        hotkeys::replace_hotkeys_with(self.core, previous, next)
+        hotkeys::replace_hotkeys(self.core, previous, next)
     }
 
     fn sync_speech_engine(&self, settings: &AppSettings) {
@@ -234,7 +234,7 @@ impl SettingsEffects for AppEffects<'_> {
     }
 
     fn report_hotkey_failures(&self, failures: &[HotkeyRegistrationFailure]) {
-        hotkeys::emit_registration_failures_with(self.core.host().as_ref(), failures);
+        hotkeys::emit_registration_failures(self.core.host().as_ref(), failures);
     }
 }
 

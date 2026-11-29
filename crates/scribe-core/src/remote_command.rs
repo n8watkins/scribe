@@ -51,11 +51,11 @@ impl RemoteCommand {
     fn run_on(self, target: &(impl ActionTarget + ?Sized)) {
         log::info!("Running {self:?} from the command line");
         match self {
-            Self::Toggle => hotkeys::run_action_with(target, HotkeyAction::ToggleDictation),
-            Self::HoldStart => hotkeys::handle_press_edge_with(target, HotkeyAction::HoldToTalk),
-            Self::HoldStop => hotkeys::handle_release_edge_with(target, HotkeyAction::HoldToTalk),
-            Self::PasteLast => hotkeys::run_action_with(target, HotkeyAction::PasteLastTranscript),
-            Self::Cancel => hotkeys::run_action_with(target, HotkeyAction::DiscardDictation),
+            Self::Toggle => hotkeys::run_action(target, HotkeyAction::ToggleDictation),
+            Self::HoldStart => hotkeys::handle_press_edge(target, HotkeyAction::HoldToTalk),
+            Self::HoldStop => hotkeys::handle_release_edge(target, HotkeyAction::HoldToTalk),
+            Self::PasteLast => hotkeys::run_action(target, HotkeyAction::PasteLastTranscript),
+            Self::Cancel => hotkeys::run_action(target, HotkeyAction::DiscardDictation),
             Self::Dashboard => {
                 if let Err(error) = target.host().open_dashboard(None) {
                     log::warn!("Could not open the dashboard: {}", error.message);

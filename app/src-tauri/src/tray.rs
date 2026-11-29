@@ -168,7 +168,7 @@ fn core_of(app: &AppHandle) -> Option<Core> {
 /// Queues a dictation action from the menu on the dictation worker.
 fn submit(app: &AppHandle, intent: Intent) {
     match core_of(app) {
-        Some(core) => dictation_worker::submit_with(&core, intent),
+        Some(core) => dictation_worker::submit(&core, intent),
         None => log::error!(
             "Dictation worker is not reachable yet: the engine is not ready; dropped {:?}",
             intent

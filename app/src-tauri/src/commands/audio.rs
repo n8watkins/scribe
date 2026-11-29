@@ -32,7 +32,7 @@ pub async fn start_recording(
         request,
         allow_auto_stop: true,
     };
-    match dictation_worker::request_with(core.inner().clone(), command).await? {
+    match dictation_worker::request(core.inner().clone(), command).await? {
         Outcome::Started(info) => Ok(info),
         _ => Err(CommandError::new(
             "recording_unavailable",
@@ -47,13 +47,13 @@ pub async fn start_recording(
 /// while nothing is recording does nothing.
 #[tauri::command]
 pub async fn stop_dictation(core: tauri::State<'_, Core>) -> Result<(), CommandError> {
-    dictation_worker::request_with(core.inner().clone(), DictationCommand::Stop).await?;
+    dictation_worker::request(core.inner().clone(), DictationCommand::Stop).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn cancel_recording(core: tauri::State<'_, Core>) -> Result<(), CommandError> {
-    dictation_worker::request_with(core.inner().clone(), DictationCommand::Cancel).await?;
+    dictation_worker::request(core.inner().clone(), DictationCommand::Cancel).await?;
     Ok(())
 }
 
@@ -112,7 +112,7 @@ pub async fn save_text_file(
 pub async fn paste_last_transcript(
     core: tauri::State<'_, Core>,
 ) -> Result<OutputResult, CommandError> {
-    match dictation_worker::request_with(core.inner().clone(), DictationCommand::PasteLast).await? {
+    match dictation_worker::request(core.inner().clone(), DictationCommand::PasteLast).await? {
         Outcome::Output(result) => Ok(result),
         _ => Err(CommandError::new(
             "paste_failed",

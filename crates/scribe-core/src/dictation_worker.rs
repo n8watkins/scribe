@@ -564,7 +564,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// Resolves `intent` against the current status and queues the resulting
 /// command. Safe to call from any thread, including the main thread and the
 /// audio callback thread: it never waits for the command to run.
-pub fn submit_with(core: &Core, intent: Intent) {
+pub fn submit(core: &Core, intent: Intent) {
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
         audio::emit_recording_error(core.host().as_ref(), error);
@@ -574,7 +574,7 @@ pub fn submit_with(core: &Core, intent: Intent) {
 /// Runs `command` on the worker and waits for it without holding the calling
 /// async task's thread, on any async runtime: the worker wakes the task when
 /// the command has run. The task keeps no `Core` while it waits.
-pub async fn request_with(core: Core, command: DictationCommand) -> Result<Outcome, CommandError> {
+pub async fn request(core: Core, command: DictationCommand) -> Result<Outcome, CommandError> {
     let result = core.dictation_worker().call_async(command);
     drop(core);
     result.await
@@ -591,7 +591,7 @@ impl Executor for AppExecutor {
     }
 
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError> {
-        execute_with(&self.core, command)
+        execute(&self.core, command)
     }
 
     fn report(&self, error: CommandError) {
@@ -601,7 +601,7 @@ impl Executor for AppExecutor {
 }
 
 /// Runs one admitted command.
-fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, CommandError> {
+fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandError> {
     let outcome = match command {
         DictationCommand::Start {
             request,
@@ -677,7 +677,7 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
 /// typed-instruction panel on the dashboard stands in for it.
 fn start_transform(core: &Core) -> Result<(), CommandError> {
     if crate::platform::can_capture_selection() {
-        crate::hotkeys::start_transform_with(core)
+        crate::hotkeys::start_transform(core)
     } else {
         core.host().open_dashboard(Some("dashboard"))
     }
