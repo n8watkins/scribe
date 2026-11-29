@@ -4,7 +4,7 @@
 //! Converted to the engine handle: commands here take the managed [`Core`]
 //! (docs/CORE-SPLIT.md). `open_models_folder`, `delete_model` and
 //! `select_model` announce settings through the host (`emit_changed_with`)
-//! and open the folder through it (`open_folder_with`).
+//! and open the folder through it (`open_folder`).
 
 use super::off_main_core;
 use crate::{error::CommandError, gpu::GpuProbe, model_manager, models::ModelInfo, Core};

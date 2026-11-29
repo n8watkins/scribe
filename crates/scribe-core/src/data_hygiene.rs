@@ -199,7 +199,7 @@ pub fn clear_files(dir: &Path) -> SweepReport {
 /// Runs once per launch on a background thread: rebrand repair, failed
 /// recordings past the retention window, orphaned clips, stale temp
 /// recordings and leftover editor copies.
-pub fn run_startup_maintenance_with(
+pub fn run_startup_maintenance(
     state: &BackendState,
     pre_rebrand_dir: Option<PathBuf>,
     migration_complete: bool,
@@ -363,7 +363,7 @@ fn files_identical(a: &Path, b: &Path) -> bool {
 /// The directory Scribe treats as its data root: the user-chosen `data_dir`
 /// when set, otherwise the OS app-data directory. Existing data is never moved
 /// when this changes; only future data lands in the new location.
-pub fn effective_data_dir_with(core: &Core) -> PathBuf {
+pub fn effective_data_dir(core: &Core) -> PathBuf {
     effective_data_dir_from(core.backend())
 }
 
@@ -389,7 +389,7 @@ fn effective_data_dir_from(state: &BackendState) -> PathBuf {
 /// LogDir resolves to app_log_dir()). Unlike the data/models folders this is
 /// always the OS log dir and is not affected by the custom data_dir setting.
 /// `DataDirs` has no log folder, so this is the host's (`Paths::log_dir`).
-pub fn logs_dir_with(host: &dyn Host) -> PathBuf {
+pub fn logs_dir(host: &dyn Host) -> PathBuf {
     host.paths().log_dir().to_path_buf()
 }
 
@@ -399,12 +399,12 @@ pub fn logs_dir_with(host: &dyn Host) -> PathBuf {
 /// subfolder, *not* the custom data_dir — so "Open" always lands on the real
 /// quarantine folder rather than an empty one. It is the folder the backend's
 /// `DataDirs` name, which "Clear history" and retention delete from.
-pub fn failed_recordings_dir_with(core: &Core) -> PathBuf {
+pub fn failed_recordings_dir(core: &Core) -> PathBuf {
     core.backend().dirs().failed_recordings()
 }
 
 /// Creates `dir` when missing and opens it in the system file manager.
-pub fn open_folder_with(host: &dyn Host, dir: PathBuf) -> Result<(), CommandError> {
+pub fn open_folder(host: &dyn Host, dir: PathBuf) -> Result<(), CommandError> {
     std::fs::create_dir_all(&dir).map_err(|error| {
         CommandError::new(
             "open_folder_failed",
@@ -424,11 +424,11 @@ pub fn open_folder_with(host: &dyn Host, dir: PathBuf) -> Result<(), CommandErro
 /// backend's `DataDirs`, which "Clear history" and the startup clean-up
 /// delete from) and opens it with the system's default text app (the
 /// `open_transcript_externally` command).
-pub fn open_transcript_externally_with(core: &Core, id: &str) -> Result<(), CommandError> {
+pub fn open_transcript_externally(core: &Core, id: &str) -> Result<(), CommandError> {
     open_editor_copy(core.backend(), core.host().as_ref(), id)
 }
 
-/// The body of [`open_transcript_externally_with`], over the parts it uses.
+/// The body of [`open_transcript_externally`], over the parts it uses.
 fn open_editor_copy(state: &BackendState, host: &dyn Host, id: &str) -> Result<(), CommandError> {
     let transcript = state
         .db()?
@@ -763,8 +763,8 @@ mod tests {
         choose_data_dir(&state, &chosen.to_string_lossy());
         assert_eq!(effective_data_dir_from(&state), chosen);
 
-        assert_eq!(logs_dir_with(&host), root.path().join("app-logs"));
-        // What failed_recordings_dir_with(core) answers.
+        assert_eq!(logs_dir(&host), root.path().join("app-logs"));
+        // What failed_recordings_dir(core) answers.
         let failed = state.dirs().failed_recordings();
         assert_eq!(failed, root.path().join("data").join("failed"));
         assert!(!failed.starts_with(&chosen));
@@ -781,7 +781,7 @@ mod tests {
         let fresh = dirs.temp_recordings().join("new.wav");
         write(&fresh, b"x");
 
-        run_startup_maintenance_with(&state, None, false);
+        run_startup_maintenance(&state, None, false);
 
         assert!(!dirs.editor_copy("t1").exists());
         assert!(!stale.exists());
@@ -812,7 +812,7 @@ mod tests {
         let recent_orphan = dirs.clips().join("saving.wav");
         write(&recent_orphan, b"x");
 
-        run_startup_maintenance_with(&state, None, false);
+        run_startup_maintenance(&state, None, false);
 
         assert!(!old_failed.exists());
         assert!(new_failed.exists());
@@ -843,7 +843,7 @@ mod tests {
             write_aged(file, DAY * 30);
         }
 
-        run_startup_maintenance_with(&state, None, false);
+        run_startup_maintenance(&state, None, false);
 
         for file in &files {
             assert!(file.exists(), "{} was removed", file.display());
@@ -857,13 +857,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let host = host_in(root.path());
         let dir = root.path().join("logs").join("nested");
-        open_folder_with(&host, dir.clone()).unwrap();
+        open_folder(&host, dir.clone()).unwrap();
         assert!(dir.is_dir());
         assert_eq!(host.calls(), [HostCall::OpenPath(dir.clone())]);
         assert!(host.events().is_empty());
 
         host.fail(Failing::OpenPath);
-        let error = open_folder_with(&host, dir.clone()).unwrap_err();
+        let error = open_folder(&host, dir.clone()).unwrap_err();
         assert_eq!(error.code, "open_folder_failed");
         assert_eq!(
             error.message,
@@ -877,7 +877,7 @@ mod tests {
         // A folder that cannot be created is never handed to the host.
         let blocker = root.path().join("a-file");
         fs::write(&blocker, b"x").unwrap();
-        let error = open_folder_with(&host, blocker.join("below")).unwrap_err();
+        let error = open_folder(&host, blocker.join("below")).unwrap_err();
         assert_eq!(error.code, "open_folder_failed");
         assert!(error.message.starts_with("Could not create folder"));
         assert_eq!(host.calls().len(), 2);

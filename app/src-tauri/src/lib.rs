@@ -442,7 +442,7 @@ pub fn run() {
                 std::thread::Builder::new()
                     .name("data-cleanup".into())
                     .spawn(move || {
-                        data_hygiene::run_startup_maintenance_with(
+                        data_hygiene::run_startup_maintenance(
                             &cleanup_backend,
                             pre_rebrand_dir,
                             migration_complete,
@@ -1044,7 +1044,7 @@ mod startup_order_tests {
             "Database::open(",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
-            "data_hygiene::run_startup_maintenance_with(",
+            "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
             "WarmTranscriber::new_with(",
             "state_server::start_with(",

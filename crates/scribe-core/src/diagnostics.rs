@@ -74,7 +74,7 @@ const SETTINGS_ALLOW_LIST: &[&str] = &[
 ];
 
 /// Builds the diagnostics report (the `collect_diagnostics` command).
-pub fn collect_with(core: &Core) -> Result<String, CommandError> {
+pub fn collect(core: &Core) -> Result<String, CommandError> {
     collect_from(core.backend(), core.host().as_ref())
 }
 
