@@ -1293,7 +1293,7 @@ pub(crate) fn run_action_with(target: &(impl ActionTarget + ?Sized), action: Hot
     };
 
     if let Err(error) = result {
-        audio::emit_recording_error_with(target.host(), error);
+        audio::emit_recording_error(target.host(), error);
     }
 }
 
@@ -1392,7 +1392,7 @@ pub(crate) fn start_transform_with(core: &Core) -> Result<(), CommandError> {
     };
     // If the recording can't start, `captured` drops here and the clipboard
     // is put back.
-    audio::start_recording_with(core, Some(request), true)?;
+    audio::start_recording(core, Some(request), true)?;
     core.backend().set_pending_transform(captured);
     Ok(())
 }

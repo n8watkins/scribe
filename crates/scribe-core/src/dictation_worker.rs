@@ -567,7 +567,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 pub fn submit_with(core: &Core, intent: Intent) {
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
-        audio::emit_recording_error_with(core.host().as_ref(), error);
+        audio::emit_recording_error(core.host().as_ref(), error);
     }
 }
 
@@ -596,7 +596,7 @@ impl Executor for AppExecutor {
 
     fn report(&self, error: CommandError) {
         refresh_tray(&self.core);
-        audio::emit_recording_error_with(self.core.host().as_ref(), error);
+        audio::emit_recording_error(self.core.host().as_ref(), error);
     }
 }
 
@@ -606,13 +606,13 @@ fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, Comma
         DictationCommand::Start {
             request,
             allow_auto_stop,
-        } => Outcome::Started(audio::start_recording_with(core, request, allow_auto_stop)?),
+        } => Outcome::Started(audio::start_recording(core, request, allow_auto_stop)?),
         DictationCommand::StartNote => {
             let request = StartRecordingRequest {
                 is_note: true,
                 ..Default::default()
             };
-            Outcome::Started(audio::start_recording_with(core, Some(request), true)?)
+            Outcome::Started(audio::start_recording(core, Some(request), true)?)
         }
         DictationCommand::StartTransform => {
             start_transform(core)?;
@@ -623,18 +623,18 @@ fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, Comma
             Outcome::Done
         }
         DictationCommand::Cancel => {
-            audio::cancel_recording_with(core)?;
+            audio::cancel_recording(core)?;
             Outcome::Done
         }
         DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript_with(core)?),
         DictationCommand::FinishTimedOut { session_id } => {
-            audio::finish_timed_out_recording_with(core, &session_id)?;
+            audio::finish_timed_out_recording(core, &session_id)?;
             Outcome::Done
         }
         DictationCommand::FinishDisconnected { session_id } => {
             // The disconnect already told the user what happened; a
             // failure to salvage the audio is only logged.
-            if let Err(error) = audio::finish_disconnected_recording_with(core, &session_id) {
+            if let Err(error) = audio::finish_disconnected_recording(core, &session_id) {
                 log::warn!(
                     "Could not recover from a mid-recording audio stream error: {}",
                     error.message
@@ -658,7 +658,7 @@ fn refresh_tray(core: &Core) {
 /// Stops the active recording and finishes it: a too-short tap is reported as
 /// "nothing heard"; anything else is transcribed and output.
 fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
-    let result = audio::stop_recording_with(core)?;
+    let result = audio::stop_recording(core)?;
     refresh_tray(core);
 
     if result.status == RecordingResultStatus::TooShort {
