@@ -304,7 +304,7 @@ impl AudioService {
                 .segment_pause_enabled
                 .then_some(settings.segment_pause_ms as u64);
             let segment_max_ms = settings.segment_max_ms as u64;
-            crate::incremental::start_session_with(
+            crate::incremental::start_session(
                 core,
                 &session_id,
                 self.temp_dir.clone(),
@@ -416,7 +416,7 @@ impl AudioService {
 }
 
 /// The input devices, with the one chosen in Settings marked.
-pub fn list_microphones_with(core: &Core) -> Result<Vec<MicrophoneInfo>, CommandError> {
+pub fn list_microphones(core: &Core) -> Result<Vec<MicrophoneInfo>, CommandError> {
     let state = core.backend();
     let settings = state.db()?.get_settings()?;
     let microphones = state
@@ -427,7 +427,7 @@ pub fn list_microphones_with(core: &Core) -> Result<Vec<MicrophoneInfo>, Command
 
 /// `allow_auto_stop` marks the recording as eligible for silence auto-stop
 /// (toggle hotkey / tray menu / UI Start). Hold-to-talk passes false.
-pub fn start_recording_with(
+pub fn start_recording(
     core: &Core,
     request: Option<StartRecordingRequest>,
     allow_auto_stop: bool,
@@ -490,16 +490,16 @@ pub fn start_recording_with(
 }
 
 /// Stops the active recording the way a toggle press does.
-pub fn stop_recording_with(core: &Core) -> Result<RecordingResult, CommandError> {
+pub fn stop_recording(core: &Core) -> Result<RecordingResult, CommandError> {
     stop_recording_with_reason(Parts::of(core), StopReason::Completed, None)
 }
 
 /// Drops the active recording without transcribing it.
-pub fn cancel_recording_with(core: &Core) -> Result<(), CommandError> {
-    cancel_recording(Parts::of(core))
+pub fn cancel_recording(core: &Core) -> Result<(), CommandError> {
+    cancel_recording_on(Parts::of(core))
 }
 
-fn cancel_recording(parts: Parts) -> Result<(), CommandError> {
+fn cancel_recording_on(parts: Parts) -> Result<(), CommandError> {
     let state = parts.backend;
     let result = state.audio()?.stop(StopReason::Cancelled)?;
 
@@ -528,7 +528,7 @@ fn cancel_recording(parts: Parts) -> Result<(), CommandError> {
 }
 
 /// Records a test clip of a fixed length.
-pub fn record_test_clip_with(
+pub fn record_test_clip(
     core: &Core,
     duration_ms: Option<u64>,
 ) -> Result<RecordingResult, CommandError> {
@@ -594,7 +594,7 @@ fn finished_recording(
 /// thread), so it never delays the recording.
 fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo) {
     parts.host.emit(CoreEvent::RecordingStarted(info.clone()));
-    crate::sounds::play_with(parts.backend, crate::sounds::Cue::Start);
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Start);
 }
 
 /// Tells the UI a recording ended and plays the stop cue. Every way a
@@ -602,12 +602,12 @@ fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo) {
 /// goes through here, matching where the stop sound always played.
 fn emit_recording_stopped(parts: Parts, result: &RecordingResult) {
     parts.host.emit(CoreEvent::RecordingStopped(result.clone()));
-    crate::sounds::play_with(parts.backend, crate::sounds::Cue::Stop);
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Stop);
 }
 
 /// Returns the most recent test clip WAV as a base64 string for in-app
 /// playback. Errors with code "no_test_clip" when no clip is available.
-pub fn get_test_clip_audio_with(core: &Core) -> Result<String, CommandError> {
+pub fn get_test_clip_audio(core: &Core) -> Result<String, CommandError> {
     test_clip_audio(core.backend())
 }
 
@@ -634,7 +634,7 @@ fn no_test_clip() -> CommandError {
 /// [`StopPolicy`]). Runs on the dictation worker; a no-op when `session_id` is
 /// no longer the active recording (the user stopped it while this was
 /// queued), so the transcript is never lost or duplicated.
-pub(crate) fn finish_timed_out_recording_with(
+pub(crate) fn finish_timed_out_recording(
     core: &Core,
     session_id: &str,
 ) -> Result<(), CommandError> {
@@ -646,14 +646,14 @@ pub(crate) fn finish_timed_out_recording_with(
     // recording must be transcribed exactly like a manual stop, or the app
     // stays stuck on Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty_with(core.host().as_ref());
+        crate::dictation::emit_dictation_empty(core.host().as_ref());
     } else {
-        crate::dictation::transcribe_recording_with(core, result)?;
+        crate::dictation::transcribe_recording(core, result)?;
     }
     Ok(())
 }
 
-/// The stop half of [`finish_timed_out_recording_with`]: `None` (and nothing
+/// The stop half of [`finish_timed_out_recording`]: `None` (and nothing
 /// sent) when `session_id` is no longer the active recording.
 fn stop_timed_out_recording(
     parts: Parts,
@@ -681,7 +681,7 @@ fn stop_timed_out_recording(
 /// and timeout paths so the app never strands in Recording/Transcribing. If the
 /// session is already gone (the user stopped first, or a duplicate error
 /// callback slipped past the guard), it no-ops cleanly.
-pub(crate) fn finish_disconnected_recording_with(
+pub(crate) fn finish_disconnected_recording(
     core: &Core,
     session_id: &str,
 ) -> Result<(), CommandError> {
@@ -699,7 +699,7 @@ pub(crate) fn finish_disconnected_recording_with(
         }
     };
 
-    emit_recording_error_with(
+    emit_recording_error(
         parts.host.as_ref(),
         CommandError::new(
             "microphone_unavailable",
@@ -712,9 +712,9 @@ pub(crate) fn finish_disconnected_recording_with(
     // (too short). Finish the same way the manual-stop / timeout paths do, or
     // the app stays stuck in Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty_with(parts.host.as_ref());
+        crate::dictation::emit_dictation_empty(parts.host.as_ref());
     } else {
-        crate::dictation::transcribe_recording_with(core, result)?;
+        crate::dictation::transcribe_recording(core, result)?;
     }
     Ok(())
 }
@@ -1096,7 +1096,7 @@ fn act_on_stop_signal(core: &Core, session_id: &str, signal: StopSignal, limits:
             );
             // Stops exactly like a toggle press. Double stops are harmless,
             // since the worker skips a stop unless the app is still Recording.
-            crate::dictation_worker::submit_with(core, Intent::Stop);
+            crate::dictation_worker::submit(core, Intent::Stop);
         }
         StopSignal::LongRecordingSilence | StopSignal::Ceiling => {
             if signal == StopSignal::Ceiling {
@@ -1891,7 +1891,7 @@ pub(crate) fn duration_ms(sample_count: usize, sample_rate: u32) -> u64 {
 }
 
 /// Logs the error and sends `audio://recording-error`.
-pub fn emit_recording_error_with(host: &dyn Host, error: CommandError) {
+pub fn emit_recording_error(host: &dyn Host, error: CommandError) {
     log::error!("Recording error {}: {}", error.code, error.message);
     host.emit(CoreEvent::RecordingError(RecordingErrorEvent {
         code: error.code,
@@ -2341,12 +2341,12 @@ mod tests {
         let fixture = Fixture::new();
         fixture.drive(&[AppEvent::StartRecording]);
 
-        cancel_recording(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts()).unwrap();
         assert_eq!(fixture.published_states(), ["Idle"]);
         assert_eq!(fixture.sent().len(), 1);
 
         // Nothing to cancel and nothing recording: nothing is sent.
-        cancel_recording(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts()).unwrap();
         assert_eq!(fixture.sent().len(), 1);
     }
 
@@ -2367,7 +2367,7 @@ mod tests {
         let fixture = Fixture::new();
         let host = fixture.host.as_ref();
 
-        emit_recording_error_with(
+        emit_recording_error(
             host,
             CommandError::new("microphone_unavailable", "The mic went away."),
         );

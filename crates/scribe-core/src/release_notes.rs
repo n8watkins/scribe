@@ -7,13 +7,13 @@
 
 use crate::{backend::BackendState, core::Core, db::Database, error::CommandError, host::Host};
 
-/// [`pending_version`] for the running app (the `whats_new_pending`
+/// [`pending_version_in`] for the running app (the `whats_new_pending`
 /// command).
-pub fn pending_version_with(core: &Core) -> Result<Option<String>, CommandError> {
+pub fn pending_version(core: &Core) -> Result<Option<String>, CommandError> {
     pending_version_on(core.backend(), core.host().as_ref())
 }
 
-/// [`pending_version`] for the version `host` runs: the app's own, which Dev
+/// [`pending_version_in`] for the version `host` runs: the app's own, which Dev
 /// and test builds override, so it can differ from this crate's. The version
 /// is read before the database lock is taken, so the host is never called
 /// while that lock is held.
@@ -22,11 +22,11 @@ fn pending_version_on(
     host: &dyn Host,
 ) -> Result<Option<String>, CommandError> {
     let version = host.app_version();
-    pending_version(&*state.db()?, &version)
+    pending_version_in(&*state.db()?, &version)
 }
 
 /// The version whose card should show now, or `None`.
-pub fn pending_version(db: &Database, current: &str) -> Result<Option<String>, CommandError> {
+pub fn pending_version_in(db: &Database, current: &str) -> Result<Option<String>, CommandError> {
     match db.whats_new_seen_version()? {
         Some(seen) if seen == current => Ok(None),
         Some(_) => Ok(Some(current.to_string())),
@@ -51,13 +51,13 @@ mod tests {
     #[test]
     fn a_fresh_install_skips_the_card_and_remembers_its_version() {
         let db = Database::in_memory().unwrap();
-        assert_eq!(pending_version(&db, "0.10.0").unwrap(), None);
+        assert_eq!(pending_version_in(&db, "0.10.0").unwrap(), None);
         assert_eq!(
             db.whats_new_seen_version().unwrap().as_deref(),
             Some("0.10.0")
         );
         assert_eq!(
-            pending_version(&db, "0.11.0").unwrap().as_deref(),
+            pending_version_in(&db, "0.11.0").unwrap().as_deref(),
             Some("0.11.0")
         );
     }
@@ -67,11 +67,11 @@ mod tests {
         let db = Database::in_memory().unwrap();
         db.save_settings(&AppSettings::default()).unwrap();
         assert_eq!(
-            pending_version(&db, "0.10.0").unwrap().as_deref(),
+            pending_version_in(&db, "0.10.0").unwrap().as_deref(),
             Some("0.10.0")
         );
         db.set_whats_new_seen_version("0.10.0").unwrap();
-        assert_eq!(pending_version(&db, "0.10.0").unwrap(), None);
+        assert_eq!(pending_version_in(&db, "0.10.0").unwrap(), None);
     }
 
     /// Dev and test builds carry a version the shell overrides (say
@@ -80,9 +80,9 @@ mod tests {
     fn the_card_follows_the_version_passed_in() {
         let db = Database::in_memory().unwrap();
         db.set_whats_new_seen_version("0.16.4-123").unwrap();
-        assert_eq!(pending_version(&db, "0.16.4-123").unwrap(), None);
+        assert_eq!(pending_version_in(&db, "0.16.4-123").unwrap(), None);
         assert_eq!(
-            pending_version(&db, "0.16.4-124").unwrap().as_deref(),
+            pending_version_in(&db, "0.16.4-124").unwrap().as_deref(),
             Some("0.16.4-124")
         );
     }
@@ -138,6 +138,6 @@ mod tests {
         let db = Database::in_memory().unwrap();
         db.set_whats_new_seen_version("0.10.0").unwrap();
         db.save_settings(&AppSettings::default()).unwrap();
-        assert_eq!(pending_version(&db, "0.10.0").unwrap(), None);
+        assert_eq!(pending_version_in(&db, "0.10.0").unwrap(), None);
     }
 }

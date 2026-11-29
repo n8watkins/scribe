@@ -3,7 +3,7 @@
 //! transcription.
 //!
 //! Design notes:
-//! - `WarmTranscriber::transcribe_with` is a stateless, serialized primitive:
+//! - `WarmTranscriber::transcribe` is a stateless, serialized primitive:
 //!   request in (WAV + model + language + prompt), text out. Nothing assumes
 //!   "one transcription per recording", so incremental/segment transcription
 //!   can reuse it as-is.
@@ -384,11 +384,7 @@ impl WarmTranscriber {
     /// The speech engine for `host`, reading the settings and the dictation
     /// state from `backend`. Starts the watchdog; loads nothing until
     /// [`Self::sync_with_settings`] or a transcription asks for a model.
-    pub fn new_with(
-        host: Arc<dyn Host>,
-        backend: BackendState,
-        measurements_path: PathBuf,
-    ) -> Self {
+    pub fn new(host: Arc<dyn Host>, backend: BackendState, measurements_path: PathBuf) -> Self {
         Self::build(
             Some(host),
             Some(backend),
@@ -628,7 +624,7 @@ impl WarmTranscriber {
 
     /// Transcribes one WAV. Tries the resident engine first and transparently
     /// falls back to the `whisper-cli.exe` path on any server failure.
-    pub fn transcribe_with(
+    pub fn transcribe(
         &self,
         request: WhisperRequest,
     ) -> Result<WhisperTranscription, CommandError> {
@@ -664,7 +660,7 @@ impl WarmTranscriber {
         self.unload_locked(&mut inner);
         let result = match self.shared.host.as_deref() {
             None => Err(no_main_window()),
-            Some(host) => match whisper::transcribe_with(host, request.clone()) {
+            Some(host) => match whisper::transcribe(host, request.clone()) {
                 Ok(transcription) => Ok(transcription),
                 Err(_) if self.shared.quitting() => Err(quitting_error()),
                 Err(error) => match cpu_retry_request(&request) {
@@ -673,7 +669,7 @@ impl WarmTranscriber {
                             "GPU transcription failed ({}); retrying once on CPU (--no-gpu)",
                             error.message
                         );
-                        whisper::transcribe_with(host, cpu_request)
+                        whisper::transcribe(host, cpu_request)
                     }
                     None => Err(error),
                 },
@@ -1213,7 +1209,7 @@ fn load(
                 launch_whisper_server(host, config, client, &note).map(EngineProcess::Whisper)
             }
             EngineKind::Parakeet => {
-                ParakeetProcess::launch_with(host, config, &note).map(EngineProcess::Parakeet)
+                ParakeetProcess::launch(host, config, &note).map(EngineProcess::Parakeet)
             }
         }
     });
@@ -1258,7 +1254,7 @@ fn desired_config(shared: &Shared, settings: &AppSettings) -> Option<EngineConfi
     let state = shared.backend.as_ref()?;
     let (model_id, model_path) = {
         let db = state.db().ok()?;
-        crate::model_manager::selected_model_path_with(host, &db).ok()?
+        crate::model_manager::selected_model_path(host, &db).ok()?
     };
     let request = WhisperRequest::for_settings(&model_id, model_path, PathBuf::new(), settings);
     Some(EngineConfig::for_request(&request))
@@ -1365,7 +1361,7 @@ fn launch_whisper_server(
     client: &reqwest::blocking::Client,
     started: &dyn Fn(u32) -> bool,
 ) -> Result<ServerProcess, String> {
-    let executable = whisper::resolve_bundled_executable_with(host, SERVER_EXECUTABLE)
+    let executable = whisper::resolve_bundled_executable(host, SERVER_EXECUTABLE)
         .map_err(|error| error.message)?;
     let port = find_free_port()?;
     let request_path = new_request_path();
@@ -1590,7 +1586,7 @@ mod tests {
             },
         );
 
-        let warm = WarmTranscriber::new_with(
+        let warm = WarmTranscriber::new(
             host.clone(),
             backend,
             root.join("data").join("engine-measurements.json"),
@@ -1760,7 +1756,7 @@ mod tests {
                 cache_dir: root.join("cache"),
             },
         );
-        let warm = WarmTranscriber::new_with(
+        let warm = WarmTranscriber::new(
             host.clone(),
             backend,
             root.join("data").join("engine-measurements.json"),
@@ -2463,13 +2459,13 @@ mod tests {
         };
         // Before quitting, the fallback runs (and fails: no whisper-cli here).
         assert_eq!(
-            warm.transcribe_with(request.clone()).unwrap_err().code,
+            warm.transcribe(request.clone()).unwrap_err().code,
             "missing_whisper_executable"
         );
 
         warm.shutdown();
         assert_eq!(
-            warm.transcribe_with(request).unwrap_err().code,
+            warm.transcribe(request).unwrap_err().code,
             "speech_engine_stopped"
         );
         let mut ran = false;
@@ -2515,7 +2511,7 @@ mod tests {
         assert_eq!(probe_runs.load(Ordering::SeqCst), 1);
 
         for click in 1..=2 {
-            let result = crate::gpu::probe_with(host.as_ref(), Some(&warm));
+            let result = crate::gpu::probe(host.as_ref(), Some(&warm));
             assert!(!result.probed);
             assert_eq!(settled_loads(&host, 1 + click), 1 + click, "click {click}");
             assert_eq!(settled_loads(&host, 1 + click), 1 + click, "click {click}");

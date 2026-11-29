@@ -8,16 +8,13 @@ use tauri::State;
 
 use super::{off_main_core, on_dialog_thread};
 use crate::{
-    data_hygiene::{
-        effective_data_dir_with, failed_recordings_dir_with, logs_dir_with, open_folder_with,
-        open_transcript_externally_with,
-    },
+    data_hygiene::{self, effective_data_dir, failed_recordings_dir, logs_dir, open_folder},
     db::transcript_audio_missing,
     error::CommandError,
     import::{load_transcript_import, ImportReport, TranscriptImportPreview},
-    replacements_file::{notify_backup_with, open_replacements_file_with, replacements_error},
+    replacements_file::{self, notify_backup, replacements_error},
     settings::AppSettings,
-    settings_store::patch_settings_now_with,
+    settings_store::patch_settings_now,
     stats::BasicStats,
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
     Core,
@@ -41,7 +38,7 @@ pub async fn patch_settings(
     patch: serde_json::Map<String, serde_json::Value>,
 ) -> Result<AppSettings, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        patch_settings_now_with(core, &patch)
+        patch_settings_now(core, &patch)
     })
     .await
 }
@@ -215,7 +212,7 @@ pub async fn open_transcript_externally(
     id: String,
 ) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        open_transcript_externally_with(core, &id)
+        data_hygiene::open_transcript_externally(core, &id)
     })
     .await
 }
@@ -268,7 +265,7 @@ pub async fn refresh_basic_stats(core: State<'_, Core>) -> Result<BasicStats, Co
 #[tauri::command]
 pub async fn open_data_folder(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        open_folder_with(core.host().as_ref(), effective_data_dir_with(core))
+        open_folder(core.host().as_ref(), effective_data_dir(core))
     })
     .await
 }
@@ -278,7 +275,7 @@ pub async fn open_data_folder(core: State<'_, Core>) -> Result<(), CommandError>
 #[tauri::command]
 pub async fn get_data_dir(core: State<'_, Core>) -> Result<String, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        Ok(effective_data_dir_with(core).to_string_lossy().into_owned())
+        Ok(effective_data_dir(core).to_string_lossy().into_owned())
     })
     .await
 }
@@ -292,7 +289,7 @@ pub async fn pick_data_dir(core: State<'_, Core>) -> Result<Option<String>, Comm
     on_dialog_thread(core.inner().clone(), move |core| {
         #[cfg(windows)]
         {
-            let start = effective_data_dir_with(core);
+            let start = effective_data_dir(core);
             let picked = rfd::FileDialog::new()
                 .set_title("Choose Scribe data folder")
                 .set_directory(&start)
@@ -318,7 +315,7 @@ pub async fn pick_data_dir(core: State<'_, Core>) -> Result<Option<String>, Comm
 pub async fn open_logs_folder(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
         let host = core.host().as_ref();
-        open_folder_with(host, logs_dir_with(host))
+        open_folder(host, logs_dir(host))
     })
     .await
 }
@@ -327,7 +324,7 @@ pub async fn open_logs_folder(core: State<'_, Core>) -> Result<(), CommandError>
 /// mirroring get_data_dir.
 #[tauri::command]
 pub fn get_logs_dir(core: State<'_, Core>) -> Result<String, CommandError> {
-    Ok(logs_dir_with(core.host().as_ref())
+    Ok(logs_dir(core.host().as_ref())
         .to_string_lossy()
         .into_owned())
 }
@@ -337,7 +334,7 @@ pub fn get_logs_dir(core: State<'_, Core>) -> Result<String, CommandError> {
 #[tauri::command]
 pub async fn open_failed_recordings_folder(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        open_folder_with(core.host().as_ref(), failed_recordings_dir_with(core))
+        open_folder(core.host().as_ref(), failed_recordings_dir(core))
     })
     .await
 }
@@ -346,9 +343,7 @@ pub async fn open_failed_recordings_folder(core: State<'_, Core>) -> Result<(), 
 /// Privacy view, mirroring get_logs_dir.
 #[tauri::command]
 pub fn get_failed_recordings_dir(core: State<'_, Core>) -> Result<String, CommandError> {
-    Ok(failed_recordings_dir_with(&core)
-        .to_string_lossy()
-        .into_owned())
+    Ok(failed_recordings_dir(&core).to_string_lossy().into_owned())
 }
 
 /// Exports transcripts to a local file the user picks via a native save dialog.
@@ -428,7 +423,7 @@ pub async fn export_transcripts(
 
         #[cfg(windows)]
         {
-            let start = effective_data_dir_with(core);
+            let start = effective_data_dir(core);
             let picked = rfd::FileDialog::new()
                 .set_title("Export transcripts")
                 .set_directory(&start)
@@ -467,7 +462,7 @@ pub async fn preview_transcript_import(
     on_dialog_thread(core.inner().clone(), move |core| {
         #[cfg(windows)]
         {
-            let start = effective_data_dir_with(core);
+            let start = effective_data_dir(core);
             let picked = rfd::FileDialog::new()
                 .set_title("Restore Scribe backup")
                 .set_directory(&start)
@@ -549,7 +544,7 @@ pub async fn add_replacements(
 ) -> Result<crate::replacements_file::AddReport, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
         let report = core.replacements().add(&rows).map_err(replacements_error)?;
-        notify_backup_with(core);
+        notify_backup(core);
         Ok(report)
     })
     .await
@@ -566,7 +561,7 @@ pub async fn remove_replacement(
             .replacements()
             .remove(&row)
             .map_err(replacements_error)?;
-        notify_backup_with(core);
+        notify_backup(core);
         Ok(info)
     })
     .await
@@ -576,7 +571,7 @@ pub async fn remove_replacement(
 #[tauri::command]
 pub async fn open_replacements_file(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        open_replacements_file_with(core)
+        replacements_file::open_replacements_file(core)
     })
     .await
 }
@@ -585,7 +580,7 @@ pub async fn open_replacements_file(core: State<'_, Core>) -> Result<(), Command
 /// The version is the host's (the app's own, which Dev builds override).
 #[tauri::command]
 pub fn whats_new_pending(core: State<'_, Core>) -> Result<Option<String>, CommandError> {
-    crate::release_notes::pending_version_with(&core)
+    crate::release_notes::pending_version(&core)
 }
 
 /// Remembers that the card for `version` was dismissed.
@@ -602,5 +597,5 @@ pub fn dismiss_whats_new(core: State<'_, Core>, version: String) -> Result<(), C
 /// which Dev builds override).
 #[tauri::command]
 pub fn collect_diagnostics(core: State<'_, Core>) -> Result<String, CommandError> {
-    crate::diagnostics::collect_with(&core)
+    crate::diagnostics::collect(&core)
 }

@@ -64,7 +64,7 @@ pub struct DictationResult {
 /// Idle and "scribe:dictation-empty" is emitted, no transcript is
 /// saved). On any error, the state machine is never left stranded in
 /// Transcribing: it fails over to Error, which self-heals to Idle.
-pub fn transcribe_recording_with(
+pub fn transcribe_recording(
     core: &Core,
     recording: RecordingResult,
 ) -> Result<Option<DictationResult>, CommandError> {
@@ -229,7 +229,7 @@ fn transcribe_recording_inner(
     let settings = state.db()?.get_settings()?;
     let (model_id, model_path) = {
         let db = state.db()?;
-        model_manager::session_model_path_with(host, &db, &recording.session_id)?
+        model_manager::session_model_path(host, &db, &recording.session_id)?
     };
     let language = whisper_language(&settings.language);
 
@@ -260,7 +260,7 @@ fn transcribe_recording_inner(
                 // The warm whisper-server transcriber falls back to whisper-cli
                 // internally when the server path is unavailable.
                 core.warm_transcriber()
-                    .transcribe_with(WhisperRequest::for_settings(
+                    .transcribe(WhisperRequest::for_settings(
                         &model_id,
                         model_path,
                         wav_path.clone(),
@@ -279,7 +279,7 @@ fn transcribe_recording_inner(
                 model_id,
                 error.message
             );
-            // The Err propagates to transcribe_recording_with, which
+            // The Err propagates to transcribe_recording, which
             // performs the Transcribing -> Error failover.
             return Err(error);
         }
@@ -326,7 +326,7 @@ fn transcribe_recording_inner(
             model_id
         );
         transition_after_empty(parts);
-        emit_dictation_empty_with(host);
+        emit_dictation_empty(host);
         return Ok(None);
     };
 
@@ -360,7 +360,7 @@ fn transcribe_recording_inner(
     // hallucinations into the focused app. It's in History; Paste-Last can
     // recover it if the user really did say something before the drop.
     if !transcript.is_note && !recording.disconnected {
-        let outcome = output::handle_transcription_output_with(core, &transcript, &settings);
+        let outcome = output::handle_transcription_output(core, &transcript, &settings);
         settle_output(&transcript, outcome);
     }
 
@@ -485,7 +485,7 @@ fn finish_selection_transform(
     instruction: &str,
 ) -> Result<Option<DictationResult>, CommandError> {
     finish_selection_transform_in(Parts::of(core), settings, instruction, |text, captured| {
-        crate::selection_transform::apply_result_with(core, text, captured)
+        crate::selection_transform::apply_result(core, text, captured)
     })
 }
 
@@ -562,7 +562,7 @@ fn collect_incremental_transcription(
                 recording.session_id,
                 latency_ms
             );
-            incremental::emit_partial_transcript_with(
+            incremental::emit_partial_transcript(
                 host,
                 &recording.session_id,
                 &assembled.text,
@@ -677,7 +677,7 @@ pub struct DictationEmptyPayload {
 
 /// Tells the frontend that a dictation finished without producing any text,
 /// so it can show a gentle info toast instead of an error.
-pub(crate) fn emit_dictation_empty_with(host: &dyn Host) {
+pub(crate) fn emit_dictation_empty(host: &dyn Host) {
     host.emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
         message: EMPTY_DICTATION_MESSAGE.to_string(),
     }));
@@ -878,7 +878,7 @@ mod engine_tests {
     #[test]
     fn an_empty_dictation_sends_its_message() {
         let fixture = Fixture::new();
-        emit_dictation_empty_with(fixture.host.as_ref());
+        emit_dictation_empty(fixture.host.as_ref());
         assert_eq!(
             fixture.sent(),
             [(

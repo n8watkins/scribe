@@ -7,10 +7,12 @@ Phase 1 separates the engine (`crates/scribe-core`) from the interface inside to
 - P1-2 added the seams: `Paths`, `CoreEvent`, `Host`, `Core`, and split the Tauri commands into one shell file per domain.
 - P1-3 converted the engine modules from `AppHandle` to `&Core` and `Host`, in seven parallel lanes (#145 to #155).
 - P1-4 removes what P1-3 left behind (the `AppHandle` wrappers and parameters, the individually managed state, the `shell` free functions) and makes the engine free of Tauri, in six steps.
-  Step 1 (`seams` #159, `e2e-log-check` #158), step 2 (`output` #163, `data` #161, `audio` #165, `models` #162, `sync` #160, `hotkeys` #164) and step 3 (#169, #170, #171) are merged, and step 4 (`sweep`) is in review.
-  Steps 4 to 6 remain; each has its own section under "For P1-4", written so that it can be handed to a fresh agent with this file as its only instructions.
+  Step 1 (`seams` #159, `e2e-log-check` #158), step 2 (`output` #163, `data` #161, `audio` #165, `models` #162, `sync` #160, `hotkeys` #164), step 3 (#169, #170, #171), step 4 (`sweep` #172), step 4b (`test-seams` #174) and step 5 (`drop-tauri` #173) are merged, and step 6 (`rename`) is in review.
+  Each step has its own section under "For P1-4", written so that it can be handed to a fresh agent with this file as its only instructions.
 
-This file describes main as of aef18a0 (step 2 plus #166, which changed only tests in `whisper_server.rs` and `process_info.rs`), and file:line references are to that commit.
+The sections for steps 3, 4, 4b and 5 are records of what those steps did, and they use the function names of that time, with a `_with` suffix; step 6 dropped it (see "Step 6: `rename`").
+The sections before them use the names on main after step 6.
+File:line references are to main as of aef18a0, before steps 3 to 6, so they have moved.
 If main has moved when you start, check the references you rely on before you change code.
 
 Behavior never changes along the way: same commands and names, same event names and payloads, same data folders, same installers.
@@ -29,7 +31,7 @@ The one intended visible change so far is #165's: `appVersion` in `status.json`,
 | `app/src-tauri/src/commands/<domain>.rs` | The `#[tauri::command]` functions, one file per domain. `commands/mod.rs` has `off_main_core` and `on_dialog_thread` (both take the `Core`; step 4 deleted `off_main`, which took the app). |
 
 `Paths::data_dir()` is the framework's app data folder (Tauri's `app_data_dir()`: the database, clips, models, replacements.txt).
-It is not the folder the user can choose in Settings (`dataDir`, resolved by `data_hygiene::effective_data_dir_with`), and the two must never be swapped for each other.
+It is not the folder the user can choose in Settings (`dataDir`, resolved by `data_hygiene::effective_data_dir`), and the two must never be swapped for each other.
 
 ### Which folder value to use
 
@@ -41,8 +43,8 @@ There are two values for the app's folders, and they are not interchangeable:
 - `core.paths()` (or `host.paths()`) is `Paths`, which the engine resolves itself and the shell only checks against Tauri (the startup log line "The engine's folder differs from Tauri's").
 
 New code that writes or deletes user data takes the folder from `core.backend().dirs()`, never from `core.paths()`.
-The `Paths` uses on main that stay legitimate are reads and opens: the logs folder (`data_hygiene::logs_dir_with`, `diagnostics.rs`; `DataDirs` has no log folder), the home folder that diagnostics masks, and the resource folder the engine binaries are found in (`whisper::resolve_bundled_executable_with`).
-Three merged writers also use `Paths`, and they are known exceptions rather than the model: the models folder (`model_manager::models_dir_with`, `<Paths::data_dir>/models`, where downloads land and deletes happen), the status file (`status_file::publish_with`, `Paths::cache_dir`), and the dictation-state discovery file (`state_server::control_file_path`, `~/.scribe` under `Paths::home_dir`).
+The `Paths` uses on main that stay legitimate are reads and opens: the logs folder (`data_hygiene::logs_dir`, `diagnostics.rs`; `DataDirs` has no log folder), the home folder that diagnostics masks, and the resource folder the engine binaries are found in (`whisper::resolve_bundled_executable`).
+Three merged writers also use `Paths`, and they are known exceptions rather than the model: the models folder (`model_manager::models_dir`, `<Paths::data_dir>/models`, where downloads land and deletes happen), the status file (`status_file::publish`, `Paths::cache_dir`), and the dictation-state discovery file (`state_server::control_file_path`, `~/.scribe` under `Paths::home_dir`).
 They are correct only while `Paths` agrees with Tauri, which is why the startup mismatch log matters: since #158 the Windows end-to-end job and the Linux and macOS install-and-launch scripts fail when the app's log contains it (`app/e2e/folder_mismatch.py`).
 
 ## Startup and shutdown
@@ -54,7 +56,7 @@ Setup runs in this order, and a test in `app/src-tauri/src/lib.rs` pins it:
 3. open the database, build `BackendState`, start the folder clean-up thread on a clone of it, stop stale speech processes;
 4. build the `WarmTranscriber` and the `DictationServer` (when it starts) on the host, the `NoteSyncWorker` and the `DictationWorker` on a `CoreCell`, the replacements store (without its watch), and an empty `HotkeyRuntimeState`;
 5. build the `Core` from those parts, fill the cell, start the replacements watch (on the host and the cell), and manage the `Core`, the only state setup manages (since step 3c);
-6. register the hotkeys (`hotkeys::setup_with`, which fills in the hotkey runtime), build the tray, create the windows.
+6. register the hotkeys (`hotkeys::setup`, which fills in the hotkey runtime), build the tray, create the windows.
 
 Each part is a cheap handle onto shared state, so the clone a part was handed and `core.backend()` are the same instance.
 
@@ -101,7 +103,7 @@ What still applies to steps 3 to 6:
 - Never call the host (an event, the tray, a window, a sound) while holding an engine lock (the speech engine's lock, the dictation state machine's lock, the database lock).
   On Tauri the tray calls wait for the main thread, and at exit the main thread waits for the engine lock in `Core::shutdown`: that is the quit deadlock #148 fixed.
   Read what you need, drop the lock, then call the host (as `dictation_worker::refresh_tray` does).
-- The one lock held across host calls on purpose is the settings write lock (`BackendState::settings_writes`, taken through `settings_store::lock`): it is held from reading the settings to announcing them, so the events go out in the order the writes happened, and while it is held the announcement (`emit_changed_with`) updates the tray menu and a settings change registers hotkeys.
+- The one lock held across host calls on purpose is the settings write lock (`BackendState::settings_writes`, taken through `settings_store::lock`): it is held from reading the settings to announcing them, so the events go out in the order the writes happened, and while it is held the announcement (`emit_changed`) updates the tray menu and a settings change registers hotkeys.
   So it is never taken on the main thread (see "How the engine knows the main thread"); every caller runs off it (the async commands inside `off_main_core`, the tray and window-focus handlers on their own `launch-at-startup` threads).
 - Once the shell's event loop runs, the engine calls `Host::register_shortcut` and `unregister_shortcut` only from its own threads (Tauri's plugin waits for the main thread); only setup registers the first hotkeys on the main thread, before the event loop starts.
 - A test that builds a Tauri mock app lives in `app/src-tauri/tests/`: `build.rs` embeds the Windows app manifest into integration tests only, and a mock app in a unit test fails to start on Windows (`STATUS_ENTRYPOINT_NOT_FOUND`).
@@ -119,6 +121,7 @@ So every change to a function that sends events or calls the host keeps or adds 
 - the error paths: what the function returns and sends when the `Core` or the host is missing, when the database fails, and when a step in the middle fails (a rollback, a quarantined recording).
 
 Until step 3b adds a test builder, no test can build a `Core`, so the lanes tested the body of each `_with(core)` function through a private function over the parts it uses (`&BackendState`, `&dyn Host`, a store) or through a small trait (`hotkeys::ActionTarget`, `dictation_state::Parts`).
+(The functions that took the `Core` carried a `_with` suffix then; step 6 dropped it.)
 
 ### Definition of done for every step
 
@@ -150,12 +153,12 @@ It is done when `lib.rs` setup calls `app.manage(` exactly once (for the `Core`,
 | 3b | `core-cell` | merged: #170 |
 | 3c | `wiring` | merged: #171 |
 | 4 | `sweep` | merged: #172 |
-| 4b | `test-seams` | in review: #174 |
+| 4b | `test-seams` | merged: #174 |
 | 5 | `drop-tauri` | merged: #173 |
-| 6 | `rename` | after 4b and 5 |
+| 6 | `rename` | in review: #176 |
 
 A step starts when the steps before it are merged, and merges main into its branch before it merges.
-Each step follows "Rules every remaining step keeps" and "Definition of done for every step", and these names stay as they are until step 6: the types `Core` holds (`DictationWorker`, `WarmTranscriber`, `HotkeyRuntimeState`, `BackendState`, `ReplacementStore`, `NoteSyncWorker`, `DictationServer`), each a cheap `Clone` handle, and the signatures `Core::shutdown` calls (`DictationServer::shutdown`, `WarmTranscriber::shutdown`, `status_file::publish_idle_with`).
+Each step follows "Rules every remaining step keeps" and "Definition of done for every step", and these names stay as they are until step 6: the types `Core` holds (`DictationWorker`, `WarmTranscriber`, `HotkeyRuntimeState`, `BackendState`, `ReplacementStore`, `NoteSyncWorker`, `DictationServer`), each a cheap `Clone` handle, and the signatures `Core::shutdown` calls (`DictationServer::shutdown`, `WarmTranscriber::shutdown`, `status_file::publish_idle`).
 
 ### What steps 1 and 2 built
 
@@ -174,13 +177,13 @@ Steps 3 to 6 build on these names:
   `RecordingHost::unregister_shortcut` answers `Ok` for a shortcut it does not hold, where the real plugin may answer an error, so no test may rely on releasing an unheld shortcut succeeding.
 - `CoreCell` (`core.rs:145`-`:166`): `CoreCell::new()`, `cell.fill(&core)` right after `Core::new(host, parts)` (whose signature did not change), and `cell.get()`.
   It holds `Arc<OnceLock<Weak<Inner>>>`; filling twice keeps the first and logs a warning; `get()` answers `None` both before the fill and after every `Core` handle is dropped.
-- Worker constructors on a `CoreCell`: `DictationWorker::spawn_on(cell)` (`dictation_worker.rs`; it lost its app in step 4) and `NoteSyncWorker::spawn_with(cell)` (`note_sync.rs:325`).
+- Worker constructors on a `CoreCell`: `DictationWorker::spawn_on(cell)` (`dictation_worker.rs`; it lost its app in step 4) and `NoteSyncWorker::spawn(cell)` (`note_sync.rs:325`).
   Both ask the cell once per job or sync and drop the `Core` after it; before the fill they poll every 50 ms, keep jobs in arrival order and drop none.
   Once a job has found the `Core` and every `Core` is gone, the dictation worker answers later jobs `dictation_worker_unavailable`.
-  `DictationWorker::call_async` (`:421`) returns a runtime-free future, which `request_with` (`:601`) awaits instead of using `tauri::async_runtime`.
-- Engine versions the shell can call today without the app: `WarmTranscriber::new_with(host, backend, measurements_path)` (`whisper_server.rs:409`), `data_hygiene::run_startup_maintenance_with(&BackendState, ..)` (`data_hygiene.rs:210`), `state_server::start_with(Arc<dyn Host>)` (`state_server.rs:623`), `status_file::publish_idle_with(&dyn Host)` (`status_file.rs:123`), `test_audio::activate_with(&dyn Host)` (`test_audio.rs:57`), `autostart::reconcile_at_launch_with(&dyn Host, wanted)` (`autostart.rs:221`, `:258`), `hotkeys::setup_with(core, hotkeys, transform_enabled)` (`hotkeys.rs:513`), `hotkeys::handle_shortcut_with(core, shortcut, event)` (`:556`), `RemoteCommand::run_with(core)` (`remote_command.rs:57`), `dictation_worker::submit_with(core, intent)` (`dictation_worker.rs:591`), `settings_store::sync_launch_at_startup_with(&Core)` (`settings_store.rs:159`) and `settings_store::emit_changed_with(&dyn Host, ..)` (`:61`).
-  Since step 4 `self_test::spawn_with(core, request)` and `settings_store::set_launch_at_startup_with(core, enabled)` take no app either.
-- The app's version: the self-test, `whats_new_pending`, `collect_diagnostics` and the three `appVersion` fields read `Host::app_version()`; `dictation_state::app_version()` is gone (#165), and `release_notes::pending_version_with(core)` and `diagnostics::collect_with(core)` take no version argument (#161).
+  `DictationWorker::call_async` (`:421`) returns a runtime-free future, which `dictation_worker::request` (`:601`) awaits instead of using `tauri::async_runtime`.
+- Engine versions the shell can call today without the app: `WarmTranscriber::new(host, backend, measurements_path)` (`whisper_server.rs:409`), `data_hygiene::run_startup_maintenance(&BackendState, ..)` (`data_hygiene.rs:210`), `state_server::start(Arc<dyn Host>)` (`state_server.rs:623`), `status_file::publish_idle(&dyn Host)` (`status_file.rs:123`), `test_audio::activate(&dyn Host)` (`test_audio.rs:57`), `autostart::reconcile_at_launch(&dyn Host, wanted)` (`autostart.rs:221`, `:258`), `hotkeys::setup(core, hotkeys, transform_enabled)` (`hotkeys.rs:513`), `hotkeys::handle_shortcut(core, shortcut, event)` (`:556`), `RemoteCommand::run(core)` (`remote_command.rs:57`), `dictation_worker::submit(core, intent)` (`dictation_worker.rs:591`), `settings_store::sync_launch_at_startup(&Core)` (`settings_store.rs:159`) and `settings_store::emit_changed(&dyn Host, ..)` (`:61`).
+  Since step 4 `self_test::spawn(core, request)` and `settings_store::set_launch_at_startup(core, enabled)` take no app either.
+- The app's version: the self-test, `whats_new_pending`, `collect_diagnostics` and the three `appVersion` fields read `Host::app_version()`; `dictation_state::app_version()` is gone (#165), and `release_notes::pending_version(core)` and `diagnostics::collect(core)` take no version argument (#161).
 - `on_dialog_thread(core, |core| ..)` (`commands/mod.rs`) takes the `Core`.
 - No engine file imports a `tauri_plugin_*` crate, and `crates/scribe-core/Cargo.toml` no longer names `tauri-plugin-autostart` (#159).
 
@@ -191,7 +194,7 @@ None of these blocks a step.
 - On Linux a speech helper is not stopped at quit if its program file was replaced while it ran (an update): `/proc/<pid>/exe` then names a deleted file, so the identity check no longer matches the recorded one (`process_info.rs:43`-`:47`, `:185`).
 - A GPU probe skipped because Scribe is quitting is logged and remembered as failed for the session: `whisper_server.rs:568`-`:569` turns the refused `run_unloaded` into `not_probed`, which `gpu.rs:240`-`:251` records as a failure.
 - `update_check.rs` (`:36`, `:59`) and the HTTP user agents (`note_analysis.rs:62`, `:151`, `github_oauth.rs:543`, `github_backup.rs:71`) use the engine crate's `CARGO_PKG_VERSION`, which differs from the app's in Dev and installer-upgrade builds; P1-4 leaves them alone on purpose.
-- A setup that fails after `app.manage(core)` (for example in `hotkeys::setup`, `tray::setup` or `create_config_windows`, `lib.rs:560`-`:569`) panics in Tauri (see "Hazards") without `Core::shutdown`, so the dictation-state server's discovery file `~/.scribe/control.json` (`control.dev.json` in Dev; written by `state_server::start_with`, `state_server.rs:634`) stays behind; this is unchanged from today, and P1-4 does not change it.
+- A setup that fails after `app.manage(core)` (for example in `hotkeys::setup`, `tray::setup` or `create_config_windows`, `lib.rs:560`-`:569`) panics in Tauri (see "Hazards") without `Core::shutdown`, so the dictation-state server's discovery file `~/.scribe/control.json` (`control.dev.json` in Dev; written by `state_server::start`, `state_server.rs:634`) stays behind; this is unchanged from today, and P1-4 does not change it.
 
 ### Hazards
 
@@ -426,13 +429,22 @@ It starts after step 4 and runs in parallel with step 4b.
 ### Step 6: `rename`
 
 **Owns:** every engine file, and the shell files that call a renamed function.
-It starts when steps 4b and 5 are merged.
+It started when steps 4b and 5 were merged, and it is in review as #176.
+
+**Result:** every function the list below does not keep lost its `_with` suffix, each renamed on its own with its callers and the workspace compiled after each group, in one commit per group of modules.
+The following needed more than the suffix:
+
+- `release_notes::pending_version(db, current)` already existed, so it is now `pending_version_in`, and `pending_version_with(core)` is `pending_version`.
+- `audio::cancel_recording(parts)` already existed, so it is now `cancel_recording_on`, and `cancel_recording_with(core)` is `cancel_recording`.
+- The commands `open_transcript_externally` and `open_replacements_file` (`commands/data.rs`) call the engine functions of the same name through their modules (`data_hygiene::`, `replacements_file::`) instead of importing them by name.
+- `DictationWorker::spawn_with(executor)` is now `spawn_with_executor`.
+- No Tauri command name changed: the `generate_handler!` list and the 79-name test are untouched, and no `fn` line under `app/src-tauri/src/commands` changed.
 
 **Work:** drop the `_with` suffix from every engine version whose old wrapper is gone, one name at a time, never with a blanket search and replace of `_with`; that includes the engine functions step 2 added with no wrapper twin (`model_manager::open_models_folder_with`, `delete_model_announced_with`, `select_model_announced_with`, `data_hygiene::open_transcript_externally_with`, `replacements_file::open_replacements_file_with`).
 
 Names that must not be renamed, or need care:
 
-- `DictationWorker::spawn_with` (`dictation_worker.rs:362`) is a test-only constructor that takes an executor, not an engine version; leave it or call it `spawn_with_executor`.
+- `DictationWorker::spawn_with` (`dictation_worker.rs:362`) is a test-only constructor that takes an executor, not an engine version; step 6 renamed it `spawn_with_executor`.
   `DictationWorker::spawn_on` keeps its name; `NoteSyncWorker::spawn_with(cell)` becomes `spawn` (step 3c deleted `spawn(app)`), and the test-only cell-driven constructor from step 3b keeps a name that says it is for tests.
 - `Dispatcher::start_with` (`sounds.rs:269`) is a private helper of the sound player, not an engine version; leave it.
 - `whisper::transcribe_with_output_prefix_with` becomes `transcribe_with_output_prefix`; only the trailing `_with` goes.

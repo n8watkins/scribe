@@ -343,7 +343,7 @@ impl DictationWorker {
 
     /// Starts the worker with an executor that is ready now.
     #[cfg(test)]
-    pub(crate) fn spawn_with<E: Executor + Clone>(executor: E) -> std::io::Result<Self> {
+    pub(crate) fn spawn_with_executor<E: Executor + Clone>(executor: E) -> std::io::Result<Self> {
         Self::spawn_finding(move || CoreLookup::Ready(executor.clone()))
     }
 
@@ -564,17 +564,17 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// Resolves `intent` against the current status and queues the resulting
 /// command. Safe to call from any thread, including the main thread and the
 /// audio callback thread: it never waits for the command to run.
-pub fn submit_with(core: &Core, intent: Intent) {
+pub fn submit(core: &Core, intent: Intent) {
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
-        audio::emit_recording_error_with(core.host().as_ref(), error);
+        audio::emit_recording_error(core.host().as_ref(), error);
     }
 }
 
 /// Runs `command` on the worker and waits for it without holding the calling
 /// async task's thread, on any async runtime: the worker wakes the task when
 /// the command has run. The task keeps no `Core` while it waits.
-pub async fn request_with(core: Core, command: DictationCommand) -> Result<Outcome, CommandError> {
+pub async fn request(core: Core, command: DictationCommand) -> Result<Outcome, CommandError> {
     let result = core.dictation_worker().call_async(command);
     drop(core);
     result.await
@@ -591,28 +591,28 @@ impl Executor for AppExecutor {
     }
 
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError> {
-        execute_with(&self.core, command)
+        execute(&self.core, command)
     }
 
     fn report(&self, error: CommandError) {
         refresh_tray(&self.core);
-        audio::emit_recording_error_with(self.core.host().as_ref(), error);
+        audio::emit_recording_error(self.core.host().as_ref(), error);
     }
 }
 
 /// Runs one admitted command.
-fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, CommandError> {
+fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandError> {
     let outcome = match command {
         DictationCommand::Start {
             request,
             allow_auto_stop,
-        } => Outcome::Started(audio::start_recording_with(core, request, allow_auto_stop)?),
+        } => Outcome::Started(audio::start_recording(core, request, allow_auto_stop)?),
         DictationCommand::StartNote => {
             let request = StartRecordingRequest {
                 is_note: true,
                 ..Default::default()
             };
-            Outcome::Started(audio::start_recording_with(core, Some(request), true)?)
+            Outcome::Started(audio::start_recording(core, Some(request), true)?)
         }
         DictationCommand::StartTransform => {
             start_transform(core)?;
@@ -623,18 +623,18 @@ fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, Comma
             Outcome::Done
         }
         DictationCommand::Cancel => {
-            audio::cancel_recording_with(core)?;
+            audio::cancel_recording(core)?;
             Outcome::Done
         }
-        DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript_with(core)?),
+        DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript(core)?),
         DictationCommand::FinishTimedOut { session_id } => {
-            audio::finish_timed_out_recording_with(core, &session_id)?;
+            audio::finish_timed_out_recording(core, &session_id)?;
             Outcome::Done
         }
         DictationCommand::FinishDisconnected { session_id } => {
             // The disconnect already told the user what happened; a
             // failure to salvage the audio is only logged.
-            if let Err(error) = audio::finish_disconnected_recording_with(core, &session_id) {
+            if let Err(error) = audio::finish_disconnected_recording(core, &session_id) {
                 log::warn!(
                     "Could not recover from a mid-recording audio stream error: {}",
                     error.message
@@ -658,18 +658,18 @@ fn refresh_tray(core: &Core) {
 /// Stops the active recording and finishes it: a too-short tap is reported as
 /// "nothing heard"; anything else is transcribed and output.
 fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
-    let result = audio::stop_recording_with(core)?;
+    let result = audio::stop_recording(core)?;
     refresh_tray(core);
 
     if result.status == RecordingResultStatus::TooShort {
         // A quick tap of the toggle hotkey is benign, not an error: the state
         // machine already returned to Idle (AudioTooShort), so just tell the
         // frontend nothing was heard.
-        dictation::emit_dictation_empty_with(core.host().as_ref());
+        dictation::emit_dictation_empty(core.host().as_ref());
         return Ok(());
     }
 
-    dictation::transcribe_recording_with(core, result)?;
+    dictation::transcribe_recording(core, result)?;
     Ok(())
 }
 
@@ -677,7 +677,7 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
 /// typed-instruction panel on the dashboard stands in for it.
 fn start_transform(core: &Core) -> Result<(), CommandError> {
     if crate::platform::can_capture_selection() {
-        crate::hotkeys::start_transform_with(core)
+        crate::hotkeys::start_transform(core)
     } else {
         core.host().open_dashboard(Some("dashboard"))
     }
@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn runs_commands_in_arrival_order_and_gates_on_the_status_when_they_run() {
         let fake = Fake::default();
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         worker.send(start());
         worker.send(DictationCommand::Stop);
@@ -950,7 +950,7 @@ mod tests {
             start_delay: Duration::from_millis(50),
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         // The second press lands while the first start is still opening the
         // mic, so the status the user's key sees is still Idle.
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn a_waiting_caller_gets_the_error_and_a_fire_and_forget_error_is_reported() {
         let fake = Fake::default();
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(DictationCommand::PasteLast).unwrap_err();
         assert_eq!(error.code, "no_last_transcript");
@@ -994,7 +994,7 @@ mod tests {
     fn a_skipped_start_errors_for_a_waiting_caller() {
         let fake = Fake::default();
         fake.set(AppStatus::Transcribing);
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(start()).unwrap_err();
         assert_eq!(error.code, "recording_unavailable");
@@ -1007,7 +1007,7 @@ mod tests {
             panic_on_cancel: true,
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(DictationCommand::Cancel).unwrap_err();
         assert_eq!(error.code, "dictation_failed");
@@ -1022,7 +1022,7 @@ mod tests {
             stop_delay: Duration::from_millis(20),
             ..Fake::default()
         };
-        let worker = Arc::new(DictationWorker::spawn_with(fake.clone()).unwrap());
+        let worker = Arc::new(DictationWorker::spawn_with_executor(fake.clone()).unwrap());
         worker.call(start()).unwrap();
 
         // Hotkey, pill, tray, dashboard, and silence auto-stop all ask to stop
@@ -1230,7 +1230,7 @@ mod tests {
             stop_delay: Duration::from_millis(20),
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         // Queued when called, in order with every other source.
         let started = worker.call_async(start());
@@ -1274,7 +1274,7 @@ mod tests {
     #[test]
     fn an_async_reply_can_cross_threads_and_outlive_the_worker_handle() {
         fn send_static<T: Send + 'static>(_: &T) {}
-        let worker = DictationWorker::spawn_with(Fake::default()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(Fake::default()).unwrap();
         let reply = worker.call_async(DictationCommand::Cancel);
         send_static(&reply);
         drop(worker);

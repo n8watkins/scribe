@@ -108,7 +108,7 @@ pub struct ModelDownloadProgress {
 }
 
 /// Every catalog model with its status, from the models folder of `host`.
-pub fn list_models_with(
+pub fn list_models(
     host: &dyn Host,
     db: &Database,
     downloads: &DownloadRegistry,
@@ -146,7 +146,7 @@ fn list_models_in(
 /// to `host`. Blocks for the whole download, so it takes the database lock
 /// only for each short read or write, never across the network transfer:
 /// dictation and every other command keep working meanwhile.
-pub fn download_model_with(
+pub fn download_model(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
@@ -159,14 +159,14 @@ pub fn download_model_with(
 }
 
 /// Throws away a partial download, then downloads the model again.
-pub fn retry_model_download_with(
+pub fn retry_model_download(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
 ) -> Result<ModelInfo, CommandError> {
     let catalog_model = catalog_model(model_id)?;
     let _ = fs::remove_file(ModelFolders::of(host).partial_path(catalog_model));
-    download_model_with(host, state, model_id)
+    download_model(host, state, model_id)
 }
 
 pub fn cancel_model_download(
@@ -290,7 +290,7 @@ fn select_model_in(
 }
 
 /// The selected model (the default one when none is selected) and its file.
-pub fn selected_model_path_with(
+pub fn selected_model_path(
     host: &dyn Host,
     db: &Database,
 ) -> Result<(String, PathBuf), CommandError> {
@@ -341,7 +341,7 @@ fn model_path_for_id_in(
 
 /// The model a dictation uses: the one it started with, else the selected one.
 /// In the models folder of `host`.
-pub fn session_model_path_with(
+pub fn session_model_path(
     host: &dyn Host,
     db: &Database,
     session_id: &str,
@@ -748,8 +748,8 @@ fn model_info_for_catalog(
 
 /// Opens the models folder of `host` in the system's file manager, creating it
 /// first when it is missing.
-pub fn open_models_folder_with(host: &dyn Host) -> Result<(), CommandError> {
-    crate::data_hygiene::open_folder_with(host, models_dir_with(host))
+pub fn open_models_folder(host: &dyn Host) -> Result<(), CommandError> {
+    crate::data_hygiene::open_folder(host, models_dir(host))
 }
 
 /// The `delete_model` command: deletes the model, and when that cleared the
@@ -758,7 +758,7 @@ pub fn open_models_folder_with(host: &dyn Host) -> Result<(), CommandError> {
 /// Holds the settings write lock from the read to the announcement, so
 /// announcements go out in the order the writes happened. Nothing is sent
 /// when the settings did not change.
-pub fn delete_model_announced_with(
+pub fn delete_model_announced(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
@@ -784,7 +784,7 @@ fn delete_model_announced_in(
     };
     // Deleting the selected model clears the selection.
     if let Some(settings) = settings {
-        crate::settings_store::emit_changed_with(host, &settings);
+        crate::settings_store::emit_changed(host, &settings);
         after(&settings);
     }
     Ok(info)
@@ -795,7 +795,7 @@ fn delete_model_announced_in(
 /// speech engine unloads the old model before the new one loads). Holds the
 /// settings write lock from the write to the announcement. Sends nothing when
 /// the selection fails.
-pub fn select_model_announced_with(
+pub fn select_model_announced(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
@@ -830,14 +830,14 @@ fn announce_selection_in(
     let _writes = crate::settings_store::lock(state.settings_writes());
     let info = select()?;
     let settings = state.db()?.get_settings()?;
-    crate::settings_store::emit_changed_with(host, &settings);
+    crate::settings_store::emit_changed(host, &settings);
     after(&settings);
     Ok(info)
 }
 
 /// The folder Scribe downloads models into: `models` in the app data folder
 /// of `host` (Tauri's `app_data_dir()`, not the user-chosen data folder).
-pub fn models_dir_with(host: &dyn Host) -> PathBuf {
+pub fn models_dir(host: &dyn Host) -> PathBuf {
     models_dir_in(host.paths())
 }
 
@@ -899,7 +899,7 @@ fn resolve_model_file(
 /// *a* model loaded rather than the user's selected one — e.g. the GPU device
 /// probe, where device enumeration is model-independent so loading a multi-GB
 /// model would be pure waste. Returns `None` when nothing is downloaded.
-pub fn smallest_downloaded_model_path_with(host: &dyn Host) -> Option<PathBuf> {
+pub fn smallest_downloaded_model_path(host: &dyn Host) -> Option<PathBuf> {
     smallest_downloaded_model_path_in(&ModelFolders::of(host))
 }
 
@@ -1002,7 +1002,7 @@ mod tests {
     fn models_live_in_the_hosts_data_folder() {
         let (host, root) = temp_host("folder");
         let models = root.join("data").join("models");
-        assert_eq!(models_dir_with(&host), models);
+        assert_eq!(models_dir(&host), models);
         assert_eq!(ModelFolders::of(&host).app_data, models);
     }
 
@@ -1163,7 +1163,7 @@ mod tests {
         let models = root.join("data").join("models");
         assert!(!models.exists());
 
-        open_models_folder_with(&host).unwrap();
+        open_models_folder(&host).unwrap();
 
         assert!(models.is_dir());
         assert_eq!(host.calls(), vec![HostCall::OpenPath(models)]);
@@ -1177,7 +1177,7 @@ mod tests {
         let (host, root) = temp_host("open-fails");
         host.fail(Failing::OpenPath);
 
-        let error = open_models_folder_with(&host).unwrap_err();
+        let error = open_models_folder(&host).unwrap_err();
 
         assert_eq!(error.code, "open_folder_failed");
         assert!(error.message.contains(&Failing::OpenPath.message()));

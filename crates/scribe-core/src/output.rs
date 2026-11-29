@@ -7,7 +7,7 @@ use crate::{
     app_state::{AppEvent, AppStateSnapshot, AppStatus},
     backend::BackendState,
     core::Core,
-    dictation_state::emit_state_snapshot_with,
+    dictation_state::emit_state_snapshot,
     error::CommandError,
     events::CoreEvent,
     host::Host,
@@ -224,7 +224,7 @@ pub struct OutputResult {
 
 /// Outputs a finished dictation the way the settings say (save only, paste,
 /// copy, or copy and paste).
-pub fn handle_transcription_output_with(
+pub fn handle_transcription_output(
     core: &Core,
     transcript: &Transcript,
     settings: &AppSettings,
@@ -276,7 +276,7 @@ fn handle_transcription_output_in(
 /// The text is wrapped in an ephemeral, never-persisted `Transcript` purely to
 /// reuse `paste_transcript_text`; nothing is saved to history. Output events
 /// (`scribe:output-*`) are suppressed because this is not a dictation.
-pub fn paste_text_with(core: &Core, text: &str) -> Result<OutputResult, CommandError> {
+pub fn paste_text(core: &Core, text: &str) -> Result<OutputResult, CommandError> {
     paste_text_in(core, &SystemOutput, text)
 }
 
@@ -310,7 +310,7 @@ fn paste_text_in(
 }
 
 /// Pastes the Last Transcript Buffer.
-pub fn paste_last_transcript_with(core: &Core) -> Result<OutputResult, CommandError> {
+pub fn paste_last_transcript(core: &Core) -> Result<OutputResult, CommandError> {
     paste_last_in(core, &SystemOutput)
 }
 
@@ -331,7 +331,7 @@ fn paste_last_in(core: &Core, system: &impl OutputPlatform) -> Result<OutputResu
 }
 
 /// Copies the Last Transcript Buffer to the clipboard.
-pub fn copy_last_transcript_with(core: &Core) -> Result<OutputResult, CommandError> {
+pub fn copy_last_transcript(core: &Core) -> Result<OutputResult, CommandError> {
     copy_last(core.backend(), core.host().as_ref(), &SystemOutput)
 }
 
@@ -346,7 +346,7 @@ fn copy_last(
 }
 
 /// Pastes a saved transcript.
-pub fn paste_transcript_with(core: &Core, id: &str) -> Result<OutputResult, CommandError> {
+pub fn paste_transcript(core: &Core, id: &str) -> Result<OutputResult, CommandError> {
     paste_saved_in(core, &SystemOutput, id)
 }
 
@@ -377,7 +377,7 @@ fn paste_saved_in(
 }
 
 /// Copies a saved transcript to the clipboard.
-pub fn copy_transcript_with(core: &Core, id: &str) -> Result<OutputResult, CommandError> {
+pub fn copy_transcript(core: &Core, id: &str) -> Result<OutputResult, CommandError> {
     copy_saved(core.backend(), core.host().as_ref(), &SystemOutput, id)
 }
 
@@ -414,7 +414,7 @@ fn paste_transcript_text(
     );
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
-            emit_state_snapshot_with(core, snapshot)
+            emit_state_snapshot(core, snapshot)
         });
 
         // The paste hotkey can fire while one of our own windows is focused;
@@ -476,7 +476,7 @@ fn finish_output(
         }
         Err(error) => {
             if emit_events {
-                emit_output_failed_with(host, transcript_id.to_string(), &error);
+                emit_output_failed(host, transcript_id.to_string(), &error);
             }
             Err(error)
         }
@@ -539,7 +539,7 @@ fn copy_and_paste_transcript_text(
     );
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
-            emit_state_snapshot_with(core, snapshot)
+            emit_state_snapshot(core, snapshot)
         });
 
         system.set_clipboard_text(&transcript.text)?;
@@ -820,7 +820,7 @@ fn notify(host: &dyn Host, title: &str, body: &str) {
 }
 
 /// Logs the failure and sends `scribe:output-failed`.
-pub fn emit_output_failed_with(host: &dyn Host, transcript_id: String, error: &CommandError) {
+pub fn emit_output_failed(host: &dyn Host, transcript_id: String, error: &CommandError) {
     log::error!(
         "Output failed for transcript {} ({}): {}",
         transcript_id,
@@ -867,7 +867,7 @@ pub struct OutputFailedPayload {
 
 /// Shows Pasting while a paste runs, when the dictation state was Ready, and
 /// goes back to Ready when dropped. `publish` sends each new state out; the
-/// paste paths pass `dictation_state::emit_state_snapshot_with` (the `audio`
+/// paste paths pass `dictation_state::emit_state_snapshot` (the `audio`
 /// lane's).
 struct PasteStateGuard<'a, F: Fn(&AppStateSnapshot)> {
     state: &'a BackendState,
@@ -1147,7 +1147,7 @@ mod tests {
             PasteBlock::FocusChanged,
         );
         send_output_completed(&host, &completed);
-        emit_output_failed_with(
+        emit_output_failed(
             &host,
             transcript.id.clone(),
             &CommandError::new("clipboard_unavailable", "Could not access the clipboard."),
@@ -1634,7 +1634,7 @@ mod tests {
     }
 
     /// The default paste after a dictation: the state shows Pasting around
-    /// every step of the borrow (published through `emit_state_snapshot_with`),
+    /// every step of the borrow (published through `emit_state_snapshot`),
     /// then Ready, then the outcome is announced.
     #[test]
     fn a_clipboard_paste_runs_between_pasting_and_ready() {

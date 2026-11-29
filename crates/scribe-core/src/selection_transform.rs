@@ -12,7 +12,7 @@
 //!   2. `transform`: send (selection, instruction) to the local LLM via the
 //!      reused `note_analysis::analyze_text` client and return the rewritten
 //!      text.
-//!   3. `apply_result_with`: paste the rewritten text back over the still-selected
+//!   3. `apply_result`: paste the rewritten text back over the still-selected
 //!      original (Ctrl+V, via the proven `output` paste path), then restore the
 //!      pre-capture clipboard.
 //!
@@ -238,7 +238,7 @@ pub fn focus_previous_app() -> Result<(), CommandError> {
 /// When the user has moved to another app while the model was working, the
 /// text is left on the clipboard instead (the error says so), because pasting
 /// into whatever is in front now would drop it in the wrong place.
-pub fn apply_result_with(
+pub fn apply_result(
     core: &Core,
     text: &str,
     captured: CapturedSelection,
@@ -246,7 +246,7 @@ pub fn apply_result_with(
     apply_transformed(core, text, captured)
 }
 
-/// [`apply_result_with`] without the app, for this lane's own callers.
+/// [`apply_result`] without the app, for this lane's own callers.
 fn apply_transformed(
     core: &Core,
     text: &str,
@@ -276,7 +276,7 @@ fn apply_transformed(
     // sent a copy, so the selection is still active). `paste_text` handles the
     // focus guard and modifier release. On failure, dropping `captured`
     // restores the clipboard.
-    let result = crate::output::paste_text_with(core, text)?;
+    let result = crate::output::paste_text(core, text)?;
     if result.status == crate::output::OutputStatus::PasteSkipped {
         // Windows would have blocked the paste (an administrator window), so
         // the result was left on the clipboard. Keep it there and say so.
@@ -301,7 +301,7 @@ fn read_clipboard_text() -> Option<String> {
 /// The typed Transform Selection (the `transform_selection` command): hands
 /// focus back to the app the user was in, copies its selection, rewrites it
 /// with the local LLM and pastes the result over it. Blocks.
-pub fn transform_selection_blocking_with(
+pub fn transform_selection_blocking(
     core: &Core,
     instruction: &str,
 ) -> Result<OutputResult, CommandError> {

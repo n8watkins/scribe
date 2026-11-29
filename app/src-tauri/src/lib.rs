@@ -281,7 +281,7 @@ pub fn run() {
                     log::warn!("Scribe is still starting; ignored {:?}", command);
                     return;
                 };
-                command.run_with(&core);
+                command.run(&core);
                 return;
             }
             // The sign-in entry firing while Scribe already runs (started by
@@ -331,7 +331,7 @@ pub fn run() {
                         log::warn!("Scribe is still starting; ignored a hotkey");
                         return;
                     };
-                    hotkeys::handle_shortcut_with(&core, shortcut, event);
+                    hotkeys::handle_shortcut(&core, shortcut, event);
                 })
                 .build(),
         )
@@ -420,7 +420,7 @@ pub fn run() {
             // write a missing one, and follow the switch in Windows' Startup
             // apps list when the user changed it there (see autostart.rs).
             if let Some(value) =
-                autostart::reconcile_at_launch_with(host.as_ref(), settings.launch_at_startup)
+                autostart::reconcile_at_launch(host.as_ref(), settings.launch_at_startup)
             {
                 settings.launch_at_startup = value;
                 db.save_settings(&settings)?;
@@ -442,7 +442,7 @@ pub fn run() {
                 std::thread::Builder::new()
                     .name("data-cleanup".into())
                     .spawn(move || {
-                        data_hygiene::run_startup_maintenance_with(
+                        data_hygiene::run_startup_maintenance(
                             &cleanup_backend,
                             pre_rebrand_dir,
                             migration_complete,
@@ -459,7 +459,7 @@ pub fn run() {
                     stale
                 );
             }
-            let warm_transcriber = whisper_server::WarmTranscriber::new_with(
+            let warm_transcriber = whisper_server::WarmTranscriber::new(
                 host.clone(),
                 backend.clone(),
                 speech_engine::measurements_path(&app_data_dir),
@@ -467,7 +467,7 @@ pub fn run() {
             // Offer Scribe's live dictation state to external tools over an
             // in-process loopback HTTP+SSE server. Additive and best-effort: a
             // bind failure must never block the app, so log and carry on.
-            let dictation_server = match state_server::start_with(host.clone()) {
+            let dictation_server = match state_server::start(host.clone()) {
                 Ok(server) => {
                     log::info!("Dictation-state interface on {}", server.base_url());
                     Some(server)
@@ -482,7 +482,7 @@ pub fn run() {
             // `Core::new` below; until then their work waits in order.
             let cell = scribe_core::core::CoreCell::new();
             // Background worker that debounces note saves into GitHub auto-syncs.
-            let note_sync = note_sync::NoteSyncWorker::spawn_with(cell.clone());
+            let note_sync = note_sync::NoteSyncWorker::spawn(cell.clone());
             // Every dictation action (hotkeys, tray, pill, dashboard) runs on
             // this one worker thread, so it must exist before any of them.
             let dictation_worker = dictation_worker::DictationWorker::spawn_on(cell.clone())?;
@@ -494,7 +494,7 @@ pub fn run() {
                 &settings.text_replacements,
             ));
             // The hotkey runtime exists (empty) before any hotkey is
-            // registered; hotkeys::setup_with fills it in below.
+            // registered; hotkeys::setup fills it in below.
             let hotkey_runtime = hotkeys::HotkeyRuntimeState::default();
             // The engine as one handle, holding the parts built above. It is
             // managed before anything that can start engine work from
@@ -528,7 +528,7 @@ pub fn run() {
                     watch_host.emit(events::CoreEvent::ReplacementsChanged(info.clone()));
                     // Back the edited file up with the notes, when backup is on.
                     if let Some(core) = watch_cell.get() {
-                        replacements_file::notify_backup_with(&core);
+                        replacements_file::notify_backup(&core);
                     }
                 });
             }
@@ -537,7 +537,7 @@ pub fn run() {
             // the permission they grant, before the hotkeys start.
             #[cfg(target_os = "linux")]
             platform::init(app_data_dir.clone(), &app.config().identifier);
-            hotkeys::setup_with(&core, &settings.hotkeys, settings.notes_analysis_enabled)?;
+            hotkeys::setup(&core, &settings.hotkeys, settings.notes_analysis_enabled)?;
             tray::setup(app.handle(), &settings)?;
             // Only now, with every piece of state managed, may a webview
             // exist and invoke commands (see create_config_windows).
@@ -561,19 +561,19 @@ pub fn run() {
             // Builds made for the end-to-end tests can record a WAV file in
             // place of the microphone (see test_audio for the gates).
             #[cfg(feature = "e2e-audio")]
-            test_audio::activate_with(host.as_ref());
+            test_audio::activate(host.as_ref());
 
             // Seed the on-disk status file with the startup (Idle) state so a
             // second app (T-Hub) always has a file to read, even before the
             // first dictation.
-            status_file::publish_idle_with(host.as_ref());
+            status_file::publish_idle(host.as_ref());
 
             // `--self-test-transcribe <audio> <result>` (the release smoke
             // test) transcribes one file through the normal path, writes the
             // outcome and exits. Plain launches never take this branch.
             if let Some(request) = self_test::parse_args(std::env::args()) {
                 log::info!("Starting self-test run");
-                self_test::spawn_with(&core, request);
+                self_test::spawn(&core, request);
             }
 
             // Load the speech model now when "Keep the speech model loaded" is
@@ -605,7 +605,7 @@ pub fn run() {
                     let _ = std::thread::Builder::new()
                         .name("launch-at-startup".into())
                         .spawn(move || {
-                            if let Err(error) = settings_store::sync_launch_at_startup_with(&core) {
+                            if let Err(error) = settings_store::sync_launch_at_startup(&core) {
                                 log::warn!(
                                     "Could not follow Windows' Startup apps switch. {}",
                                     error.message
@@ -1042,14 +1042,14 @@ mod startup_order_tests {
         let setup = &source[start..end];
         let steps = [
             "Database::open(",
-            "autostart::reconcile_at_launch_with(",
+            "autostart::reconcile_at_launch(",
             "BackendState::new(",
-            "data_hygiene::run_startup_maintenance_with(",
+            "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
-            "WarmTranscriber::new_with(",
-            "state_server::start_with(",
+            "WarmTranscriber::new(",
+            "state_server::start(",
             "CoreCell::new()",
-            "NoteSyncWorker::spawn_with(cell.clone())",
+            "NoteSyncWorker::spawn(cell.clone())",
             "DictationWorker::spawn_on(cell.clone())",
             "ReplacementStore::open(",
             "HotkeyRuntimeState::default()",
@@ -1057,11 +1057,11 @@ mod startup_order_tests {
             "cell.fill(&core)",
             ".watch(",
             "app.manage(core.clone())",
-            "hotkeys::setup_with(",
+            "hotkeys::setup(",
             "tray::setup(",
             "create_config_windows(app)",
-            "status_file::publish_idle_with(",
-            "self_test::spawn_with(",
+            "status_file::publish_idle(",
+            "self_test::spawn(",
             "sync_with_settings(",
         ];
         let mut previous = 0;
@@ -1089,7 +1089,7 @@ mod startup_order_tests {
         assert_eq!(setup.matches("app.manage(").count(), 1);
         let handler = source.find("tauri_plugin_single_instance::init(").unwrap();
         let remote = handler + source[handler..].find("RemoteCommand::parse").unwrap();
-        let guard = remote + source[remote..].find("command.run_with(&core)").unwrap();
+        let guard = remote + source[remote..].find("command.run(&core)").unwrap();
         assert!(
             source[remote..guard].contains("try_state::<Core>()"),
             "a remote command must wait for the Core"
@@ -1099,7 +1099,7 @@ mod startup_order_tests {
             .unwrap();
         let handle = shortcuts
             + source[shortcuts..]
-                .find("hotkeys::handle_shortcut_with(&core,")
+                .find("hotkeys::handle_shortcut(&core,")
                 .unwrap();
         assert!(
             source[shortcuts..handle].contains("try_state::<Core>()"),

@@ -32,7 +32,7 @@ pub struct TranscribeFileResult {
 /// Transcribes a user-provided audio/video file with whisper-cli directly
 /// (never the warm server, which is tuned for short dictation segments).
 /// Long files are expected; the caller runs this on a worker thread.
-pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileResult, CommandError> {
+pub fn transcribe_file(core: &Core, path: &str) -> Result<TranscribeFileResult, CommandError> {
     let source = PathBuf::from(path.trim());
     if !source.is_file() {
         return Err(CommandError::new(
@@ -48,8 +48,7 @@ pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileRes
     let (settings, model_id, model_path) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
-        let (model_id, model_path) =
-            model_manager::selected_model_path_with(core.host().as_ref(), &db)?;
+        let (model_id, model_path) = model_manager::selected_model_path(core.host().as_ref(), &db)?;
         (settings, model_id, model_path)
     };
 
@@ -74,7 +73,7 @@ pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileRes
     // A one-off whisper-cli run loads its own copy of the model, so the
     // resident one is unloaded first: never two models in memory.
     let transcription = core.warm_transcriber().run_exclusive(|| {
-        whisper::transcribe_with_output_prefix_with(core.host().as_ref(), &request, &output_prefix)
+        whisper::transcribe_with_output_prefix(core.host().as_ref(), &request, &output_prefix)
     })?;
     drop(converted);
 

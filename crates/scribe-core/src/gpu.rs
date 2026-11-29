@@ -180,9 +180,8 @@ fn probe_inputs(host: &dyn Host) -> Option<ProbeInputs> {
     if !cfg!(windows) {
         return None;
     }
-    let model = crate::model_manager::smallest_downloaded_model_path_with(host)?;
-    let executable =
-        crate::whisper::resolve_bundled_executable_with(host, "whisper-cli.exe").ok()?;
+    let model = crate::model_manager::smallest_downloaded_model_path(host)?;
+    let executable = crate::whisper::resolve_bundled_executable(host, "whisper-cli.exe").ok()?;
     Some(ProbeInputs { model, executable })
 }
 
@@ -190,10 +189,7 @@ fn probe_inputs(host: &dyn Host) -> Option<ProbeInputs> {
 /// Blocking (loads a model); callers should run it off the main thread.
 /// The probe loads a model in whisper-cli (on Windows), so it runs through `warm` (when given) to never sit next to the resident one.
 /// Callers pass `warm` only where the probe really runs.
-pub fn probe_with(
-    host: &dyn Host,
-    warm: Option<&crate::whisper_server::WarmTranscriber>,
-) -> GpuProbe {
+pub fn probe(host: &dyn Host, warm: Option<&crate::whisper_server::WarmTranscriber>) -> GpuProbe {
     probe_using(host, ProbeAsker::Person, |probe| match warm {
         Some(warm) => warm.run_exclusive(probe),
         None => probe(),

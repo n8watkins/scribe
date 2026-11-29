@@ -57,7 +57,7 @@ fn on_main_thread() -> bool {
 }
 
 /// Tells every window, and the tray menu, the stored settings changed.
-pub fn emit_changed_with(host: &dyn Host, settings: &AppSettings) {
+pub fn emit_changed(host: &dyn Host, settings: &AppSettings) {
     host.emit(CoreEvent::SettingsChanged(settings.clone()));
     // The tray menu's "Launch at startup" check mark shows the stored value.
     host.sync_settings(settings);
@@ -113,7 +113,7 @@ where
 /// Applies a settings patch from the backend (the tray, Windows' Startup apps
 /// switch) exactly as a window's patch is applied. Blocks; call it off the
 /// main thread.
-pub fn patch_settings_now_with(
+pub fn patch_settings_now(
     core: &Core,
     patch: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<AppSettings, CommandError> {
@@ -122,7 +122,7 @@ pub fn patch_settings_now_with(
         state.settings_writes(),
         patch,
         || state.db()?.get_settings(),
-        |previous, next| apply_settings_change_with(core, previous, next),
+        |previous, next| apply_settings_change(core, previous, next),
     )
 }
 
@@ -131,18 +131,18 @@ pub fn patch_settings_now_with(
 /// the startup entry. Holds the settings write lock from read to save, so it
 /// cannot undo a flip the user is making in Scribe at the same moment.
 /// Blocks; call it off the main thread.
-pub fn sync_launch_at_startup_with(core: &Core) -> Result<AppSettings, CommandError> {
+pub fn sync_launch_at_startup(core: &Core) -> Result<AppSettings, CommandError> {
     sync_launch_at_startup_in(core.backend(), core.host().as_ref())
 }
 
-/// The body of [`sync_launch_at_startup_with`], over the parts it uses: the
+/// The body of [`sync_launch_at_startup`], over the parts it uses: the
 /// host answers Windows' switch.
 fn sync_launch_at_startup_in(
     state: &BackendState,
     host: &dyn Host,
 ) -> Result<AppSettings, CommandError> {
     follow_launch_switch(state, host, |stored| {
-        crate::autostart::follow_windows_switch_with(host, stored)
+        crate::autostart::follow_windows_switch(host, stored)
     })
 }
 
@@ -160,23 +160,23 @@ fn follow_launch_switch(
         log::info!("Launch at startup follows Windows' Startup apps switch: {value}");
         settings.launch_at_startup = value;
         state.db()?.save_settings(&settings)?;
-        emit_changed_with(host, &settings);
+        emit_changed(host, &settings);
     }
     Ok(settings)
 }
 
 /// Turns "Launch at startup" on or off, as the settings toggle does.
-pub fn set_launch_at_startup_with(core: &Core, enabled: bool) -> Result<AppSettings, CommandError> {
+pub fn set_launch_at_startup(core: &Core, enabled: bool) -> Result<AppSettings, CommandError> {
     let mut patch = serde_json::Map::new();
     patch.insert("launchAtStartup".into(), serde_json::Value::Bool(enabled));
-    patch_settings_now_with(core, &patch)
+    patch_settings_now(core, &patch)
 }
 
 /// Stores `settings` over `previous` and applies what changed: launch at
 /// startup, hotkey registration, GitHub activity, and retention. Rolls the
 /// side effects back when the save fails. The caller holds the settings write
 /// lock.
-fn apply_settings_change_with(
+fn apply_settings_change(
     core: &Core,
     previous: &AppSettings,
     settings: AppSettings,
@@ -212,11 +212,11 @@ struct AppEffects<'a> {
 
 impl SettingsEffects for AppEffects<'_> {
     fn apply_autostart(&self, enabled: bool) -> Result<(), CommandError> {
-        crate::autostart::apply_with(self.core.host().as_ref(), enabled)
+        crate::autostart::apply(self.core.host().as_ref(), enabled)
     }
 
     fn set_transform_enabled(&self, enabled: bool) {
-        hotkeys::set_transform_enabled_with(self.core, enabled);
+        hotkeys::set_transform_enabled(self.core, enabled);
     }
 
     fn replace_hotkeys(
@@ -224,7 +224,7 @@ impl SettingsEffects for AppEffects<'_> {
         previous: &HotkeySettings,
         next: &HotkeySettings,
     ) -> Result<Vec<HotkeyRegistrationFailure>, CommandError> {
-        hotkeys::replace_hotkeys_with(self.core, previous, next)
+        hotkeys::replace_hotkeys(self.core, previous, next)
     }
 
     fn sync_speech_engine(&self, settings: &AppSettings) {
@@ -234,11 +234,11 @@ impl SettingsEffects for AppEffects<'_> {
     }
 
     fn report_hotkey_failures(&self, failures: &[HotkeyRegistrationFailure]) {
-        hotkeys::emit_registration_failures_with(self.core.host().as_ref(), failures);
+        hotkeys::emit_registration_failures(self.core.host().as_ref(), failures);
     }
 }
 
-/// The body of [`apply_settings_change_with`], over the parts it uses.
+/// The body of [`apply_settings_change`], over the parts it uses.
 fn apply_settings_change_in(
     state: &BackendState,
     host: &dyn Host,
@@ -286,7 +286,7 @@ fn apply_settings_change_in(
 
     // Every window updates from this event, so it goes out as soon as the
     // new settings are stored.
-    emit_changed_with(host, &settings);
+    emit_changed(host, &settings);
     effects.sync_speech_engine(&settings);
     effects.report_hotkey_failures(&hotkey_failures);
 
@@ -393,7 +393,7 @@ mod tests {
             pill_x: Some(12),
             ..AppSettings::default()
         };
-        emit_changed_with(&host, &settings);
+        emit_changed(&host, &settings);
         assert_eq!(
             sent(&host),
             [(
@@ -415,7 +415,7 @@ mod tests {
             launch_at_startup: true,
             ..AppSettings::default()
         };
-        emit_changed_with(&host, &settings);
+        emit_changed(&host, &settings);
         assert_eq!(
             host.sequence(),
             [
@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// Outside a Windows release build there is no Windows switch to follow
-    /// (`follow_windows_switch_with` answers `None` before it reads the
+    /// (`follow_windows_switch` answers `None` before it reads the
     /// host), so syncing keeps the stored settings, announces nothing and
     /// makes no host call, even when the startup entry differs from them.
     #[cfg(any(debug_assertions, not(windows)))]
@@ -519,7 +519,7 @@ mod tests {
         assert!(host.calls().is_empty());
     }
 
-    /// `AppEffects::apply_autostart` reaches `autostart::apply_with`, which in
+    /// `AppEffects::apply_autostart` reaches `autostart::apply`, which in
     /// a debug build (every test build) refuses with `autostart_dev_build`
     /// before it calls the host. The change stops there, before the save: the
     /// stored setting is unchanged, no `scribe:settings-changed` goes out, the
@@ -536,7 +536,7 @@ mod tests {
         } = TestCore::new();
         let stored = core.backend().db().unwrap().get_settings().unwrap();
 
-        let error = set_launch_at_startup_with(&core, !stored.launch_at_startup).unwrap_err();
+        let error = set_launch_at_startup(&core, !stored.launch_at_startup).unwrap_err();
 
         assert_eq!(error.code, "autostart_dev_build");
         assert_eq!(core.backend().db().unwrap().get_settings().unwrap(), stored);

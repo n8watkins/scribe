@@ -330,19 +330,17 @@ impl ReplacementStore {
 pub type Replacements = Arc<ReplacementStore>;
 
 /// Lets GitHub backup pick up a changed replacements.txt.
-pub fn notify_backup_with(core: &crate::core::Core) {
+pub fn notify_backup(core: &crate::core::Core) {
     core.note_sync().notify();
 }
 
 /// Opens replacements.txt in the default text editor (the
 /// `open_replacements_file` command).
-pub fn open_replacements_file_with(
-    core: &crate::core::Core,
-) -> Result<(), crate::error::CommandError> {
+pub fn open_replacements_file(core: &crate::core::Core) -> Result<(), crate::error::CommandError> {
     open_in_editor(core.host().as_ref(), core.replacements().path())
 }
 
-/// The body of [`open_replacements_file_with`]: opens `path` through the
+/// The body of [`open_replacements_file`]: opens `path` through the
 /// host.
 fn open_in_editor(
     host: &dyn crate::host::Host,

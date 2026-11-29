@@ -221,8 +221,8 @@ pub async fn github_sync_now(
         // PUT concurrently. Held for the whole sync; recovers from a poisoned
         // lock (the guarded value is `()`).
         let _guard = core.backend().github_sync_lock();
-        let attempt = crate::note_sync::collect_sync_attempt_with(&core);
-        crate::note_sync::record_sync_attempt_with(
+        let attempt = crate::note_sync::collect_sync_attempt(&core);
+        crate::note_sync::record_sync_attempt(
             &core,
             crate::sync_history::SyncSource::Manual,
             &attempt,
