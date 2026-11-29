@@ -307,9 +307,9 @@ pub(crate) mod test_core {
 
     impl TestCore {
         /// The engine with the production note-sync worker
-        /// ([`NoteSyncWorker::spawn_with`]).
+        /// ([`NoteSyncWorker::spawn`]).
         pub(crate) fn new() -> Self {
-            Self::with_note_sync(NoteSyncWorker::spawn_with)
+            Self::with_note_sync(NoteSyncWorker::spawn)
         }
 
         /// The engine with the note-sync worker `note_sync` starts on the

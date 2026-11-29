@@ -77,7 +77,7 @@ impl ParakeetProcess {
     /// waits until the model is loaded. `started` hears the sidecar's pid the
     /// moment it runs; when it answers false (Scribe is quitting) the sidecar
     /// is stopped at once.
-    pub fn launch_with(
+    pub fn launch(
         host: &dyn Host,
         config: &EngineConfig,
         started: &dyn Fn(u32) -> bool,

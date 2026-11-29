@@ -1209,7 +1209,7 @@ fn load(
                 launch_whisper_server(host, config, client, &note).map(EngineProcess::Whisper)
             }
             EngineKind::Parakeet => {
-                ParakeetProcess::launch_with(host, config, &note).map(EngineProcess::Parakeet)
+                ParakeetProcess::launch(host, config, &note).map(EngineProcess::Parakeet)
             }
         }
     });

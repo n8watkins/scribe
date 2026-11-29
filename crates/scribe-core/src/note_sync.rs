@@ -25,7 +25,7 @@ const DEBOUNCE: Duration = Duration::from_secs(3);
 ///
 /// The sign-in is looked up under the Core's flavour, which is the app's
 /// identifier.
-pub fn collect_and_sync_with(core: &Core) -> Result<SyncReport, CommandError> {
+pub fn collect_and_sync(core: &Core) -> Result<SyncReport, CommandError> {
     collect_notes(
         core.backend(),
         core.replacements(),
@@ -42,7 +42,7 @@ fn collect_notes(
         let db = state.db()?;
         let settings = db.get_settings()?;
         // Gate on the notes-sync setting, mirroring the all-transcripts gate in
-        // collect_and_sync_all_transcripts_with: the worker (and Sync now) must not
+        // collect_and_sync_all_transcripts: the worker (and Sync now) must not
         // push notes when only "Back up all transcripts" is on.
         if !settings.github_sync_enabled {
             return Ok(SyncReport {
@@ -160,13 +160,13 @@ fn clear_token_if_unauthorized(
 /// Backs up every DICTATION transcript to the repo's distinct `transcripts/`
 /// folder when `github_sync_all_transcripts` is on. Notes are deliberately
 /// excluded here: they already sync as the curated daily log via
-/// `collect_and_sync_with`/`sync_notes`, so this covers only the ordinary dictation
+/// `collect_and_sync`/`sync_notes`, so this covers only the ordinary dictation
 /// transcripts that the notes path skips — together the two give a full backup
 /// without writing any transcript into both folders. Blocking (DB + network),
 /// so callers run it off the main thread; the DB lock is dropped before the
 /// network call. A no-op (empty report) when the setting is off or there are no
 /// dictation transcripts.
-pub fn collect_and_sync_all_transcripts_with(core: &Core) -> Result<SyncReport, CommandError> {
+pub fn collect_and_sync_all_transcripts(core: &Core) -> Result<SyncReport, CommandError> {
     collect_transcripts(core.backend(), core.flavor().identifier())
 }
 
@@ -227,7 +227,7 @@ impl SyncAttempt {
 /// Runs both configured backup paths so one destination can still succeed when
 /// the other fails. The first failure is returned while successful progress is
 /// retained for persisted health reporting.
-pub fn collect_sync_attempt_with(core: &Core) -> SyncAttempt {
+pub fn collect_sync_attempt(core: &Core) -> SyncAttempt {
     let repo = core
         .backend()
         .db()
@@ -236,13 +236,13 @@ pub fn collect_sync_attempt_with(core: &Core) -> SyncAttempt {
         .unwrap_or_default();
     combine_sync_results(
         repo,
-        collect_and_sync_with(core),
-        collect_and_sync_all_transcripts_with(core),
+        collect_and_sync(core),
+        collect_and_sync_all_transcripts(core),
     )
 }
 
 /// Saves the outcome of a sync attempt as the GitHub backup activity.
-pub fn record_sync_attempt_with(core: &Core, source: SyncSource, attempt: &SyncAttempt) {
+pub fn record_sync_attempt(core: &Core, source: SyncSource, attempt: &SyncAttempt) {
     record_attempt(core.backend(), source, attempt);
 }
 
@@ -307,7 +307,7 @@ impl NoteSyncWorker {
     /// sender outlives the `Core`, the thread ends at its next note-saved
     /// signal, which finds the `Core` gone. Until the cell is filled it polls
     /// every 50 ms and drops no note-saved signal.
-    pub fn spawn_with(cell: CoreCell) -> Self {
+    pub fn spawn(cell: CoreCell) -> Self {
         Self::start(move || cell.lookup(), sync_automatically, DEBOUNCE).0
     }
 
@@ -395,8 +395,8 @@ fn sync_automatically(core: &Core) {
     // A github_unauthorized error has already cleared the dead token inside
     // collect_*, so by the time we record this attempt connection state is
     // clean. Both configured paths run even if one fails.
-    let attempt = collect_sync_attempt_with(core);
-    record_sync_attempt_with(core, SyncSource::Automatic, &attempt);
+    let attempt = collect_sync_attempt(core);
+    record_sync_attempt(core, SyncSource::Automatic, &attempt);
     if let Some(error) = &attempt.error {
         log::warn!(
             "Automatic GitHub backup failed after syncing {} item(s) into {} file(s): {}",

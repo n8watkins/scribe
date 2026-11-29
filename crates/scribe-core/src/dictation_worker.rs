@@ -343,7 +343,7 @@ impl DictationWorker {
 
     /// Starts the worker with an executor that is ready now.
     #[cfg(test)]
-    pub(crate) fn spawn_with<E: Executor + Clone>(executor: E) -> std::io::Result<Self> {
+    pub(crate) fn spawn_with_executor<E: Executor + Clone>(executor: E) -> std::io::Result<Self> {
         Self::spawn_finding(move || CoreLookup::Ready(executor.clone()))
     }
 
@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn runs_commands_in_arrival_order_and_gates_on_the_status_when_they_run() {
         let fake = Fake::default();
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         worker.send(start());
         worker.send(DictationCommand::Stop);
@@ -950,7 +950,7 @@ mod tests {
             start_delay: Duration::from_millis(50),
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         // The second press lands while the first start is still opening the
         // mic, so the status the user's key sees is still Idle.
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn a_waiting_caller_gets_the_error_and_a_fire_and_forget_error_is_reported() {
         let fake = Fake::default();
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(DictationCommand::PasteLast).unwrap_err();
         assert_eq!(error.code, "no_last_transcript");
@@ -994,7 +994,7 @@ mod tests {
     fn a_skipped_start_errors_for_a_waiting_caller() {
         let fake = Fake::default();
         fake.set(AppStatus::Transcribing);
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(start()).unwrap_err();
         assert_eq!(error.code, "recording_unavailable");
@@ -1007,7 +1007,7 @@ mod tests {
             panic_on_cancel: true,
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         let error = worker.call(DictationCommand::Cancel).unwrap_err();
         assert_eq!(error.code, "dictation_failed");
@@ -1022,7 +1022,7 @@ mod tests {
             stop_delay: Duration::from_millis(20),
             ..Fake::default()
         };
-        let worker = Arc::new(DictationWorker::spawn_with(fake.clone()).unwrap());
+        let worker = Arc::new(DictationWorker::spawn_with_executor(fake.clone()).unwrap());
         worker.call(start()).unwrap();
 
         // Hotkey, pill, tray, dashboard, and silence auto-stop all ask to stop
@@ -1230,7 +1230,7 @@ mod tests {
             stop_delay: Duration::from_millis(20),
             ..Fake::default()
         };
-        let worker = DictationWorker::spawn_with(fake.clone()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
 
         // Queued when called, in order with every other source.
         let started = worker.call_async(start());
@@ -1274,7 +1274,7 @@ mod tests {
     #[test]
     fn an_async_reply_can_cross_threads_and_outlive_the_worker_handle() {
         fn send_static<T: Send + 'static>(_: &T) {}
-        let worker = DictationWorker::spawn_with(Fake::default()).unwrap();
+        let worker = DictationWorker::spawn_with_executor(Fake::default()).unwrap();
         let reply = worker.call_async(DictationCommand::Cancel);
         send_static(&reply);
         drop(worker);

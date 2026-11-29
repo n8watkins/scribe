@@ -82,16 +82,14 @@ pub async fn transcribe_file(
     path: String,
 ) -> Result<TranscribeFileResult, CommandError> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        file_transcribe::transcribe_file_with(&core, &path)
-    })
-    .await
-    .map_err(|error| {
-        CommandError::new(
-            "whisper_transcription_failed",
-            format!("File transcription task failed. {}", error),
-        )
-    })?
+    tauri::async_runtime::spawn_blocking(move || file_transcribe::transcribe_file(&core, &path))
+        .await
+        .map_err(|error| {
+            CommandError::new(
+                "whisper_transcription_failed",
+                format!("File transcription task failed. {}", error),
+            )
+        })?
 }
 
 /// Writes transcribed text to `<source>.txt` next to the source file and

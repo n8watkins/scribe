@@ -482,7 +482,7 @@ pub fn run() {
             // `Core::new` below; until then their work waits in order.
             let cell = scribe_core::core::CoreCell::new();
             // Background worker that debounces note saves into GitHub auto-syncs.
-            let note_sync = note_sync::NoteSyncWorker::spawn_with(cell.clone());
+            let note_sync = note_sync::NoteSyncWorker::spawn(cell.clone());
             // Every dictation action (hotkeys, tray, pill, dashboard) runs on
             // this one worker thread, so it must exist before any of them.
             let dictation_worker = dictation_worker::DictationWorker::spawn_on(cell.clone())?;
@@ -573,7 +573,7 @@ pub fn run() {
             // outcome and exits. Plain launches never take this branch.
             if let Some(request) = self_test::parse_args(std::env::args()) {
                 log::info!("Starting self-test run");
-                self_test::spawn_with(&core, request);
+                self_test::spawn(&core, request);
             }
 
             // Load the speech model now when "Keep the speech model loaded" is
@@ -1049,7 +1049,7 @@ mod startup_order_tests {
             "WarmTranscriber::new(",
             "state_server::start(",
             "CoreCell::new()",
-            "NoteSyncWorker::spawn_with(cell.clone())",
+            "NoteSyncWorker::spawn(cell.clone())",
             "DictationWorker::spawn_on(cell.clone())",
             "ReplacementStore::open(",
             "HotkeyRuntimeState::default()",
@@ -1061,7 +1061,7 @@ mod startup_order_tests {
             "tray::setup(",
             "create_config_windows(app)",
             "status_file::publish_idle(",
-            "self_test::spawn_with(",
+            "self_test::spawn(",
             "sync_with_settings(",
         ];
         let mut previous = 0;

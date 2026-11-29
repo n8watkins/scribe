@@ -32,7 +32,7 @@ pub struct TranscribeFileResult {
 /// Transcribes a user-provided audio/video file with whisper-cli directly
 /// (never the warm server, which is tuned for short dictation segments).
 /// Long files are expected; the caller runs this on a worker thread.
-pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileResult, CommandError> {
+pub fn transcribe_file(core: &Core, path: &str) -> Result<TranscribeFileResult, CommandError> {
     let source = PathBuf::from(path.trim());
     if !source.is_file() {
         return Err(CommandError::new(

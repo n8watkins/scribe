@@ -7,7 +7,7 @@
 //!
 //! How playback works:
 //!
-//! - [`play_with`] never waits on audio. It hands the cue to a player thread
+//! - [`play`] never waits on audio. It hands the cue to a player thread
 //!   through a small bounded queue; when the queue is full the cue is dropped.
 //! - The player keeps one output stream open and mixes each new cue into it
 //!   the moment it arrives, so cues overlap the way the Web Audio ones did.
@@ -170,7 +170,7 @@ struct Request {
 // Handing cues to the player
 // ---------------------------------------------------------------------------
 
-/// The running player thread, as seen from [`play_with`].
+/// The running player thread, as seen from [`play`].
 struct PlayerHandle {
     sender: Sender<Request>,
     /// When the player entered its current device call, in [`clock_ms`]
@@ -287,7 +287,7 @@ impl Dispatcher {
 /// Queues `cue` for playback if the Sounds setting is on. Never blocks on
 /// audio: the only wait is a short lock around handing the cue over. `state`
 /// is where the player reads the Sounds setting from.
-pub fn play_with(state: &BackendState, cue: Cue) {
+pub fn play(state: &BackendState, cue: Cue) {
     let request = Request {
         event: Event::Cue(cue),
         queued_at: Instant::now(),
@@ -1709,7 +1709,7 @@ pub(crate) mod tests {
             assert!(body.contains(event), "{helper} emits {event}");
             assert!(
                 body.contains(&format!(
-                    "crate::sounds::play_with(parts.backend, crate::sounds::{cue})"
+                    "crate::sounds::play(parts.backend, crate::sounds::{cue})"
                 )),
                 "{helper} plays {cue}"
             );
