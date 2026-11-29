@@ -142,7 +142,7 @@ fn sync_launch_at_startup_in(
     host: &dyn Host,
 ) -> Result<AppSettings, CommandError> {
     follow_launch_switch(state, host, |stored| {
-        crate::autostart::follow_windows_switch_with(host, stored)
+        crate::autostart::follow_windows_switch(host, stored)
     })
 }
 
@@ -212,7 +212,7 @@ struct AppEffects<'a> {
 
 impl SettingsEffects for AppEffects<'_> {
     fn apply_autostart(&self, enabled: bool) -> Result<(), CommandError> {
-        crate::autostart::apply_with(self.core.host().as_ref(), enabled)
+        crate::autostart::apply(self.core.host().as_ref(), enabled)
     }
 
     fn set_transform_enabled(&self, enabled: bool) {
@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// Outside a Windows release build there is no Windows switch to follow
-    /// (`follow_windows_switch_with` answers `None` before it reads the
+    /// (`follow_windows_switch` answers `None` before it reads the
     /// host), so syncing keeps the stored settings, announces nothing and
     /// makes no host call, even when the startup entry differs from them.
     #[cfg(any(debug_assertions, not(windows)))]
@@ -519,7 +519,7 @@ mod tests {
         assert!(host.calls().is_empty());
     }
 
-    /// `AppEffects::apply_autostart` reaches `autostart::apply_with`, which in
+    /// `AppEffects::apply_autostart` reaches `autostart::apply`, which in
     /// a debug build (every test build) refuses with `autostart_dev_build`
     /// before it calls the host. The change stops there, before the save: the
     /// stored setting is unchanged, no `scribe:settings-changed` goes out, the
