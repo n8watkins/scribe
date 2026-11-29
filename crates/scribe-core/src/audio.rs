@@ -646,9 +646,9 @@ pub(crate) fn finish_timed_out_recording(
     // recording must be transcribed exactly like a manual stop, or the app
     // stays stuck on Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty_with(core.host().as_ref());
+        crate::dictation::emit_dictation_empty(core.host().as_ref());
     } else {
-        crate::dictation::transcribe_recording_with(core, result)?;
+        crate::dictation::transcribe_recording(core, result)?;
     }
     Ok(())
 }
@@ -712,9 +712,9 @@ pub(crate) fn finish_disconnected_recording(
     // (too short). Finish the same way the manual-stop / timeout paths do, or
     // the app stays stuck in Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty_with(parts.host.as_ref());
+        crate::dictation::emit_dictation_empty(parts.host.as_ref());
     } else {
-        crate::dictation::transcribe_recording_with(core, result)?;
+        crate::dictation::transcribe_recording(core, result)?;
     }
     Ok(())
 }

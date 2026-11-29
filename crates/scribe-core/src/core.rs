@@ -337,7 +337,7 @@ pub(crate) mod test_core {
                     cache_dir: cache,
                 },
             );
-            let warm_transcriber = WarmTranscriber::new_with(
+            let warm_transcriber = WarmTranscriber::new(
                 shared_host.clone(),
                 backend.clone(),
                 crate::speech_engine::measurements_path(&data),
