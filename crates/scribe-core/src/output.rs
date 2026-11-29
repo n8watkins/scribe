@@ -1488,7 +1488,8 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Sys {
         EnsureForeignFocus,
-        PasteBlock,
+        /// With the dictation's pinned target, so a path that drops it fails.
+        PasteBlock(Option<PasteTarget>),
         TypeText(String),
         SetPrivateClipboardText(String),
         SetClipboardText(String),
@@ -1556,8 +1557,8 @@ mod tests {
             self.record(Sys::EnsureForeignFocus)
         }
 
-        fn paste_block(&self, _pinned: Option<PasteTarget>) -> Option<PasteBlock> {
-            let _ = self.record(Sys::PasteBlock);
+        fn paste_block(&self, pinned: Option<PasteTarget>) -> Option<PasteBlock> {
+            let _ = self.record(Sys::PasteBlock(pinned));
             self.block
         }
 
@@ -1661,7 +1662,7 @@ mod tests {
                 "scribe:output-started",
                 "scribe:app-state Pasting",
                 "EnsureForeignFocus",
-                "PasteBlock",
+                "PasteBlock(None)",
                 "SaveClipboardSnapshot",
                 "LendClipboardText(\"hello\")",
                 "SendPasteShortcut",
@@ -1692,7 +1693,7 @@ mod tests {
                     "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "TypeText(\"hello\")",
                     "scribe:app-state Ready",
                     "scribe:output-failed",
@@ -1718,7 +1719,7 @@ mod tests {
                     "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "SaveClipboardSnapshot",
                     "LendClipboardText(\"hello\")",
                     "SendPasteShortcut",
@@ -1734,7 +1735,7 @@ mod tests {
                     "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "SaveClipboardSnapshot",
                     "LendClipboardText(\"hello\")",
                     "scribe:app-state Ready",
@@ -1759,7 +1760,7 @@ mod tests {
                     "scribe:app-state Pasting",
                     "SetClipboardText(\"hello\")",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "SendPasteShortcut",
                     "scribe:app-state Ready",
                     "scribe:output-failed",
@@ -1835,7 +1836,7 @@ mod tests {
                     "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "SetPrivateClipboardText(\"hello\")",
                     "scribe:app-state Ready",
                     "scribe:output-completed",
@@ -1849,7 +1850,7 @@ mod tests {
                     "scribe:app-state Pasting",
                     "SetClipboardText(\"hello\")",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "scribe:app-state Ready",
                     "scribe:output-completed",
                     "notify Scribe didn't paste",
@@ -1873,6 +1874,46 @@ mod tests {
         }
     }
 
+    /// The window a dictation started in reaches the paste check of both
+    /// paste paths, and is taken once whatever the mode, so a copy does not
+    /// leave it for a later dictation.
+    #[test]
+    fn a_dictation_checks_its_paste_against_the_window_it_started_in() {
+        for (output_mode, checked) in [
+            (OutputMode::AutoPaste, true),
+            (OutputMode::CopyAndPaste, true),
+            (OutputMode::CopyClipboard, false),
+        ] {
+            let test = TestCore::new();
+            to_ready(test.core.backend());
+            test.core.backend().set_paste_target(Some(EDITOR));
+            let system = FakeSystem::new(&test.host);
+
+            handle_transcription_output_in(
+                &test.core,
+                &system,
+                &hello(),
+                &settings(output_mode.clone(), PasteMethod::ClipboardPaste),
+            )
+            .unwrap()
+            .unwrap();
+
+            let checks = system
+                .calls()
+                .into_iter()
+                .filter(|call| matches!(call, Sys::PasteBlock(_)))
+                .collect::<Vec<_>>();
+            let expected = if checked {
+                vec![Sys::PasteBlock(Some(EDITOR))]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(checks, expected, "{output_mode:?}");
+            assert_eq!(test.core.backend().take_paste_target(), None);
+            test.core.shutdown();
+        }
+    }
+
     /// The selected-text transform pastes with events off: whether the paste
     /// lands or fails, no outcome and no notification is sent. (Today it
     /// still sends `scribe:output-started`, which this pins.)
@@ -1885,7 +1926,7 @@ mod tests {
                     "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
-                    "PasteBlock",
+                    "PasteBlock(None)",
                     "SaveClipboardSnapshot",
                     "LendClipboardText(\"rewritten\")",
                     "SendPasteShortcut",
@@ -1930,7 +1971,7 @@ mod tests {
             [
                 "scribe:output-started",
                 "EnsureForeignFocus",
-                "PasteBlock",
+                "PasteBlock(None)",
                 "SetPrivateClipboardText(\"rewritten\")",
             ]
         );
@@ -1974,7 +2015,7 @@ mod tests {
         let paste = [
             "scribe:output-started",
             "EnsureForeignFocus",
-            "PasteBlock",
+            "PasteBlock(None)",
             "TypeText(\"hello\")",
             "scribe:output-completed",
         ];
