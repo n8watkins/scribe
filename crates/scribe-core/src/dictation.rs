@@ -485,7 +485,7 @@ fn finish_selection_transform(
     instruction: &str,
 ) -> Result<Option<DictationResult>, CommandError> {
     finish_selection_transform_in(Parts::of(core), settings, instruction, |text, captured| {
-        crate::selection_transform::apply_result_with(core, text, captured)
+        crate::selection_transform::apply_result(core, text, captured)
     })
 }
 
@@ -562,7 +562,7 @@ fn collect_incremental_transcription(
                 recording.session_id,
                 latency_ms
             );
-            incremental::emit_partial_transcript_with(
+            incremental::emit_partial_transcript(
                 host,
                 &recording.session_id,
                 &assembled.text,

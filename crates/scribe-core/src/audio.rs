@@ -304,7 +304,7 @@ impl AudioService {
                 .segment_pause_enabled
                 .then_some(settings.segment_pause_ms as u64);
             let segment_max_ms = settings.segment_max_ms as u64;
-            crate::incremental::start_session_with(
+            crate::incremental::start_session(
                 core,
                 &session_id,
                 self.temp_dir.clone(),
@@ -594,7 +594,7 @@ fn finished_recording(
 /// thread), so it never delays the recording.
 fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo) {
     parts.host.emit(CoreEvent::RecordingStarted(info.clone()));
-    crate::sounds::play_with(parts.backend, crate::sounds::Cue::Start);
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Start);
 }
 
 /// Tells the UI a recording ended and plays the stop cue. Every way a
@@ -602,7 +602,7 @@ fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo) {
 /// goes through here, matching where the stop sound always played.
 fn emit_recording_stopped(parts: Parts, result: &RecordingResult) {
     parts.host.emit(CoreEvent::RecordingStopped(result.clone()));
-    crate::sounds::play_with(parts.backend, crate::sounds::Cue::Stop);
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Stop);
 }
 
 /// Returns the most recent test clip WAV as a base64 string for in-app

@@ -63,14 +63,14 @@ where
 /// non-empty transcript and 1 otherwise. The app's version and the exit go
 /// through the host: Dev and installer-upgrade builds override the version
 /// with `--config`, so it is not the engine crate's `CARGO_PKG_VERSION`.
-pub fn spawn_with(core: &Core, request: SelfTestRequest) {
+pub fn spawn(core: &Core, request: SelfTestRequest) {
     let worker_core = core.clone();
     start(core.host().clone(), request, move |app_version, audio| {
         run(&worker_core, app_version, audio)
     });
 }
 
-/// The body of [`spawn_with`] over the host and the run itself, so tests can
+/// The body of [`spawn`] over the host and the run itself, so tests can
 /// drive it without a `Core`. Reads the version on the calling thread, runs
 /// the self-test on its own thread, writes the result, and exits through the
 /// host with 0 on success and 1 otherwise (and 1 when the thread cannot
@@ -99,7 +99,7 @@ fn start(
     }
 }
 
-/// `app_version` is the running app's version (see [`spawn_with`]).
+/// `app_version` is the running app's version (see [`spawn`]).
 fn run(core: &Core, app_version: String, audio: &Path) -> SelfTestResult {
     let mut result = SelfTestResult {
         ok: false,
@@ -116,7 +116,7 @@ fn run(core: &Core, app_version: String, audio: &Path) -> SelfTestResult {
         return result;
     }
 
-    match file_transcribe::transcribe_file_with(core, &audio.to_string_lossy()) {
+    match file_transcribe::transcribe_file(core, &audio.to_string_lossy()) {
         Ok(transcription) => {
             result.ok = !transcription.text.trim().is_empty();
             if !result.ok {

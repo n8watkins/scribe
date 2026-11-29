@@ -38,7 +38,7 @@ use crate::{
 
 // The pause threshold and length cap are now per-recording settings
 // (`segment_pause_*` / `segment_max_ms`), passed into `Segmenter::new` from
-// `start_session_with`. Why they are the dominant lever on "too much punctuation
+// `start_session`. Why they are the dominant lever on "too much punctuation
 // when I pause": each finalized segment is transcribed as a standalone clip, so
 // Whisper closes it with sentence-final punctuation, and `join_segments` then
 // concatenates them — planting a period/comma exactly where the cut happened. A
@@ -76,7 +76,7 @@ pub struct PartialTranscriptEvent {
 /// Emits a `scribe:partial-transcript` event. The dictation stop path
 /// uses this for the final `finalized: true` event; the coordinator emits the
 /// in-progress ones.
-pub fn emit_partial_transcript_with(
+pub fn emit_partial_transcript(
     host: &dyn Host,
     session_id: &str,
     text: &str,
@@ -347,7 +347,7 @@ impl WorkerLink {
 /// Starts the per-session coordinator thread and registers its handle.
 /// Returns the worker's link, or None when the coordinator could not start
 /// (the caller then behaves exactly as if incremental were disabled).
-pub fn start_session_with(
+pub fn start_session(
     core: &Core,
     session_id: &str,
     temp_dir: PathBuf,
@@ -441,7 +441,7 @@ fn run_coordinator(
                             if !text.is_empty() {
                                 texts.push(text);
                             }
-                            emit_partial_transcript_with(
+                            emit_partial_transcript(
                                 core.host().as_ref(),
                                 &session_id,
                                 &join_segments(&texts),
@@ -751,8 +751,8 @@ mod tests {
     fn partial_transcripts_go_to_the_host_with_todays_payload() {
         let fixture = crate::dictation_state::test_parts::Fixture::new();
 
-        emit_partial_transcript_with(fixture.host.as_ref(), "session-1", "Hello", 1, false);
-        emit_partial_transcript_with(fixture.host.as_ref(), "session-1", "Hello there", 2, true);
+        emit_partial_transcript(fixture.host.as_ref(), "session-1", "Hello", 1, false);
+        emit_partial_transcript(fixture.host.as_ref(), "session-1", "Hello there", 2, true);
 
         assert_eq!(
             fixture.sent(),

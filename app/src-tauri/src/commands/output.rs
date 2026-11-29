@@ -5,7 +5,7 @@ use super::off_main_core;
 use crate::{
     error::CommandError,
     output::{self, paste_permission, OutputResult, PastePermission},
-    selection_transform::transform_selection_blocking_with,
+    selection_transform::transform_selection_blocking,
     Core,
 };
 
@@ -78,9 +78,7 @@ pub async fn transform_selection(
     instruction: String,
 ) -> Result<OutputResult, CommandError> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        transform_selection_blocking_with(&core, &instruction)
-    })
-    .await
-    .map_err(|error| CommandError::new("selection_transform_failed", error.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || transform_selection_blocking(&core, &instruction))
+        .await
+        .map_err(|error| CommandError::new("selection_transform_failed", error.to_string()))?
 }
