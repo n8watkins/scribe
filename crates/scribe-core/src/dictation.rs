@@ -360,7 +360,7 @@ fn transcribe_recording_inner(
     // hallucinations into the focused app. It's in History; Paste-Last can
     // recover it if the user really did say something before the drop.
     if !transcript.is_note && !recording.disconnected {
-        let outcome = output::handle_transcription_output_with(core, &transcript, &settings);
+        let outcome = output::handle_transcription_output(core, &transcript, &settings);
         settle_output(&transcript, outcome);
     }
 

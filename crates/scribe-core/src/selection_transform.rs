@@ -276,7 +276,7 @@ fn apply_transformed(
     // sent a copy, so the selection is still active). `paste_text` handles the
     // focus guard and modifier release. On failure, dropping `captured`
     // restores the clipboard.
-    let result = crate::output::paste_text_with(core, text)?;
+    let result = crate::output::paste_text(core, text)?;
     if result.status == crate::output::OutputStatus::PasteSkipped {
         // Windows would have blocked the paste (an administrator window), so
         // the result was left on the clipboard. Keep it there and say so.

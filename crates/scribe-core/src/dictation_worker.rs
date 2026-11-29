@@ -626,7 +626,7 @@ fn execute_with(core: &Core, command: DictationCommand) -> Result<Outcome, Comma
             audio::cancel_recording(core)?;
             Outcome::Done
         }
-        DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript_with(core)?),
+        DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript(core)?),
         DictationCommand::FinishTimedOut { session_id } => {
             audio::finish_timed_out_recording(core, &session_id)?;
             Outcome::Done

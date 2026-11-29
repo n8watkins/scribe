@@ -38,7 +38,7 @@ pub async fn request_paste_permission(
 pub async fn copy_last_transcript(
     core: tauri::State<'_, Core>,
 ) -> Result<OutputResult, CommandError> {
-    off_main_core(core.inner().clone(), output::copy_last_transcript_with).await
+    off_main_core(core.inner().clone(), output::copy_last_transcript).await
 }
 
 #[tauri::command]
@@ -47,7 +47,7 @@ pub async fn paste_transcript(
     id: String,
 ) -> Result<OutputResult, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        output::paste_transcript_with(core, &id)
+        output::paste_transcript(core, &id)
     })
     .await
 }
@@ -58,7 +58,7 @@ pub async fn copy_transcript(
     id: String,
 ) -> Result<OutputResult, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        output::copy_transcript_with(core, &id)
+        output::copy_transcript(core, &id)
     })
     .await
 }
