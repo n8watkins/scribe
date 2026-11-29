@@ -73,7 +73,7 @@ pub struct WhisperTranscription {
 
 /// Transcribes one WAV with the bundled whisper-cli from the resources of
 /// `host`.
-pub fn transcribe_with(
+pub fn transcribe(
     host: &dyn Host,
     request: WhisperRequest,
 ) -> Result<WhisperTranscription, CommandError> {
@@ -98,18 +98,18 @@ pub fn transcribe_with(
     }
 
     let output_prefix = output_prefix_for_wav(&request.wav_path);
-    transcribe_with_output_prefix_with(host, &request, &output_prefix)
+    transcribe_with_output_prefix(host, &request, &output_prefix)
 }
 
 /// Direct whisper-cli invocation with a caller-chosen output prefix, so the
 /// transient .txt never has to live next to the input file (file
 /// transcription may read from directories the app should not write to).
-pub(crate) fn transcribe_with_output_prefix_with(
+pub(crate) fn transcribe_with_output_prefix(
     host: &dyn Host,
     request: &WhisperRequest,
     output_prefix: &Path,
 ) -> Result<WhisperTranscription, CommandError> {
-    let executable = resolve_bundled_executable_with(host, "whisper-cli.exe")?;
+    let executable = resolve_bundled_executable(host, "whisper-cli.exe")?;
     let output_txt_path = output_prefix.with_extension("txt");
     let mut args = whisper_args(
         &request.model_path,
@@ -193,7 +193,7 @@ fn platform_executable_name(file_name: &str) -> &str {
 /// `whisper-server.exe`) under `$RESOURCE/bin/windows/`, or the same binary
 /// without the `.exe` under `$RESOURCE/bin/linux/` or `$RESOURCE/bin/macos/`
 /// on the experimental Linux and macOS builds.
-pub(crate) fn resolve_bundled_executable_with(
+pub(crate) fn resolve_bundled_executable(
     host: &dyn Host,
     file_name: &str,
 ) -> Result<PathBuf, CommandError> {
@@ -539,14 +539,13 @@ mod tests {
         };
 
         // No resources folder at all (Tauri's resolver failed).
-        let error =
-            resolve_bundled_executable_with(&host_with(None), "whisper-cli.exe").unwrap_err();
+        let error = resolve_bundled_executable(&host_with(None), "whisper-cli.exe").unwrap_err();
         assert_eq!(error.code, "missing_whisper_executable");
 
         // A resources folder without the binary.
         let resources = root.join("resources");
         let host = host_with(Some(resources.clone()));
-        let error = resolve_bundled_executable_with(&host, "whisper-cli.exe").unwrap_err();
+        let error = resolve_bundled_executable(&host, "whisper-cli.exe").unwrap_err();
         assert_eq!(error.code, "missing_whisper_executable");
 
         // The binary in this platform's folder, named for this platform.
@@ -557,7 +556,7 @@ mod tests {
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
         fs::write(&executable, b"").unwrap();
         assert_eq!(
-            resolve_bundled_executable_with(&host, "whisper-cli.exe").unwrap(),
+            resolve_bundled_executable(&host, "whisper-cli.exe").unwrap(),
             executable
         );
 
@@ -575,7 +574,7 @@ mod tests {
             gpu_device_index: None,
         };
         assert_eq!(
-            transcribe_with(&host, request).unwrap_err().code,
+            transcribe(&host, request).unwrap_err().code,
             "whisper_model_missing"
         );
         assert!(host.events().is_empty());

@@ -82,7 +82,7 @@ impl ParakeetProcess {
         config: &EngineConfig,
         started: &dyn Fn(u32) -> bool,
     ) -> Result<Self, String> {
-        let executable = whisper::resolve_bundled_executable_with(host, SIDECAR_EXECUTABLE)
+        let executable = whisper::resolve_bundled_executable(host, SIDECAR_EXECUTABLE)
             .map_err(|error| error.message)?;
         Self::launch_executable(&executable, config, threads(), started)
     }

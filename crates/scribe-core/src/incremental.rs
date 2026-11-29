@@ -505,7 +505,7 @@ fn transcribe_segment(
 
     let transcription = core
         .warm_transcriber()
-        .transcribe_with(WhisperRequest {
+        .transcribe(WhisperRequest {
             engine: context.engine,
             model_id: context.model_id.clone(),
             model_path: context.model_path.clone(),

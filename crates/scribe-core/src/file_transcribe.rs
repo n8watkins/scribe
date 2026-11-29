@@ -73,7 +73,7 @@ pub fn transcribe_file_with(core: &Core, path: &str) -> Result<TranscribeFileRes
     // A one-off whisper-cli run loads its own copy of the model, so the
     // resident one is unloaded first: never two models in memory.
     let transcription = core.warm_transcriber().run_exclusive(|| {
-        whisper::transcribe_with_output_prefix_with(core.host().as_ref(), &request, &output_prefix)
+        whisper::transcribe_with_output_prefix(core.host().as_ref(), &request, &output_prefix)
     })?;
     drop(converted);
 

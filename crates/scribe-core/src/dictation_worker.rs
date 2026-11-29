@@ -665,11 +665,11 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
         // A quick tap of the toggle hotkey is benign, not an error: the state
         // machine already returned to Idle (AudioTooShort), so just tell the
         // frontend nothing was heard.
-        dictation::emit_dictation_empty_with(core.host().as_ref());
+        dictation::emit_dictation_empty(core.host().as_ref());
         return Ok(());
     }
 
-    dictation::transcribe_recording_with(core, result)?;
+    dictation::transcribe_recording(core, result)?;
     Ok(())
 }
 

@@ -459,7 +459,7 @@ pub fn run() {
                     stale
                 );
             }
-            let warm_transcriber = whisper_server::WarmTranscriber::new_with(
+            let warm_transcriber = whisper_server::WarmTranscriber::new(
                 host.clone(),
                 backend.clone(),
                 speech_engine::measurements_path(&app_data_dir),
@@ -1046,7 +1046,7 @@ mod startup_order_tests {
             "BackendState::new(",
             "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
-            "WarmTranscriber::new_with(",
+            "WarmTranscriber::new(",
             "state_server::start(",
             "CoreCell::new()",
             "NoteSyncWorker::spawn_with(cell.clone())",

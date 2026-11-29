@@ -121,7 +121,7 @@ pub async fn probe_gpu_devices(core: tauri::State<'_, Core>) -> Result<GpuProbe,
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Only Windows runs a probe (the bundled whisper-cli loads a model).
-        crate::gpu::probe_with(
+        crate::gpu::probe(
             core.host().as_ref(),
             cfg!(windows).then_some(core.warm_transcriber()),
         )
