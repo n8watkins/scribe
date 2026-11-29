@@ -331,7 +331,7 @@ pub fn run() {
                         log::warn!("Scribe is still starting; ignored a hotkey");
                         return;
                     };
-                    hotkeys::handle_shortcut_with(&core, shortcut, event);
+                    hotkeys::handle_shortcut(&core, shortcut, event);
                 })
                 .build(),
         )
@@ -494,7 +494,7 @@ pub fn run() {
                 &settings.text_replacements,
             ));
             // The hotkey runtime exists (empty) before any hotkey is
-            // registered; hotkeys::setup_with fills it in below.
+            // registered; hotkeys::setup fills it in below.
             let hotkey_runtime = hotkeys::HotkeyRuntimeState::default();
             // The engine as one handle, holding the parts built above. It is
             // managed before anything that can start engine work from
@@ -537,7 +537,7 @@ pub fn run() {
             // the permission they grant, before the hotkeys start.
             #[cfg(target_os = "linux")]
             platform::init(app_data_dir.clone(), &app.config().identifier);
-            hotkeys::setup_with(&core, &settings.hotkeys, settings.notes_analysis_enabled)?;
+            hotkeys::setup(&core, &settings.hotkeys, settings.notes_analysis_enabled)?;
             tray::setup(app.handle(), &settings)?;
             // Only now, with every piece of state managed, may a webview
             // exist and invoke commands (see create_config_windows).
@@ -1057,7 +1057,7 @@ mod startup_order_tests {
             "cell.fill(&core)",
             ".watch(",
             "app.manage(core.clone())",
-            "hotkeys::setup_with(",
+            "hotkeys::setup(",
             "tray::setup(",
             "create_config_windows(app)",
             "status_file::publish_idle(",
@@ -1099,7 +1099,7 @@ mod startup_order_tests {
             .unwrap();
         let handle = shortcuts
             + source[shortcuts..]
-                .find("hotkeys::handle_shortcut_with(&core,")
+                .find("hotkeys::handle_shortcut(&core,")
                 .unwrap();
         assert!(
             source[shortcuts..handle].contains("try_state::<Core>()"),

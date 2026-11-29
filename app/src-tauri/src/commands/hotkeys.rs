@@ -25,7 +25,7 @@ pub async fn bind_portal_shortcuts(
             crate::platform::shortcuts::bind_again()
                 .map_err(|message| CommandError::new("portal_shortcuts_failed", message))?;
             let settings = core.backend().db()?.get_settings()?;
-            hotkeys::status_with(core, &settings.hotkeys)
+            hotkeys::status(core, &settings.hotkeys)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -64,7 +64,7 @@ pub async fn configure_portal_shortcuts(core: tauri::State<'_, Core>) -> Result<
 pub async fn get_hotkey_status(core: tauri::State<'_, Core>) -> Result<HotkeyStatus, CommandError> {
     off_main_core(core.inner().clone(), |core| {
         let settings = core.backend().db()?.get_settings()?;
-        hotkeys::status_with(core, &settings.hotkeys)
+        hotkeys::status(core, &settings.hotkeys)
     })
     .await
 }
@@ -94,26 +94,26 @@ pub async fn rebind_hotkey(
         action.set_shortcut(&mut next_hotkeys, shortcut);
         hotkeys::validate_hotkeys(&next_hotkeys)?;
         let failures =
-            hotkeys::replace_hotkeys_with(core, &previous_hotkeys, &next_hotkeys)?;
+            hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
 
         // When the binding being changed is the one that failed, restore the
         // previous set (other bindings stay registered either way) and surface
         // the error inline to the rebind UI.
         if let Some(failure) = failures.iter().find(|failure| failure.action == action) {
             let message = failure.message.clone();
-            let _ = hotkeys::replace_hotkeys_with(core, &next_hotkeys, &previous_hotkeys);
+            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
             return Err(CommandError::new("hotkey_registration_failed", message));
         }
 
         settings.hotkeys = next_hotkeys.clone();
         if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys_with(core, &next_hotkeys, &previous_hotkeys);
+            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
             return Err(error);
         }
 
         settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
-        hotkeys::status_with(core, &settings.hotkeys)
+        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
+        hotkeys::status(core, &settings.hotkeys)
     })
     .await
 }
@@ -143,17 +143,17 @@ pub async fn set_hotkey_trigger(
         }
 
         hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys_with(core, &previous_hotkeys, &next_hotkeys)?;
+        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
 
         settings.hotkeys = next_hotkeys.clone();
         if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys_with(core, &next_hotkeys, &previous_hotkeys);
+            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
             return Err(error);
         }
 
         settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
-        hotkeys::status_with(core, &settings.hotkeys)
+        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
+        hotkeys::status(core, &settings.hotkeys)
     })
     .await
 }
@@ -176,18 +176,18 @@ pub async fn reset_hotkeys_to_defaults(
         };
 
         hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys_with(core, &previous_hotkeys, &next_hotkeys)?;
+        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
 
         settings.hotkeys = next_hotkeys.clone();
         settings.dev_hotkeys_seeded = true;
         if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys_with(core, &next_hotkeys, &previous_hotkeys);
+            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
             return Err(error);
         }
 
         settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
-        hotkeys::status_with(core, &settings.hotkeys)
+        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
+        hotkeys::status(core, &settings.hotkeys)
     })
     .await
 }
@@ -208,18 +208,18 @@ pub async fn load_production_hotkey_defaults(
         let next_hotkeys = AppSettings::default().hotkeys;
 
         hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys_with(core, &previous_hotkeys, &next_hotkeys)?;
+        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
 
         settings.hotkeys = next_hotkeys.clone();
         settings.dev_hotkeys_seeded = true;
         if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys_with(core, &next_hotkeys, &previous_hotkeys);
+            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
             return Err(error);
         }
 
         settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
-        hotkeys::status_with(core, &settings.hotkeys)
+        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
+        hotkeys::status(core, &settings.hotkeys)
     })
     .await
 }
