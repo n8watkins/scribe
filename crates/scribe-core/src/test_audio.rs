@@ -43,7 +43,7 @@ static CLIP_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Switches the test input on when the process was started with [`ENV_VAR`]
 /// and this is the Dev flavor. Called once during setup; the host says the
 /// flavor.
-pub fn activate_with(host: &dyn Host) {
+pub fn activate(host: &dyn Host) {
     let requested = std::env::var_os(ENV_VAR);
     let dev_flavor = host.flavor().is_dev();
     if requested.is_some() && !dev_flavor {

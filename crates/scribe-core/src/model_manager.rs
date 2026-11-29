@@ -784,7 +784,7 @@ fn delete_model_announced_in(
     };
     // Deleting the selected model clears the selection.
     if let Some(settings) = settings {
-        crate::settings_store::emit_changed_with(host, &settings);
+        crate::settings_store::emit_changed(host, &settings);
         after(&settings);
     }
     Ok(info)
@@ -830,7 +830,7 @@ fn announce_selection_in(
     let _writes = crate::settings_store::lock(state.settings_writes());
     let info = select()?;
     let settings = state.db()?.get_settings()?;
-    crate::settings_store::emit_changed_with(host, &settings);
+    crate::settings_store::emit_changed(host, &settings);
     after(&settings);
     Ok(info)
 }

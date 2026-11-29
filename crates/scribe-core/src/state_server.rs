@@ -14,7 +14,7 @@
 //!     hand-written SSE framing. This matches the app's blocking/`std::thread`
 //!     model and avoids pulling in an async runtime the codebase does not use.
 //!   * The server never owns dictation state. It caches the latest snapshot
-//!     pushed through the shared `emit_state_snapshot_with` choke point (exactly as
+//!     pushed through the shared `emit_state_snapshot` choke point (exactly as
 //!     `status_file` does) and derives `dictating`/`busy` via `dictation_state`,
 //!     so there is a single source of truth and the mapping cannot drift.
 //!   * Liveness is intrinsic: if Scribe is down the port refuses connections; if
@@ -231,7 +231,7 @@ pub struct DictationServer {
 
 impl DictationServer {
     /// Broadcast a fresh state snapshot to all SSE consumers. Called from
-    /// `dictation_state::emit_state_snapshot_with`.
+    /// `dictation_state::emit_state_snapshot`.
     pub fn publish(&self, snapshot: &AppStateSnapshot) {
         self.hub.publish(snapshot);
     }
@@ -256,7 +256,7 @@ impl DictationServer {
 }
 
 /// Bind the loopback server and spawn its accept loop. Returns the shared server
-/// handle and the bound port. Kept separate from `start_with` so it can be
+/// handle and the bound port. Kept separate from `start` so it can be
 /// exercised in tests without a host.
 fn spawn_http(hub: Arc<Hub>, shutdown: Arc<AtomicBool>) -> Result<u16, String> {
     let server = Server::http((SERVER_HOST, 0))
@@ -598,7 +598,7 @@ fn spawn_status_heartbeat(host: Arc<dyn Host>, hub: Arc<Hub>, shutdown: Arc<Atom
                 if shutdown.load(Ordering::Relaxed) {
                     break;
                 }
-                crate::status_file::publish_with(host.as_ref(), &hub.latest_state());
+                crate::status_file::publish(host.as_ref(), &hub.latest_state());
             }
         });
 }
@@ -619,7 +619,7 @@ fn sleep_until_due(shutdown: &AtomicBool, total: Duration) {
 /// Stand up the dictation-state server: bind the loopback port, start the accept
 /// and heartbeat threads, and publish the discovery file. Called once from the
 /// shell's setup. The heartbeat thread keeps the host, so it is shared.
-pub fn start_with(host: Arc<dyn Host>) -> Result<DictationServer, String> {
+pub fn start(host: Arc<dyn Host>) -> Result<DictationServer, String> {
     let pid = std::process::id();
     let read_token = uuid::Uuid::new_v4().to_string();
     let app_version = host.app_version();
@@ -907,7 +907,7 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let host = host_with_home(root.path(), flavor, Some(root.path().join("home")));
-            let server = start_with(host.clone()).unwrap();
+            let server = start(host.clone()).unwrap();
             let file = root.path().join("home").join(".scribe").join(name);
             let value: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -933,7 +933,7 @@ mod tests {
     fn start_with_fails_without_a_home_folder() {
         let root = tempfile::tempdir().unwrap();
         let host = host_with_home(root.path(), crate::host::Flavor::Stable, None);
-        let error = start_with(host).err().expect("no home folder, no server");
+        let error = start(host).err().expect("no home folder, no server");
         assert!(error.contains("could not resolve home dir"), "{error}");
     }
 

@@ -266,7 +266,7 @@ impl Stop for WarmTranscriber {
 }
 
 fn shutdown_in_order(host: &dyn Host, dictation_server: Option<&dyn Stop>, warm: &dyn Stop) {
-    crate::status_file::publish_idle_with(host);
+    crate::status_file::publish_idle(host);
     if let Some(server) = dictation_server {
         server.stop();
     }
@@ -569,7 +569,7 @@ mod tests {
         let panic = std::thread::Builder::new()
             .name("main".into())
             .spawn(move || {
-                let _ = crate::settings_store::sync_launch_at_startup_with(&on_main);
+                let _ = crate::settings_store::sync_launch_at_startup(&on_main);
             })
             .expect("the thread")
             .join()
@@ -590,7 +590,7 @@ mod tests {
         let off_main = core.clone();
         std::thread::Builder::new()
             .name("launch-at-startup".into())
-            .spawn(move || crate::settings_store::sync_launch_at_startup_with(&off_main))
+            .spawn(move || crate::settings_store::sync_launch_at_startup(&off_main))
             .expect("the thread")
             .join()
             .expect("no panic")

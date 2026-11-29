@@ -28,7 +28,7 @@ pub async fn save_window_size(core: tauri::State<'_, Core>) -> Result<AppSetting
         settings.window_height = Some(height as i32);
         settings.window_size_logical = true;
         state.db()?.save_settings(&settings)?;
-        settings_store::emit_changed_with(core.host().as_ref(), &settings);
+        settings_store::emit_changed(core.host().as_ref(), &settings);
         log::info!("Saved default window size {}x{}", width, height);
         Ok(settings)
     })

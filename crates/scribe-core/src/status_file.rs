@@ -101,8 +101,8 @@ fn write_atomic(dir: &Path, payload: &StatusFile) -> std::io::Result<()> {
 /// Publish a state snapshot to the status file in the host's cache folder.
 /// Best-effort: a failure is logged and swallowed, never propagated, so status
 /// publishing can never disrupt dictation. Called next to every
-/// `emit_state_snapshot_with`.
-pub fn publish_with(host: &dyn Host, snapshot: &AppStateSnapshot) {
+/// `emit_state_snapshot`.
+pub fn publish(host: &dyn Host, snapshot: &AppStateSnapshot) {
     let dir = host.paths().cache_dir();
     // The cache dir is created during setup(), but a first write on a fresh
     // profile (or after a manual wipe) should still succeed.
@@ -119,13 +119,13 @@ pub fn publish_with(host: &dyn Host, snapshot: &AppStateSnapshot) {
 /// Publish a fresh `Idle` snapshot. Used at startup (so the file exists before
 /// the first real transition) and at shutdown (so a reader sees Scribe is no
 /// longer listening).
-pub fn publish_idle_with(host: &dyn Host) {
+pub fn publish_idle(host: &dyn Host) {
     let snapshot = AppStateSnapshot {
         status: AppStatus::Idle,
         error: None,
         updated_at: Utc::now(),
     };
-    publish_with(host, &snapshot);
+    publish(host, &snapshot);
 }
 
 #[cfg(test)]
@@ -243,14 +243,14 @@ mod tests {
             Flavor::Stable,
         );
 
-        publish_idle_with(&host);
+        publish_idle(&host);
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(cache.join("status.json")).unwrap())
                 .unwrap();
         assert_eq!(value["status"], "Idle");
         assert_eq!(value["dictating"], false);
 
-        publish_with(&host, &snapshot(AppStatus::Recording));
+        publish(&host, &snapshot(AppStatus::Recording));
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(cache.join("status.json")).unwrap())
                 .unwrap();
@@ -295,9 +295,9 @@ mod tests {
                     .unwrap();
             value["appVersion"].clone()
         };
-        publish_idle_with(&host);
+        publish_idle(&host);
         assert_eq!(written_version(), DEV_VERSION);
-        publish_with(&host, &snapshot(AppStatus::Recording));
+        publish(&host, &snapshot(AppStatus::Recording));
         assert_eq!(written_version(), DEV_VERSION);
         assert_ne!(written_version(), env!("CARGO_PKG_VERSION"));
         assert!(host.events().is_empty());

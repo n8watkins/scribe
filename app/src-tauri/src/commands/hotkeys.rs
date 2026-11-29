@@ -111,7 +111,7 @@ pub async fn rebind_hotkey(
             return Err(error);
         }
 
-        settings_store::emit_changed_with(core.host().as_ref(), &settings);
+        settings_store::emit_changed(core.host().as_ref(), &settings);
         hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
         hotkeys::status_with(core, &settings.hotkeys)
     })
@@ -151,7 +151,7 @@ pub async fn set_hotkey_trigger(
             return Err(error);
         }
 
-        settings_store::emit_changed_with(core.host().as_ref(), &settings);
+        settings_store::emit_changed(core.host().as_ref(), &settings);
         hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
         hotkeys::status_with(core, &settings.hotkeys)
     })
@@ -185,7 +185,7 @@ pub async fn reset_hotkeys_to_defaults(
             return Err(error);
         }
 
-        settings_store::emit_changed_with(core.host().as_ref(), &settings);
+        settings_store::emit_changed(core.host().as_ref(), &settings);
         hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
         hotkeys::status_with(core, &settings.hotkeys)
     })
@@ -217,7 +217,7 @@ pub async fn load_production_hotkey_defaults(
             return Err(error);
         }
 
-        settings_store::emit_changed_with(core.host().as_ref(), &settings);
+        settings_store::emit_changed(core.host().as_ref(), &settings);
         hotkeys::emit_registration_failures_with(core.host().as_ref(), &failures);
         hotkeys::status_with(core, &settings.hotkeys)
     })
