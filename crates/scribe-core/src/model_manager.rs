@@ -749,7 +749,7 @@ fn model_info_for_catalog(
 /// Opens the models folder of `host` in the system's file manager, creating it
 /// first when it is missing.
 pub fn open_models_folder_with(host: &dyn Host) -> Result<(), CommandError> {
-    crate::data_hygiene::open_folder_with(host, models_dir_with(host))
+    crate::data_hygiene::open_folder(host, models_dir_with(host))
 }
 
 /// The `delete_model` command: deletes the model, and when that cleared the
