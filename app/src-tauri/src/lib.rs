@@ -286,6 +286,7 @@ fn start_logging<R: tauri::Runtime>(
         Err(error) => {
             let guard = logging::init(LogConfig::stdout_only()).ok();
             log::error!("Scribe has no log file: {}", error);
+            diagnostics::record_logging_failure(&error);
             return guard;
         }
     };
@@ -294,6 +295,9 @@ fn start_logging<R: tauri::Runtime>(
         Err(error) => {
             let guard = logging::init(config.without_file()).ok();
             log::error!("Scribe is logging to stdout only. {}", error);
+            // "Copy diagnostics" says so, rather than showing the previous
+            // session's log as this one's.
+            diagnostics::record_logging_failure(&error);
             guard
         }
     }

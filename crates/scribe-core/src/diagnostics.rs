@@ -73,16 +73,37 @@ const SETTINGS_ALLOW_LIST: &[&str] = &[
     "hotkeys",
 ];
 
+/// Why this session writes no log file, when the shell's logger could not
+/// open it. Set once, at startup.
+static LOGGING_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records that this session's log file could not be opened (the shell calls
+/// it when `scribe_desktop::logging::init` fails), so the report says so
+/// instead of passing the previous session's log off as this one's. Only the
+/// first call counts.
+pub fn record_logging_failure(error: &dyn std::fmt::Display) {
+    let _ = LOGGING_FAILURE.set(error.to_string());
+}
+
+/// The failure [`record_logging_failure`] recorded, if any.
+pub fn logging_failure() -> Option<&'static str> {
+    LOGGING_FAILURE.get().map(String::as_str)
+}
+
 /// Builds the diagnostics report (the `collect_diagnostics` command).
 pub fn collect(core: &Core) -> Result<String, CommandError> {
-    collect_from(core.backend(), core.host().as_ref())
+    collect_from(core.backend(), core.host().as_ref(), logging_failure())
 }
 
 /// The report for the engine `state` runs under `host`: the host names the
 /// app (its flavour and its version, which Dev and test builds override, so
 /// it can differ from this crate's), the home folder to mask and the log
-/// folder.
-fn collect_from(state: &BackendState, host: &dyn Host) -> Result<String, CommandError> {
+/// folder. `logging_failure` is why this session has no log file, if so.
+fn collect_from(
+    state: &BackendState,
+    host: &dyn Host,
+    logging_failure: Option<&str>,
+) -> Result<String, CommandError> {
     let version = host.app_version();
     let (settings, models) = {
         let db = state.db()?;
@@ -120,6 +141,12 @@ fn collect_from(state: &BackendState, host: &dyn Host) -> Result<String, Command
         std::env::consts::ARCH
     ));
     line(format!("State: {:?}", snapshot.status));
+    if let Some(failure) = logging_failure {
+        line(format!(
+            "Logging failed: {}; file logging is off this session",
+            redactor.apply(failure)
+        ));
+    }
     if let Some(error) = &snapshot.error {
         line(format!(
             "Current error: {:?}: {}",
@@ -151,18 +178,30 @@ fn collect_from(state: &BackendState, host: &dyn Host) -> Result<String, Command
         .map(|text| redactor.apply(text))
         .collect();
 
+    // Without a log file this session, the newest file is an earlier
+    // session's: label it so, never as the current log.
+    let earlier = if logging_failure.is_some() {
+        " (an earlier session's log; this session has none)"
+    } else {
+        ""
+    };
+
     line(String::new());
-    line("Recent problems:".to_string());
+    line(format!("Recent problems{earlier}:"));
     let problems = recent_problems(&lines, RECENT_PROBLEMS);
     if problems.is_empty() {
-        line("  none in the current log".to_string());
+        line(if logging_failure.is_some() {
+            "  none in that log".to_string()
+        } else {
+            "  none in the current log".to_string()
+        });
     }
     for problem in problems {
         line(format!("  {problem}"));
     }
 
     line(String::new());
-    line(format!("Log tail (last {LOG_TAIL_LINES} lines):"));
+    line(format!("Log tail{earlier} (last {LOG_TAIL_LINES} lines):"));
     if log.is_none() {
         line("  no log file found".to_string());
     }
@@ -541,7 +580,7 @@ mod tests {
             },
         );
 
-        let report = collect_from(&state, &host).unwrap();
+        let report = collect_from(&state, &host, None).unwrap();
 
         assert!(
             report.contains("App: Scribe Dev 0.16.4-123 (com.natkins.scribe.dev)"),
@@ -554,5 +593,41 @@ mod tests {
         assert!(report.contains("  [INFO] started"), "{report}");
         assert!(!report.contains("someone-home"), "{report}");
         assert!(!report.contains("no log file found"), "{report}");
+        assert!(!report.contains("Logging failed"), "{report}");
+        assert!(report.contains("\nRecent problems:\n"), "{report}");
+
+        // When this session's log file could not be opened, the report says
+        // so, masked, and labels the file it finds as an earlier session's.
+        let failure = format!(
+            "Could not open the log file {}: Access is denied.",
+            home.join("logs").join("Scribe Dev.log").display()
+        );
+        let report = collect_from(&state, &host, Some(&failure)).unwrap();
+        assert!(
+            report.contains("\nLogging failed: Could not open the log file ~"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Access is denied.; file logging is off this session\n"),
+            "{report}"
+        );
+        assert!(!report.contains("someone-home"), "{report}");
+        assert!(
+            report
+                .contains("\nRecent problems (an earlier session's log; this session has none):\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("\nLog tail (an earlier session's log; this session has none) (last"),
+            "{report}"
+        );
+    }
+
+    /// Only the first recorded failure counts.
+    #[test]
+    fn the_first_logging_failure_is_kept() {
+        record_logging_failure(&"first");
+        record_logging_failure(&"second");
+        assert_eq!(logging_failure(), Some("first"));
     }
 }

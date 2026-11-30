@@ -30,7 +30,11 @@
 //! before the window framework is set up (a panic, the single-copy guard)
 //! reach the file; and a log file that cannot be opened no longer stops Scribe
 //! from starting (the plugin failed the app's setup): the shell falls back to
-//! stdout and says why.
+//! stdout and says why. Once the file is open, removing old files and moving
+//! a full file aside are best effort: a failure is written into the log as a
+//! warning from `scribe_desktop::logging` instead of stopping the logger (a
+//! full file that cannot be moved grows past the limit and the move is tried
+//! again after another `max_file_size` bytes).
 
 use std::{
     borrow::Cow,
@@ -253,11 +257,16 @@ fn local_now() -> NaiveDateTime {
     chrono::Local::now().naive_local()
 }
 
+/// Where the copy of each line for a console goes: stdout, or a buffer in
+/// tests.
+type Console = Mutex<Box<dyn Write + Send>>;
+
 /// Formats and writes the lines.
 struct Logger {
     config: LogConfig,
     file_path: Option<PathBuf>,
     file: Option<Mutex<RotatingFile>>,
+    console: Option<Console>,
     clock: Clock,
 }
 
@@ -276,6 +285,9 @@ impl Logger {
         Ok(Self {
             file_path: config.file.as_ref().map(LogFile::path),
             file: file.map(Mutex::new),
+            console: config
+                .stdout
+                .then(|| Mutex::new(Box::new(io::stdout()) as Box<dyn Write + Send>)),
             config,
             clock,
         })
@@ -319,20 +331,35 @@ impl Log for Logger {
                 );
             }
         }
-        if self.config.stdout {
+        if let Some(console) = &self.console {
             // A process with no console (the Windows app) has nowhere to
             // write; that is not an error worth reporting.
-            let _ = io::stdout().lock().write_all(line.as_bytes());
+            let mut console = console
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = console.write_all(line.as_bytes());
         }
     }
 
     fn flush(&self) {
-        let _ = io::stdout().lock().flush();
+        if let Some(console) = &self.console {
+            let mut console = console
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = console.flush();
+        }
     }
 }
 
+/// The target of the lines the logger writes about its own file.
+const SELF_TARGET: &str = "scribe_desktop::logging";
+
 /// The log file, moved aside when it would grow past its limit: the plugin's
 /// `RotatingFile` with `KeepSome`, as Scribe configured it.
+///
+/// Unlike the plugin, everything after the current file is open is best
+/// effort: an old file that cannot be removed, or a full file that cannot be
+/// moved aside, is reported in the log itself and never stops logging.
 struct RotatingFile {
     dir: PathBuf,
     name: String,
@@ -342,12 +369,22 @@ struct RotatingFile {
     clock: Clock,
     current_size: u64,
     inner: Option<File>,
+    /// After a failed move aside: the size at which to try again, so a file
+    /// that cannot be moved is retried once per `max_size` bytes, not on
+    /// every line.
+    retry_rotation_at: Option<u64>,
+    /// Problems with the files themselves, written as warning lines before
+    /// the next line.
+    notes: Vec<String>,
 }
 
 impl RotatingFile {
     /// Creates the folder when missing, opens the file for appending, moves
     /// it aside if it is already at the limit, and removes moved files beyond
-    /// `keep` (plugin `lib.rs:195`-`:230`, `:813`-`:816`).
+    /// `keep` (plugin `lib.rs:195`-`:230`, `:813`-`:816`). Only creating the
+    /// folder and opening the file can fail; a problem after that (an old
+    /// file another program holds, a move that fails) becomes the first line
+    /// of the log.
     fn open(file: &LogFile, max_size: u64, keep: usize, clock: Clock) -> io::Result<Self> {
         fs::create_dir_all(&file.dir)?;
         let mut rotating = Self {
@@ -359,12 +396,16 @@ impl RotatingFile {
             clock,
             current_size: 0,
             inner: None,
+            retry_rotation_at: None,
+            notes: Vec::new(),
         };
         rotating.open_file()?;
         if rotating.current_size >= rotating.max_size {
             rotating.rotate()?;
         }
-        rotating.remove_old_files(rotating.keep)?;
+        rotating.remove_old_files(rotating.keep);
+        // Best effort: if the notes cannot be written, the next line retries.
+        let _ = rotating.write_notes();
         Ok(rotating)
     }
 
@@ -384,36 +425,100 @@ impl RotatingFile {
         if self.inner.is_none() {
             self.open_file()?;
         }
-        if self.current_size != 0 && self.current_size + line.len() as u64 > self.max_size {
+        let due = self.current_size != 0
+            && self.current_size + line.len() as u64 > self.max_size
+            && self
+                .retry_rotation_at
+                .is_none_or(|retry_at| self.current_size >= retry_at);
+        if due {
             self.rotate()?;
         }
+        self.write_notes()?;
+        self.append(line)
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         if let Some(file) = self.inner.as_mut() {
-            file.write_all(line)?;
-            self.current_size += line.len() as u64;
+            file.write_all(bytes)?;
+            self.current_size += bytes.len() as u64;
             file.flush()?;
         }
         Ok(())
     }
 
+    /// Writes the pending notes as warning lines from this module.
+    fn write_notes(&mut self) -> io::Result<()> {
+        if self.notes.is_empty() {
+            return Ok(());
+        }
+        let notes = std::mem::take(&mut self.notes);
+        let mut text = String::new();
+        for note in &notes {
+            text.push_str(&format_line(
+                (self.clock)(),
+                &Record::builder()
+                    .level(log::Level::Warn)
+                    .target(SELF_TARGET)
+                    .args(format_args!("{note}"))
+                    .build(),
+            ));
+        }
+        let written = self.append(text.as_bytes());
+        if written.is_err() {
+            self.notes = notes;
+        }
+        written
+    }
+
     /// Moves the current file aside, keeping `keep` moved files in all, and
-    /// opens a new one (plugin `lib.rs:242`-`:264`).
+    /// opens a new one (plugin `lib.rs:242`-`:264`). Removing old files is
+    /// best effort; when the move itself fails, the current file is kept and
+    /// grows past the limit until it has taken another `max_size` bytes, when
+    /// the move is tried again.
     fn rotate(&mut self) -> io::Result<()> {
         if let Some(mut file) = self.inner.take() {
             let _ = file.flush();
         }
         if self.path.exists() {
             // Room for the one about to be moved.
-            self.remove_old_files(self.keep.saturating_sub(1))?;
-            self.rename_file_to_dated()?;
+            self.remove_old_files(self.keep.saturating_sub(1));
+            if let Err(error) = self.rename_file_to_dated() {
+                self.open_file()?;
+                self.notes.push(format!(
+                    "Could not move the full log file {} aside, so it grows past {} bytes for now: {}",
+                    self.path.display(),
+                    self.max_size,
+                    error
+                ));
+                // Written now, so the back-off below counts only later lines.
+                let _ = self.write_notes();
+                self.retry_rotation_at = Some(self.current_size.saturating_add(self.max_size));
+                return Ok(());
+            }
         }
+        self.retry_rotation_at = None;
         self.open_file()
     }
 
     /// Removes the oldest moved files (by the date in their name) until
     /// `keep` remain; the current file never counts (plugin `lib.rs:268`-`:301`).
-    fn remove_old_files(&self, keep: usize) -> io::Result<()> {
+    /// Best effort: a file already gone (another copy of Scribe removed it
+    /// first) is fine, any other failure becomes a note and the rest are
+    /// still removed.
+    fn remove_old_files(&mut self, keep: usize) {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.notes.push(format!(
+                    "Could not list the log folder {} to remove old logs: {}",
+                    self.dir.display(),
+                    error
+                ));
+                return;
+            }
+        };
         let current = format!("{}.log", self.name);
-        let mut files = fs::read_dir(&self.dir)?
+        let mut files = entries
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
                 let file_name = path.file_name()?.to_string_lossy().into_owned();
@@ -431,9 +536,21 @@ impl RotatingFile {
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let excess = files.len().saturating_sub(keep);
         for (path, _) in files.iter().take(excess) {
-            fs::remove_file(path)?;
+            self.remove_old_file(path);
         }
-        Ok(())
+    }
+
+    /// Removes one old file; one already gone is fine.
+    fn remove_old_file(&mut self, path: &Path) {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => self.notes.push(format!(
+                "Could not remove the old log file {}: {}",
+                path.display(),
+                error
+            )),
+        }
     }
 
     /// `<name>_<YYYY-MM-DD>_<HH-MM-SS>.log`, or `<name>_<date>_<n>.log` with
@@ -855,8 +972,9 @@ mod tests {
             dir: dir.path().to_path_buf(),
             name: "repro".into(),
         };
-        let rotating = RotatingFile::open(&file, u64::MAX, 2, fixed_clock).unwrap();
-        rotating.remove_old_files(2).unwrap();
+        let mut rotating = RotatingFile::open(&file, u64::MAX, 2, fixed_clock).unwrap();
+        rotating.remove_old_files(2);
+        assert!(rotating.notes.is_empty(), "{:?}", rotating.notes);
         assert_eq!(
             names(dir.path()),
             vec![
@@ -899,5 +1017,181 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    /// The values copied from Scribe's plugin setup, pinned with literals:
+    /// `.max_file_size(5_000_000)` and `RotationStrategy::KeepSome(5)`
+    /// (app/src-tauri/src/lib.rs before this step, read by tauri-plugin-log
+    /// 2.10.2 at `lib.rs:542`-`:545` and `:225`-`:226`, `:251`-`:255`), Info
+    /// with Debug for `app_lib` and `scribe_core`, the log folder and the
+    /// product name, and stdout (`TargetKind::LogDir`, `TargetKind::Stdout`).
+    #[test]
+    fn scribes_settings_are_the_plugins() {
+        let config = LogConfig::new("logs", "Scribe Dev");
+        assert_eq!(config.max_file_size, 5_000_000);
+        assert_eq!(config.keep_rotated, 5);
+        assert_eq!(config.level, LevelFilter::Info);
+        assert_eq!(config.level_for("app_lib"), LevelFilter::Debug);
+        assert_eq!(config.level_for("scribe_core"), LevelFilter::Debug);
+        assert!(config.stdout);
+        assert_eq!(
+            config.file,
+            Some(LogFile {
+                dir: PathBuf::from("logs"),
+                name: "Scribe Dev".into()
+            })
+        );
+        assert_eq!(
+            config.file.unwrap().path(),
+            Path::new("logs").join("Scribe Dev.log")
+        );
+    }
+
+    /// A shared buffer standing in for stdout.
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// stdout gets exactly the lines the file gets.
+    #[test]
+    fn stdout_gets_the_same_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut logger = logger(dir.path(), "Scribe", MAX_FILE_SIZE, fixed_clock);
+        let console = Buffer::default();
+        logger.console = Some(Mutex::new(Box::new(console.clone())));
+        log_at(
+            &logger,
+            log::Level::Info,
+            "app_lib",
+            "Scribe setup complete",
+        );
+        log_at(&logger, log::Level::Debug, "tauri", "dropped");
+        log_at(&logger, log::Level::Error, "scribe_core::db", "broken");
+        let file = fs::read(dir.path().join("Scribe.log")).unwrap();
+        assert_eq!(*console.0.lock().unwrap(), file);
+        assert_eq!(
+            String::from_utf8(file).unwrap(),
+            "[2026-11-30][17:31:12][INFO][app_lib] Scribe setup complete\n\
+             [2026-11-30][17:31:12][ERROR][scribe_core::db] broken\n"
+        );
+    }
+
+    /// At launch, an old file that cannot be removed (a folder stands in for
+    /// one another program holds) does not stop the logger: the others are
+    /// still removed and the problem is the first line of the log.
+    #[test]
+    fn an_old_file_that_cannot_be_removed_is_reported_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("Scribe_2026-10-01_00-00-00.log");
+        fs::create_dir(&stuck).unwrap();
+        for day in 2..=7 {
+            fs::write(
+                dir.path()
+                    .join(format!("Scribe_2026-10-0{day}_00-00-00.log")),
+                b"old\n",
+            )
+            .unwrap();
+        }
+        let logger = logger(dir.path(), "Scribe", MAX_FILE_SIZE, fixed_clock);
+        log_at(&logger, log::Level::Info, "app_lib", "still logging");
+        assert!(stuck.is_dir());
+        // The oldest regular file went too, to keep the count at five.
+        assert!(!dir.path().join("Scribe_2026-10-02_00-00-00.log").exists());
+        assert!(dir.path().join("Scribe_2026-10-03_00-00-00.log").exists());
+        let text = fs::read_to_string(dir.path().join("Scribe.log")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].starts_with(
+                "[2026-11-30][17:31:12][WARN][scribe_desktop::logging] Could not remove the old log file "
+            ),
+            "{text}"
+        );
+        assert!(
+            lines[0].contains("Scribe_2026-10-01_00-00-00.log"),
+            "{text}"
+        );
+        assert_eq!(
+            lines[1],
+            "[2026-11-30][17:31:12][INFO][app_lib] still logging"
+        );
+    }
+
+    /// An old file that is already gone (another copy of Scribe removed it
+    /// first) is not a problem.
+    #[test]
+    fn an_old_file_already_gone_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = LogFile {
+            dir: dir.path().to_path_buf(),
+            name: "Scribe".into(),
+        };
+        let mut rotating = RotatingFile::open(&file, MAX_FILE_SIZE, 5, fixed_clock).unwrap();
+        rotating.remove_old_file(&dir.path().join("Scribe_2026-10-01_00-00-00.log"));
+        assert!(rotating.notes.is_empty(), "{:?}", rotating.notes);
+        assert_eq!(fs::read(dir.path().join("Scribe.log")).unwrap(), b"");
+    }
+
+    /// A full file that cannot be moved aside (a folder holds its new name)
+    /// keeps taking lines past the limit, says so once, retries only after
+    /// another limit's worth of bytes, and rotates once the way is clear.
+    #[test]
+    fn a_failed_move_backs_off_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("Scribe_2026-11-30_17-31-12.log");
+        fs::create_dir(&blocker).unwrap();
+        let line_length = "[2026-11-30][17:31:12][INFO][app_lib] line 00\n".len() as u64;
+        let logger = logger(dir.path(), "Scribe", 4 * line_length, fixed_clock);
+        for n in 0..10 {
+            log_at(
+                &logger,
+                log::Level::Info,
+                "app_lib",
+                &format!("line {n:02}"),
+            );
+        }
+        let text = fs::read_to_string(dir.path().join("Scribe.log")).unwrap();
+        for n in 0..10 {
+            assert!(text.contains(&format!("] line {n:02}\n")), "{text}");
+        }
+        // Line 04 fails the move; the next try waits for four more lines
+        // (04 to 07), so line 08 tries again, and nothing else does.
+        assert_eq!(
+            text.matches("Could not move the full log file").count(),
+            2,
+            "{text}"
+        );
+        let warning = text.find("Could not move").unwrap();
+        assert!(text[..warning].ends_with("[WARN][scribe_desktop::logging] "));
+        assert!(text[warning..].contains("\n[2026-11-30][17:31:12][INFO][app_lib] line 04\n"));
+        assert!(blocker.is_dir());
+
+        fs::remove_dir(&blocker).unwrap();
+        for n in 10..20 {
+            log_at(
+                &logger,
+                log::Level::Info,
+                "app_lib",
+                &format!("line {n:02}"),
+            );
+        }
+        assert!(
+            dir.path().join("Scribe_2026-11-30_17-31-12.log").is_file(),
+            "{:?}",
+            names(dir.path())
+        );
+        assert!(fs::read_to_string(dir.path().join("Scribe.log"))
+            .unwrap()
+            .ends_with("] line 19\n"));
     }
 }
