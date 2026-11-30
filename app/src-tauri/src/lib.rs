@@ -3,6 +3,7 @@
 //! re-exported here under their old `app_lib::` paths.
 
 pub mod commands;
+pub mod engine_shutdown;
 pub mod tauri_host;
 pub mod tray;
 pub mod window_size;
@@ -261,6 +262,13 @@ fn create_config_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
     }
     Ok(())
 }
+
+/// The engine's shutdown, set by setup once the Core exists and run by the
+/// run loop on a normal quit. Kept out of Tauri's state, where only the Core
+/// lives; the other exits reach it through Tauri's cleanup
+/// (engine_shutdown::shut_down_on_cleanup).
+static ENGINE_SHUTDOWN: std::sync::OnceLock<engine_shutdown::EngineShutdown> =
+    std::sync::OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -533,6 +541,18 @@ pub fn run() {
                 });
             }
             app.manage(core.clone());
+            // The engine shuts down on a normal quit (RunEvent::Exit, below)
+            // and on the exits that skip it: an in-app update and Tauri's
+            // restart paths, which only run Tauri's cleanup (see
+            // engine_shutdown.rs).
+            let shutdown = engine_shutdown::EngineShutdown::new({
+                let core = core.clone();
+                move || core.shutdown()
+            });
+            engine_shutdown::shut_down_on_cleanup(app.handle(), shutdown.clone());
+            if ENGINE_SHUTDOWN.set(shutdown).is_err() {
+                log::error!("The engine's shutdown was set up twice");
+            }
             // The Wayland portals need Scribe's app id and a place to keep
             // the permission they grant, before the hotkeys start.
             #[cfg(target_os = "linux")]
@@ -725,16 +745,18 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|app, event| {
-            // Tear down the resident whisper-server process so no orphan
-            // survives app quit (shutdown is safe to call multiple times).
+        .run(|_app, event| {
+            // A normal quit shuts the engine down here, so no speech engine
+            // process survives it. Tauri's cleanup right after finds it done.
             if let tauri::RunEvent::Exit = event {
                 // The status file, the dictation-state server and the speech
                 // engine, in that order (see Core::shutdown). A setup that
                 // fails never gets here: Tauri panics with "Failed to setup
-                // app" instead, so the Core is always managed by now.
-                match app.try_state::<Core>() {
-                    Some(core) => core.shutdown(),
+                // app" instead, so the shutdown is always set up by now.
+                match ENGINE_SHUTDOWN.get() {
+                    Some(shutdown) => {
+                        shutdown.run("Scribe is quitting");
+                    }
                     None => log::warn!("Scribe exited before its engine was set up"),
                 }
             }
@@ -826,6 +848,26 @@ mod install_identity_tests {
             hooks.contains(&old),
             "installer hook must clear the old publisher key"
         );
+    }
+
+    /// A speech engine left running from the install folder locks its exe
+    /// and the ggml DLLs, so the installer stops each one Scribe ships
+    /// before it copies files (.github/scripts/installer-upgrade.ps1,
+    /// scenario E, runs it).
+    #[test]
+    fn the_installer_stops_every_speech_engine() {
+        let hooks = include_str!("../installer-hooks.nsh");
+        let preinstall = &hooks[hooks.find("!macro NSIS_HOOK_PREINSTALL").unwrap()..];
+        for engine in [
+            "whisper-server.exe",
+            crate::parakeet::SIDECAR_EXECUTABLE,
+            "whisper-cli.exe",
+        ] {
+            assert!(
+                preinstall.contains(&format!("'{engine}'")),
+                "the installer does not stop {engine}"
+            );
+        }
     }
 }
 
@@ -1057,6 +1099,9 @@ mod startup_order_tests {
             "cell.fill(&core)",
             ".watch(",
             "app.manage(core.clone())",
+            // An in-app update ends Scribe through Tauri's cleanup only.
+            "shut_down_on_cleanup(app.handle(), shutdown.clone())",
+            "ENGINE_SHUTDOWN.set(shutdown)",
             "hotkeys::setup(",
             "tray::setup(",
             "create_config_windows(app)",

@@ -14,8 +14,11 @@ on:
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
       - "app/src-tauri/tauri.dev-flavor.conf.json"
+      - "app/src-tauri/tauri.e2e.conf.json"
+      - "app/src-tauri/tauri.unsigned-build.conf.json"
       - ".github/workflows/installer-upgrade.yml"
       - ".github/scripts/installer-upgrade.ps1"
+      - ".github/scripts/check-updater-config.ps1"
   workflow_dispatch:
 
 permissions:
@@ -75,6 +78,8 @@ jobs:
           $setup = @(Get-ChildItem "../target/release/bundle/nsis" -Filter "*-setup.exe")
           if ($setup.Count -ne 1) { throw "Expected one NSIS installer, found $($setup.Count)" }
           Copy-Item $setup[0].FullName "$env:RUNNER_TEMP\candidate-setup.exe"
+          # The release build's updater check, on every change here.
+          ../.github/scripts/check-updater-config.ps1 -Exe "../target/release/Scribe.exe" -Mode release
 
       - name: Download the published installers
         shell: pwsh
