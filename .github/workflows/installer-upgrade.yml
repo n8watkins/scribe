@@ -1,7 +1,7 @@
 name: Installer upgrade
 
 # Builds the NSIS installer from this branch and runs it the way the updater
-# does (`/S /UPDATE`) over the published v0.16.1 and v0.16.2 installers, so the
+# does (`/S /UPDATE`) over the published v0.16.1, v0.16.2 and v0.16.3 installers, so the
 # publisher change (installer-hooks.nsh, bundle.publisher) is proven on a real
 # Windows install: the update lands in the same folder, no second copy appears
 # in the default folder, Windows shows n8builds.dev as the publisher, and the
@@ -86,7 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          foreach ($tag in "v0.16.1", "v0.16.2") {
+          foreach ($tag in "v0.16.1", "v0.16.2", "v0.16.3") {
             $dir = "$env:RUNNER_TEMP\old-$tag"
             gh release download $tag --repo ${{ github.repository }} --pattern "*setup.exe" --dir $dir
             if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installer" }

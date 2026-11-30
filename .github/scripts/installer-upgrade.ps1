@@ -8,6 +8,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# It removes and rewrites the Scribe sign-in entry and uninstalls Scribe, so it
+# must never run on a real PC.
+if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script changes the real Scribe install and sign-in entry" }
 $failures = New-Object System.Collections.Generic.List[string]
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scribe"
 $oldKey = "HKCU:\Software\natkins\Scribe"
@@ -162,6 +165,73 @@ $unrelated.Refresh()
 Check "a same-named program outside the install folder kept running" (-not $unrelated.HasExited)
 Stop-Process -Id $unrelated.Id -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
+Run-Uninstaller $defaultDir
+
+# ---- Scenario F: the sign-in entry the autostart plugin wrote (v0.16.3) ----
+# v0.16.3 still wrote the Run value with tauri-plugin-autostart: the unquoted
+# program, a space and --minimized, plus the 12-byte "on" value in Windows'
+# Startup apps list. The update keeps that entry as it is, and launching its
+# command line starts Scribe hidden in the tray (docs/NATIVE-PHASE2.md, step 3).
+Write-Host "Scenario F: the plugin's sign-in entry survives the update and still starts Scribe in the tray"
+Reset-Machine
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$approvedKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+function Remove-Entry {
+  Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
+  Remove-ItemProperty -LiteralPath $approvedKey -Name "Scribe" -ErrorAction SilentlyContinue
+}
+Remove-Entry
+Run-Installer (Old-Installer "v0.16.3") "/S"
+$exe = Join-Path $defaultDir "Scribe.exe"
+Check "v0.16.3 installed into the default folder" (Test-Path $exe)
+$pluginForm = "$exe --minimized"
+New-Item -Path $runKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value $pluginForm
+New-Item -Path $approvedKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $approvedKey -Name "Scribe" -Type Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0))
+Run-Installer $Candidate "/S /UPDATE"
+Check "Scribe.exe is the new version" ((Get-Item $exe).VersionInfo.ProductVersion -like "$Version*") "(ProductVersion $((Get-Item $exe).VersionInfo.ProductVersion))"
+Check "the update kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+# Run the entry's command line, as Windows does at sign-in.
+$started = Start-Process $exe -ArgumentList "--minimized" -PassThru
+Start-Sleep -Seconds 20
+$started.Refresh()
+Check "Scribe started from the entry and kept running" (-not $started.HasExited)
+# Every visible top-level window of Scribe.exe, except the single-copy guard's
+# own (class `<identifier>-sic`), the event loop's helper window (`Tao Thread
+# Event Target`) and the tray icon's, which are never shown to anyone.
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ScribeWindows {
+  delegate bool EnumProc(IntPtr window, IntPtr parameter);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
+  public static List<string> Visible(int processId) {
+    var found = new List<string>();
+    EnumWindows((window, parameter) => {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner == (uint)processId && IsWindowVisible(window)) {
+        var name = new StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        var kind = name.ToString();
+        if (!kind.EndsWith("-sic") && kind != "Tao Thread Event Target" && kind != "tray_icon_app") found.Add(kind);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+$visible = @([ScribeWindows]::Visible($started.Id))
+Check "Scribe started hidden in the tray" ($visible.Count -eq 0) "(visible windows: $($visible -join ', '))"
+Check "the launch kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+Remove-Entry
 Run-Uninstaller $defaultDir
 
 if ($failures.Count -gt 0) {

@@ -1,6 +1,7 @@
 //! Start Scribe when the user signs in.
 //!
-//! The entry itself is written and removed by the Tauri autostart plugin. On
+//! The entry itself is written and removed by `scribe_desktop::autostart`
+//! (which replaced the Tauri autostart plugin and wrote the same entry). On
 //! Windows it is a `Scribe` value under `HKCU\...\CurrentVersion\Run`, which
 //! is what Settings > Apps > Startup and Task Manager's Startup tab list, and
 //! it starts Scribe with [`SIGN_IN_FLAG`] so Scribe opens to the tray.
@@ -25,8 +26,8 @@
 //! stored setting is applied at launch.
 //!
 //! The entry is written, removed and read through the [`Host`]
-//! (`launch_at_login`, `set_launch_at_login`); the shell registers the plugin
-//! (`tauri_host::autostart_plugin` in app/src-tauri).
+//! (`launch_at_login`, `set_launch_at_login`); the shell's host calls
+//! `scribe_desktop::autostart` (`TauriHost` in app/src-tauri).
 
 use crate::{error::CommandError, host::Host};
 

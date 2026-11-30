@@ -359,7 +359,6 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_host::autostart_plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
@@ -1096,6 +1095,27 @@ mod startup_order_tests {
         assert!(
             !include_str!("../Cargo.toml").contains(concat!("tauri-plugin", "-log")),
             "the log plugin is a dependency again"
+        );
+    }
+
+    /// The sign-in entry is written by `scribe_desktop::autostart` (Phase 2
+    /// step 3). The plugin it replaced is gone, so nothing else writes the
+    /// same entry.
+    #[test]
+    fn the_sign_in_entry_has_one_writer() {
+        let source = include_str!("lib.rs");
+        let plugin = concat!("tauri_plugin", "_autostart");
+        assert!(
+            !source.contains(plugin) && !include_str!("tauri_host.rs").contains(plugin),
+            "the autostart plugin is used again"
+        );
+        assert!(
+            !include_str!("../Cargo.toml").contains(concat!("tauri-plugin", "-autostart")),
+            "the autostart plugin is a dependency again"
+        );
+        assert!(
+            include_str!("tauri_host.rs").contains("autostart::enable(&entry)"),
+            "the host no longer writes the entry through scribe-desktop"
         );
     }
 

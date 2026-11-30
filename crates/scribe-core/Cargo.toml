@@ -51,7 +51,7 @@ dirs = "7"
 
 [target.'cfg(windows)'.dependencies]
 # Reads the sign-in entry and Windows' Startup apps switch for it
-# (src/autostart.rs); the shell's autostart plugin writes the entry.
+# (src/autostart.rs); scribe-desktop writes the entry.
 windows-registry = "0.6"
 windows = { version = "0.58", features = [
     "Win32_Devices_FunctionDiscovery",

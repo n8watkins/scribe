@@ -302,7 +302,7 @@ The rules (`plan`, `classify`, `reconcile_at_launch`, `follow_windows_switch`) s
 **Must match `auto-launch` 0.6.0 as the plugin drives it:**
 
 - Windows: the value `<product name>` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and on enable the `StartupApproved\Run` value of the same name set to the 12-byte "on" value (`windows.rs:7`-`:12`, `:74`-`:95`); disable removes the Run value as the plugin does (read `windows.rs` for what it does to `StartupApproved` and do the same);
-- Linux: `$XDG_CONFIG_HOME/autostart/<product name>.desktop` (or the AppImage path when Scribe runs from one, `tauri-plugin-autostart` `lib.rs:258`-`:262`), with the same keys;
+- Linux: `~/.config/autostart/<product name>.desktop` (the home folder, not `$XDG_CONFIG_HOME`, as the plugin did; or the AppImage path when Scribe runs from one, `tauri-plugin-autostart` `lib.rs:258`-`:262`), with the same keys;
 - macOS: the LaunchAgent `~/Library/LaunchAgents/<product name>.plist` (the plugin's default launcher), the same plist body (`macos.rs:262`-`:305`).
 
 The one intended difference: the Windows value is written quoted, `"<exe>" --minimized`, when Scribe writes it.
@@ -310,7 +310,7 @@ An existing unquoted entry is `Kind::Current` already (`autostart.rs:407`-`:421`
 
 **Tests:**
 
-- unit tests per system on a test location (a registry key under `HKCU\Software\ScribeTest`, a temporary `XDG_CONFIG_HOME`, a temporary home on macOS): enable writes exactly the plugin's entry (byte for byte, apart from the Windows quoting), disable removes it, an entry written in the plugin's form is read back as enabled;
+- unit tests per system on a test location (a registry key under `HKCU\Software\ScribeTest`, a temporary autostart folder on Linux, a temporary LaunchAgents folder on macOS): enable writes exactly the plugin's entry (byte for byte, apart from the Windows quoting), disable removes it, an entry written in the plugin's form is read back as enabled;
 - `autostart.rs`'s existing tests keep passing unchanged;
 - the installer upgrade job: after the published v0.16.3 installs and its Run value is written in the plugin's form, the candidate's first launch keeps it (classified `Current`), and switching "Launch at startup" off and on writes the quoted form; launching the Run value's command line starts Scribe hidden in the tray;
 - the Windows end-to-end job: the Dev build refuses a debug-build entry as today (`autostart_dev_build`), and a release-built Dev copy writes and removes `Scribe Dev`, never `Scribe`.
