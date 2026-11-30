@@ -271,4 +271,54 @@ mod tests {
         }
         assert!(overlays >= 4, "found only {overlays} config overlays");
     }
+
+    /// Only the e2e overlay may fetch updates over plain HTTP or from this
+    /// machine, and only the base config names the update key: every other
+    /// config is one a shipped build is made from (release.yml checks the
+    /// built executable as well). Reads the folder,
+    /// so a new overlay is checked too.
+    #[test]
+    fn only_the_e2e_config_fetches_updates_insecurely() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !(name.starts_with("tauri") && name.ends_with(".json")) {
+                continue;
+            }
+            let config: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let updater = &config["plugins"]["updater"];
+            if name != "tauri.conf.json" {
+                // The e2e build's throwaway key comes from a config made per
+                // run, outside the repo.
+                assert!(
+                    updater.get("pubkey").is_none(),
+                    "{name} replaces the production update key"
+                );
+            }
+            let insecure = updater["dangerousInsecureTransportProtocol"] == true;
+            let endpoints: Vec<&str> = updater["endpoints"]
+                .as_array()
+                .map(|list| list.iter().filter_map(|e| e.as_str()).collect())
+                .unwrap_or_default();
+            if name == "tauri.e2e.conf.json" {
+                assert!(
+                    endpoints.iter().all(|e| e.starts_with("http://127.0.0.1:")),
+                    "{name} must only fetch from the local test server"
+                );
+                continue;
+            }
+            checked += 1;
+            assert!(!insecure, "{name} allows updates over plain HTTP");
+            for endpoint in endpoints {
+                assert!(
+                    endpoint.starts_with("https://github.com/n8watkins/scribe/"),
+                    "{name} fetches updates from {endpoint}"
+                );
+            }
+        }
+        assert!(checked >= 5, "checked only {checked} configs");
+    }
 }

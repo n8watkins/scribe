@@ -14,6 +14,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/e2e-windows.yml"
+      - ".github/scripts/check-updater-config.ps1"
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/e2e-windows.yml"
+      - ".github/scripts/check-updater-config.ps1"
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -177,9 +179,9 @@ jobs:
           powershell.exe -NoProfile -NonInteractive -Command "Add-Type -TypeDefinition ([IO.File]::ReadAllText('e2e\windows\fake_installer.cs')) -OutputAssembly '$dir\installer.exe' -OutputType ConsoleApplication"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dir\installer.exe")) { throw "Compiling the stand-in installer failed" }
           $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-          npx tauri signer generate --ci -w "$dir\update.key"
+          npx --no-install tauri signer generate --ci -w "$dir\update.key"
           if ($LASTEXITCODE -ne 0) { throw "Making the test update key failed" }
-          npx tauri signer sign -f "$dir\update.key" --app-version 0.99.0 "$dir\installer.exe"
+          npx --no-install tauri signer sign -f "$dir\update.key" --app-version 0.99.0 "$dir\installer.exe"
           if ($LASTEXITCODE -ne 0) { throw "Signing the stand-in installer failed" }
           $pubkey = (Get-Content "$dir\update.key.pub" -Raw).Trim()
           @{ plugins = @{ updater = @{ pubkey = $pubkey } } } | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\tauri.e2e-update-key.conf.json" -Encoding utf8
@@ -209,6 +211,9 @@ jobs:
           # looking for this name; here it must be found, or that check is blind.
           $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe.FullName))
           if (-not $text.Contains("SCRIBE_E2E_AUDIO_WAV")) { throw "The test build lacks the test audio input" }
+          # Likewise for the release check on the updater config: this build
+          # must carry the e2e one, or that check is blind.
+          ../.github/scripts/check-updater-config.ps1 -Exe $exe.FullName -Mode e2e
           if (-not (Test-Path "../target/release/bin/windows/whisper-server.exe")) {
             throw "whisper.cpp was not copied next to the build"
           }
