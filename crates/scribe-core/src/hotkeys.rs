@@ -312,9 +312,8 @@ struct ChordWatcherHandle {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// The registered hotkeys and their live state, kept in Tauri's managed
-/// state. A cheap handle: clones share one [`HotkeyRuntime`] (Tauri state
-/// and `core::Core` hold the same one).
+/// The registered hotkeys and their live state, held by `core::Core`. A
+/// cheap handle: clones share one [`HotkeyRuntime`].
 #[derive(Clone, Default)]
 pub struct HotkeyRuntimeState(Arc<HotkeyRuntime>);
 

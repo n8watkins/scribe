@@ -405,13 +405,15 @@ fn paste_transcript_text(
     emit_events: bool,
 ) -> Result<OutputResult, CommandError> {
     let host = core.host().as_ref();
-    emit_output_started(
-        host,
-        transcript,
-        OutputAction::Paste,
-        &output_mode,
-        Some(&paste_method),
-    );
+    if emit_events {
+        emit_output_started(
+            host,
+            transcript,
+            OutputAction::Paste,
+            &output_mode,
+            Some(&paste_method),
+        );
+    }
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
             emit_state_snapshot(core, snapshot)
@@ -456,7 +458,9 @@ fn paste_transcript_text(
 }
 
 /// Announces how an output ended, when `emit_events` is set (a dictation or
-/// a transcript the user picked; the selected-text transform sends nothing):
+/// a transcript the user picked; the selected-text transform sends nothing,
+/// and neither does its `scribe:output-started`, which each path sends only
+/// under the same flag):
 /// `scribe:output-completed` and, for a paste Scribe held back, the system
 /// notification after it; or `scribe:output-failed`, exactly once. The
 /// dictation relies on this being the only `scribe:output-failed` for its
@@ -492,13 +496,15 @@ fn copy_transcript_text(
     output_mode: OutputMode,
     emit_events: bool,
 ) -> Result<OutputResult, CommandError> {
-    emit_output_started(
-        host,
-        transcript,
-        OutputAction::CopyClipboard,
-        &output_mode,
-        None,
-    );
+    if emit_events {
+        emit_output_started(
+            host,
+            transcript,
+            OutputAction::CopyClipboard,
+            &output_mode,
+            None,
+        );
+    }
     let result = (|| {
         system.set_clipboard_text(&transcript.text)?;
 
@@ -530,13 +536,15 @@ fn copy_and_paste_transcript_text(
 ) -> Result<OutputResult, CommandError> {
     let host = core.host().as_ref();
     let output_mode = OutputMode::CopyAndPaste;
-    emit_output_started(
-        host,
-        transcript,
-        OutputAction::CopyAndPaste,
-        &output_mode,
-        None,
-    );
+    if emit_events {
+        emit_output_started(
+            host,
+            transcript,
+            OutputAction::CopyAndPaste,
+            &output_mode,
+            None,
+        );
+    }
     let result = (|| {
         let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
             emit_state_snapshot(core, snapshot)
@@ -1915,15 +1923,13 @@ mod tests {
     }
 
     /// The selected-text transform pastes with events off: whether the paste
-    /// lands or fails, no outcome and no notification is sent. (Today it
-    /// still sends `scribe:output-started`, which this pins.)
+    /// lands or fails, no start, no outcome and no notification is sent.
     #[test]
     fn the_transform_paste_announces_no_outcome() {
         for (failing, expected) in [
             (
                 None,
                 vec![
-                    "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
                     "PasteBlock(None)",
@@ -1938,7 +1944,6 @@ mod tests {
             (
                 Some(Sys::EnsureForeignFocus),
                 vec![
-                    "scribe:output-started",
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
                     "scribe:app-state Ready",
@@ -1969,13 +1974,68 @@ mod tests {
         assert_eq!(
             trace(&test.host, &system),
             [
-                "scribe:output-started",
                 "EnsureForeignFocus",
                 "PasteBlock(None)",
                 "SetPrivateClipboardText(\"rewritten\")",
             ]
         );
         test.core.shutdown();
+    }
+
+    /// All three output paths announce `scribe:output-started` only when
+    /// events are on, next to their outcome: with `emit_events` false there
+    /// is no start and no failure; with it true, exactly one of each.
+    #[test]
+    fn output_started_follows_emit_events_on_every_path() {
+        type Run = fn(&TestCore, &FakeSystem, bool) -> Result<OutputResult, CommandError>;
+        let paths: [(&str, Run); 3] = [
+            ("paste", |test, system, emit| {
+                paste_transcript_text(
+                    &test.core,
+                    system,
+                    &hello(),
+                    OutputMode::AutoPaste,
+                    PasteMethod::DirectInsert,
+                    None,
+                    emit,
+                )
+            }),
+            ("copy", |test, system, emit| {
+                copy_transcript_text(
+                    test.host.as_ref(),
+                    system,
+                    &hello(),
+                    OutputMode::CopyClipboard,
+                    emit,
+                )
+            }),
+            ("copy and paste", |test, system, emit| {
+                copy_and_paste_transcript_text(&test.core, system, &hello(), None, emit)
+            }),
+        ];
+
+        for (name, run) in paths {
+            for emit in [false, true] {
+                let test = TestCore::new();
+                to_ready(test.core.backend());
+                // Fail the first step of each path so a failure is announced.
+                let failing = if name == "paste" {
+                    Sys::TypeText(String::new())
+                } else {
+                    Sys::SetClipboardText(String::new())
+                };
+                let system = FakeSystem::new(&test.host).failing(failing);
+
+                assert!(run(&test, &system, emit).is_err(), "{name}");
+
+                let trace = trace(&test.host, &system);
+                let events = |event: &str| trace.iter().filter(|line| *line == event).count();
+                let want = usize::from(emit);
+                assert_eq!(events("scribe:output-started"), want, "{name} emit={emit}");
+                assert_eq!(events("scribe:output-failed"), want, "{name} emit={emit}");
+                test.core.shutdown();
+            }
+        }
     }
 
     /// Pasting or copying a transcript the user picked announces its
