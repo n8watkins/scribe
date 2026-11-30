@@ -32,6 +32,9 @@
 //!   `HKLM` first and fell back to `HKCU` on "access denied", so only an
 //!   elevated Scribe wrote the machine-wide place, where Scribe's own rules
 //!   (which read `HKCU`) never looked. Reading and removing still cover both.
+//! - A Linux `Exec=` path with a space or another reserved character is quoted
+//!   and escaped as the Desktop Entry specification says; the plugin wrote it
+//!   bare, so such a path did not start. Plain paths are unchanged.
 //! - Text written into a plist is escaped for XML (the plugin's was not, so a
 //!   `&` in a path wrote a file macOS could not read).
 //!
@@ -106,6 +109,33 @@ fn windows_command(entry: &Entry) -> String {
     command
 }
 
+/// The program in a `.desktop` `Exec=` line. A plain path is written as
+/// `auto-launch` wrote it; one with a space or another reserved character is
+/// quoted and escaped as the Desktop Entry specification says (the plugin
+/// wrote it bare, so a path with a space did not start).
+#[allow(dead_code)]
+fn desktop_exec(path: &str) -> String {
+    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+    if !path.chars().any(|c| RESERVED.contains(c)) {
+        return path.to_string();
+    }
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        match c {
+            // Escaped inside quotes, then the backslash itself doubled for
+            // the file's own string escaping.
+            '"' | '`' | '$' => {
+                quoted.push_str("\\\\");
+                quoted.push(c);
+            }
+            '\\' => quoted.push_str("\\\\\\\\"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// The Linux `.desktop` file (`auto-launch` `linux.rs:217`-`:232`, with its
 /// trailing space after `Exec=<path>` when there are no arguments).
 #[allow(dead_code)]
@@ -121,7 +151,7 @@ fn desktop_file(entry: &Entry) -> String {
         Terminal=false",
         entry.name,
         entry.name,
-        entry.exe,
+        desktop_exec(&entry.exe),
         entry.args.join(" ")
     )
 }
@@ -244,7 +274,11 @@ mod imp {
     }
 
     pub fn disable_in(entry: &Entry, places: &Places) -> io::Result<()> {
-        for root in roots(places) {
+        let mut targets = vec![(CURRENT_USER, false)];
+        if places.machine_wide {
+            targets.insert(0, (LOCAL_MACHINE, true));
+        }
+        for (root, is_machine) in targets {
             let removed = root
                 .options()
                 .write()
@@ -255,7 +289,7 @@ mod imp {
                 Err(error) if is_not_found(&error) => {}
                 // A machine-wide value Scribe cannot touch is not the entry
                 // this copy wrote.
-                Err(error) if is_denied(&error) && !std::ptr::eq(root, CURRENT_USER) => {}
+                Err(error) if is_denied(&error) && is_machine => {}
                 Err(error) => return Err(io_error(error)),
             }
         }
@@ -284,9 +318,14 @@ mod imp {
             {
                 Ok(value) => {
                     let bytes: &[u8] = &value;
-                    // "On" is a value whose last eight bytes are zero; one
-                    // too short to tell counts as on.
-                    if bytes.len() >= 8 && !bytes.iter().rev().take(8).all(|byte| *byte == 0) {
+                    // The same rule as `scribe_core::autostart` (its
+                    // `approved_is_on`): the first byte is even when the
+                    // entry is on (02) and odd when it is off (03). The
+                    // plugin tested the last eight bytes for zeros instead;
+                    // Windows writes both together (02 and zeros, 03 and a
+                    // timestamp), so they never differ on real values, and
+                    // one rule keeps this answer the engine's.
+                    if bytes.first().is_some_and(|first| first % 2 != 0) {
                         return Ok(false);
                     }
                 }
@@ -509,7 +548,7 @@ mod imp {
         use super::*;
 
         fn entry() -> Entry {
-            Entry::new("Scribe Test", "/opt/Scribe Test/scribe", &[])
+            Entry::new("Scribe Test", "/opt/scribe-test/scribe", &[])
         }
 
         #[test]
@@ -523,7 +562,7 @@ mod imp {
             assert_eq!(
                 written,
                 "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Scribe Test\n\
-                 Comment=Scribe Test startup script\nExec=/opt/Scribe Test/scribe \n\
+                 Comment=Scribe Test startup script\nExec=/opt/scribe-test/scribe \n\
                  StartupNotify=false\nTerminal=false"
             );
             assert!(file(&dir, &entry()).exists());
@@ -542,7 +581,7 @@ mod imp {
             enable_in(&dir, &entry()).unwrap();
             assert!(fs::read_to_string(file(&dir, &entry()))
                 .unwrap()
-                .contains("Exec=/opt/Scribe Test/scribe"));
+                .contains("Exec=/opt/scribe-test/scribe"));
         }
 
         #[test]
@@ -650,6 +689,21 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path with a space is quoted for `Exec=`, as the Desktop Entry
+    /// specification says; a plain one is written bare, as the plugin did.
+    #[test]
+    fn the_exec_line_quotes_what_needs_it() {
+        assert_eq!(desktop_exec("/opt/scribe/scribe"), "/opt/scribe/scribe");
+        assert_eq!(
+            desktop_exec("/opt/My Apps/scribe"),
+            "\"/opt/My Apps/scribe\""
+        );
+        assert_eq!(desktop_exec("/o/a\"b$c`d"), "\"/o/a\\\\\"b\\\\$c\\\\`d\"");
+        assert_eq!(desktop_exec("/o/a\\b c"), "\"/o/a\\\\\\\\b c\"");
+        let entry = Entry::new("Scribe", "/opt/My Apps/scribe", &[]);
+        assert!(desktop_file(&entry).contains("\nExec=\"/opt/My Apps/scribe\" \n"));
+    }
 
     #[test]
     fn windows_command_quotes_the_program() {

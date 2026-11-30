@@ -8,6 +8,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# It removes and rewrites the Scribe sign-in entry and uninstalls Scribe, so it
+# must never run on a real PC.
+if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script changes the real Scribe install and sign-in entry" }
 $failures = New-Object System.Collections.Generic.List[string]
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scribe"
 $oldKey = "HKCU:\Software\natkins\Scribe"
@@ -187,6 +190,7 @@ Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value $pluginForm
 New-Item -Path $approvedKey -Force | Out-Null
 Set-ItemProperty -LiteralPath $approvedKey -Name "Scribe" -Type Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0))
 Run-Installer $Candidate "/S /UPDATE"
+Check "Scribe.exe is the new version" ((Get-Item $exe).VersionInfo.ProductVersion -like "$Version*") "(ProductVersion $((Get-Item $exe).VersionInfo.ProductVersion))"
 Check "the update kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
 # Run the entry's command line, as Windows does at sign-in.
 $started = Start-Process $exe -ArgumentList "--minimized" -PassThru
