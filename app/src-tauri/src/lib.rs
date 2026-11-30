@@ -674,13 +674,15 @@ pub fn run() {
             log::info!("Scribe setup complete");
             // Launches that came in while Scribe was starting are acted on
             // now, off the setup thread (a remote command may take a moment).
-            let waiting = SECOND_LAUNCHES.open();
-            if !waiting.is_empty() {
-                log::info!(
-                    "Acting on {} launch(es) that came in during startup",
-                    waiting.len()
-                );
-                std::thread::spawn(move || waiting.into_iter().for_each(process_second_launch));
+            if SECOND_LAUNCHES.open() {
+                log::info!("Acting on the launches that came in during startup");
+                // One thread drains them in order; a launch that arrives
+                // meanwhile queues behind them (see LaunchGate).
+                std::thread::spawn(|| {
+                    while let Some(launch) = SECOND_LAUNCHES.next_held() {
+                        process_second_launch(launch);
+                    }
+                });
             }
             Ok(())
         })
