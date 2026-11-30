@@ -7,7 +7,7 @@ Phase 1 separates the engine (`crates/scribe-core`) from the interface inside to
 - P1-2 added the seams: `Paths`, `CoreEvent`, `Host`, `Core`, and split the Tauri commands into one shell file per domain.
 - P1-3 converted the engine modules from `AppHandle` to `&Core` and `Host`, in seven parallel lanes (#145 to #155).
 - P1-4 removes what P1-3 left behind (the `AppHandle` wrappers and parameters, the individually managed state, the `shell` free functions) and makes the engine free of Tauri, in six steps.
-  Step 1 (`seams` #159, `e2e-log-check` #158), step 2 (`output` #163, `data` #161, `audio` #165, `models` #162, `sync` #160, `hotkeys` #164), step 3 (#169, #170, #171), step 4 (`sweep` #172), step 4b (`test-seams` #174) and step 5 (`drop-tauri` #173) are merged, and step 6 (`rename`) is in review.
+  Step 1 (`seams` #159, `e2e-log-check` #158), step 2 (`output` #163, `data` #161, `audio` #165, `models` #162, `sync` #160, `hotkeys` #164), step 3 (#169, #170, #171), step 4 (`sweep` #172), step 4b (`test-seams` #174), step 5 (`drop-tauri` #173) and step 6 (`rename` #176) are merged.
   Each step has its own section under "For P1-4", written so that it can be handed to a fresh agent with this file as its only instructions.
 
 The sections for steps 3, 4, 4b and 5 are records of what those steps did, and they use the function names of that time, with a `_with` suffix; step 6 dropped it (see "Step 6: `rename`").
@@ -155,7 +155,7 @@ It is done when `lib.rs` setup calls `app.manage(` exactly once (for the `Core`,
 | 4 | `sweep` | merged: #172 |
 | 4b | `test-seams` | merged: #174 |
 | 5 | `drop-tauri` | merged: #173 |
-| 6 | `rename` | in review: #176 |
+| 6 | `rename` | merged: #176 |
 
 A step starts when the steps before it are merged, and merges main into its branch before it merges.
 Each step follows "Rules every remaining step keeps" and "Definition of done for every step", and these names stay as they are until step 6: the types `Core` holds (`DictationWorker`, `WarmTranscriber`, `HotkeyRuntimeState`, `BackendState`, `ReplacementStore`, `NoteSyncWorker`, `DictationServer`), each a cheap `Clone` handle, and the signatures `Core::shutdown` calls (`DictationServer::shutdown`, `WarmTranscriber::shutdown`, `status_file::publish_idle`).
@@ -429,7 +429,7 @@ It starts after step 4 and runs in parallel with step 4b.
 ### Step 6: `rename`
 
 **Owns:** every engine file, and the shell files that call a renamed function.
-It started when steps 4b and 5 were merged, and it is in review as #176.
+It started when steps 4b and 5 were merged, and it was merged as #176.
 
 **Result:** every function the list below does not keep lost its `_with` suffix, each renamed on its own with its callers and the workspace compiled after each group, in one commit per group of modules.
 The following needed more than the suffix:
