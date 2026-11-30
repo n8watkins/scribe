@@ -277,7 +277,9 @@ fn tail<T>(items: &[T], count: usize) -> &[T] {
 }
 
 /// The end of the most recently written `.log` file in the app's log folder.
-fn read_newest_log(dir: &Path) -> Option<String> {
+/// Public for the shell's logger (`scribe_desktop::logging`), whose test
+/// checks that this finds the file it writes.
+pub fn read_newest_log(dir: &Path) -> Option<String> {
     let newest = newest_log_file(dir)?;
     let mut file = fs::File::open(newest).ok()?;
     let length = file.metadata().ok()?.len();

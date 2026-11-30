@@ -270,8 +270,43 @@ fn create_config_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
 static ENGINE_SHUTDOWN: std::sync::OnceLock<engine_shutdown::EngineShutdown> =
     std::sync::OnceLock::new();
 
+/// Starts Scribe's log (`scribe_desktop::logging`) where `tauri-plugin-log`
+/// wrote it: the app's log folder (Tauri's `app_log_dir()`, the engine's
+/// `Paths::log_dir()`), in a file named after the product (`Scribe.log`,
+/// `Scribe Dev.log`). A log file that cannot be opened leaves the log on
+/// stdout, with the reason as its first line, instead of stopping Scribe.
+fn start_logging<R: tauri::Runtime>(
+    context: &tauri::Context<R>,
+) -> Option<scribe_desktop::logging::LogGuard> {
+    use scribe_desktop::logging::{self, LogConfig};
+
+    let product_name = &context.package_info().name;
+    let config = match paths::Paths::resolve(&context.config().identifier, product_name) {
+        Ok(paths) => LogConfig::new(paths.log_dir(), product_name.clone()),
+        Err(error) => {
+            let guard = logging::init(LogConfig::stdout_only()).ok();
+            log::error!("Scribe has no log file: {}", error);
+            return guard;
+        }
+    };
+    match logging::init(config.clone()) {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            let guard = logging::init(config.without_file()).ok();
+            log::error!("Scribe is logging to stdout only. {}", error);
+            guard
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Built first, before the builder, for the identifier and product name
+    // the log is named after; the same values `TauriHost::new` checks.
+    let context = tauri::generate_context!();
+    // The log starts before anything else, so even a panic during startup
+    // reaches the file. Kept for the life of the process.
+    let _log = start_logging(&context);
     install_panic_logger();
     tauri::Builder::default()
         // The single-instance plugin must be the first plugin registered so
@@ -305,29 +340,6 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .level(log::LevelFilter::Info)
-                .level_for("app_lib", log::LevelFilter::Debug)
-                .level_for("scribe_core", log::LevelFilter::Debug)
-                // The plugin defaults (40 KB max, KeepOne) self-delete the log
-                // every ~40 KB, so under normal dictation the file churns past
-                // a few sessions within minutes and nothing older survives —
-                // useless when a user reports "it failed an hour ago." Keep a
-                // few MB across several rotated files, and stamp timestamps in
-                // the user's local time so log lines line up with the clock
-                // they saw the problem on.
-                .max_file_size(5_000_000)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
-                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
-                .targets([
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
-                    }),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                ])
-                .build(),
-        )
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -743,7 +755,7 @@ pub fn run() {
             commands::shell::check_for_update,
             commands::shell::open_release_page
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|_app, event| {
             // A normal quit shuts the engine down here, so no speech engine
@@ -1046,6 +1058,41 @@ mod startup_order_tests {
                 window["label"]
             );
         }
+    }
+
+    /// The log starts first in `run()`: before the panic hook that logs into
+    /// it and before the Tauri builder, so nothing logged at startup is lost.
+    /// The log plugin it replaced is gone (Phase 2 step 1): two global
+    /// loggers can never both be set up.
+    #[test]
+    fn the_log_starts_first() {
+        let source = include_str!("lib.rs");
+        let start = source.find("pub fn run() {").unwrap();
+        let run = &source[start..];
+        let steps = [
+            "let context = tauri::generate_context!();",
+            "start_logging(&context)",
+            "install_panic_logger();",
+            "tauri::Builder::default()",
+            ".build(context)",
+        ];
+        let mut previous = 0;
+        for step in steps {
+            let at = run
+                .find(step)
+                .unwrap_or_else(|| panic!("run() no longer has `{step}`"));
+            assert!(at >= previous, "`{step}` runs out of order");
+            previous = at;
+        }
+        let plugin = concat!("tauri_plugin", "_log");
+        assert!(
+            !source.contains(plugin),
+            "the log plugin is registered again"
+        );
+        assert!(
+            !include_str!("../Cargo.toml").contains(concat!("tauri-plugin", "-log")),
+            "the log plugin is a dependency again"
+        );
     }
 
     /// Setup creates the windows only after the last `manage()` call, so no
