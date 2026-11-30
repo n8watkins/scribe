@@ -60,7 +60,7 @@ The macOS and Linux builds are betas: every release builds, installs, launches a
 | Native app coming (built with Slint); today's app until then | Today's app (Tauri), works now | Today's app (Tauri), works now |
 
 On Windows the native build uses much less memory.
-For example, N8 Tray's window measured 66 MB in the current app and about 5 MB native.
+Today's Scribe window uses about 200 MB, most of it the built-in browser that draws it; the same change took N8 Tray's window from 66 MB to about 5 MB.
 On macOS and Linux the apps use the cross-platform (Tauri) version, and new features usually reach Windows first.
 
 ## Install (for users)
