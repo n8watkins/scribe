@@ -410,7 +410,6 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_host::autostart_plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
@@ -1168,8 +1167,7 @@ mod startup_order_tests {
 
     /// The single-copy guard is Scribe's own (Phase 2 step 2): the plugin is
     /// neither registered nor a dependency, because two guards would each
-    /// think they are the first copy, and the handler it runs waits for the
-    /// app handle that setup fills.
+    /// think they are the first copy.
     #[test]
     fn the_single_copy_guard_is_ours() {
         let source = include_str!("lib.rs");
@@ -1188,12 +1186,47 @@ mod startup_order_tests {
             returned < builder,
             "a forwarded launch must return before Tauri builds anything"
         );
+        // Setup hands the guard to Tauri's exit clean-up first (a restart
+        // after an update runs the clean-up before it starts the new copy;
+        // Tauri ends the process without destructors), then sets the app
+        // handle, and opens the gate for held launches only at its very end.
         let setup = source.find(".setup(move |app| {").unwrap();
-        let filled = source[setup..].find("APP_HANDLE.set(").unwrap();
-        let managed = source[setup..].find("app.manage(").unwrap();
+        let setup_end = setup + source[setup..].find(".on_window_event(").unwrap();
+        let setup = &source[setup..setup_end];
+        let held = setup.find("instance_guard::hold_until_cleanup(").unwrap();
+        let filled = setup.find("APP_HANDLE.set(").unwrap();
+        let managed = setup.find("app.manage(").unwrap();
+        let windows = setup.find("create_config_windows(app)").unwrap();
+        let opened = setup.find("SECOND_LAUNCHES.open()").unwrap();
         assert!(
-            filled < managed,
-            "the handler's app handle is set first in setup"
+            held < filled && filled < managed,
+            "the guard and app handle come first in setup"
+        );
+        assert!(
+            windows < opened,
+            "held launches are replayed once the windows exist"
+        );
+        assert_eq!(setup.matches("SECOND_LAUNCHES.open()").count(), 1);
+    }
+
+    /// The sign-in entry is written by `scribe_desktop::autostart` (Phase 2
+    /// step 3). The plugin it replaced is gone, so nothing else writes the
+    /// same entry.
+    #[test]
+    fn the_sign_in_entry_has_one_writer() {
+        let source = include_str!("lib.rs");
+        let plugin = concat!("tauri_plugin", "_autostart");
+        assert!(
+            !source.contains(plugin) && !include_str!("tauri_host.rs").contains(plugin),
+            "the autostart plugin is used again"
+        );
+        assert!(
+            !include_str!("../Cargo.toml").contains(concat!("tauri-plugin", "-autostart")),
+            "the autostart plugin is a dependency again"
+        );
+        assert!(
+            include_str!("tauri_host.rs").contains("autostart::enable(&entry)"),
+            "the host no longer writes the entry through scribe-desktop"
         );
     }
 

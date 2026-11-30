@@ -9,7 +9,7 @@
 
 use app_lib::{
     events::CoreEvent,
-    tauri_host::{app_version, autostart_plugin, paths_mismatches, resolve_paths},
+    tauri_host::{app_version, paths_mismatches, resolve_paths},
 };
 use tauri::{
     test::{mock_builder, mock_context, noop_assets, MockRuntime},
@@ -103,20 +103,4 @@ fn the_hosts_version_is_the_apps_from_any_thread() {
         .join()
         .unwrap();
     assert_eq!(answered, "0.16.4-57");
-}
-
-/// The shell builds the autostart plugin itself, and registering it gives
-/// `TauriHost`'s launch-at-login calls their manager. Neither writes nor
-/// removes a startup entry.
-#[test]
-fn the_shell_builds_the_autostart_plugin() {
-    use tauri::Manager;
-    use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
-
-    let app = mock_builder()
-        .plugin(autostart_plugin())
-        .build(mock_context(noop_assets()))
-        .unwrap();
-    assert!(app.try_state::<AutoLaunchManager>().is_some());
-    let _ = app.autolaunch();
 }

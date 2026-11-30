@@ -34,6 +34,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import winreg
 import zlib
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1488,6 +1489,87 @@ class Run:
         stays("Scribe to keep running in the tray", self.app.alive, 2)
         check(user32.IsWindow(window), "Closing the dashboard destroyed it instead of hiding it")
 
+    def launch_at_startup_entry(self) -> None:
+        """Switching "Launch at startup" on writes this copy's own sign-in entry (a release-built
+        Scribe Dev writes `Scribe Dev`, never `Scribe`), quoted and starting Scribe
+        in the tray, and switching it off removes it again."""
+        run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+        def value(name: str) -> str | None:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key) as key:
+                    return winreg.QueryValueEx(key, name)[0]
+            except FileNotFoundError:
+                return None
+
+        check(value("Scribe Dev") is None, f"A Scribe Dev entry is already there: {value('Scribe Dev')}")
+        # The page's commands, as the Hotkeys scenarios reach them (they connect later).
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
+            wait_until("the Scribe Dev sign-in entry", lambda: value("Scribe Dev") is not None, 10)
+            check(
+                (value("Scribe Dev") or "").lower() == f'"{self.app.exe}" --minimized'.lower(),
+                f"The sign-in entry is {value('Scribe Dev')!r}, not the quoted path and --minimized",
+            )
+            check(value("Scribe") is None, "Scribe Dev wrote the stable Scribe entry")
+        finally:
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+            if commands is not self.commands:
+                commands.close()
+        wait_until("the Scribe Dev sign-in entry to go", lambda: value("Scribe Dev") is None, 10)
+
+    def plugin_sign_in_entry_is_migrated(self) -> None:
+        """An entry the autostart plugin wrote (the program unquoted, then
+        `--minimized`, and the 12-byte "on" value in Windows' Startup apps list)
+        is switched off by removing only the Run value, and switched on again as
+        the quoted form (docs/NATIVE-PHASE2.md, step 3)."""
+        run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        approved_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+        on = bytes([2] + [0] * 11)
+
+        def read(key_path: str, name: str):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                    return winreg.QueryValueEx(key, name)[0]
+            except FileNotFoundError:
+                return None
+
+        def cleanup() -> None:
+            for key_path in (run_key, approved_key):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+                        winreg.DeleteValue(key, "Scribe Dev")
+                except FileNotFoundError:
+                    pass
+
+        check(read(run_key, "Scribe Dev") is None, "A Scribe Dev entry is already there")
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            # The setting is on, as it was when the plugin's entry was written;
+            # then the entry is put back in the plugin's form.
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
+            wait_until("the entry to be written", lambda: read(run_key, "Scribe Dev") is not None, 10)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, run_key) as key:
+                winreg.SetValueEx(key, "Scribe Dev", 0, winreg.REG_SZ, f"{self.app.exe} --minimized")
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, approved_key) as key:
+                winreg.SetValueEx(key, "Scribe Dev", 0, winreg.REG_BINARY, on)
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+            wait_until("the plugin's entry to be removed", lambda: read(run_key, "Scribe Dev") is None, 10)
+            check(read(approved_key, "Scribe Dev") == on, "Switching off changed Windows' Startup apps value")
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
+            wait_until("the entry to be written again", lambda: read(run_key, "Scribe Dev") is not None, 10)
+            check(
+                (read(run_key, "Scribe Dev") or "").lower() == f'"{self.app.exe}" --minimized'.lower(),
+                f"The entry is {read(run_key, 'Scribe Dev')!r}, not the quoted form",
+            )
+            check(read(approved_key, "Scribe Dev") == on, "Switching on left Windows' Startup apps value off")
+        finally:
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+            if commands is not self.commands:
+                commands.close()
+            cleanup()
+
     def toggle_paste_restores_clipboard(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before toggle"
@@ -2457,6 +2539,8 @@ class Run:
                     ("The windows are per-monitor DPI aware (V2)", self.windows_are_per_monitor_dpi_aware),
                     ("A second launch brings the window forward and exits", self.second_launch_brings_the_window_forward),
                     ("A second launch with `toggle` runs the dictation", self.second_launch_toggles_dictation),
+                    ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
+                    ("Launch at startup: an entry the autostart plugin wrote is switched off and on", self.plugin_sign_in_entry_is_migrated),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
                     ("A slow app still pastes the dictation", self.slow_app_paste),
