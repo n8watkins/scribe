@@ -63,21 +63,23 @@
 !macroend
 
 ;
-; PREINSTALL: kill Scribe's leftover whisper-server.exe before overwriting files.
-; The resident whisper backend (bin/windows/whisper-server.exe) loads
-; ggml-*.dll; if a previous run exited non-gracefully (crash, force-kill, an
-; interrupted update) the child can orphan and keep those DLLs locked, which
-; makes the next install fail with "Error opening file for writing:
-; ...\bin\windows\ggml-base.dll". Killing it here lets the overwrite succeed.
-; Match the executable's full path. Killing by image name would also terminate
-; an unrelated whisper.cpp server owned by another application or the user.
-; Failures are ignored because there is normally nothing to stop.
+; PREINSTALL: kill Scribe's leftover speech engines before overwriting files.
+; Each of them (bin/windows/whisper-server.exe, the Parakeet sidecar
+; scribe-parakeet.exe and whisper-cli.exe) loads the ggml-*.dll next to it; if
+; a previous run exited non-gracefully (crash, force-kill, an interrupted
+; update) one can orphan and keep its exe and those DLLs locked, which makes
+; the next install fail with "Error opening file for writing:
+; ...\bin\windows\ggml-base.dll". Killing them here lets the overwrite succeed.
+; Scribe stops its engines itself before it starts an update, so normally there
+; is nothing to stop. Match each executable's full path. Killing by image name
+; would also terminate an unrelated whisper.cpp program owned by another
+; application or the user. Failures are ignored.
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
     !insertmacro SCRIBE_ADOPT_OLD_INSTALL_DIR
     SetOutPath $INSTDIR
   ${EndIf}
-  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$target) Get-CimInstance Win32_Process | Where-Object { $$_.Name -ieq 'whisper-server.exe' -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath($$target) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows\whisper-server.exe"`
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$names = 'whisper-server.exe', 'scribe-parakeet.exe', 'whisper-cli.exe'; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows"`
   Sleep 300
 !macroend
