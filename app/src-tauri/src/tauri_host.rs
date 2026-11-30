@@ -12,8 +12,8 @@ use scribe_core::{
     paths::Paths,
     settings::AppSettings,
 };
-use tauri::{plugin::TauriPlugin, AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_autostart::ManagerExt as _;
+use scribe_desktop::autostart::{self, Entry};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, Shortcut};
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_opener::OpenerExt as _;
@@ -29,8 +29,8 @@ pub struct TauriHost {
 impl TauriHost {
     pub fn new(app: AppHandle, paths: Paths) -> Self {
         let flavor = Flavor::from_identifier(&app.config().identifier);
-        // The startup entry is written under the product name (the autostart
-        // plugin uses `package_info().name`) but read under the flavour's
+        // The startup entry is written under the product name (`package_info().name`, as the
+        // autostart plugin did) but read under the flavour's
         // (`autostart::read_registration`, from the identifier); they must
         // be the same name. Checked in every build, like the folders.
         let product_name = &app.package_info().name;
@@ -43,6 +43,18 @@ impl TauriHost {
         }
         debug_assert_eq!(product_name, flavor.product_name());
         Self { app, paths, flavor }
+    }
+
+    /// The sign-in entry for this copy, named after the product ("Scribe",
+    /// "Scribe Dev"); on Windows it starts Scribe with
+    /// [`scribe_core::autostart::SIGN_IN_FLAG`].
+    fn autostart_entry(&self) -> Result<Entry, String> {
+        let flags: &[&str] = if cfg!(windows) {
+            &[scribe_core::autostart::SIGN_IN_FLAG]
+        } else {
+            &[]
+        };
+        Entry::for_this_app(&self.app.package_info().name, flags).map_err(|error| error.to_string())
     }
 }
 
@@ -138,18 +150,16 @@ impl Host for TauriHost {
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {
-        self.app
-            .autolaunch()
-            .is_enabled()
-            .map_err(|error| error.to_string())
+        let entry = self.autostart_entry()?;
+        autostart::is_enabled(&entry).map_err(|error| error.to_string())
     }
 
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
-        let autolaunch = self.app.autolaunch();
+        let entry = self.autostart_entry()?;
         let result = if enabled {
-            autolaunch.enable()
+            autostart::enable(&entry)
         } else {
-            autolaunch.disable()
+            autostart::disable(&entry)
         };
         result.map_err(|error| error.to_string())
     }
@@ -159,16 +169,6 @@ impl Host for TauriHost {
 /// or the one a Dev or installer-upgrade build overrides it with.
 pub fn app_version<R: Runtime, M: Manager<R>>(app: &M) -> String {
     app.package_info().version.to_string()
-}
-
-/// The autostart plugin behind [`TauriHost`]'s launch-at-login calls. It names
-/// the entry after the product ("Scribe", "Scribe Dev"); on Windows the entry
-/// starts Scribe with [`scribe_core::autostart::SIGN_IN_FLAG`].
-pub fn autostart_plugin<R: Runtime>() -> TauriPlugin<R> {
-    let builder = tauri_plugin_autostart::Builder::new();
-    #[cfg(windows)]
-    let builder = builder.arg(scribe_core::autostart::SIGN_IN_FLAG);
-    builder.build()
 }
 
 /// Resolves the engine's folders for this app (its identifier and product

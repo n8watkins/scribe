@@ -164,6 +164,41 @@ Stop-Process -Id $unrelated.Id -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
 Run-Uninstaller $defaultDir
 
+# ---- Scenario F: the sign-in entry the autostart plugin wrote (v0.16.3) ----
+# v0.16.3 still wrote the Run value with tauri-plugin-autostart: the unquoted
+# program, a space and --minimized, plus the 12-byte "on" value in Windows'
+# Startup apps list. The update keeps that entry as it is, and launching its
+# command line starts Scribe hidden in the tray (docs/NATIVE-PHASE2.md, step 3).
+Write-Host "Scenario F: the plugin's sign-in entry survives the update and still starts Scribe in the tray"
+Reset-Machine
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$approvedKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+function Remove-Entry {
+  Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
+  Remove-ItemProperty -LiteralPath $approvedKey -Name "Scribe" -ErrorAction SilentlyContinue
+}
+Remove-Entry
+Run-Installer (Old-Installer "v0.16.3") "/S"
+$exe = Join-Path $defaultDir "Scribe.exe"
+Check "v0.16.3 installed into the default folder" (Test-Path $exe)
+$pluginForm = "$exe --minimized"
+New-Item -Path $runKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value $pluginForm
+New-Item -Path $approvedKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $approvedKey -Name "Scribe" -Type Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0))
+Run-Installer $Candidate "/S /UPDATE"
+Check "the update kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+# Run the entry's command line, as Windows does at sign-in.
+$started = Start-Process $exe -ArgumentList "--minimized" -PassThru
+Start-Sleep -Seconds 20
+$started.Refresh()
+Check "Scribe started from the entry and kept running" (-not $started.HasExited)
+$visible = @(Get-Process -Name Scribe -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+Check "Scribe started hidden in the tray" ($visible.Count -eq 0) "($($visible.Count) with a visible window)"
+Check "the launch kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+Remove-Entry
+Run-Uninstaller $defaultDir
+
 if ($failures.Count -gt 0) {
   throw "$($failures.Count) check(s) failed: $($failures -join '; ')"
 }

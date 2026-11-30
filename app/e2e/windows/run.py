@@ -34,6 +34,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import winreg
 import zlib
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1474,6 +1475,32 @@ class Run:
         stays("Scribe to keep running in the tray", self.app.alive, 2)
         check(user32.IsWindow(window), "Closing the dashboard destroyed it instead of hiding it")
 
+    def launch_at_startup_entry(self) -> None:
+        """Switching "Launch at startup" on writes this copy's own sign-in entry (a release-built
+        Scribe Dev writes `Scribe Dev`, never `Scribe`), quoted and starting Scribe
+        in the tray, and switching it off removes it again."""
+        run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+        def value(name: str) -> str | None:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key) as key:
+                    return winreg.QueryValueEx(key, name)[0]
+            except FileNotFoundError:
+                return None
+
+        check(value("Scribe Dev") is None, f"A Scribe Dev entry is already there: {value('Scribe Dev')}")
+        try:
+            self.commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
+            wait_until("the Scribe Dev sign-in entry", lambda: value("Scribe Dev") is not None, 10)
+            check(
+                (value("Scribe Dev") or "").lower() == f'"{self.app.exe}" --minimized'.lower(),
+                f"The sign-in entry is {value('Scribe Dev')!r}, not the quoted path and --minimized",
+            )
+            check(value("Scribe") is None, "Scribe Dev wrote the stable Scribe entry")
+        finally:
+            self.commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+        wait_until("the Scribe Dev sign-in entry to go", lambda: value("Scribe Dev") is None, 10)
+
     def toggle_paste_restores_clipboard(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before toggle"
@@ -2378,6 +2405,7 @@ class Run:
                 for name, body in [
                     ("Keep the speech model loaded: it loads at startup", self.model_loads_at_startup),
                     ("Closing the dashboard hides it to the tray", self.close_to_tray),
+                    ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
                     ("A slow app still pastes the dictation", self.slow_app_paste),

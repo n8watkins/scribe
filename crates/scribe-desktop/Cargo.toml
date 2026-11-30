@@ -21,5 +21,14 @@ log = { version = "0.4", features = ["std"] }
 # through scribe-core.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
+# The home folder, where the Linux and macOS sign-in entries live (the same
+# crate `auto-launch` used, so the same answer).
+dirs = "7"
+
+[target.'cfg(windows)'.dependencies]
+# The sign-in entry's Run value (the version scribe-core reads it with).
+windows-registry = "0.6"
+windows-result = "0.4"
+
 [dev-dependencies]
 tempfile = "3"
