@@ -53,6 +53,16 @@ Scribe is free and open source under the MIT license.
 Scribe is built for Windows 10/11 x64 first.
 The macOS and Linux builds are betas: every release builds, installs, launches and test-transcribes them automatically, but they have had little hands-on use on real Macs and Linux desktops yet, so please report what you find in [Issues](https://github.com/n8watkins/scribe/issues).
 
+## Where Scribe runs
+
+| Windows | macOS | Linux |
+|---|---|---|
+| Native app coming (built with Slint); today's app until then | Today's app (Tauri), works now | Today's app (Tauri), works now |
+
+On Windows the native build uses much less memory.
+Today's Scribe window uses about 200 MB, most of it the built-in browser that draws it; the same change took N8 Tray's window from 66 MB to about 5 MB.
+On macOS and Linux the apps use the cross-platform (Tauri) version, and new features usually reach Windows first.
+
 ## Install (for users)
 
 Every file is on the [latest release](https://github.com/n8watkins/scribe/releases/latest), and `SHA256SUMS.txt` there lists a checksum for each one.
