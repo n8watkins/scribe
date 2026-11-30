@@ -6,8 +6,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://127.0.0.1:9/e2e-builds-never-update.json"
-      ]
+        "http://127.0.0.1:47960/latest.json"
+      ],
+      "dangerousInsecureTransportProtocol": true
     }
   }
 }

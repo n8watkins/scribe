@@ -14,6 +14,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/e2e-windows.yml"
+      - ".github/scripts/check-updater-config.ps1"
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/e2e-windows.yml"
+      - ".github/scripts/check-updater-config.ps1"
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -165,8 +167,29 @@ jobs:
           npm rebuild esbuild
           if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
 
+      # The update the update scenario serves: a stand-in installer
+      # (app/e2e/windows/fake_installer.cs) signed with a key made for this run
+      # only, and a config that makes the test build trust that key.
+      - name: Make a test update
+        working-directory: app
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\e2e-update"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          powershell.exe -NoProfile -NonInteractive -Command "Add-Type -TypeDefinition ([IO.File]::ReadAllText('e2e\windows\fake_installer.cs')) -OutputAssembly '$dir\installer.exe' -OutputType ConsoleApplication"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dir\installer.exe")) { throw "Compiling the stand-in installer failed" }
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          npx --no-install tauri signer generate --ci -w "$dir\update.key"
+          if ($LASTEXITCODE -ne 0) { throw "Making the test update key failed" }
+          npx --no-install tauri signer sign -f "$dir\update.key" --app-version 0.99.0 "$dir\installer.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Signing the stand-in installer failed" }
+          $pubkey = (Get-Content "$dir\update.key.pub" -Raw).Trim()
+          @{ plugins = @{ updater = @{ pubkey = $pubkey } } } | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\tauri.e2e-update-key.conf.json" -Encoding utf8
+          "E2E_UPDATE_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # A release build of the Dev flavor (its own data folders), with the test
-      # audio input compiled in and the updater pointed nowhere.
+      # audio input compiled in and the updater pointed at the update scenario's
+      # local server, trusting only this run's test key.
       - name: Build Scribe Dev for testing
         working-directory: app
         shell: pwsh
@@ -180,6 +203,7 @@ jobs:
           npm run tauri -- build --no-bundle --features e2e-audio `
             --config src-tauri/tauri.dev-flavor.conf.json `
             --config src-tauri/tauri.e2e.conf.json `
+            --config "$env:RUNNER_TEMP\tauri.e2e-update-key.conf.json" `
             --config $debugConfig
           if ($LASTEXITCODE -ne 0) { throw "The test build failed" }
           $exe = Get-Item "../target/release/Scribe Dev.exe"
@@ -187,6 +211,9 @@ jobs:
           # looking for this name; here it must be found, or that check is blind.
           $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe.FullName))
           if (-not $text.Contains("SCRIBE_E2E_AUDIO_WAV")) { throw "The test build lacks the test audio input" }
+          # Likewise for the release check on the updater config: this build
+          # must carry the e2e one, or that check is blind.
+          ../.github/scripts/check-updater-config.ps1 -Exe $exe.FullName -Mode e2e
           if (-not (Test-Path "../target/release/bin/windows/whisper-server.exe")) {
             throw "whisper.cpp was not copied next to the build"
           }
@@ -202,7 +229,7 @@ jobs:
         run: |
           python --version
           $env:SCRIBE_MODEL_DIR = "$env:RUNNER_TEMP\parakeet-model"
-          python app/e2e/windows/run.py --exe "$env:SCRIBE_EXE" --fixtures app/src-tauri/tests/fixtures --out "$env:E2E_OUT" --webview-debug-port $env:E2E_WEBVIEW2_DEBUG_PORT
+          python app/e2e/windows/run.py --exe "$env:SCRIBE_EXE" --fixtures app/src-tauri/tests/fixtures --out "$env:E2E_OUT" --webview-debug-port $env:E2E_WEBVIEW2_DEBUG_PORT --update-dir "$env:E2E_UPDATE_DIR"
           if ($LASTEXITCODE -ne 0) { throw "End-to-end scenarios failed" }
 
       - name: Collect app logs

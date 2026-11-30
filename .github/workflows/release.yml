@@ -86,7 +86,7 @@ jobs:
         run: ./.github/scripts/sbom-source.ps1 -Out "$env:RUNNER_TEMP\scribe"
 
       - name: Generate source SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: ${{ runner.temp }}/scribe
           format: cyclonedx-json
@@ -266,6 +266,14 @@ jobs:
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe.FullName))
             if ($text.Contains("SCRIBE_E2E_AUDIO_WAV")) { throw "$($exe.Name) contains the end-to-end test input" }
           }
+
+      # Nor the e2e updater config (a throwaway key, plain HTTP to a local
+      # test server): the app must trust the production key and nothing else.
+      - name: Check the build has the production updater config
+        shell: pwsh
+        run: |
+          $name = if ("${{ steps.metadata.outputs.flavor }}" -eq "dev") { "Scribe Dev.exe" } else { "Scribe.exe" }
+          ./.github/scripts/check-updater-config.ps1 -Exe "target/release/$name" -Mode release
 
       # Only tagged releases and dev builds explicitly published from main
       # are signed, so other manual builds never touch the key. The signature
