@@ -894,6 +894,68 @@ class FakeLocalAi:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
+# The test build's update endpoint (src-tauri/tauri.e2e.conf.json).
+UPDATE_SERVER_PORT = 47960
+UPDATE_VERSION = "0.99.0"
+
+
+class FakeUpdateServer:
+    """Serves the updater a newer version: a latest.json for Windows and the
+    signed stand-in installer (fake_installer.cs) the e2e workflow made.
+
+    latest.json is held back until `release` is set, so the launch check
+    that finds it waits until the scenario is ready for the update (the
+    speech model loaded)."""
+
+    def __init__(self, update_dir: Path) -> None:
+        installer = update_dir / "installer.exe"
+        self.installer = installer.read_bytes()
+        signature = (update_dir / "installer.exe.sig").read_text(encoding="utf-8").strip()
+        self.manifest = json.dumps(
+            {
+                "version": UPDATE_VERSION,
+                "notes": "E2E test update",
+                "platforms": {
+                    "windows-x86_64": {
+                        "signature": signature,
+                        "url": f"http://127.0.0.1:{UPDATE_SERVER_PORT}/installer.exe",
+                    }
+                },
+            }
+        ).encode()
+        self.release = threading.Event()
+        self.served: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/latest.json"):
+                    outer.release.wait(180)
+                    body, kind = outer.manifest, "application/json"
+                elif self.path.startswith("/installer.exe"):
+                    body, kind = outer.installer, "application/octet-stream"
+                else:
+                    self.send_error(404)
+                    return
+                outer.served.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", UPDATE_SERVER_PORT), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def webview2_command_lines() -> str:
     """The running WebView2 browser processes' command lines, for a failure."""
     try:
@@ -1294,6 +1356,7 @@ class Run:
         self.fixtures = Path(args.fixtures)
         self.clip_path = self.work / "current.wav"
         self.app = Scribe(Path(args.exe), self.clip_path, self.out, args.webview_debug_port)
+        self.update_dir = Path(args.update_dir) if args.update_dir else None
         self.clipboard = Clipboard()
         self.ai = FakeLocalAi()
         self.results: list[tuple[str, bool, str, float]] = []
@@ -1680,6 +1743,76 @@ class Run:
             0.2,
         )
         print(f"Speech engine gone {time.monotonic() - killed_at:.1f} s after the kill")
+
+    def update_shuts_down_before_installing(self) -> None:
+        """An in-app update the way users get it: with automatic updates on,
+        Scribe finds a newer version at launch, downloads the signed installer
+        and starts it. Before the installer starts, Scribe must shut its engine
+        down as a normal quit does: the dictation-state discovery file is
+        removed and the speech engine is stopped by Scribe itself, not left to
+        Windows to kill when Scribe's process ends."""
+        check(self.update_dir is not None, "No --update-dir given: the e2e workflow makes the test update")
+        report = self.work / "update-report.json"
+        report.unlink(missing_ok=True)
+        control = Path.home() / ".scribe" / "control.dev.json"
+
+        def control_pid() -> int | None:
+            try:
+                return json.loads(control.read_text(encoding="utf-8")).get("pid")
+            except (OSError, ValueError):
+                return None
+
+        server = FakeUpdateServer(self.update_dir)
+        try:
+            self.app.stop()
+            patch_settings({"autoUpdateCheckEnabled": True, "autoInstallUpdates": True})
+            log_before = len(log_text())
+            env = dict(
+                os.environ,
+                SCRIBE_E2E_AUDIO_WAV=str(self.clip_path),
+                SCRIBE_E2E_UPDATE_REPORT=str(report),
+            )
+            self.app.process = subprocess.Popen([str(self.app.exe)], env=env)
+            pid = self.app.process.pid
+            self.monitor.parent = pid
+            wait_until("Scribe to start", lambda: (read_status() or {}).get("pid") == pid, 120)
+            wait_until("the dictation-state discovery file", lambda: control_pid() == pid, 60)
+            engines = wait_until("the speech model to load at startup", self.owned_engines, 120, 0.2)
+            print(f"Loaded before the update: {engines}")
+            # Now let the launch check find the update.
+            server.release.set()
+            try:
+                code = self.app.process.wait(180)
+            except subprocess.TimeoutExpired:
+                raise CheckFailed(f"Scribe did not exit for the update (served: {server.served})")
+            wait_until("the stand-in installer's report", report.exists, 30)
+        finally:
+            server.close()
+            patch_settings({"autoUpdateCheckEnabled": False, "autoInstallUpdates": False})
+        installer = json.loads(report.read_text(encoding="utf-8"))
+        new_log = log_text()[log_before:]
+        print(f"Served: {server.served}")
+        print(f"The installer saw: {installer}")
+        print("Log from the update launch:")
+        for line in new_log.splitlines()[-30:]:
+            print(f"  {line}")
+        check("/installer.exe" in server.served, f"The updater never downloaded the installer: {server.served}")
+        check(code == 0, f"Scribe exited with {code} for the update")
+        check("/UPDATE" in installer["args"], f"The installer was not started as an update: {installer['args']}")
+        check(
+            not installer["controlFileExists"],
+            "The dictation-state discovery file was still there when the installer started",
+        )
+        engine_pids = {p["ProcessId"] for p in engines}
+        left = [p for p in installer["speechEngines"] if p["pid"] in engine_pids]
+        check(not left, f"Scribe's speech engine was still running when the installer started: {left}")
+        check(not control.exists(), f"The update left {control} behind")
+        check("Dictation-state server shut down" in new_log, "The dictation-state server never shut down")
+        check(
+            "Stopped the speech engine process" in new_log,
+            "Scribe never stopped its speech engine before the update",
+        )
+        check(status() == "Idle", f"The status file says {status()} after the update")
 
     # -- default-style hotkeys: the Windows watcher paths ------------------
     #
@@ -2256,6 +2389,11 @@ class Run:
                 # After the hard kill: the log it read is complete, and the
                 # app no longer needs to be running.
                 self.scenario("The engine's folders match Tauri's (app log)", self.no_folder_mismatch)
+                # Last: it starts Scribe again and ends it with an update.
+                self.scenario(
+                    "An in-app update shuts Scribe down before the installer starts",
+                    self.update_shuts_down_before_installing,
+                )
         finally:
             self.keys.release_all()
             if self.states:
@@ -2293,6 +2431,10 @@ def main() -> int:
         type=int,
         default=9222,
         help="the WebView2 remote debugging port the test build opens (webview_debug_config.py)",
+    )
+    parser.add_argument(
+        "--update-dir",
+        help="the signed stand-in installer (installer.exe and installer.exe.sig) the update scenario serves",
     )
     parser.add_argument(
         "--overwrite-scribe-dev-profile",
