@@ -129,6 +129,41 @@ Check "the n8builds.dev key records the /D= folder" (Same-Folder (Default-Value 
 Run-Uninstaller $other
 Run-Uninstaller $custom
 
+# ---- Scenario E: leftover speech engines are stopped before files are copied ----
+# A speech engine left running from the install folder keeps its exe and the
+# ggml DLLs locked, so the copy fails. The installer stops each of Scribe's
+# engines (whisper-server, the Parakeet sidecar, whisper-cli) running from its
+# own bin\windows folder, and leaves a same-named program elsewhere alone.
+# Stand-ins: copies of ping.exe under the engines' names, kept busy pinging.
+Write-Host "Scenario E: leftover speech engines in the install folder, updated with /S /UPDATE"
+Reset-Machine
+Run-Installer $Candidate "/S"
+$engineDir = Join-Path $defaultDir "bin\windows"
+$elsewhere = "C:\ScribeElsewhere"
+New-Item -ItemType Directory -Force -Path $engineDir, $elsewhere | Out-Null
+$ping = Join-Path $env:SystemRoot "System32\PING.EXE"
+$engines = @()
+foreach ($name in "whisper-server.exe", "scribe-parakeet.exe", "whisper-cli.exe") {
+  $exe = Join-Path $engineDir $name
+  Copy-Item $ping $exe -Force
+  $engines += @{ Name = $name; Process = (Start-Process $exe -ArgumentList "-n 600 127.0.0.1" -WindowStyle Hidden -PassThru) }
+}
+$unrelatedExe = Join-Path $elsewhere "whisper-server.exe"
+Copy-Item $ping $unrelatedExe -Force
+$unrelated = Start-Process $unrelatedExe -ArgumentList "-n 600 127.0.0.1" -WindowStyle Hidden -PassThru
+Run-Installer $Candidate "/S /UPDATE"
+foreach ($engine in $engines) {
+  $process = $engine.Process
+  $process.Refresh()
+  Check "the leftover $($engine.Name) was stopped" $process.HasExited
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+}
+$unrelated.Refresh()
+Check "a same-named program outside the install folder kept running" (-not $unrelated.HasExited)
+Stop-Process -Id $unrelated.Id -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
+Run-Uninstaller $defaultDir
+
 if ($failures.Count -gt 0) {
   throw "$($failures.Count) check(s) failed: $($failures -join '; ')"
 }
