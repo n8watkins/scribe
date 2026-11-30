@@ -2,7 +2,7 @@
 //! hotkeys Scribe can't register itself (Wayland without the GlobalShortcuts
 //! portal). The user binds `Scribe toggle` (or the AppImage path plus
 //! `toggle`) in the desktop's keyboard settings; that launch finds the
-//! running Scribe through the single-instance plugin, hands it the
+//! running Scribe through the single-copy guard, hands it the
 //! arguments and exits, and the running Scribe acts as if its own hotkey had
 //! fired.
 //!
@@ -40,7 +40,7 @@ impl RemoteCommand {
         }
     }
 
-    /// Acts as the matching hotkey would. The shell's single-instance handler
+    /// Acts as the matching hotkey would. The shell's second-launch handler
     /// drops the command before the `Core` exists.
     pub fn run(self, core: &Core) {
         self.run_on(core);

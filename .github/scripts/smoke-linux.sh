@@ -25,6 +25,29 @@ fail() {
   exit 1
 }
 
+# A second copy hands its command line to the running one over D-Bus
+# (scribe_desktop::instance) and exits at once, without opening a window of its
+# own: `toggle` and `cancel` reach the running copy, which logs them, and
+# a plain launch is logged as the second launch.
+second_launch_check() {
+  local label="$1"
+  shift
+  local app_log="$data/logs/Scribe.log"
+  local command started status
+  for command in toggle cancel ""; do
+    status=0
+    started="$(date +%s%N)"
+    # shellcheck disable=SC2086 # the empty command is no argument at all
+    timeout 20 "$@" $command > "$out/second-$label.log" 2>&1 || status=$?
+    [ "$status" -eq 0 ] || { cat "$out/second-$label.log"; fail "A second copy ($label, '$command') exited with $status"; }
+    echo "Second copy ($label, '${command:-no arguments}') exited after $(((($(date +%s%N) - started)) / 1000000)) ms"
+  done
+  sleep 1
+  grep -q "Running Toggle from the command line" "$app_log" || fail "The running copy ($label) never logged the forwarded toggle"
+  grep -q "Running Cancel from the command line" "$app_log" || fail "The running copy ($label) never logged the forwarded cancel"
+  grep -q "Second instance launch detected" "$app_log" || fail "The running copy ($label) never logged the second launch"
+}
+
 # Starts the app in its own process group, checks it is still running after
 # 15 seconds, then stops the whole group (the AppImage runtime and the app it
 # mounted) so the single-instance guard does not hand the next launch to it.
@@ -45,6 +68,7 @@ launch_check() {
     fi
   done
   echo "Scribe ($label) is still running after 15 s"
+  second_launch_check "$label" "$@"
   kill -TERM -- "-$pid" 2> /dev/null || true
   for second in $(seq 1 15); do
     kill -0 "$pid" 2> /dev/null || break

@@ -85,6 +85,12 @@ jobs:
             cargo test --locked --workspace --lib secret_service_round_trips_a_credential -- --ignored
           '
 
+      # The single-copy guard's D-Bus tests (scribe_desktop::instance): a first
+      # copy owns the name, a second forwards its command line over a private
+      # session bus, copies starting together end with one first copy.
+      - name: Run the single-copy guard D-Bus tests
+        run: dbus-run-session -- cargo test --locked -p scribe-desktop --lib instance -- --ignored
+
       # The Wayland portal clients against a stand-in
       # org.freedesktop.portal.Desktop on a private session bus: the real
       # RemoteDesktop and GlobalShortcuts D-Bus traffic (restore tokens,

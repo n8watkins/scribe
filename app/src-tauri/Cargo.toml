@@ -34,7 +34,6 @@ scribe-desktop = { path = "../../crates/scribe-desktop" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
 # The startup entry behind TauriHost's launch-at-login calls, and the plugin
 # the shell registers (tauri_host::autostart_plugin).
 tauri-plugin-autostart = "2"

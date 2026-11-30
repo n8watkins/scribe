@@ -105,7 +105,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 # Native Wayland: the XDG desktop portals send the paste keystroke
 # (RemoteDesktop, keyboard only, permission remembered with a restore token)
 # and deliver global hotkeys (GlobalShortcuts). async-io matches the zbus 5
-# runtime the workspace already uses (the shell's single-instance plugin), so
+# runtime the workspace already uses (scribe-desktop's single-copy guard), so
 # no second D-Bus stack or tokio-bound connection is pulled in. ashpd's
 # remote_desktop module needs its screencast types to compile; Scribe opens
 # no screen cast.

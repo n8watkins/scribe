@@ -10,7 +10,7 @@
 //!   - It only switches on in the Scribe Dev flavor.
 //!   - It reads [`ENV_VAR`] from its own process environment once, at
 //!     startup. Nothing another process sends can turn it on: a second launch
-//!     hands over to the running copy through the single-instance plugin,
+//!     hands over to the running copy through the single-copy guard,
 //!     which passes on neither its arguments nor its environment.
 //!
 //! When it is on, every recording reads the WAV at that path afresh (so a

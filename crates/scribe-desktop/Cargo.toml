@@ -23,3 +23,21 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The single-copy guard's D-Bus name (instance/linux.rs), the plugin's own
+# stack. Already in the tree through the Tauri shell and scribe-core.
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+# The single-copy guard's mutex and message window (instance/windows.rs).
+# Already in the tree through the Tauri shell.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
