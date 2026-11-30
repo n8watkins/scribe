@@ -1489,8 +1489,10 @@ class Run:
                 return None
 
         check(value("Scribe Dev") is None, f"A Scribe Dev entry is already there: {value('Scribe Dev')}")
+        # The page's commands, as the Hotkeys scenarios reach them (they connect later).
+        commands = self.commands or AppCommands(self.app.debug_port)
         try:
-            self.commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": True}})
             wait_until("the Scribe Dev sign-in entry", lambda: value("Scribe Dev") is not None, 10)
             check(
                 (value("Scribe Dev") or "").lower() == f'"{self.app.exe}" --minimized'.lower(),
@@ -1498,7 +1500,9 @@ class Run:
             )
             check(value("Scribe") is None, "Scribe Dev wrote the stable Scribe entry")
         finally:
-            self.commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+            commands.invoke("patch_settings", {"patch": {"launchAtStartup": False}})
+            if commands is not self.commands:
+                commands.close()
         wait_until("the Scribe Dev sign-in entry to go", lambda: value("Scribe Dev") is None, 10)
 
     def toggle_paste_restores_clipboard(self) -> None:

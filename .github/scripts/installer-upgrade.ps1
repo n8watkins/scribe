@@ -194,7 +194,7 @@ Start-Sleep -Seconds 20
 $started.Refresh()
 Check "Scribe started from the entry and kept running" (-not $started.HasExited)
 $visible = @(Get-Process -Name Scribe -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
-Check "Scribe started hidden in the tray" ($visible.Count -eq 0) "($($visible.Count) with a visible window)"
+Check "Scribe started hidden in the tray" ($visible.Count -eq 0) "($($visible.Count) with a visible window: $(($visible | ForEach-Object { "'$($_.MainWindowTitle)' ($($_.MainWindowHandle))" }) -join ', '))"
 Check "the launch kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $pluginForm) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
 Remove-Entry
 Run-Uninstaller $defaultDir
