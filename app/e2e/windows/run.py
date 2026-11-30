@@ -2304,6 +2304,21 @@ class Run:
         could then be written to one folder and deleted from another)."""
         folder_mismatch.check_log(log_text())
 
+    def log_file_in_place(self) -> None:
+        """The log is where tauri-plugin-log wrote it and in its line format
+        (scribe_desktop::logging since Phase 2 step 1): `Scribe Dev.log` in the
+        app's log folder, with the startup line as
+        `[YYYY-MM-DD][HH:MM:SS][INFO][app_lib] Scribe setup complete`. Without
+        this, a log written elsewhere would leave the other log checks
+        passing on nothing."""
+        path = LOG_DIR / "Scribe Dev.log"
+        check(path.is_file(), f"{path} does not exist (log folder holds {sorted(p.name for p in LOG_DIR.glob('*'))})")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        check("\r\n" not in text, "the log has Windows line ends; the plugin wrote a bare \\n")
+        line = re.compile(r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[app_lib\] Scribe setup complete$", re.M)
+        check(line.search(text) is not None, f"no 'Scribe setup complete' line in the plugin's format in {path}")
+        print(f"{path.name}: {len(text.splitlines())} lines, startup line in place")
+
     def hotkey_evidence(self, held: list[int]) -> str:
         """What a failed hotkey scenario saw, for its report."""
         lines = [f"Keys held at the failure (now released): {[f'0x{vk:X}' for vk in held]}"]
@@ -2388,6 +2403,7 @@ class Run:
                     self.scenario(name, body)
                 # After the hard kill: the log it read is complete, and the
                 # app no longer needs to be running.
+                self.scenario("The app log is Scribe Dev.log, in its usual folder and format", self.log_file_in_place)
                 self.scenario("The engine's folders match Tauri's (app log)", self.no_folder_mismatch)
                 # Last: it starts Scribe again and ends it with an update.
                 self.scenario(

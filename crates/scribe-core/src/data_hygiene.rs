@@ -385,8 +385,9 @@ fn effective_data_dir_from(state: &BackendState) -> PathBuf {
     state.dirs().data_dir.clone()
 }
 
-/// The directory tauri-plugin-log writes rotating log files to (TargetKind::
-/// LogDir resolves to app_log_dir()). Unlike the data/models folders this is
+/// The directory the shell's logger writes rotating log files to
+/// (`scribe_desktop::logging`, in Tauri's `app_log_dir()` as
+/// tauri-plugin-log did). Unlike the data/models folders this is
 /// always the OS log dir and is not affected by the custom data_dir setting.
 /// `DataDirs` has no log folder, so this is the host's (`Paths::log_dir`).
 pub fn logs_dir(host: &dyn Host) -> PathBuf {

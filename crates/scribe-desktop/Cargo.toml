@@ -1,0 +1,25 @@
+[package]
+name = "scribe-desktop"
+# Not the app's version: nothing reports this crate's version, so release-kit
+# does not bump it (.release.json).
+version = "0.1.0"
+description = "What Scribe needs from the desktop outside its windows (the log file, and in later steps the single-copy guard, the sign-in entry, global hotkeys, notifications and opening files and links), for every shell."
+authors = ["Nat Atkins"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+# No Tauri and no Slint crate, ever: both shells use this crate, and the
+# engine never depends on it (docs/NATIVE-PHASE2.md, "Where the new code
+# lives"). `cargo tree -p scribe-desktop -e normal | grep -i tauri` stays empty.
+[dependencies]
+# Flavor, Paths and the global-hotkey types the later steps take from the
+# engine. The dependency only ever points this way.
+scribe-core = { path = "../scribe-core" }
+log = { version = "0.4", features = ["std"] }
+# Local time for the log lines and rotated file names. Already in the tree
+# through scribe-core.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

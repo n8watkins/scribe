@@ -239,7 +239,7 @@ Phase 4 waits until the native updater (not the fallback) has installed at least
 - the folder: `Paths::log_dir()` (Tauri's `app_log_dir()`, already checked at startup);
 - the file: `<product name>.log` (`Scribe.log`, `Scribe Dev.log`; `TargetKind::LogDir { file_name: None }` takes the app name, `tauri-plugin-log` `lib.rs:827`-`:835`);
 - rotation at 5,000,000 bytes, keeping 5 files, the old file renamed `<name>_<YYYY-MM-DD>_<HH-MM-SS>.log` (`lib.rs:61`-`:62`, `:309`-`:319`), with the same collision suffix;
-- the line format `[YYYY-MM-DD][HH:MM:SS][target][LEVEL] message` in local time (`lib.rs:464`), and the same to stdout;
+- the line format `[YYYY-MM-DD][HH:MM:SS][LEVEL][target] message` in local time, ending in a bare `\n` on every system (`timezone_strategy` replaces the default format of `lib.rs:464` with this one, level before target, at `lib.rs:515`-`:523`), and the same to stdout;
 - levels: Info, Debug for `app_lib` and `scribe_core`.
 
 Whether the lane writes the file itself or uses `fern` (the plugin's own base) is its choice; the rotation is the plugin's code either way, so it is written and tested here.

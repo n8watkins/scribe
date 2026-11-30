@@ -28,11 +28,13 @@ tauri-build = { version = "2", features = [] }
 # in the engine, crates/scribe-core.
 [dependencies]
 scribe-core = { path = "../../crates/scribe-core" }
+# What the shell needs from the desktop outside its windows, replacing the
+# Tauri plugins one by one (docs/NATIVE-PHASE2.md): the log so far.
+scribe-desktop = { path = "../../crates/scribe-desktop" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-log = "2"
 # The startup entry behind TauriHost's launch-at-login calls, and the plugin
 # the shell registers (tauri_host::autostart_plugin).
 tauri-plugin-autostart = "2"
