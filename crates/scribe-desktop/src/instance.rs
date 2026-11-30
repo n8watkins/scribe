@@ -73,6 +73,10 @@ pub enum Acquired {
     First(Guard),
     /// Another copy is running and got this one's command line. Return at once.
     Forwarded,
+    /// Another copy is running, but this one's command line did not reach it
+    /// (the reason is given). Do not start beside it: log the reason and exit
+    /// with a failure, so a `Scribe toggle` key binding is not told it worked.
+    ForwardFailed(String),
 }
 
 /// The single-copy lock, released when it is dropped (a normal exit; the
@@ -85,6 +89,12 @@ pub struct Guard {
 impl Guard {
     fn new(lock: Option<platform::Lock>) -> Self {
         Self { _lock: lock }
+    }
+
+    /// Whether this copy really holds the lock: false when the system could
+    /// not answer and this copy runs unguarded (see the module docs).
+    pub fn is_locked(&self) -> bool {
+        self._lock.is_some()
     }
 }
 
@@ -110,6 +120,7 @@ pub fn acquire_forwarding(
         Claim::First(lock) => Acquired::First(Guard::new(Some(lock))),
         Claim::Unavailable => Acquired::First(Guard::new(None)),
         Claim::Forwarded => Acquired::Forwarded,
+        Claim::ForwardFailed(reason) => Acquired::ForwardFailed(reason),
     }
 }
 
@@ -125,6 +136,8 @@ pub(crate) enum Claim<L> {
     Unavailable,
     /// The command line went to the copy that holds the lock.
     Forwarded,
+    /// A copy holds the lock but the command line did not reach it.
+    ForwardFailed(String),
 }
 
 /// Runs the callback for one forwarded launch, so a panic in the shell's

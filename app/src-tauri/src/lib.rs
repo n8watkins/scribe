@@ -4,6 +4,7 @@
 
 pub mod commands;
 pub mod engine_shutdown;
+pub mod instance_guard;
 pub mod tauri_host;
 pub mod tray;
 pub mod window_size;
@@ -270,25 +271,41 @@ fn create_config_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
 static ENGINE_SHUTDOWN: std::sync::OnceLock<engine_shutdown::EngineShutdown> =
     std::sync::OnceLock::new();
 
-/// The app handle, filled in setup, for the second-launch handler, which runs
-/// on the guard's thread and can arrive before setup has run.
+/// The app handle, filled first thing in setup, for the second-launch
+/// handler, which runs on the guard's thread.
 static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// Launches from a later copy that arrive while Scribe is still starting wait
+/// here and are acted on once setup is done and the windows exist, instead of
+/// being dropped: the guard answers from the start of `run()`, long before
+/// the `Core` or the windows do.
+static SECOND_LAUNCHES: instance_guard::LaunchGate<scribe_desktop::instance::SecondLaunch> =
+    instance_guard::LaunchGate::new();
 
 /// What the running copy does when a later copy starts
 /// (`scribe_desktop::instance`, replacing the single-instance plugin's
-/// callback): a remote command runs on the `Core`, a sign-in launch stays in
-/// the tray, anything else brings the main window forward.
+/// callback): held until setup is done, then a remote command runs on the
+/// `Core`, a sign-in launch stays in the tray, anything else brings the main
+/// window forward.
 fn handle_second_launch(launch: scribe_desktop::instance::SecondLaunch) {
+    if let Some(launch) = SECOND_LAUNCHES.arrive(launch) {
+        process_second_launch(launch);
+    }
+}
+
+fn process_second_launch(launch: scribe_desktop::instance::SecondLaunch) {
     let args = launch.args;
+    // The handler only runs once setup is done (see SECOND_LAUNCHES), so the
+    // app handle and the Core exist; the checks stay as a guard.
+    let Some(app) = APP_HANDLE.get() else {
+        log::warn!("Scribe is still starting; ignored a second launch");
+        return;
+    };
     // `Scribe toggle` and friends, bound in the desktop's keyboard
     // settings where Scribe can't register hotkeys (Wayland without
     // the GlobalShortcuts portal).
     if let Some(command) = remote_command::RemoteCommand::parse(&args) {
-        // A launch that lands while setup still runs (the handler runs off
-        // the main thread) must not reach state that isn't managed yet. The
-        // Core is managed after every part it holds, the dictation worker
-        // included.
-        let Some(core) = APP_HANDLE.get().and_then(|app| app.try_state::<Core>()) else {
+        let Some(core) = app.try_state::<Core>() else {
             log::warn!("Scribe is still starting; ignored {:?}", command);
             return;
         };
@@ -301,15 +318,14 @@ fn handle_second_launch(launch: scribe_desktop::instance::SecondLaunch) {
         log::info!("Sign-in launch while already running; staying in the tray");
         return;
     }
+    let Some(window) = app.get_webview_window("main") else {
+        log::warn!("Second instance launch detected, but there is no main window to focus");
+        return;
+    };
     log::info!("Second instance launch detected; focusing the main window");
-    if let Some(window) = APP_HANDLE
-        .get()
-        .and_then(|app| app.get_webview_window("main"))
-    {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
 
 /// Starts Scribe's log (`scribe_desktop::logging`) where `tauri-plugin-log`
@@ -356,15 +372,26 @@ pub fn run() {
     install_panic_logger();
     // The single-copy guard (`scribe_desktop::instance`) runs before Tauri
     // builds anything: a later copy hands its command line to the running one
-    // and returns here without opening a window. Kept for the life of the
-    // process.
-    let _instance =
+    // and returns here without opening a window. Setup hands the guard to
+    // Tauri, so the exit clean-up (which a restart after an update runs before
+    // it starts the new copy) releases it.
+    let single_copy =
         match scribe_desktop::instance::acquire(&context.config().identifier, handle_second_launch)
         {
             scribe_desktop::instance::Acquired::First(guard) => guard,
             scribe_desktop::instance::Acquired::Forwarded => {
                 log::info!("Scribe is already running; handed this launch to it");
                 return;
+            }
+            scribe_desktop::instance::Acquired::ForwardFailed(reason) => {
+                // Not a success: a `Scribe toggle` key binding must not be
+                // told it worked, and no second copy starts beside a first
+                // one that cannot be reached.
+                log::error!(
+                    "Scribe is already running, but this launch did not reach it: {reason}"
+                );
+                drop(_log);
+                std::process::exit(1);
             }
         };
     tauri::Builder::default()
@@ -388,7 +415,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(platform_script())
-        .setup(|app| {
+        .setup(move |app| {
+            // Tauri ends the process without running destructors, so the
+            // single-copy guard is freed by its exit clean-up instead.
+            instance_guard::hold_until_cleanup(app.handle(), single_copy);
             // From here the second-launch handler can reach the app.
             let _ = APP_HANDLE.set(app.handle().clone());
             // The engine resolves its folders without Tauri; they must be the
@@ -643,6 +673,16 @@ pub fn run() {
             core.warm_transcriber().sync_with_settings(&settings);
 
             log::info!("Scribe setup complete");
+            // Launches that came in while Scribe was starting are acted on
+            // now, off the setup thread (a remote command may take a moment).
+            let waiting = SECOND_LAUNCHES.open();
+            if !waiting.is_empty() {
+                log::info!(
+                    "Acting on {} launch(es) that came in during startup",
+                    waiting.len()
+                );
+                std::thread::spawn(move || waiting.into_iter().for_each(process_second_launch));
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1148,7 +1188,7 @@ mod startup_order_tests {
             returned < builder,
             "a forwarded launch must return before Tauri builds anything"
         );
-        let setup = source.find(".setup(|app| {").unwrap();
+        let setup = source.find(".setup(move |app| {").unwrap();
         let filled = source[setup..].find("APP_HANDLE.set(").unwrap();
         let managed = source[setup..].find("app.manage(").unwrap();
         assert!(
@@ -1162,7 +1202,7 @@ mod startup_order_tests {
     #[test]
     fn setup_creates_windows_after_managing_state() {
         let source = include_str!("lib.rs");
-        let start = source.find(".setup(|app| {").unwrap();
+        let start = source.find(".setup(move |app| {").unwrap();
         let end = start + source[start..].find(".on_window_event(").unwrap();
         let setup = &source[start..end];
         let last_manage = setup.rfind("app.manage(").unwrap();
@@ -1188,7 +1228,7 @@ mod startup_order_tests {
     #[test]
     fn setup_starts_the_engine_in_order() {
         let source = include_str!("lib.rs");
-        let start = source.find(".setup(|app| {").unwrap();
+        let start = source.find(".setup(move |app| {").unwrap();
         let end = start + source[start..].find(".on_window_event(").unwrap();
         let setup = &source[start..end];
         let steps = [
@@ -1241,7 +1281,7 @@ mod startup_order_tests {
         );
         // Only the Core is managed; every part is reached through it.
         assert_eq!(setup.matches("app.manage(").count(), 1);
-        let handler = source.find("fn handle_second_launch(").unwrap();
+        let handler = source.find("fn process_second_launch(").unwrap();
         let remote = handler + source[handler..].find("RemoteCommand::parse").unwrap();
         let guard = remote + source[remote..].find("command.run(&core)").unwrap();
         assert!(

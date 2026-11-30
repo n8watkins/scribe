@@ -121,12 +121,9 @@ fn forward(name: &str, path: &str, launch: &SecondLaunch) -> Claim<Lock> {
     });
     match result {
         Ok(_) => Claim::Forwarded,
-        Err(error) => {
-            log::error!(
-                "single-instance: failed to forward arguments to the running copy: {error}"
-            );
-            Claim::Forwarded
-        }
+        Err(error) => Claim::ForwardFailed(format!(
+            "could not hand this launch to the running copy over D-Bus: {error}"
+        )),
     }
 }
 
@@ -165,7 +162,7 @@ mod tests {
         match claim {
             Claim::First(lock) => lock,
             Claim::Unavailable => panic!("no session bus: run under dbus-run-session"),
-            Claim::Forwarded => panic!("the guard forwarded; expected the first copy"),
+            _ => panic!("the guard forwarded; expected the first copy"),
         }
     }
 
@@ -282,6 +279,34 @@ mod tests {
             .filter(|c| matches!(c, Claim::Forwarded))
             .count();
         assert_eq!((firsts, forwarded), (1, copies - 1));
+    }
+
+    /// A name owner that does not serve the interface (a stuck or foreign
+    /// owner): the launch cannot be handed over, and that is reported.
+    #[test]
+    #[ignore = "needs a D-Bus session bus: dbus-run-session -- cargo test -- --ignored"]
+    fn a_copy_that_cannot_be_reached_is_a_failed_forward() {
+        let identifier = test_identifier("unreachable");
+        let (name, _) = names(&identifier);
+        struct Other;
+        #[interface(name = "org.example.Other")]
+        impl Other {}
+        // Owns the name but serves another object, so the call is answered
+        // with an error.
+        let _owner = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name(name.as_str())
+            .unwrap()
+            .serve_at("/org/example/Other", Other)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (callback, _received) = collecting();
+        match claim(&identifier, callback, &launch("/", &["a"])) {
+            Claim::ForwardFailed(reason) => assert!(reason.contains("D-Bus"), "{reason}"),
+            Claim::Forwarded => panic!("reported a forward that never happened"),
+            _ => panic!("expected a failed forward"),
+        }
     }
 
     #[test]

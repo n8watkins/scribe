@@ -30,7 +30,10 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HWND, LPARAM,
+        LRESULT, WPARAM,
+    },
     System::{
         DataExchange::COPYDATASTRUCT,
         LibraryLoader::GetModuleHandleW,
@@ -143,19 +146,24 @@ pub(super) fn claim(
 ) -> Claim<Lock> {
     let (mutex_name, class_name, window_name) = names(identifier);
     let mutex = unsafe { CreateMutexW(std::ptr::null(), true.into(), mutex_name.as_ptr()) };
+    let error = unsafe { GetLastError() };
     if mutex.is_null() {
-        // The plugin goes on without a lock too (its handle is never checked).
+        // The name exists but this process may not open it: a copy runs under
+        // another account or integrity level. That is a running copy, not a
+        // reason to start a second full one beside it.
+        if error == ERROR_ACCESS_DENIED {
+            return forwarded(forward(&class_name, &window_name, this_launch));
+        }
+        // Anything else: the plugin goes on without a lock too.
         log::warn!(
-            "single-instance: could not create the mutex (error {}), launching normally",
-            unsafe { GetLastError() }
+            "single-instance: could not create the mutex (error {error}), launching normally"
         );
         return Claim::Unavailable;
     }
 
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    if error == ERROR_ALREADY_EXISTS {
         unsafe { CloseHandle(mutex) };
-        forward(&class_name, &window_name, this_launch);
-        return Claim::Forwarded;
+        return forwarded(forward(&class_name, &window_name, this_launch));
     }
 
     let (ready_sender, ready) = mpsc::channel();
@@ -192,10 +200,18 @@ pub(super) fn claim(
     }
 }
 
+fn forwarded(result: Result<(), String>) -> Claim<Lock> {
+    match result {
+        Ok(()) => Claim::Forwarded,
+        Err(reason) => Claim::ForwardFailed(reason),
+    }
+}
+
 /// Sends this copy's command line to the window of the copy that holds the
-/// mutex (`:105`-`:168`). Whatever happens, this copy then exits: the plugin
-/// does not run a second copy beside a first one it could not reach.
-fn forward(class_name: &[u16], window_name: &[u16], launch: &SecondLaunch) {
+/// mutex (`:105`-`:168`). This copy exits either way, as the plugin's does,
+/// rather than run beside a first copy it could not reach; an `Err` says why,
+/// so the exit can be a failure and the log truthful.
+fn forward(class_name: &[u16], window_name: &[u16], launch: &SecondLaunch) -> Result<(), String> {
     unsafe {
         // Copies that start together: the first has the mutex before its
         // window exists, so wait for the window a moment.
@@ -208,10 +224,7 @@ fn forward(class_name: &[u16], window_name: &[u16], launch: &SecondLaunch) {
             thread::sleep(std::time::Duration::from_millis(25));
         }
         if hwnd.is_null() {
-            log::warn!(
-                "single-instance: found the running copy's mutex, but not its window within 1000 ms"
-            );
-            return;
+            return Err("found the running copy's mutex, but not its window within 1000 ms".into());
         }
 
         // Windows lets a process bring a window to the front, but not the
@@ -239,12 +252,30 @@ fn forward(class_name: &[u16], window_name: &[u16], launch: &SecondLaunch) {
             std::ptr::null_mut(),
         );
         if sent == 0 {
-            log::warn!(
-                "single-instance: failed to forward arguments to the running copy within {FORWARD_TIMEOUT_MS} ms (error {})",
+            return Err(format!(
+                "the running copy did not take this launch within {FORWARD_TIMEOUT_MS} ms (error {})",
                 GetLastError()
-            );
+            ));
         }
+        Ok(())
     }
+}
+
+/// Makes the process per-monitor DPI aware (V2) before this guard's window
+/// exists, which is the awareness Tauri's window library sets when its event
+/// loop starts. The guard runs earlier than that, and a window of an unaware
+/// process would be scaled up blurry on a scaled display; asking first
+/// leaves nothing to the order. The library's own request afterwards fails
+/// harmlessly with the same result. A manifest that declares an awareness
+/// wins, and then this fails the same way.
+fn become_per_monitor_dpi_aware() {
+    use windows_sys::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    });
 }
 
 /// The message thread: creates the window, says so, and pumps messages until
@@ -255,6 +286,7 @@ fn run_window(
     user_data: Box<UserData>,
     ready: &mpsc::Sender<Result<u32, ()>>,
 ) {
+    become_per_monitor_dpi_aware();
     let user_data = Box::into_raw(user_data);
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class = WNDCLASSEXW {
@@ -404,7 +436,7 @@ mod tests {
         match claim {
             Claim::First(lock) => lock,
             Claim::Unavailable => panic!("the guard was unavailable"),
-            Claim::Forwarded => panic!("the guard forwarded; expected the first copy"),
+            _ => panic!("the guard forwarded; expected the first copy"),
         }
     }
 
@@ -549,6 +581,55 @@ mod tests {
             .filter(|c| matches!(c, Claim::Forwarded))
             .count();
         assert_eq!((firsts, forwarded), (1, copies - 1));
+    }
+
+    /// Whether `hwnd` is per-monitor DPI aware (V2): the awareness every Scribe
+    /// window must have, or Windows scales it up blurry on a scaled display.
+    fn window_is_per_monitor_v2(hwnd: HWND) -> bool {
+        use windows_sys::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, GetWindowDpiAwarenessContext,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
+        unsafe {
+            AreDpiAwarenessContextsEqual(
+                GetWindowDpiAwarenessContext(hwnd),
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            ) != 0
+        }
+    }
+
+    /// The guard runs before Tauri's event loop, which is what makes the
+    /// process per-monitor DPI aware; its window must not decide otherwise.
+    #[test]
+    fn the_guard_window_is_per_monitor_dpi_aware() {
+        let identifier = test_identifier("dpi");
+        let (callback, _received) = collecting();
+        let _lock = first(claim(&identifier, callback, &launch("C:\\", &["a"])));
+        let (_, class, window) = names(&identifier);
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), window.as_ptr()) };
+        assert!(!hwnd.is_null());
+        assert!(
+            window_is_per_monitor_v2(hwnd),
+            "the guard's window is not per-monitor DPI aware (V2)"
+        );
+    }
+
+    /// A mutex nobody serves (its owner has no window): the launch cannot be
+    /// handed over, and that is reported, not taken for a success.
+    #[test]
+    fn a_copy_that_cannot_be_reached_is_a_failed_forward() {
+        let identifier = test_identifier("unreachable");
+        let (mutex_name, _, _) = names(&identifier);
+        let held = unsafe { CreateMutexW(std::ptr::null(), true.into(), mutex_name.as_ptr()) };
+        assert!(!held.is_null());
+        let (callback, _received) = collecting();
+        let outcome = claim(&identifier, callback, &launch("C:\\", &["a"]));
+        unsafe { CloseHandle(held) };
+        match outcome {
+            Claim::ForwardFailed(reason) => assert!(reason.contains("window"), "{reason}"),
+            Claim::Forwarded => panic!("reported a forward that never happened"),
+            _ => panic!("expected a failed forward"),
+        }
     }
 
     #[test]

@@ -1502,6 +1502,29 @@ class Run:
     def copies_running(self) -> list[int]:
         return [p["ProcessId"] for p in processes_named((self.app.exe.name.lower(),))]
 
+    def windows_are_per_monitor_dpi_aware(self) -> None:
+        """Every window of the process is per-monitor DPI aware (V2), so none is
+        scaled up blurry on a scaled display: Tauri's window library asks for it
+        when its event loop starts, and the single-copy guard's hidden window
+        (created earlier, in `run()`) must not decide otherwise. A hosted runner
+        has no scaled display to see the blur on, so the awareness is read."""
+        per_monitor_v2 = ctypes.c_void_p(-4)
+        user32.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
+        user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        guard = user32.FindWindowW("com.natkins.scribe.dev-sic", "com.natkins.scribe.dev-siw")
+        check(bool(guard), "the single-copy guard's window is not there under the plugin's name")
+        for name, hwnd in [("the dashboard", self.dashboard), ("the single-copy guard's window", guard)]:
+            awareness = user32.GetWindowDpiAwarenessContext(hwnd)
+            check(
+                bool(user32.AreDpiAwarenessContextsEqual(awareness, per_monitor_v2)),
+                f"{name} is not per-monitor DPI aware (V2): its awareness context is {awareness}",
+            )
+            print(f"{name}: per-monitor DPI aware (V2)")
+
     def second_launch_brings_the_window_forward(self) -> None:
         """The guard (scribe_desktop::instance): starting Scribe again while
         it sits in the tray shows its main window, and the new copy exits at
@@ -2431,6 +2454,7 @@ class Run:
                 for name, body in [
                     ("Keep the speech model loaded: it loads at startup", self.model_loads_at_startup),
                     ("Closing the dashboard hides it to the tray", self.close_to_tray),
+                    ("The windows are per-monitor DPI aware (V2)", self.windows_are_per_monitor_dpi_aware),
                     ("A second launch brings the window forward and exits", self.second_launch_brings_the_window_forward),
                     ("A second launch with `toggle` runs the dictation", self.second_launch_toggles_dictation),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),

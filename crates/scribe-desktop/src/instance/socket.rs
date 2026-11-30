@@ -21,13 +21,16 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::MetadataExt,
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -61,23 +64,33 @@ fn decode(bytes: &[u8]) -> SecondLaunch {
     }
 }
 
-/// The running copy's socket and the thread that serves it. Dropping it stops
-/// the thread and removes the socket file.
+/// The running copy's socket. Dropping it stops the thread that serves it and
+/// removes the socket file, but only if the file is still this copy's: a copy
+/// that started while this one was shutting down (a restart after an update)
+/// may already have claimed the name, and its socket must stay.
 pub(super) struct Lock {
     path: PathBuf,
+    /// Which file the bind made (device and inode), to tell it from a newer one.
+    identity: Option<(u64, u64)>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+}
+
+fn identity_of(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // The thread is blocked in accept; a connection wakes it.
-        let _ = UnixStream::connect(&self.path);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        // Only the file this copy made is woken and removed. The serving
+        // thread is not waited for: it ends on its own once the wake-up
+        // connection (or the process ending) reaches its accept.
+        if self.identity.is_some() && identity_of(&self.path) == self.identity {
+            let _ = UnixStream::connect(&self.path);
+            let _ = fs::remove_file(&self.path);
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -145,18 +158,19 @@ pub(super) fn claim(
             return Claim::Unavailable;
         }
     };
+    let identity = identity_of(&socket);
     let stop = Arc::new(AtomicBool::new(false));
-    let thread = {
+    let spawned = {
         let stop = stop.clone();
         thread::Builder::new()
             .name("single-instance".into())
             .spawn(move || serve(&listener, &stop, &on_second))
     };
-    match thread {
-        Ok(thread) => Claim::First(Lock {
+    match spawned {
+        Ok(_serving) => Claim::First(Lock {
             path: socket,
+            identity,
             stop,
-            thread: Some(thread),
         }),
         Err(error) => {
             log::error!(
@@ -184,6 +198,10 @@ fn serve(listener: &UnixListener, stop: &AtomicBool, on_second: &Callback) {
                 let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
                 let mut bytes = Vec::new();
                 match stream.read_to_end(&mut bytes) {
+                    // The wake-up connection of a guard being dropped sends
+                    // nothing; every real launch sends at least the working
+                    // directory and the double NUL.
+                    Ok(_) if bytes.is_empty() => {}
                     Ok(_) => deliver(on_second, decode(&bytes)),
                     Err(error) => {
                         log::debug!("single-instance: a launch was not received: {error}")
@@ -230,7 +248,7 @@ mod tests {
         match claim {
             Claim::First(lock) => lock,
             Claim::Unavailable => panic!("the guard was unavailable"),
-            Claim::Forwarded => panic!("the guard forwarded; expected the first copy"),
+            _ => panic!("the guard forwarded; expected the first copy"),
         }
     }
 
@@ -351,6 +369,48 @@ mod tests {
         let lock = first(claim(&identifier, callback, &launch("/", &["a"])));
         drop(lock);
         assert!(!path.exists(), "dropping the guard removes the socket");
+    }
+
+    /// A guard dropped after another copy took over its socket path (a copy
+    /// started while this one was shutting down) must neither wake nor delete
+    /// the other copy's socket, and must not wait for anything.
+    #[test]
+    fn dropping_an_old_guard_leaves_a_newer_copys_socket_alone() {
+        let identifier = test_identifier("takeover");
+        let path = socket_path(&identifier);
+        let (old_callback, _old) = collecting();
+        let old = first(claim(&identifier, old_callback, &launch("/", &["old"])));
+        // The old copy's socket file goes (as a restart's clean-up does) and
+        // the new copy claims the same name.
+        fs::remove_file(&path).unwrap();
+        let (new_callback, new_received) = collecting();
+        let _new = first(claim(&identifier, new_callback, &launch("/", &["new"])));
+
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            drop(old);
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(1))
+            .expect("dropping the old guard took longer than a second");
+        assert!(path.exists(), "the old guard deleted the new copy's socket");
+        assert!(
+            new_received
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "the old guard sent the new copy a launch"
+        );
+        // And the new copy still answers.
+        let (third, _none) = collecting();
+        assert!(matches!(
+            claim(&identifier, third, &launch("/", &["third"])),
+            Claim::Forwarded
+        ));
+        assert_eq!(
+            new_received.recv_timeout(Duration::from_secs(5)).unwrap(),
+            launch("/", &["third"])
+        );
     }
 
     #[test]
