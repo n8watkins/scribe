@@ -136,7 +136,10 @@ pub(crate) enum Claim<L> {
     Unavailable,
     /// The command line went to the copy that holds the lock.
     Forwarded,
-    /// A copy holds the lock but the command line did not reach it.
+    /// A copy holds the lock but the command line did not reach it. (macOS's
+    /// plugin-compatible socket protocol has no such outcome: a connection
+    /// that is accepted is a hand-over.)
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     ForwardFailed(String),
 }
 
