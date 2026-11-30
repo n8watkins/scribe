@@ -194,7 +194,8 @@ Start-Sleep -Seconds 20
 $started.Refresh()
 Check "Scribe started from the entry and kept running" (-not $started.HasExited)
 # Every visible top-level window of Scribe.exe, except the single-copy guard's
-# own (class `<identifier>-sic`), which is never shown to anyone.
+# own (class `<identifier>-sic`), the event loop's helper window (`Tao Thread
+# Event Target`) and the tray icon's, which are never shown to anyone.
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -214,7 +215,8 @@ public static class ScribeWindows {
       if (owner == (uint)processId && IsWindowVisible(window)) {
         var name = new StringBuilder(256);
         GetClassName(window, name, name.Capacity);
-        if (!name.ToString().EndsWith("-sic")) found.Add(name.ToString());
+        var kind = name.ToString();
+        if (!kind.EndsWith("-sic") && kind != "Tao Thread Event Target" && kind != "tray_icon_app") found.Add(kind);
       }
       return true;
     }, IntPtr.Zero);
