@@ -360,6 +360,9 @@ mod tests {
 
     #[test]
     fn a_dead_copys_socket_is_taken_over() {
+        let _no_child = crate::instance::CHILD_PROCESS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let identifier = test_identifier("stale");
         let path = socket_path(&identifier);
         // A socket file with nobody listening: what a killed copy leaves.

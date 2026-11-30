@@ -323,6 +323,9 @@ mod tests {
     /// No session bus: the copy runs as the first one instead of failing.
     #[test]
     fn without_a_session_bus_the_copy_runs_unguarded() {
+        let _one_child = crate::instance::CHILD_PROCESS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // A bus address nothing listens on, set for the child process only.
         let outcome = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

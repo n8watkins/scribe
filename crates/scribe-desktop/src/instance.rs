@@ -152,6 +152,13 @@ pub(crate) fn deliver(on_second: &Callback, launch: SecondLaunch) {
     }
 }
 
+/// Tests that start a child process (which inherits every open file for an
+/// instant between fork and exec) and tests that need a socket nobody listens
+/// on take this lock, so a child can never be holding a dead copy's listener
+/// while a test connects to it.
+#[cfg(test)]
+pub(crate) static CHILD_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
