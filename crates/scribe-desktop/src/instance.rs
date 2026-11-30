@@ -156,7 +156,7 @@ pub(crate) fn deliver(on_second: &Callback, launch: SecondLaunch) {
 /// instant between fork and exec) and tests that need a socket nobody listens
 /// on take this lock, so a child can never be holding a dead copy's listener
 /// while a test connects to it.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static CHILD_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
