@@ -17,6 +17,23 @@ The owner accepted the assessment's suggestions overall and decided the followin
   Leave out its ESLint 10 bump, which would conflict with the lockfile #40 refreshed and belongs in its own PR.
   Then delete the branch, and remove the Windows validation worktree once the owner confirms.
 
+## Phase 2 plan (2026-11-30)
+
+The owner accepted every recommendation in `docs/NATIVE-PHASE2.md` ("I'm cool with your recommendations") and added one decision.
+
+- **Shared update code:** a new public repo `n8watkins/native-kit`, holding only `n8-update`, created when the first updater lane (step 6) starts.
+- **Safe mode:** after two failed starts in a row, the next start installs the newest version even with automatic installs off.
+- **Updates and dictation (added):** updates wait until the current dictation ends.
+  An update found or started mid-dictation is held until dictation is idle.
+  It belongs in step 7 (Release D), where the engine decides when to exit for the installer; PR #179 already made updates shut Scribe down cleanly.
+- **Releases:** four stable releases, each via Scribe Dev first.
+  A: small fixes, logs, the one-copy guard, start at sign-in.
+  B: notifications and links, then hotkeys.
+  C: the new updater only checks, beside the old one.
+  D: the new updater installs, the old one kept as fallback.
+- **Platforms:** macOS and Linux keep the Tauri Scribe.
+- **Defaults:** sign-in entry written quoted from step 3, releases signed with their version from step 6, MSI copies get a download link and never an automatic install, the updater plugin stays as a fallback until Phase 5.
+
 ## Found while answering
 
 - The old LocalDictate folders (`%APPDATA%\com.natkins.localdictate` and `.dev`, about 434 MB) still hold 873 transcripts from 2026-06-11 to 06-13 and their clips.

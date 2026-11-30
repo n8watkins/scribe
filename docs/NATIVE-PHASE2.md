@@ -131,14 +131,14 @@ What each has, and whether Scribe can use it as is:
 So the only piece the apps share in the same form is the updater: a feed in the Tauri format, a minisign key built into the app, an NSIS setup started with the same arguments, and a safety net for a release that cannot start.
 Scribe needs it first (Phase 2 ships it), and N8 Tray needs it for its own switch, which also moves installed Tauri copies onto a native build.
 
-The open owner choice was where shared parts live: inside N8 Tray's repo first and moved out when Scribe starts using them, or a new repo from the start.
-**Recommended: a new public repo, `n8watkins/native-kit`, holding only `n8-update`, created by step 6.**
+The owner choice was where shared parts live: inside N8 Tray's repo first and moved out when Scribe starts using them, or a new repo from the start.
+**Decided 2026-11-30: a new public repo, `n8watkins/native-kit`, holding only `n8-update`, created when the first updater lane (step 6) starts.**
 The first option's own trigger, Scribe starting to use the code, is exactly Phase 2.
 A crate kept in one app's repo would version with that app's releases and pull its whole workspace into the other's builds.
 A small repo with its own CI on Windows, macOS and Linux, consumed by tag (`git = "https://github.com/n8watkins/native-kit", tag = "n8-update-v0.1.0"`), keeps the updater's history and tests in one place for both apps.
 Everything else stays where it is: Scribe's pieces in `scribe-desktop`, because their compatibility rules are Scribe's own, and Pulse's and N8 Tray's in their repos.
 A piece moves into the kit only when a second app needs it in the same form.
-Reply `kit in n8tray` to build `n8-update` inside N8 Tray's repo instead, or `updater in scribe` to keep it in Scribe's workspace until N8 Tray needs it.
+The two other options, building `n8-update` inside N8 Tray's repo or keeping it in Scribe's workspace until N8 Tray needs it, were not taken.
 
 ## Rules every step keeps
 
@@ -194,7 +194,7 @@ Step 7 changes `App.tsx`, which step 5 also changes, and depends on step 5's not
 ### Which releases carry what
 
 Each step is published to Scribe Dev (`release.yml` with `flavor: dev`, `publish_dev: true`, from main) as soon as it is merged, and the owner tries it there first.
-Stable releases go out only on the owner's word, and the recommended grouping is:
+Stable releases go out only on the owner's word, and the grouping, decided 2026-11-30 (each release goes to Scribe Dev first), is:
 
 1. **Release A:** steps 0 to 3 (logging, the single-copy guard, the sign-in entry).
    Low risk, and a failure in any of them leaves dictation working.
@@ -386,7 +386,7 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 
 **Owns:**
 
-- the new repo `n8watkins/native-kit` with the crate `n8-update` (public, MIT, release-kit, CI on Windows, macOS and Linux), tagged `n8-update-v0.1.0` before Scribe depends on it (if the owner picks another home, the same crate goes there);
+- the new repo `n8watkins/native-kit` with the crate `n8-update` (public, MIT, release-kit, CI on Windows, macOS and Linux), tagged `n8-update-v0.1.0` before Scribe depends on it;
 - `crates/scribe-core/src/updates.rs` (new) and `update_check.rs` (folded into it), `crates/scribe-core/Cargo.toml`, `Cargo.lock`;
 - `app/src-tauri/src/commands/shell.rs` (`check_for_update` moves onto `updates`), the command list in `lib.rs`;
 - `.github/workflows/release.yml` (only the signing step's `--app-version`);
@@ -444,10 +444,16 @@ It builds two copies of Scribe with the `test-updates` feature, versions 0.98.0 
    Every install logs which path installed it, and Diagnostics shows the last one, so the owner can tell when the fallback was needed.
    A Scribe Dev build has no fallback, so Dev proves the native path alone.
 4. An MSI install (Scribe under `Program Files`, or the MSI's upgrade code `ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54` registered) is never auto-installed over: the panel says a new version is out and links to the release.
-5. The start guard (needs the owner's yes, see "What needs the owner"): `run()` counts the start before anything else, and the shell resets the count once setup is complete and the main window has answered once.
+5. The start guard (safe mode, decided 2026-11-30: after two failed starts in a row, the next start installs the newest version even with automatic installs off): `run()` counts the start before anything else, and the shell resets the count once setup is complete and the main window has answered once.
    On the third start after two that never got there, Scribe checks for an update before it builds any window and installs it even if "install automatically" is off, telling the user with a notification.
 6. macOS and Linux: check and announce only, as today, through the same engine code.
-7. `@tauri-apps/plugin-updater` and `@tauri-apps/plugin-process` leave `package.json`, and `updater:default` and `process:default` leave the capabilities; `tauri-plugin-process` leaves `Cargo.toml`.
+   macOS and Linux keep the Tauri Scribe (decided 2026-11-30).
+7. Updates wait until the current dictation ends (decided 2026-11-30).
+   An update found or started while a dictation is running (recording, transcribing or pasting) is held, and the engine installs it when dictation is idle; the "Installing" state and the exit for the installer never start mid-dictation.
+   PR #179 already made updates shut Scribe down cleanly (`Core::shutdown()` before the installer), so nothing is lost today once the installer runs, but a dictation in progress can still be cut off by it.
+   This lives in the engine's update policy in this step, because the native install is what decides when to exit; it is not a fix in Release A, since the plugin's install path is the webview's and has no engine-side hook to hold it.
+   The check and the download may continue during a dictation; only the install waits.
+8. `@tauri-apps/plugin-updater` and `@tauri-apps/plugin-process` leave `package.json`, and `updater:default` and `process:default` leave the capabilities; `tauri-plugin-process` leaves `Cargo.toml`.
 
 **Tests (`updater.yml` gains):**
 
@@ -458,6 +464,7 @@ It builds two copies of Scribe with the `test-updates` feature, versions 0.98.0 
 - **the start guard:** a test switch makes 0.98.0 crash during setup twice, and the third start installs 0.99.0 with "install automatically" off;
 - **the refusals** from step 6, now through the install path;
 - **MSI:** an MSI-installed 0.98.0 offers the link and starts no installer;
+- **dictation in progress:** an update found or started during a dictation installs only after the dictation ends, and the dictation's text is pasted first;
 - `UpdatesPanel` and `App.tsx` tests against the new commands and event.
 
 What CI cannot prove, and the owner's tries cover: the real signing key, the published feed, a non-elevated user's `/R` relaunch (GitHub's runners are elevated), SmartScreen and antivirus.
@@ -488,18 +495,21 @@ The installer's `allowDowngrades: false` may add a second refusal; step 6's "fee
 
 ## What needs the owner
 
-Each with the recommendation; the reply word takes it.
+On 2026-11-30 the owner accepted every recommendation below ("I'm cool with your recommendations"), so each row is decided.
+The last two rows are not decisions but things that happen as the releases land.
 
-| What | Recommendation | Reply |
+| What | Decided 2026-11-30 | Reply still needed |
 |---|---|---|
-| Where the updater crate lives | A new public repo `n8watkins/native-kit` with only `n8-update` (see "Sharing with Pulse and N8 Tray"). | `native kit`, `kit in n8tray` or `updater in scribe` |
-| The start guard, which overrides "install automatically" after two failed starts (the plan's choice 5) | Yes, built in step 7, so the safety net exists in the release before the Slint switch. | `start guard` or `no safe mode` |
-| Releases | Four stable releases as grouped in "Which releases carry what" (A: steps 0 to 3, B: 4 and 5, C: 6, D: 7), each only after its steps were tried on Scribe Dev. | `release A` (and so on), when ready |
+| Where the updater crate lives | A new public repo `n8watkins/native-kit` with only `n8-update`, created when the first updater lane (step 6) starts (see "Sharing with Pulse and N8 Tray"). | none |
+| The start guard (safe mode), which overrides "install automatically" after two failed starts (the plan's choice 5) | Yes: after two failed starts in a row, the next start installs the newest version even with automatic installs off. Built in step 7, so the safety net exists in the release before the Slint switch. | none |
+| Updates and dictation | Updates wait until the current dictation ends: an update found or started mid-dictation is held until dictation is idle (step 7, item 7). | none |
+| Releases | Four stable releases, each via Scribe Dev first, as grouped in "Which releases carry what": A (steps 0 to 3: small fixes, logs, the one-copy guard, start at sign-in), B (steps 5 and 4: notifications and links, then hotkeys), C (step 6: the new updater only checks, beside the old one), D (step 7: the new updater installs, the old one kept as fallback). | `release A` (and so on), when the owner is ready for each stable release |
+| macOS and Linux | They keep the Tauri Scribe. | none |
 | Scribe Dev tries | One per step, on the owner's PC, with Scribe Dev only (its own data and Ctrl+Shift+\`): step 1 "Open logs folder" shows today's log; step 2 a second start brings the window forward and `Scribe Dev toggle` dictates; step 3 "Launch at startup" on, sign out and in, Scribe Dev waits in the tray; step 4 dictation and a rebind from Settings; step 5 a notification shows "Scribe Dev" with its icon and a model's license link opens; steps 6 and 7 two Dev updates in a row, the second installed natively. | the try's result, or `skip try` |
 | Installs on the owner's stable copy | Let his own Scribe update through Releases C, D and E as any user's would, and send Diagnostics after each, which shows the path that installed it. | when each lands |
 | Phase 4's gate | The native updater, not the fallback, has installed two consecutive stable releases on his PC and one Scribe Dev update. | `gate ok` |
 
-Defaults taken unless the owner says otherwise: the Windows sign-in entry is written quoted from step 3 on; releases are signed with their version from step 6 on; MSI copies get a download link, never an automatic install; the updater plugin stays as a fallback in the Tauri shell until Phase 5 deletes the shell.
+Defaults taken (decided 2026-11-30 with the rest): the Windows sign-in entry is written quoted from step 3 on; releases are signed with their version from step 6 on; MSI copies get a download link, never an automatic install; the updater plugin stays as a fallback in the Tauri shell until Phase 5 deletes the shell.
 
 ## Risks
 
