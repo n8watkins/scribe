@@ -666,6 +666,16 @@ function App() {
           }
           scheduleRefresh();
         }),
+        // The microphone is muted, blocked, missing or sent only silence, so
+        // nothing was recorded. The user pressed a key expecting a dictation:
+        // always say why (the backend also shows a system notification).
+        listen<{ reason: string; message: string }>(
+          "scribe:microphone-off",
+          (event) => {
+            pushToast({ tone: "error", message: event.payload.message });
+            scheduleRefresh();
+          },
+        ),
         listen<{ message: string }>("scribe:output-failed", (event) => {
           showNotice(event.payload.message, "error");
           scheduleRefresh();
