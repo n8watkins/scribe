@@ -2772,7 +2772,7 @@ dependencies = [
 [[package]]
 name = "n8-update"
 version = "0.1.0"
-source = "git+https://github.com/n8watkins/native-kit?rev=330502c94e2c7899cc71b253226d14a44ebb20d6#330502c94e2c7899cc71b253226d14a44ebb20d6"
+source = "git+https://github.com/n8watkins/native-kit?rev=808e170b17df3a6767078c507cd18e2ea9d739eb#808e170b17df3a6767078c507cd18e2ea9d739eb"
 dependencies = [
  "base64 0.22.1",
  "minisign-verify",
