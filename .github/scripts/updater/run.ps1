@@ -281,14 +281,16 @@ try {
   Set-Content (Join-Path $standIn "Scribe-0.99.0-setup.exe") "partial" -Encoding ascii
   $fresh = Join-Path $env:TEMP "n8-update-fresh"
   New-Item -ItemType Directory -Force -Path $fresh | Out-Null
-  foreach ($folder in (Update-Folders | Where-Object { $_.FullName -ne $fresh })) {
+  # By name: %TEMP% can be an 8.3 short path on the runner, so full paths
+  # of the same folder need not compare equal.
+  foreach ($folder in (Update-Folders | Where-Object { $_.Name -ne "n8-update-fresh" })) {
     (Get-Item $folder.FullName).LastWriteTime = (Get-Date).AddDays(-2)
   }
   $offset = Log-Length $stable.Log
   $process = Start-App $stable.Exe "older"
   $outcome = Wait-Outcome $stable.Log $offset
   Check "the next start ran" ($null -ne $outcome) "(no outcome line)"
-  $remaining = @(Update-Folders | Where-Object { $_.FullName -ne $fresh })
+  $remaining = @(Update-Folders | Where-Object { $_.Name -ne "n8-update-fresh" })
   Check "old download folders were removed" ($remaining.Count -eq 0) "($($remaining.Name -join ', '))"
   Check "a fresh download folder was kept" (Test-Path $fresh)
   Check "the removal was logged" ((Read-Log $stable.Log $offset) -match 'removed \d+ old download folder')
