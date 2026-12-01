@@ -29,6 +29,23 @@ dirs = "7"
 # The sign-in entry's Run value (the version scribe-core reads it with).
 windows-registry = "0.6"
 windows-result = "0.4"
+# The single-copy guard's mutex and message window (instance/windows.rs).
+# Already in the tree through the Tauri shell.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The single-copy guard's D-Bus name (instance/linux.rs), the plugin's own
+# stack. Already in the tree through the Tauri shell and scribe-core.
+zbus = "5"

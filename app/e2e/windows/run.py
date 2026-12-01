@@ -1232,6 +1232,14 @@ class Scribe:
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
+    def second_copy(self, *args: str) -> tuple[int, float]:
+        """Starts Scribe again, the way a user, the sign-in entry or a desktop
+        shortcut does: the running copy gets the command line and this one
+        exits. Returns its exit code and how long it ran."""
+        started = time.monotonic()
+        result = subprocess.run([str(self.exe), *args], timeout=60)
+        return result.returncode, time.monotonic() - started
+
     def stop(self) -> None:
         if self.alive():
             self.process.kill()
@@ -1264,6 +1272,12 @@ class PROCESSENTRY32W(ctypes.Structure):
 def speech_processes() -> list[dict]:
     """Every running speech engine process on the machine, with its parent
     (a Toolhelp snapshot: fast enough to poll)."""
+    return processes_named(SPEECH_ENGINES)
+
+
+def processes_named(names: tuple[str, ...]) -> list[dict]:
+    """Every running process whose executable is one of `names` (lower case),
+    with its parent."""
     snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snapshot in (None, 0, -1, ctypes.c_void_p(-1).value):
         return []
@@ -1273,7 +1287,7 @@ def speech_processes() -> list[dict]:
         entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while ok:
-            if entry.szExeFile.lower() in SPEECH_ENGINES:
+            if entry.szExeFile.lower() in names:
                 found.append(
                     {
                         "ProcessId": entry.th32ProcessID,
@@ -1566,6 +1580,68 @@ class Run:
         wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
         wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
         check(transcript["output_mode"] == "auto_paste", f"Saved with output mode {transcript['output_mode']}")
+
+    def copies_running(self) -> list[int]:
+        return [p["ProcessId"] for p in processes_named((self.app.exe.name.lower(),))]
+
+    def windows_are_per_monitor_dpi_aware(self) -> None:
+        """Every window of the process is per-monitor DPI aware (V2), so none is
+        scaled up blurry on a scaled display: Tauri's window library asks for it
+        when its event loop starts, and the single-copy guard's hidden window
+        (created earlier, in `run()`) must not decide otherwise. A hosted runner
+        has no scaled display to see the blur on, so the awareness is read."""
+        per_monitor_v2 = ctypes.c_void_p(-4)
+        user32.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
+        user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        guard = user32.FindWindowW("com.natkins.scribe.dev-sic", "com.natkins.scribe.dev-siw")
+        check(bool(guard), "the single-copy guard's window is not there under the plugin's name")
+        for name, hwnd in [("the dashboard", self.dashboard), ("the single-copy guard's window", guard)]:
+            awareness = user32.GetWindowDpiAwarenessContext(hwnd)
+            check(
+                bool(user32.AreDpiAwarenessContextsEqual(awareness, per_monitor_v2)),
+                f"{name} is not per-monitor DPI aware (V2): its awareness context is {awareness}",
+            )
+            print(f"{name}: per-monitor DPI aware (V2)")
+
+    def second_launch_brings_the_window_forward(self) -> None:
+        """The guard (scribe_desktop::instance): starting Scribe again while
+        it sits in the tray shows its main window, and the new copy exits at
+        once, leaving the one process."""
+        window = self.dashboard
+        check(not user32.IsWindowVisible(window), "the dashboard should be hidden in the tray")
+        code, seconds = self.app.second_copy()
+        print(f"The second copy exited with {code} after {seconds:.2f} s")
+        check(code == 0, f"The second copy exited with {code}")
+        check(seconds < 5, f"The second copy took {seconds:.1f} s to hand over and exit")
+        wait_until("the dashboard to come forward", lambda: user32.IsWindowVisible(window), 10)
+        check(log_lines("Second instance launch detected"), "the running copy never logged the second launch")
+        stays("one Scribe process", lambda: self.copies_running() == [self.app.process.pid], 1)
+        self.close_to_tray()
+
+    def second_launch_toggles_dictation(self) -> None:
+        """`Scribe Dev.exe toggle` reaches the running copy, which starts the
+        dictation (the same code as the hotkey), and a second one ends it."""
+        target = self.targets["A"]
+        sentinel = "clipboard before second-copy toggle"
+        self.prepare(target, sentinel)
+        self.use_clip("jfk")
+        previous, played = last_transcript(), clips_finished()
+        code, seconds = self.app.second_copy("toggle")
+        check(code == 0, f"The second copy exited with {code}")
+        check(seconds < 5, f"The second copy took {seconds:.1f} s to hand over and exit")
+        wait_recording()
+        wait_clip_played(played)
+        code, _ = self.app.second_copy("toggle")
+        check(code == 0, f"The second copy exited with {code}")
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], JFK_WORDS, "The transcript")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
+        check(log_lines("Running Toggle from the command line"), "the running copy never logged the toggle")
+        check(self.copies_running() == [self.app.process.pid], "a second copy was left running")
 
     def hold_to_talk(self) -> None:
         target = self.targets["A"]
@@ -2460,6 +2536,9 @@ class Run:
                 for name, body in [
                     ("Keep the speech model loaded: it loads at startup", self.model_loads_at_startup),
                     ("Closing the dashboard hides it to the tray", self.close_to_tray),
+                    ("The windows are per-monitor DPI aware (V2)", self.windows_are_per_monitor_dpi_aware),
+                    ("A second launch brings the window forward and exits", self.second_launch_brings_the_window_forward),
+                    ("A second launch with `toggle` runs the dictation", self.second_launch_toggles_dictation),
                     ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
                     ("Launch at startup: an entry the autostart plugin wrote is switched off and on", self.plugin_sign_in_entry_is_migrated),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
