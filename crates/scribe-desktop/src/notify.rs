@@ -88,7 +88,8 @@ fn is_installed(exe: &Path, separator: char) -> bool {
         return false;
     };
     let folder = folder.display().to_string();
-    let build_folder = |profile: &str| folder.ends_with(&format!("{separator}target{separator}{profile}"));
+    let build_folder =
+        |profile: &str| folder.ends_with(&format!("{separator}target{separator}{profile}"));
     !(build_folder("debug") || build_folder("release"))
 }
 
@@ -189,10 +190,7 @@ mod linux {
     /// the plugin sent (`desktop.rs:573`-`:588`): the application name, no
     /// notification to replace, the icon, the summary, the body, no actions,
     /// no hints and the server's default timeout.
-    pub(super) fn arguments<'a>(
-        notification: &'a notify_rust::Notification,
-        hints: HashMap<&'a str, zbus::zvariant::Value<'a>>,
-    ) -> (
+    type Arguments<'a> = (
         &'a str,
         u32,
         &'a str,
@@ -201,7 +199,12 @@ mod linux {
         &'a Vec<String>,
         HashMap<&'a str, zbus::zvariant::Value<'a>>,
         i32,
-    ) {
+    );
+
+    pub(super) fn arguments<'a>(
+        notification: &'a notify_rust::Notification,
+        hints: HashMap<&'a str, zbus::zvariant::Value<'a>>,
+    ) -> Arguments<'a> {
         (
             &notification.appname,
             0u32,

@@ -124,7 +124,12 @@ mod tests {
     /// panic the check.
     #[test]
     fn the_check_is_safe_on_any_text() {
-        for link in ["https:/é", "ééééééé", "https://é", "\u{1F600}\u{1F600}\u{1F600}"] {
+        for link in [
+            "https:/é",
+            "ééééééé",
+            "https://é",
+            "\u{1F600}\u{1F600}\u{1F600}",
+        ] {
             let _ = check_link(link);
         }
     }

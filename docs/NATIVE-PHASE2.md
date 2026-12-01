@@ -362,7 +362,9 @@ The error text Settings shows for a taken key may read differently from the plug
 
 - Windows: `notify-rust`'s toast with the app identifier as its AppUserModelID only when the exe is not under `target\debug` or `target\release` (`desktop.rs:506`-`:517`); the NSIS shortcut carries the same ID, which is what gives the toast Scribe's name and icon;
 - macOS: `notify_rust::set_application(identifier)` (`desktop.rs:518`-`:524`, without the dev-mode Terminal case, since Scribe's dev runs are not packaged);
-- Linux: `notify-rust` over D-Bus with the app name and the automatic icon.
+- Linux: `notify-rust` over D-Bus with the app name and the automatic icon, sent on one session connection kept open for the life of the process, because servers like GNOME's close a notification once its sender's connection goes away (`desktop.rs:540`-`:600`; the plugin also listened for clicks on that connection, which Scribe's notifications have none of).
+
+Built as written: the two new commands live in a new `commands/system.rs`, so that step 6, which owns `commands/shell.rs`, never conflicts with this step there; `shell.rs` changes only in `open_release_page`, which called the plugin.
 
 Opening uses the same calls as the opener plugin (`ShellExecuteW` "open" on Windows, `open` on macOS, the portal or `xdg-open` on Linux; read the plugin's source for its order).
 The new `open_link` command accepts only `https://` URLs, and `open_release_page` keeps its GitHub-only check (`commands/shell.rs:48`).
@@ -373,7 +375,8 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 - unit tests of the sender rules (installed copy or not, per system) and of `open_link`'s refusals (`http:`, `file:`, `javascript:`, a relative path);
 - `RecordingHost` tests keep pinning the `Notify` and `OpenUrl` calls of `output::notify` and the engine's open paths;
 - the frontend tests (`npm test`) with the plugins' mocks replaced by the commands' mocks;
-- the Windows end-to-end job: a failed paste produces a notification (read through the notification history API or the log line `notify` writes), and "Open logs folder" opens a window of the log folder (the job closes it);
+- the Windows end-to-end job: a failed paste produces a notification (read through the log line `notify` writes once Windows has taken the toast), the `notify` command does too, `open_link` refuses everything but `https`, and "Open logs folder" opens a File Explorer window of the log folder (the job closes it);
+- the installer upgrade job: the Start menu shortcut of the published v0.16.3 setup and of the candidate carries the identifier notifications are sent as (an AppUserModelID Windows has no shortcut for is dropped without an error, so this is the link that keeps Scribe's name and icon on the toast);
 - a Scribe Dev try on the owner's PC: notifications show "Scribe Dev" with its icon and follow Do Not Disturb.
 
 **Risk for today's users:** notifications that lose Scribe's name or icon, or vanish because Windows no longer matches them to the Start menu shortcut; links that stop opening.

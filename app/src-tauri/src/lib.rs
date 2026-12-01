@@ -1262,7 +1262,9 @@ mod startup_order_tests {
                 ("commands/shell.rs", include_str!("commands/shell.rs")),
                 ("commands/system.rs", include_str!("commands/system.rs")),
             ] {
-                let used = source.lines().filter(|line| !line.trim_start().starts_with("//"));
+                let used = source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"));
                 assert!(
                     !used.into_iter().any(|line| line.contains(&ident)),
                     "{crate_name} is used again in {file}"
