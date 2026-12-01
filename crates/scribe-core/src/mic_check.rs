@@ -9,11 +9,13 @@
 //!   [`MicStateSource`]; when a read fails it is logged and the recording
 //!   starts as it always did, so a broken check can never stop a working
 //!   microphone.
-//! - **While recording**: many headset mute switches send exact zeros that
-//!   Windows doesn't report as a mute. When the first [`SILENCE_PROBE_MS`]
-//!   of a recording are digital silence ([`DigitalSilenceProbe`]) the
-//!   recording is dropped. A real microphone, even in a quiet room, always
-//!   has a noise floor well above [`DIGITAL_SILENCE_PEAK`].
+//! - **When a recording ends**: many headset mute switches send exact zeros
+//!   that Windows doesn't report as a mute. A dictation that was digital
+//!   silence from start to stop ([`is_digital_silence`]) is not transcribed,
+//!   and the user is told to check the mute switch in place of "Nothing
+//!   heard". A real microphone, even in a quiet room, always has a noise
+//!   floor well above [`DIGITAL_SILENCE_PEAK`]. Nothing is ever cut short
+//!   while it records.
 //!
 //! Either way the user hears the error cue (if sounds are on), gets a system
 //! notification naming the cause (always), and the windows get
@@ -29,10 +31,6 @@ use crate::{dictation_state::Parts, error::CommandError, events::CoreEvent};
 /// microphone is off. The Windows end-to-end job looks for it.
 pub const MIC_OFF_LOG: &str = "Microphone off";
 
-/// How much audio at the start of a recording must be digital silence before
-/// the microphone counts as switched off.
-pub const SILENCE_PROBE_MS: u64 = 400;
-
 /// A sample at or under this level is digital silence. 16-bit audio's
 /// smallest step is about 3e-5, so only exact zeros (or a float device's
 /// rounding dust) pass; any real microphone's noise floor is far above it.
@@ -47,8 +45,7 @@ const SLOW_CHECK: Duration = Duration::from_millis(50);
 pub enum MicOff {
     /// The capture endpoint is muted in Windows.
     Muted,
-    /// Windows' "Microphone access" privacy switch is off (for this user or
-    /// the whole device).
+    /// Windows' device-wide "Microphone access" privacy switch is off.
     AccessOff,
     /// Windows' "Let desktop apps access your microphone" switch is off.
     DesktopAppsBlocked,
@@ -90,7 +87,9 @@ impl MicOff {
     pub fn message(self) -> &'static str {
         match self {
             MicOff::Muted => "Your microphone is muted in Windows.",
-            MicOff::AccessOff => "Microphone access is turned off in Windows privacy settings.",
+            MicOff::AccessOff => {
+                "Microphone access is turned off for this device in Windows privacy settings."
+            }
             MicOff::DesktopAppsBlocked => "Windows is blocking microphone access for desktop apps.",
             MicOff::Missing => "No microphone found.",
             MicOff::Silent => "Your microphone is sending no sound. Check its mute switch.",
@@ -99,7 +98,7 @@ impl MicOff {
 
     fn notification_title(self) -> &'static str {
         match self {
-            MicOff::Silent => "Scribe stopped recording",
+            MicOff::Silent => "Scribe heard nothing",
             _ => "Scribe didn't record",
         }
     }
@@ -203,46 +202,18 @@ pub(crate) fn announce(parts: Parts, off: MicOff) {
     }
 }
 
-/// Watches the start of a recording for digital silence. Fires at most once,
-/// as soon as [`SILENCE_PROBE_MS`] of audio has arrived and every sample of
-/// it was digital silence; any louder sample settles it for good.
-#[derive(Debug)]
-pub(crate) struct DigitalSilenceProbe {
-    needed: usize,
-    seen: usize,
-    settled: bool,
-}
-
-impl DigitalSilenceProbe {
-    pub fn new(sample_rate: u32) -> Self {
-        Self {
-            needed: (u64::from(sample_rate) * SILENCE_PROBE_MS / 1_000).max(1) as usize,
-            seen: 0,
-            settled: false,
-        }
-    }
-
-    /// Feeds the next chunk; true exactly once, when the probe window has
-    /// been digital silence throughout.
-    pub fn observe(&mut self, samples: &[f32]) -> bool {
-        if self.settled {
-            return false;
-        }
-        let window = &samples[..samples.len().min(self.needed - self.seen)];
-        if window
+/// Whether a whole recording, start to stop, was digital silence: some audio,
+/// and every sample at or under [`DIGITAL_SILENCE_PEAK`]. Decided once the
+/// recording has ended, never while it runs: microphones legitimately send
+/// exact zeros for a while (a Bluetooth headset switching profiles, a noise
+/// gate such as NVIDIA Broadcast, Krisp or Voicemeeter, WASAPI buffers
+/// flagged silent, a person who pauses before speaking), so a recording is
+/// only called silent when nothing at all came through.
+pub fn is_digital_silence(samples: &[f32]) -> bool {
+    !samples.is_empty()
+        && samples
             .iter()
-            .any(|sample| sample.abs() > DIGITAL_SILENCE_PEAK || !sample.is_finite())
-        {
-            self.settled = true;
-            return false;
-        }
-        self.seen += window.len();
-        if self.seen >= self.needed {
-            self.settled = true;
-            return true;
-        }
-        false
-    }
+            .all(|sample| sample.is_finite() && sample.abs() <= DIGITAL_SILENCE_PEAK)
 }
 
 #[cfg(test)]
@@ -390,7 +361,7 @@ mod tests {
         drop(db);
         announce(fixture.parts(), MicOff::Silent);
         assert!(fixture.recorder.calls().contains(&HostCall::Notify {
-            title: "Scribe stopped recording".into(),
+            title: "Scribe heard nothing".into(),
             body: "Your microphone is sending no sound. Check its mute switch.".into(),
         }));
     }
@@ -398,20 +369,6 @@ mod tests {
     // --- Digital silence ---------------------------------------------------
 
     const RATE: u32 = 48_000;
-
-    /// Feeds `samples` in 10 ms chunks, like WASAPI; the chunk index (from
-    /// 1) the probe fired on, if it did.
-    fn fired_at(samples: &[f32]) -> Option<usize> {
-        let mut probe = DigitalSilenceProbe::new(RATE);
-        let mut fired = None;
-        for (index, chunk) in samples.chunks(RATE as usize / 100).enumerate() {
-            if probe.observe(chunk) {
-                assert!(fired.is_none(), "the probe fired twice");
-                fired = Some(index + 1);
-            }
-        }
-        fired
-    }
 
     /// Deterministic white noise at `rms`.
     fn noise(rms: f32, ms: usize, seed: u32) -> Vec<f32> {
@@ -427,65 +384,73 @@ mod tests {
             .collect()
     }
 
+    /// A soft voice-like tone, about -43 dBFS.
+    fn quiet_speech(ms: usize) -> Vec<f32> {
+        (0..RATE as usize * ms / 1_000)
+            .map(|index| 0.01 * (std::f32::consts::TAU * 180.0 * index as f32 / RATE as f32).sin())
+            .collect()
+    }
+
     #[test]
-    fn exact_zeros_fire_after_400_ms() {
-        assert_eq!(fired_at(&vec![0.0; RATE as usize]), Some(40));
+    fn exact_zeros_from_start_to_stop_are_digital_silence() {
+        assert!(is_digital_silence(&vec![0.0; RATE as usize * 3]));
         // Negative zero is zero.
-        assert_eq!(fired_at(&vec![-0.0; RATE as usize]), Some(40));
+        assert!(is_digital_silence(&vec![-0.0; RATE as usize]));
+        // Float rounding dust from a device that converts zeros.
+        assert!(is_digital_silence(&vec![5e-7; RATE as usize]));
     }
 
     #[test]
-    fn float_rounding_dust_still_counts_as_silence() {
-        assert_eq!(fired_at(&vec![5e-7; RATE as usize]), Some(40));
+    fn nothing_recorded_is_not_digital_silence() {
+        assert!(!is_digital_silence(&[]));
     }
 
     #[test]
-    fn a_short_recording_never_fires() {
-        assert_eq!(fired_at(&vec![0.0; RATE as usize * 390 / 1_000]), None);
-    }
-
-    #[test]
-    fn a_quiet_rooms_noise_floor_does_not_fire() {
+    fn a_quiet_rooms_noise_floor_is_not_digital_silence() {
         // About -90 dBFS: quieter than any real microphone's self-noise.
         for seed in 1..20 {
-            assert_eq!(fired_at(&noise(3e-5, 1_000, seed)), None, "seed {seed}");
+            assert!(
+                !is_digital_silence(&noise(3e-5, 1_000, seed)),
+                "seed {seed}"
+            );
         }
         // A typical quiet room through a headset, about -70 dBFS.
-        assert_eq!(fired_at(&noise(3e-4, 1_000, 7)), None);
+        assert!(!is_digital_silence(&noise(3e-4, 1_000, 7)));
     }
 
     #[test]
-    fn a_single_16_bit_step_of_dither_does_not_fire() {
+    fn a_single_16_bit_step_of_dither_is_not_digital_silence() {
         let mut samples = vec![0.0; RATE as usize];
         samples[RATE as usize / 4] = 1.0 / i16::MAX as f32;
-        assert_eq!(fired_at(&samples), None);
+        assert!(!is_digital_silence(&samples));
     }
 
     #[test]
-    fn quiet_speech_after_a_silent_start_does_not_fire() {
-        // A device that starts with 200 ms of zeros (a stream warming up),
-        // then a soft voice.
-        let mut samples = vec![0.0; RATE as usize / 5];
-        samples.extend((0..RATE as usize).map(|index| {
-            0.01 * (std::f32::consts::TAU * 180.0 * index as f32 / RATE as f32).sin()
-        }));
-        assert_eq!(fired_at(&samples), None);
+    fn leading_zeros_then_speech_are_transcribed_as_usual() {
+        // A Bluetooth headset switching profiles, a noise gate (NVIDIA
+        // Broadcast, Krisp, Voicemeeter) or a person who pauses first: a
+        // long run of exact zeros, then a soft voice. Never dropped.
+        for leading_ms in [200, 400, 2_000, 8_000] {
+            let mut samples = vec![0.0; RATE as usize * leading_ms / 1_000];
+            samples.extend(quiet_speech(1_000));
+            assert!(
+                !is_digital_silence(&samples),
+                "{leading_ms} ms of zeros first"
+            );
+        }
     }
 
     #[test]
-    fn sound_after_the_window_does_not_undo_it() {
-        let mut samples = vec![0.0; RATE as usize * 400 / 1_000];
-        samples.extend(noise(0.1, 600, 3));
-        assert_eq!(fired_at(&samples), Some(40));
+    fn speech_then_a_gated_tail_is_not_digital_silence() {
+        let mut samples = quiet_speech(300);
+        samples.extend(vec![0.0; RATE as usize * 5]);
+        assert!(!is_digital_silence(&samples));
     }
 
     #[test]
-    fn a_chunk_that_straddles_the_window_only_counts_its_first_part() {
-        // One 500 ms chunk: zeros for the first 400 ms, then speech.
-        let mut samples = vec![0.0; RATE as usize * 400 / 1_000];
-        samples.extend(noise(0.1, 100, 5));
-        let mut probe = DigitalSilenceProbe::new(RATE);
-        assert!(probe.observe(&samples));
-        assert!(!probe.observe(&[0.0; 480]));
+    fn a_broken_sample_is_not_counted_as_silence() {
+        let mut samples = vec![0.0; RATE as usize];
+        samples[100] = f32::NAN;
+        assert!(!is_digital_silence(&samples));
     }
 }

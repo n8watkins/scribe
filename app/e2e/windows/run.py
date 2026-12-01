@@ -92,7 +92,7 @@ TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
 # Logged when Scribe tells the user the microphone is off
 # (crates/scribe-core/src/mic_check.rs), followed by "(<error code>)".
 MIC_OFF_LOG = "Microphone off"
-MIC_OFF_TITLES = {"start": "Scribe didn't record", "silent": "Scribe stopped recording"}
+MIC_OFF_TITLES = {"start": "Scribe didn't record", "silent": "Scribe heard nothing"}
 TOGGLE_WATCHER_LOG = TOGGLE_WATCHER_PREFIX + " (vk 0x{vk:X}, trigger {trigger})"
 TOGGLE_PRESSED_LOG = "Toggle key pressed (trigger Press)"
 TOGGLE_RELEASED_LOG = "Toggle key released (note chord fired: {fired})"
@@ -2006,42 +2006,73 @@ class Run:
         """No microphone at all: the same refusal, naming that cause."""
         self.off_mic_starts_nothing("missing", "no_microphone_selected", lambda: press("toggleDictation"), lambda: None)
 
-    def silent_mic(self) -> None:
-        """A headset mute switch Windows can't see sends exact zeros: the
-        recording starts, then is dropped after about 400 ms with the error cue
-        and a notification, and nothing is transcribed or pasted."""
-        target = self.targets["A"]
-        self.prepare(target, "clipboard before a silent microphone")
-        silent = self.work / "digital-silence.wav"
-        with wave.open(str(silent), "wb") as writer:
+    def write_clip(self, name: str, leading_zeros_s: float, then: Path | None = None) -> Path:
+        """A 16 kHz mono clip: `leading_zeros_s` of exact zeros, then the
+        frames of `then` (a 16-bit mono WAV) if given."""
+        frames, rate = b"", 16_000
+        if then is not None:
+            with wave.open(str(then), "rb") as reader:
+                check(
+                    reader.getnchannels() == 1 and reader.getsampwidth() == 2,
+                    f"{then.name} is not 16-bit mono",
+                )
+                rate = reader.getframerate()
+                frames = reader.readframes(reader.getnframes())
+        path = self.work / f"{name}.wav"
+        with wave.open(str(path), "wb") as writer:
             writer.setnchannels(1)
             writer.setsampwidth(2)
-            writer.setframerate(16_000)
-            writer.writeframes(b"\0\0" * 16_000 * 3)
-        shutil.copyfile(silent, self.clip_path)
-        self.simulate_mic("check-silence")
+            writer.setframerate(rate)
+            writer.writeframes(b"\0\0" * int(rate * leading_zeros_s) + frames)
+        return path
+
+    def silent_mic(self) -> None:
+        """A headset mute switch Windows can't see sends exact zeros. The
+        recording runs to the end like any other (never cut short); at the
+        stop, nothing is transcribed or pasted, and instead of "Nothing
+        heard" the error cue and a notification say to check the mute
+        switch."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a silent microphone")
+        shutil.copyfile(self.write_clip("digital-silence", 3.0), self.clip_path)
         code, title = "microphone_silent", MIC_OFF_TITLES["silent"]
         before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
         before_shown = len(log_lines(f'Showed the "{title}" notification'))
-        previous, count = last_transcript(), transcript_count()
+        previous, count, played = last_transcript(), transcript_count(), clips_finished()
         try:
             press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            check(status() == "Recording", "The silent recording was cut short")
+            press("toggleDictation")
             self.wait_mic_off(code, title, before_logs, before_shown)
-            wait_idle(10)
+            wait_idle(30)
             stays(
-                "the silent recording to stay dropped",
+                "nothing transcribed from the silent recording",
                 lambda: status() in ("Idle", "Ready") and transcript_count() == count,
             )
         finally:
             if status() in BUSY:
                 press("discardDictation")
-            self.simulate_mic(None)
         check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
         check(target.text == "", f"Something was pasted: {target.text!r}")
         check(
-            log_lines("sent only digital silence for the first 400 ms"),
-            "Scribe did not log why it dropped the recording",
+            log_lines("was digital silence from start to stop"),
+            "Scribe did not log why it skipped the recording",
         )
+
+    def leading_silence_then_speech(self) -> None:
+        """Exact zeros at the start (a Bluetooth headset switching profiles,
+        a noise gate, a pause before speaking) followed by speech: transcribed
+        and pasted as usual, with no microphone-off message."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before leading silence")
+        self.clips["leading_silence"] = self.write_clip("leading-silence", 2.0, self.fixtures / "jfk.wav")
+        before = len(log_lines(MIC_OFF_LOG))
+        transcript = self.toggle_dictation("leading_silence")
+        check_words(transcript["text"], JFK_WORDS, "The transcript after leading silence")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
+        check(len(log_lines(MIC_OFF_LOG)) == before, "Scribe said the microphone was off")
 
     def transform_selection(self) -> None:
         target = self.targets["A"]
@@ -2825,7 +2856,8 @@ class Run:
                     ("Muted microphone: toggle records nothing and says why; unmuted it works", self.muted_mic_toggle),
                     ("Microphone blocked for desktop apps: hold to talk records nothing", self.blocked_mic_hold),
                     ("No microphone: toggle records nothing and says why", self.missing_mic),
-                    ("A microphone sending digital silence is dropped after 400 ms", self.silent_mic),
+                    ("A microphone that sent only digital silence: no transcript, says check the mute switch", self.silent_mic),
+                    ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)

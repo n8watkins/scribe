@@ -96,9 +96,6 @@ pub enum DictationCommand {
     /// The microphone of `session_id` stopped sending audio: stop and
     /// transcribe whatever it captured.
     FinishDisconnected { session_id: String },
-    /// The microphone of `session_id` sent only digital silence from the
-    /// start (a hardware mute switch): drop the recording and say so.
-    FinishSilentMicrophone { session_id: String },
 }
 
 /// What a command produced, for callers that wait for it.
@@ -182,8 +179,7 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         DictationCommand::Cancel
         | DictationCommand::PasteLast
         | DictationCommand::FinishTimedOut { .. }
-        | DictationCommand::FinishDisconnected { .. }
-        | DictationCommand::FinishSilentMicrophone { .. } => true,
+        | DictationCommand::FinishDisconnected { .. } => true,
     }
 }
 
@@ -652,10 +648,6 @@ fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandErr
             }
             Outcome::Done
         }
-        DictationCommand::FinishSilentMicrophone { session_id } => {
-            audio::finish_silent_recording(core, &session_id)?;
-            Outcome::Done
-        }
     };
     refresh_tray(core);
     Ok(outcome)
@@ -731,7 +723,6 @@ mod tests {
             DictationCommand::PasteLast => "paste-last",
             DictationCommand::FinishTimedOut { .. } => "timed-out",
             DictationCommand::FinishDisconnected { .. } => "disconnected",
-            DictationCommand::FinishSilentMicrophone { .. } => "silent-microphone",
         }
     }
 
@@ -925,8 +916,7 @@ mod tests {
                     return Err(CommandError::new("no_last_transcript", "Nothing to paste."))
                 }
                 DictationCommand::FinishTimedOut { .. }
-                | DictationCommand::FinishDisconnected { .. }
-                | DictationCommand::FinishSilentMicrophone { .. } => {}
+                | DictationCommand::FinishDisconnected { .. } => {}
             }
             Ok(Outcome::Done)
         }

@@ -27,7 +27,7 @@ use crate::{
     error::CommandError,
     events::CoreEvent,
     host::Host,
-    mic_check::{self, CaptureEndpoint, DigitalSilenceProbe, MicOff},
+    mic_check::{self, CaptureEndpoint, MicOff},
     settings::AppSettings,
 };
 
@@ -135,6 +135,12 @@ pub struct RecordingResult {
     /// otherwise pastes Whisper's silence hallucinations into the focused app.
     #[serde(default)]
     pub disconnected: bool,
+    /// Every captured sample was digital silence (see
+    /// [`mic_check::is_digital_silence`]): the microphone is switched off
+    /// somewhere Windows can't see. Not transcribed; the user is told to check
+    /// the mute switch. Engine-side only, not sent to the windows.
+    #[serde(skip)]
+    pub digital_silence: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,6 +205,9 @@ struct StartOutcome {
 struct DeviceCandidate {
     info: MicrophoneInfo,
     device: Device,
+    /// Windows lists more than one capture endpoint under this device's
+    /// name, so its endpoint id is matched by position, a guess.
+    shares_its_name: bool,
 }
 
 impl AudioService {
@@ -261,10 +270,6 @@ impl AudioService {
         if let Some(off) = input.mic_off() {
             return Err(off.error());
         }
-        // Dictations only: a test clip from Settings records whatever the
-        // mic sends, so the user can hear it.
-        let silence_probe = (input.checks_silence && !is_test_clip)
-            .then(|| DigitalSilenceProbe::new(input.sample_rate));
         let microphone_fallback = input.fallback;
         if microphone_fallback {
             log::warn!(
@@ -338,7 +343,6 @@ impl AudioService {
                 silence_trim_enabled,
                 limits,
                 incremental,
-                silence_probe,
             )
         });
 
@@ -485,14 +489,17 @@ pub fn start_recording(
 
         Ok(outcome.info)
     } else if snapshot.status == AppStatus::Recording {
-        let outcome = state.audio()?.start(
+        // Normally reports the active session. If that session ended in the
+        // meantime this is a real start, so an off microphone is announced
+        // here too.
+        let started = state.audio()?.start(
             core,
             &settings,
             request.unwrap_or_default(),
             false,
             allow_auto_stop,
-        )?;
-        Ok(outcome.info)
+        );
+        Ok(announce_mic_off(parts, started)?.info)
     } else {
         Err(CommandError::new(
             "recording_unavailable",
@@ -595,27 +602,6 @@ fn announce_mic_off<T>(parts: Parts, started: Result<T, CommandError>) -> Result
         }
     }
     started
-}
-
-/// Drops a dictation whose microphone sent only digital silence from the
-/// start (a hardware mute switch), and says so. Runs on the dictation worker,
-/// queued by the recording thread; a no-op when `session_id` is no longer
-/// the active recording (the user already stopped it).
-pub(crate) fn finish_silent_recording(core: &Core, session_id: &str) -> Result<(), CommandError> {
-    let parts = Parts::of(core);
-    let still_active = parts
-        .backend
-        .audio()?
-        .active_session_id()
-        .is_some_and(|active| active == session_id);
-    if !still_active {
-        return Ok(());
-    }
-    // Like a discard: nothing is transcribed and the stop cue plays; the
-    // error cue follows it.
-    cancel_recording_on(parts)?;
-    mic_check::announce(parts, MicOff::Silent);
-    Ok(())
 }
 
 /// The result of a stopped session's worker. When the worker failed (it
@@ -884,7 +870,6 @@ fn recording_worker(
     silence_trim_enabled: bool,
     limits: StopLimits,
     mut incremental: Option<crate::incremental::WorkerLink>,
-    mut silence_probe: Option<DigitalSilenceProbe>,
 ) -> Result<RecordingResult, CommandError> {
     let mut samples = Vec::<f32>::new();
     let mut last_level_emit = Instant::now()
@@ -905,19 +890,6 @@ fn recording_worker(
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
                         if let Some(signal) = stop_policy.observe(&chunk.samples) {
                             act_on_stop_signal(&core, &info.session_id, signal, limits);
-                        }
-                        if silence_probe.as_mut().is_some_and(|probe| probe.observe(&chunk.samples)) {
-                            silence_probe = None;
-                            log::warn!(
-                                "The microphone sent only digital silence for the first {} ms of session {}; dropping it",
-                                crate::mic_check::SILENCE_PROBE_MS,
-                                info.session_id
-                            );
-                            // Dropping the recording joins this thread, so
-                            // it runs on the dictation worker.
-                            core.dictation_worker().send(DictationCommand::FinishSilentMicrophone {
-                                session_id: info.session_id.clone(),
-                            });
                         }
                         if let Some(link) = incremental.as_mut() {
                             link.push_chunk(&chunk.samples);
@@ -1268,6 +1240,10 @@ fn finalize_recording(
         ));
     }
 
+    // Decided over the whole recording, before trimming: a microphone that
+    // sent nothing but exact zeros (a mute switch, a blocked device) from
+    // start to stop. Leading zeros followed by any sound are not this.
+    let digital_silence = mic_check::is_digital_silence(&samples);
     let samples = trim_silence(samples, source_sample_rate, silence_trim_enabled);
     let normalized = normalize_to_whisper_wav_samples(samples, source_sample_rate);
     let wav_path = temp_dir.join(format!("{}.wav", info.session_id));
@@ -1279,7 +1255,7 @@ fn finalize_recording(
         RecordingResultStatus::Completed
     };
 
-    Ok(recording_result(
+    let mut result = recording_result(
         info,
         status,
         Some(wav_path.to_string_lossy().to_string()),
@@ -1288,7 +1264,9 @@ fn finalize_recording(
         None,
         stopped_at,
         disconnected,
-    ))
+    );
+    result.digital_silence = digital_silence;
+    Ok(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1317,6 +1295,7 @@ fn recording_result(
         is_note: info.is_note,
         is_transform: info.is_transform,
         disconnected,
+        digital_silence: false,
     }
 }
 
@@ -1602,6 +1581,9 @@ fn device_candidates(selected_mic_id: Option<&str>) -> Result<Vec<DeviceCandidat
         let Some(label) = crate::platform::microphone_label(&name) else {
             continue;
         };
+        let shares_its_name = endpoint_ids_by_name
+            .get(&name)
+            .is_some_and(|ids| ids.len() > 1);
         let endpoint_id = endpoint_ids_by_name.get(&name).and_then(|ids| {
             let position = endpoint_positions.entry(name.clone()).or_default();
             let id = ids.get(*position).cloned();
@@ -1626,6 +1608,7 @@ fn device_candidates(selected_mic_id: Option<&str>) -> Result<Vec<DeviceCandidat
                 is_available: true,
             },
             device,
+            shares_its_name,
         });
     }
 
@@ -1677,9 +1660,22 @@ struct OpenedInput {
     sample_rate: u32,
     channels: u16,
     source: InputSource,
-    /// Whether a dictation from this input is dropped when it starts with
-    /// digital silence ([`DigitalSilenceProbe`]).
-    checks_silence: bool,
+    /// Another capture device has the same name, so which endpoint is
+    /// which is a guess ([`DeviceCandidate::shares_its_name`]).
+    shares_its_name: bool,
+}
+
+/// The endpoint whose mute switch the press-time check reads. When another
+/// device has the same name, the endpoint id (and "is default") may belong
+/// to the other one, so the mute is not checked at all: a wrong guess would
+/// refuse a working microphone.
+fn capture_endpoint(info: &MicrophoneInfo, shares_its_name: bool) -> CaptureEndpoint<'_> {
+    match (&info.endpoint_id, info.is_default) {
+        _ if shares_its_name => CaptureEndpoint::Unknown,
+        (Some(id), _) => CaptureEndpoint::Id(id),
+        (None, true) => CaptureEndpoint::Default,
+        (None, false) => CaptureEndpoint::Unknown,
+    }
 }
 
 impl OpenedInput {
@@ -1687,14 +1683,10 @@ impl OpenedInput {
     /// it; `None` (also when the check itself fails) records as usual.
     fn mic_off(&self) -> Option<MicOff> {
         match &self.source {
-            InputSource::Microphone { .. } => {
-                let endpoint = match (&self.info.endpoint_id, self.info.is_default) {
-                    (Some(id), _) => CaptureEndpoint::Id(id),
-                    (None, true) => CaptureEndpoint::Default,
-                    (None, false) => CaptureEndpoint::Unknown,
-                };
-                mic_check::check_before_recording(&mic_check::SystemMicState, endpoint)
-            }
+            InputSource::Microphone { .. } => mic_check::check_before_recording(
+                &mic_check::SystemMicState,
+                capture_endpoint(&self.info, self.shares_its_name),
+            ),
             #[cfg(feature = "e2e-audio")]
             InputSource::TestClip(clip) => {
                 mic_check::check_before_recording(&clip.simulated, CaptureEndpoint::Unknown)
@@ -1716,7 +1708,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
             fallback: false,
             sample_rate: clip.sample_rate,
             channels: 1,
-            checks_silence: clip.simulated.checks_silence(),
+            shares_its_name: false,
             source: InputSource::TestClip(clip),
         });
     }
@@ -1733,7 +1725,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
         fallback,
         sample_rate: config.sample_rate.0,
         channels: config.channels,
-        checks_silence: true,
+        shares_its_name: candidate.shares_its_name,
         source: InputSource::Microphone {
             device: candidate.device,
             config,
@@ -2003,6 +1995,87 @@ mod tests {
             is_selected: false,
             is_available: true,
         }
+    }
+
+    #[test]
+    fn the_mute_check_skips_a_device_whose_name_is_shared() {
+        let mut info = mic("headset", true);
+        assert_eq!(capture_endpoint(&info, false), CaptureEndpoint::Default);
+        assert_eq!(capture_endpoint(&info, true), CaptureEndpoint::Unknown);
+        info.endpoint_id = Some("{0.0.1.00000000}.{a}".into());
+        assert_eq!(
+            capture_endpoint(&info, false),
+            CaptureEndpoint::Id("{0.0.1.00000000}.{a}")
+        );
+        assert_eq!(capture_endpoint(&info, true), CaptureEndpoint::Unknown);
+        assert_eq!(
+            capture_endpoint(&mic("usb", false), false),
+            CaptureEndpoint::Unknown
+        );
+    }
+
+    fn session_info() -> RecordingSessionInfo {
+        RecordingSessionInfo {
+            session_id: format!("silence-{}", Uuid::new_v4()),
+            microphone_id: "mic".into(),
+            microphone_name: "Mic".into(),
+            sample_rate: 16_000,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: 60_000,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        }
+    }
+
+    fn finalized(samples: Vec<f32>) -> RecordingResult {
+        let dir = tempfile::tempdir().unwrap();
+        let result = finalize_recording(
+            session_info(),
+            StopReason::Completed,
+            samples,
+            dir.path().to_path_buf(),
+            16_000,
+            300,
+            true,
+        )
+        .unwrap();
+        assert_eq!(result.status, RecordingResultStatus::Completed);
+        result
+    }
+
+    #[test]
+    fn a_recording_of_exact_zeros_is_marked_digital_silence() {
+        assert!(finalized(vec![0.0; 16_000 * 2]).digital_silence);
+    }
+
+    #[test]
+    fn leading_zeros_then_speech_are_transcribed_as_usual() {
+        // Two seconds of exact zeros (a Bluetooth profile switch, a noise
+        // gate, a pause), then speech: kept whole and transcribed.
+        let mut samples = vec![0.0; 16_000 * 2];
+        samples.extend(speech(16_000));
+        let result = finalized(samples);
+        assert!(!result.digital_silence);
+        assert!(result.wav_path.is_some());
+    }
+
+    #[test]
+    fn a_quiet_room_is_not_digital_silence() {
+        let room: Vec<f32> = (0..16_000 * 2)
+            .map(|index| if index % 2 == 0 { 3e-5 } else { -3e-5 })
+            .collect();
+        assert!(!finalized(room).digital_silence);
+    }
+
+    #[test]
+    fn digital_silence_never_reaches_the_windows() {
+        let mut result = finalized(vec![0.0; 16_000]);
+        result.digital_silence = true;
+        let payload = serde_json::to_value(&result).unwrap();
+        assert!(payload.get("digitalSilence").is_none());
     }
 
     #[test]

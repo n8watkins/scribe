@@ -15,10 +15,17 @@ use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 use crate::mic_check::{CaptureEndpoint, MicOff};
 
-/// Where Windows keeps the microphone privacy switches. The key itself is
-/// "Microphone access" (the whole device under HKLM, this user under HKCU);
-/// its `NonPackaged` subkey is "Let desktop apps access your microphone",
-/// which covers Scribe (an installed Win32 app, not a Store package).
+/// Where Windows keeps the microphone privacy switches. Under HKLM the key's
+/// `Value` is the device-wide "Microphone access" switch. Under HKCU the
+/// `NonPackaged` subkey is "Let desktop apps access your microphone", which
+/// covers Scribe (an installed Win32 app, not a Store package).
+///
+/// Deliberately not read: the key's own `Value` under HKCU, which may be
+/// only the switch for Store apps (a "Deny" there must not block a desktop
+/// app that Windows still lets record), and the `LetAppsAccessMicrophone`
+/// Group Policy, documented for Store apps with no reliable statement that it
+/// stops desktop apps. A microphone either of them does block sends silence,
+/// which the end-of-recording check reports.
 const CONSENT_STORE: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
@@ -27,9 +34,8 @@ const CONSENT_STORE: &str =
 /// which is Windows' own default.
 pub fn microphone_privacy_block() -> Result<Option<MicOff>, String> {
     let device = consent(LOCAL_MACHINE.open(CONSENT_STORE));
-    let user = consent(CURRENT_USER.open(CONSENT_STORE));
     let desktop_apps = consent(CURRENT_USER.open(format!(r"{CONSENT_STORE}\NonPackaged")));
-    Ok(privacy_block(device, user, desktop_apps))
+    Ok(privacy_block(device, desktop_apps))
 }
 
 /// The `Value` of a consent key: `Some(false)` for "Deny", `Some(true)` for
@@ -43,13 +49,9 @@ fn consent(key: windows_registry::Result<windows_registry::Key>) -> Option<bool>
     }
 }
 
-/// The block the three switches add up to. Only an explicit "Deny" blocks.
-fn privacy_block(
-    device: Option<bool>,
-    user: Option<bool>,
-    desktop_apps: Option<bool>,
-) -> Option<MicOff> {
-    if device == Some(false) || user == Some(false) {
+/// The block the two switches add up to. Only an explicit "Deny" blocks.
+fn privacy_block(device: Option<bool>, desktop_apps: Option<bool>) -> Option<MicOff> {
+    if device == Some(false) {
         Some(MicOff::AccessOff)
     } else if desktop_apps == Some(false) {
         Some(MicOff::DesktopAppsBlocked)
@@ -62,10 +64,13 @@ fn privacy_block(
 /// volume mixer, or a headset that reports its switch to Windows). `None`
 /// when it can't tell which endpoint Scribe will record from.
 ///
-/// COM: joins (or, on a thread that has none, creates) the multithreaded
-/// apartment of the calling thread, as `audio_endpoint_ids_by_name` does on
-/// the same thread just before. Every interface is released before this
-/// returns.
+/// COM: runs on the dictation worker thread, where cpal has usually already
+/// initialized a single-threaded apartment. Asking for the multithreaded one
+/// then returns `RPC_E_CHANGED_MODE`, which is ignored on purpose: the calls
+/// below work in whichever apartment the thread has (as in
+/// `audio_endpoint_ids_by_name`, called just before). On a thread with no
+/// apartment yet it joins the multithreaded one. Every interface is
+/// released before this returns.
 pub fn capture_endpoint_muted(endpoint: CaptureEndpoint<'_>) -> Result<Option<bool>, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -102,23 +107,20 @@ mod tests {
 
     #[test]
     fn only_an_explicit_deny_blocks() {
-        assert_eq!(privacy_block(None, None, None), None);
-        assert_eq!(privacy_block(Some(true), Some(true), Some(true)), None);
+        assert_eq!(privacy_block(None, None), None);
+        assert_eq!(privacy_block(Some(true), Some(true)), None);
         assert_eq!(
-            privacy_block(Some(false), Some(true), Some(true)),
+            privacy_block(Some(false), Some(true)),
             Some(MicOff::AccessOff)
         );
+        assert_eq!(privacy_block(Some(false), None), Some(MicOff::AccessOff));
         assert_eq!(
-            privacy_block(None, Some(false), None),
-            Some(MicOff::AccessOff)
-        );
-        assert_eq!(
-            privacy_block(Some(true), Some(true), Some(false)),
+            privacy_block(None, Some(false)),
             Some(MicOff::DesktopAppsBlocked)
         );
-        // The whole switch off says so, not only the desktop apps one.
+        // The device-wide switch off says so, not only the desktop apps one.
         assert_eq!(
-            privacy_block(None, Some(false), Some(false)),
+            privacy_block(Some(false), Some(false)),
             Some(MicOff::AccessOff)
         );
     }

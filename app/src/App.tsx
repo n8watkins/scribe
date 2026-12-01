@@ -14,6 +14,7 @@ import {
   commandErrorMessage,
   copyLastTranscript,
   getDashboardData,
+  isMicrophoneOffError,
   listMicrophones,
   listModels,
   pasteLastTranscript,
@@ -850,7 +851,11 @@ function App() {
         microphoneId: dashboardData.settings.selectedMicId,
       });
     } catch (error) {
-      setSaveError(commandErrorMessage(error));
+      // An off microphone was already announced (toast, notification and
+      // sound): one message per press.
+      if (!isMicrophoneOffError(error)) {
+        setSaveError(commandErrorMessage(error));
+      }
       await refresh();
     } finally {
       setRecordingBusy(false);

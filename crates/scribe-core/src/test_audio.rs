@@ -92,18 +92,15 @@ pub struct Clip {
 ///
 /// - `muted`, `access-off`, `desktop-apps-blocked`: the press-time check
 ///   reports that (see `crate::mic_check`);
-/// - `missing`: there is no microphone at all;
-/// - `check-silence`: record as usual, with the digital-silence check on
-///   (off for other clips, whose synthesized speech may open with exact
-///   zeros).
+/// - `missing`: there is no microphone at all.
 ///
-/// No file (or anything else in it) is a working microphone.
+/// No file (or anything else in it) is a working microphone. A microphone
+/// that sends only silence needs no word: a clip of exact zeros is one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SimulatedMic {
     #[default]
     Working,
     Off(MicOff),
-    CheckSilence,
 }
 
 impl SimulatedMic {
@@ -128,17 +125,12 @@ impl SimulatedMic {
             "access-off" => Self::Off(MicOff::AccessOff),
             "desktop-apps-blocked" => Self::Off(MicOff::DesktopAppsBlocked),
             "missing" => Self::Off(MicOff::Missing),
-            "check-silence" => Self::CheckSilence,
             _ => Self::Working,
         }
     }
 
     pub fn is_missing(self) -> bool {
         self == Self::Off(MicOff::Missing)
-    }
-
-    pub fn checks_silence(self) -> bool {
-        self == Self::CheckSilence
     }
 }
 
@@ -318,7 +310,6 @@ mod tests {
             ),
             ("access-off", SimulatedMic::Off(MicOff::AccessOff)),
             ("missing", SimulatedMic::Off(MicOff::Missing)),
-            ("check-silence", SimulatedMic::CheckSilence),
             ("", SimulatedMic::Working),
             ("something else", SimulatedMic::Working),
         ] {
@@ -333,15 +324,13 @@ mod tests {
         let check =
             |simulated: SimulatedMic| check_before_recording(&simulated, CaptureEndpoint::Unknown);
         assert_eq!(check(SimulatedMic::Working), None);
-        assert_eq!(check(SimulatedMic::CheckSilence), None);
         assert_eq!(check(SimulatedMic::Off(MicOff::Muted)), Some(MicOff::Muted));
         assert_eq!(
             check(SimulatedMic::Off(MicOff::DesktopAppsBlocked)),
             Some(MicOff::DesktopAppsBlocked)
         );
         assert!(SimulatedMic::Off(MicOff::Missing).is_missing());
-        assert!(SimulatedMic::CheckSilence.checks_silence());
-        assert!(!SimulatedMic::Working.checks_silence());
+        assert!(!SimulatedMic::Working.is_missing());
     }
 
     #[test]

@@ -191,6 +191,8 @@ mod tests {
             is_note: false,
             is_transform: false,
             disconnected: false,
+            // Engine-side only: never part of the payload.
+            digital_silence: true,
         }
     }
 
