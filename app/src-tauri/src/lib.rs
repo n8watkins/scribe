@@ -328,6 +328,21 @@ fn process_second_launch(launch: scribe_desktop::instance::SecondLaunch) {
     let _ = window.set_focus();
 }
 
+/// A press or release of a global hotkey (`scribe_desktop::hotkeys`,
+/// replacing the global-shortcut plugin's handler), on the hotkey service's
+/// delivery thread. Setup manages the Core before it registers a hotkey;
+/// this guards the engine work a key press starts if that order ever changes.
+fn handle_hotkey(
+    shortcut: scribe_desktop::hotkeys::HotKey,
+    event: scribe_desktop::hotkeys::GlobalHotKeyEvent,
+) {
+    let Some(core) = APP_HANDLE.get().and_then(|app| app.try_state::<Core>()) else {
+        log::warn!("Scribe is still starting; ignored a hotkey");
+        return;
+    };
+    hotkeys::handle_shortcut(&core, &shortcut, event);
+}
+
 /// Starts Scribe's log (`scribe_desktop::logging`) where `tauri-plugin-log`
 /// wrote it: the app's log folder (Tauri's `app_log_dir()`, the engine's
 /// `Paths::log_dir()`), in a file named after the product (`Scribe.log`,
@@ -395,20 +410,6 @@ pub fn run() {
             }
         };
     tauri::Builder::default()
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    // Setup manages the Core before it registers a hotkey;
-                    // this guards the engine work a key press starts if that
-                    // order ever changes.
-                    let Some(core) = app.try_state::<Core>() else {
-                        log::warn!("Scribe is still starting; ignored a hotkey");
-                        return;
-                    };
-                    hotkeys::handle_shortcut(&core, shortcut, event);
-                })
-                .build(),
-        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(platform_script())
@@ -433,10 +434,22 @@ pub fn run() {
                 Vec::<String>::new(),
                 "the engine's folders differ from Tauri's"
             );
+            // The global hotkey service (`scribe_desktop::hotkeys`, replacing
+            // the global-shortcut plugin), which the host registers through.
+            // It holds no key until `hotkeys::setup` below. On macOS its
+            // manager lives on this, the main thread, reached through Tauri.
+            let main_thread = app.handle().clone();
+            let hotkey_service =
+                scribe_desktop::hotkeys::HotkeyService::start(handle_hotkey, move |task| {
+                    main_thread
+                        .run_on_main_thread(task)
+                        .map_err(|error| error.to_string())
+                })?;
             // Before anything can run engine code that touches the tray or a
             // window, an event or a folder.
-            let host: std::sync::Arc<dyn host::Host> =
-                std::sync::Arc::new(tauri_host::TauriHost::new(app.handle().clone(), paths));
+            let host: std::sync::Arc<dyn host::Host> = std::sync::Arc::new(
+                tauri_host::TauriHost::new(app.handle().clone(), paths, hotkey_service),
+            );
             let app_data_dir = app.path().app_data_dir()?;
             let audio_temp_dir = app.path().app_cache_dir()?.join("recordings");
             std::fs::create_dir_all(&app_data_dir)?;
@@ -1325,6 +1338,9 @@ mod startup_order_tests {
         let end = start + source[start..].find(".on_window_event(").unwrap();
         let setup = &source[start..end];
         let steps = [
+            // The hotkey service the host registers through, before the host.
+            "HotkeyService::start(",
+            "TauriHost::new(",
             "Database::open(",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
@@ -1381,9 +1397,14 @@ mod startup_order_tests {
             source[remote..guard].contains("try_state::<Core>()"),
             "a remote command must wait for the Core"
         );
-        let shortcuts = source
-            .find("tauri_plugin_global_shortcut::Builder")
-            .unwrap();
+        // The hotkey service's handler is `handle_hotkey`, and only it.
+        // (Whitespace aside: a Windows checkout may have CRLF line ends.)
+        let start = setup.find("HotkeyService::start(").unwrap() + "HotkeyService::start(".len();
+        assert!(
+            setup[start..].trim_start().starts_with("handle_hotkey,"),
+            "the hotkey service must hand presses to handle_hotkey"
+        );
+        let shortcuts = source.find("fn handle_hotkey(").unwrap();
         let handle = shortcuts
             + source[shortcuts..]
                 .find("hotkeys::handle_shortcut(&core,")

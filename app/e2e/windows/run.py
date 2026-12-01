@@ -84,7 +84,16 @@ CLIPS = {
     "chord_hold": "The train leaves the station at half past seven.",
     "press_trigger": "Our garden needs more sunflowers next spring.",
     "rebind_key": "Call the plumber about the leaking kitchen sink.",
+    # The rebind and taken-key scenario.
+    "rebound_combo": "Please water the tomato plants before the weekend.",
 }
+# The keys that scenario moves the toggle to, and takes from Scribe on purpose.
+REBOUND_TOGGLE = "Ctrl+Alt+Shift+F8"
+TAKEN_PASTE = "Ctrl+Alt+Shift+F9"
+RUNNER_HOTKEY_ID = 0xB0E5
+# The hotkey service's own sentence for a key another program holds
+# (crates/scribe-desktop/src/hotkeys.rs, HotkeyError::Taken), in the log.
+TAKEN_LOG = "is already in use by another app."
 # Log lines of the Windows toggle-key watcher and the note chord
 # (crates/scribe-core/src/hotkeys.rs); the chord watcher logs nothing.
 TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
@@ -331,7 +340,7 @@ def press(action: str) -> None:
 
 # Keys as a hardware keyboard sends them, for the default-style hotkeys. Scribe's
 # Windows watchers poll GetAsyncKeyState (the chord watcher every 30 ms, the
-# toggle-key watcher every 10 ms) and the global-shortcut plugin uses
+# toggle-key watcher every 10 ms) and Scribe's hotkey service uses
 # RegisterHotKey. SendInput with scan codes goes through the same raw input
 # path as a keyboard: it updates the async key state, trips RegisterHotKey and
 # low-level hooks, and the focused window types the character through its
@@ -493,6 +502,20 @@ def hotkey_grabbed(chord: Chord) -> bool:
     if error == 1409:  # ERROR_HOTKEY_ALREADY_REGISTERED
         return True
     raise OSError(f"Probing {chord} with RegisterHotKey failed: {error}")
+
+
+def hold_as_another_program(chord: Chord) -> None:
+    """Takes `chord` as a global hotkey for the runner (this thread), as
+    another program on the user's PC would; release_runner_hotkey gives it back."""
+    mods = MOD_NOREPEAT
+    for vk in chord.modifiers:
+        mods |= HOTKEY_MOD_FLAGS[vk]
+    if not user32.RegisterHotKey(None, RUNNER_HOTKEY_ID, mods, chord.key):
+        raise OSError(f"The runner could not take {chord}: {ctypes.get_last_error()}")
+
+
+def release_runner_hotkey() -> None:
+    user32.UnregisterHotKey(None, RUNNER_HOTKEY_ID)
 
 
 Q_KEY = Chord("Q")
@@ -1145,15 +1168,20 @@ class AppCommands:
 
     def invoke(self, command: str, args: dict | None = None):
         """Runs a Tauri command as the dashboard does; a command error fails the check."""
+        reply = self.try_invoke(command, args)
+        if not reply or not reply.get("ok"):
+            raise CheckFailed(f"The app's {command} command failed: {(reply or {}).get('error')}")
+        return reply.get("value")
+
+    def try_invoke(self, command: str, args: dict | None = None) -> dict | None:
+        """Runs a Tauri command as the dashboard does and returns
+        {"ok": True, "value": ...} or {"ok": False, "error": <the error as the page sees it>}."""
         expression = (
             "(async () => { try { return { ok: true, value: await window.__TAURI_INTERNALS__.invoke("
             f"{json.dumps(command)}, {json.dumps(args or {})}) }}; }} catch (error) {{ return {{ ok: false, "
             "error: typeof error === 'string' ? error : JSON.stringify(error) }; } })()"
         )
-        reply = self.evaluate(expression)
-        if not reply or not reply.get("ok"):
-            raise CheckFailed(f"The app's {command} command failed: {(reply or {}).get('error')}")
-        return reply.get("value")
+        return self.evaluate(expression)
 
 
 class StateStream:
@@ -2128,7 +2156,7 @@ class Run:
     # -- default-style hotkeys: the Windows watcher paths ------------------
     #
     # The scenarios above bind every action to Ctrl+Alt+F7..F12, which the
-    # global-shortcut plugin handles. The bindings Windows users get by default
+    # hotkey service (scribe_desktop::hotkeys) handles. The bindings Windows users get by default
     # go through three other mechanisms (crates/scribe-core/src/hotkeys.rs):
     # the chord watcher for a modifier-only hold to talk, the toggle-key
     # watcher for a bare toggle key, and the note chord it arms. This group
@@ -2341,7 +2369,7 @@ class Run:
     def dev_default_hotkeys(self) -> None:
         """The build's own defaults, as the Hotkeys page's Reset sets them
         (Scribe Dev: a modifier-only hold to talk and a toggle with modifiers):
-        hold to talk through the chord watcher, the toggle through the plugin
+        hold to talk through the chord watcher, the toggle through the hotkey service
         on its trigger edge, discarded with the default discard hotkey."""
         self.use_bindings("reset_hotkeys_to_defaults")
         self.chord_hold_dictation(self.chord("holdToTalk"), "dev_hold")
@@ -2505,7 +2533,7 @@ class Run:
         """Rebinding the toggle while its watcher runs: to another bare key
         (the old key types again and starts nothing, the new key toggles),
         then to a combination with modifiers (no watcher, the new bare key
-        types again, the plugin toggles)."""
+        types again, the hotkey service toggles)."""
         old = self.chord("toggleDictation")
         check(old.bare_key, f"The toggle is {old}, not a bare key")
         new_text = "K" if old.key != KEY_NAMES["k"] else "J"
@@ -2541,7 +2569,7 @@ class Run:
         self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": combo_text})
         combo = self.chord("toggleDictation")
         check(not self.hotkey_status.get("noteChordActive"), f"The note chord is still active with {combo}")
-        check(hotkey_grabbed(combo), f"The plugin does not hold {combo}")
+        check(hotkey_grabbed(combo), f"Scribe's hotkey service does not hold {combo}")
         check(not hotkey_grabbed(new), f"{new} is still grabbed after rebinding the toggle to {combo}")
         check(not hotkey_grabbed(old), f"{old} is grabbed again after rebinding the toggle to {combo}")
         stays(
@@ -2594,7 +2622,7 @@ class Run:
 
     def restore_test_hotkeys(self) -> None:
         """Puts the test bindings back through the settings path, so the
-        scenarios after this group drive the plugin path as before."""
+        scenarios after this group drive the hotkey service as before."""
         check(self.test_hotkeys is not None, "The test bindings were never read")
         self.keys.release_all()
         wait_idle()
@@ -2608,6 +2636,84 @@ class Run:
         print(f"Watcher log lines ({len(evidence)}), also in hotkey-watcher-log.txt:")
         for line in evidence:
             print(f"  {line}")
+
+    def rebind_and_taken_key(self) -> None:
+        """Scribe's own hotkey service (scribe_desktop::hotkeys, which replaced
+        the global-shortcut plugin): a rebind in Settings (the rebind_hotkey
+        command the Hotkeys page calls) lets go of the old key and holds the
+        new one, whose press dictates; a key another program holds is refused
+        alone, in a plain sentence, and the binding it would have replaced
+        stays held. The test bindings are put back at the end."""
+        if self.commands is None:
+            self.commands = AppCommands(self.app.debug_port)
+        wait_idle()
+        self.use_bindings("get_hotkey_status")
+        old_toggle = self.chord("toggleDictation")
+        old_paste = self.chord("pasteLastTranscript")
+        new_toggle, taken = Chord(REBOUND_TOGGLE), Chord(TAKEN_PASTE)
+        check(hotkey_grabbed(old_toggle), f"Scribe does not hold its toggle {old_toggle}")
+        check(not hotkey_grabbed(new_toggle), f"{new_toggle} is held before the rebind")
+        try:
+            # The rebind, then a press of the new key.
+            self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": new_toggle.text})
+            check(
+                self.bindings["toggleDictation"]["shortcut"] == new_toggle.text,
+                f"The toggle is {self.bindings['toggleDictation']['shortcut']} after the rebind, not {new_toggle}",
+            )
+            check(hotkey_grabbed(new_toggle), f"Scribe does not hold {new_toggle} after the rebind")
+            check(not hotkey_grabbed(old_toggle), f"{old_toggle} is still held after the rebind")
+            target = self.targets["A"]
+            sentinel = "clipboard before the rebound toggle"
+            self.prepare(target, sentinel)
+            self.use_clip("rebound_combo")
+            previous, played = last_transcript(), clips_finished()
+            self.keys.press(new_toggle)
+            wait_recording()
+            wait_clip_played(played)
+            self.keys.press(new_toggle)
+            transcript = wait_new_transcript(previous)
+            check_words(transcript["text"], key_words(CLIPS["rebound_combo"]), "The transcript")
+            wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+
+            # A key another program holds: refused alone, in a plain sentence.
+            check(not hotkey_grabbed(taken), f"{taken} is held before the runner takes it")
+            hold_as_another_program(taken)
+            try:
+                log_before = len(log_text())
+                reply = self.commands.try_invoke(
+                    "rebind_hotkey", {"action": "pasteLastTranscript", "shortcut": taken.text}
+                )
+                check(reply is not None and not reply.get("ok"), f"Rebinding to {taken}, which the runner holds, succeeded: {reply}")
+                error = str(reply.get("error"))
+                print(f"Rebind to a taken key answered: {error}")
+                expected = (
+                    f"Could not register {taken.text}. Another app may already be using this shortcut. "
+                    "Choose a different hotkey."
+                )
+                check(expected in error, f"The taken key's error is {error!r}, expected {expected!r}")
+                check("HotKey {" not in error, f"The taken key's error shows a debug dump: {error!r}")
+                logged = [line for line in log_text()[log_before:].splitlines() if TAKEN_LOG in line]
+                check(logged, f"The log has no line saying {taken} {TAKEN_LOG!r}")
+                check("HotKey {" not in logged[0], f"The log line is a debug dump: {logged[0]!r}")
+                print(f"Log: {logged[0]}")
+                self.use_bindings("get_hotkey_status")
+                check(
+                    self.bindings["pasteLastTranscript"]["shortcut"] == old_paste.text,
+                    f"Paste is {self.bindings['pasteLastTranscript']['shortcut']} after the refused rebind, not {old_paste}",
+                )
+                check(hotkey_grabbed(old_paste), f"Scribe let go of {old_paste} when {taken} was refused")
+                check(hotkey_grabbed(new_toggle), f"Scribe let go of {new_toggle} when {taken} was refused")
+            finally:
+                release_runner_hotkey()
+            check(not hotkey_grabbed(taken), f"{taken} is still held once the runner let it go")
+        finally:
+            self.keys.release_all()
+            wait_idle()
+            if self.bindings.get("toggleDictation", {}).get("shortcut") != old_toggle.text:
+                self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": old_toggle.text})
+        check(hotkey_grabbed(old_toggle), f"Scribe does not hold {old_toggle} once it is put back")
+        check(not hotkey_grabbed(new_toggle), f"{new_toggle} is still held once the toggle is put back")
 
     def no_folder_mismatch(self) -> None:
         """The engine and Tauri resolved the same folders at startup: the app
@@ -2712,6 +2818,10 @@ class Run:
                     self.scenario(name, body)
                 self.default_hotkey_group()
                 for name, body in [
+                    (
+                        "Hotkeys: a rebind in Settings holds the new key, which dictates; a key another app holds is refused alone",
+                        self.rebind_and_taken_key,
+                    ),
                     ("Keep the speech model loaded off: loads on dictation, unloads after a minute", self.keep_loaded_off),
                     ("Parakeet v3: switch engines, dictate, never both loaded", self.parakeet_engine),
                     ("Never two speech models in memory at once", self.never_two_models),
