@@ -20,9 +20,11 @@ pub fn notify(
 
 /// Opens a link in the user's browser. Only `https` links: the page that asks
 /// cannot start a program or open a file this way.
-#[tauri::command]
+/// `async` so Tauri runs it off the main thread, as the plugin's own
+/// `open_url` command did: handing a link to the system can take a moment.
+#[tauri::command(async)]
 pub fn open_link(url: String) -> Result<(), CommandError> {
     scribe_desktop::open::check_link(&url)
         .map_err(|message| CommandError::new("invalid_url", message))?;
-    scribe_desktop::open::url(&url).map_err(|error| CommandError::new("open_url_failed", error))
+    scribe_desktop::open::link(&url).map_err(|error| CommandError::new("open_url_failed", error))
 }

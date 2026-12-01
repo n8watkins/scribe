@@ -78,6 +78,17 @@ impl Sender {
     pub fn app_user_model_id(&self) -> Option<&str> {
         self.installed.then_some(self.identifier.as_str())
     }
+
+    /// Who the log says the notification is from: the identifier, or
+    /// `PowerShell` for a Windows build run from its target folder. Only
+    /// Windows has the second case.
+    pub fn name(&self) -> String {
+        if cfg!(windows) && !self.installed {
+            "PowerShell".to_string()
+        } else {
+            self.identifier.clone()
+        }
+    }
 }
 
 /// The plugin's test for "not an installed copy": the folder holding the
@@ -98,10 +109,11 @@ fn is_installed(exe: &Path, separator: char) -> bool {
 pub fn show(sender: &Sender, title: &str, body: &str) -> Result<(), String> {
     let notification = prepare(sender, title, body);
     let title = title.to_string();
+    let sender = sender.name();
     std::thread::Builder::new()
         .name("notification".into())
         .spawn(move || match send(&notification) {
-            Ok(()) => log::info!("Showed the \"{title}\" notification"),
+            Ok(()) => log::info!("Showed the \"{title}\" notification as {sender}"),
             Err(error) => log::warn!("Could not show the \"{title}\" notification: {error}"),
         })
         .map(|_| ())
@@ -134,14 +146,20 @@ fn send(notification: &notify_rust::Notification) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 fn send(notification: &notify_rust::Notification) -> Result<(), String> {
     linux::notify(notification)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Scribe ships for Windows, macOS and Linux only.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn send(_notification: &notify_rust::Notification) -> Result<(), String> {
+    Err("notifications are not supported on this system".to_string())
+}
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::{
         collections::HashMap,
@@ -174,16 +192,25 @@ mod linux {
         drop(held);
         let (destination, path, interface) = BUS;
         let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-        connection
-            .call_method(
-                Some(destination),
-                path,
-                Some(interface),
-                "Notify",
-                &arguments(notification, hints),
-            )?
-            .body()
-            .deserialize()
+        let reply = connection.call_method(
+            Some(destination),
+            path,
+            Some(interface),
+            "Notify",
+            &arguments(notification, hints),
+        );
+        match reply {
+            Ok(reply) => reply.body().deserialize(),
+            Err(error) => {
+                // A connection the bus has dropped (the session restarted)
+                // would fail every later notification too: forget it, so the
+                // next one connects again.
+                if matches!(error, zbus::Error::InputOutput(_)) {
+                    *CONNECTION.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The arguments of the `Notify` call, in the order and with the values
@@ -290,18 +317,27 @@ mod tests {
 
     #[test]
     fn only_an_installed_copy_sends_as_the_app() {
-        let installed = Sender::new("com.n8watkins.scribe", true);
-        assert_eq!(installed.app_user_model_id(), Some("com.n8watkins.scribe"));
-        let build = Sender::new("com.n8watkins.scribe-dev", false);
+        // The identifiers in tauri.conf.json and tauri.dev-flavor.conf.json.
+        let installed = Sender::new("com.natkins.scribe", true);
+        assert_eq!(installed.app_user_model_id(), Some("com.natkins.scribe"));
+        assert_eq!(installed.name(), "com.natkins.scribe");
+        let build = Sender::new("com.natkins.scribe.dev", false);
         assert_eq!(build.app_user_model_id(), None);
-        assert_eq!(build.identifier(), "com.n8watkins.scribe-dev");
+        assert_eq!(build.identifier(), "com.natkins.scribe.dev");
         assert!(!build.installed());
+        // The log names PowerShell as the sender only where that is true.
+        let expected = if cfg!(windows) {
+            "PowerShell"
+        } else {
+            "com.natkins.scribe.dev"
+        };
+        assert_eq!(build.name(), expected);
     }
 
     #[test]
     fn the_running_copy_has_a_sender_named_after_the_identifier() {
-        let sender = Sender::for_this_app("com.n8watkins.scribe");
-        assert_eq!(sender.identifier(), "com.n8watkins.scribe");
+        let sender = Sender::for_this_app("com.natkins.scribe.dev");
+        assert_eq!(sender.identifier(), "com.natkins.scribe.dev");
     }
 
     /// What every notification is made of (`desktop.rs:491`-`:503`).

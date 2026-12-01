@@ -540,12 +540,23 @@ def window_title(hwnd: int) -> str:
 
 def file_explorer_windows(folder_name: str) -> list[int]:
     """Visible File Explorer windows (class `CabinetWClass`, or `ExploreWClass` for
-    the older kind) whose title holds `folder_name`, as Explorer titles a window
-    that shows a folder."""
+    the older kind) that show the folder: titled with its name, or its name and
+    ` - File Explorer`, or its full path (Explorer's "full path in the title bar"
+    setting)."""
+    return [hwnd for hwnd, _, _ in explorer_window_titles(folder_name)]
+
+
+def explorer_window_titles(folder_name: str) -> list[tuple[int, str, str]]:
+    wanted = folder_name.lower()
     return [
-        hwnd
+        (hwnd, kind, title)
         for hwnd, kind, title in visible_windows()
-        if kind in ("CabinetWClass", "ExploreWClass") and folder_name.lower() in title.lower()
+        if kind in ("CabinetWClass", "ExploreWClass")
+        and (
+            title.lower() == wanted
+            or title.lower().startswith(wanted + " - ")
+            or title.lower().replace("/", "\\").rstrip("\\").endswith("\\" + wanted)
+        )
     ]
 
 
@@ -1603,7 +1614,8 @@ class Run:
         the toast), and `open_link` refuses everything but `https` links
         (docs/NATIVE-PHASE2.md, step 5)."""
         title = "Scribe E2E notification"
-        shown = f'Showed the "{title}" notification'
+        # The e2e build runs from `target\release`, so Windows gets it as PowerShell's.
+        shown = f'Showed the "{title}" notification as PowerShell'
         before = len(log_lines(shown))
         commands = self.commands or AppCommands(self.app.debug_port)
         try:
@@ -1638,8 +1650,9 @@ class Run:
             commands.invoke("open_logs_folder")
             try:
                 opened = wait_until(
-                    "a File Explorer window of the log folder", lambda: file_explorer_windows(folder), 30
+                    "a File Explorer window of the log folder", lambda: explorer_window_titles(folder), 30
                 )
+                print(f"Matched File Explorer window title: {opened[0][2]!r}")
             except CheckFailed as error:
                 windows = [f"{kind!r} {title!r}" for _, kind, title in visible_windows()]
                 explorers = [process["ProcessId"] for process in processes_named(("explorer.exe",))]
@@ -1651,6 +1664,57 @@ class Run:
                 user32.PostMessageW(window, WM_CLOSE, 0, 0)
         check(opened, "No File Explorer window of the log folder opened")
         wait_until("the File Explorer window to close", lambda: not file_explorer_windows(folder), 15)
+
+    def installed_copy_sends_as_the_app(self) -> None:
+        """A copy that is not in a `target\\release` folder, with a Start menu
+        shortcut carrying its identifier (what the installer makes), sends its
+        notifications as the app, not as PowerShell, and Windows keeps them in
+        its notification history for that identifier. A sender Windows has no
+        shortcut for would be dropped without an error, so the history is the
+        proof. Needs the app to be stopped first (one copy at a time)."""
+        check(not self.app.alive(), "the app must be stopped before the installed copy starts")
+        installed = self.work / "installed"
+        shutil.rmtree(installed, ignore_errors=True)
+        installed.mkdir()
+        exe = installed / self.app.exe.name
+        shutil.copy2(self.app.exe, exe)
+        programs = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        shortcut = programs / "Scribe Dev E2E.lnk"
+
+        def powershell(script: str, *args: str) -> str:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", str(HERE / script), *args],
+                capture_output=True, text=True, timeout=120,
+            )
+            check(result.returncode == 0, f"{script} failed: {result.stdout} {result.stderr}")
+            return result.stdout.strip()
+
+        def history() -> int:
+            return int(powershell("toast_history.ps1", "-AppId", IDENTIFIER) or 0)
+
+        title = "Scribe E2E installed copy"
+        shown = f'Showed the "{title}" notification as {IDENTIFIER}'
+        copy = Scribe(exe, self.clip_path, self.out, self.app.debug_port)
+        commands = None
+        try:
+            powershell("start_menu_shortcut.ps1", "-Path", str(shortcut), "-Target", str(exe), "-AppId", IDENTIFIER)
+            powershell("toast_history.ps1", "-AppId", IDENTIFIER, "-Clear")
+            check(history() == 0, "the notification history was not empty before the toast")
+            before = len(log_lines(shown))
+            copy.launch()
+            commands = AppCommands(copy.debug_port)
+            commands.invoke("notify", {"title": title, "body": "A toast from a copy outside target."})
+            wait_until("the installed copy to show its notification", lambda: len(log_lines(shown)) > before, 15)
+            count = wait_until("the toast in Windows' notification history", lambda: history() or None, 20)
+            print(f"{count} toast(s) in the history of {IDENTIFIER}")
+        finally:
+            if commands is not None:
+                commands.close()
+            copy.stop()
+            powershell("toast_history.ps1", "-AppId", IDENTIFIER, "-Clear")
+            shortcut.unlink(missing_ok=True)
+            shutil.rmtree(installed, ignore_errors=True)
 
     def toggle_paste_restores_clipboard(self) -> None:
         target = self.targets["A"]
@@ -2659,6 +2723,10 @@ class Run:
                 # app no longer needs to be running.
                 self.scenario("The app log is Scribe Dev.log, in its usual folder and format", self.log_file_in_place)
                 self.scenario("The engine's folders match Tauri's (app log)", self.no_folder_mismatch)
+                self.scenario(
+                    "An installed copy sends its notifications as the app and Windows keeps them",
+                    self.installed_copy_sends_as_the_app,
+                )
                 # Last: it starts Scribe again and ends it with an update.
                 self.scenario(
                     "An in-app update shuts Scribe down before the installer starts",

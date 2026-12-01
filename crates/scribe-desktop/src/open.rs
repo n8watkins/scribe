@@ -7,12 +7,20 @@
 //! the other openers it finds) on Linux. So does this, with the same crate
 //! and the same feature, and Scribe's own callers keep what they had:
 //!
-//! - [`path`] and [`url`] open whatever the engine asks for, as the plugin's
-//!   `Opener::open_path` and `open_url` did (`lib.rs:74`-`:77`, `:128`-`:134`;
-//!   unlike the free function `open_path`, they do not look for the path
-//!   first, and Scribe's callers called the methods);
-//! - [`link`] is for the window, which can be asked to open anything by a
-//!   page: it opens `https` links only.
+//! - [`path`] opens whatever the engine asks for, as the plugin's
+//!   `Opener::open_path` did (`lib.rs:128`-`:134`; unlike the free function
+//!   `open_path`, it does not look for the path first, and Scribe's callers
+//!   called the method);
+//! - [`link`] replaces `Opener::open_url` (`lib.rs:74`-`:77`) and opens
+//!   `https` links only. Every caller (the window's license link, the release
+//!   page, the GitHub sign-in page) names an `https` page, so the narrower
+//!   rule changes nothing for them and keeps a page from starting a program.
+//!
+//! The plugin also installed a click handler in every page that sent
+//! `target="_blank"`, `mailto:` and `tel:` links to the system. That is gone
+//! with it: an external link in the window must call `openLink`
+//! (`app/src/backend.ts`), which the frontend test in
+//! `app/src/externalLinks.test.ts` enforces.
 
 use std::path::Path;
 
@@ -21,18 +29,13 @@ pub fn path(path: &Path) -> Result<(), String> {
     ::open::that_detached(path).map_err(|error| error.to_string())
 }
 
-/// Opens a URL with the system's default program for it. For URLs Scribe
-/// itself names (a sign-in page, a release page); a page's link goes
-/// through [`link`].
-pub fn url(url: &str) -> Result<(), String> {
-    ::open::that_detached(url).map_err(|error| error.to_string())
-}
-
-/// Opens a link a window asked for: `https` only. A page cannot use this to
-/// start a program or open a file.
+/// Opens a web link in the user's browser: `https` only, whoever asks (a
+/// window, the engine's sign-in page, the release page). The plugin opened
+/// any URL; every link Scribe opens is `https`, and refusing the rest means
+/// nothing can use this to start a program or open a file.
 pub fn link(link: &str) -> Result<(), String> {
     check_link(link)?;
-    url(link)
+    ::open::that_detached(link).map_err(|error| error.to_string())
 }
 
 /// Why `link` is not one [`link`] opens, in a sentence for the log.

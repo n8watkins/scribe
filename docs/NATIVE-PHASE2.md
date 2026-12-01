@@ -152,6 +152,7 @@ Phase 2 adds these:
   Every name, file format, registry value and message format the plugin used is written down in the step's section and pinned by a test that names the plugin's version and source line it was copied from.
   A step that changes one on purpose (only step 3's quoting) says so and tests that the old form is still read.
 - **No new Tauri dependency anywhere**, and `crates/scribe-desktop/Cargo.toml` and `n8-update` name no `tauri` or `slint` crate (checked with `cargo tree -p scribe-desktop -e normal | grep -i tauri`).
+  One name matches that grep and is not a Tauri crate: `tauri-winrt-notification`, the WinRT toast crate `notify-rust` uses on Windows (it is Tauri-maintained but depends on no Tauri crate), so the check is `grep -i tauri | grep -v tauri-winrt-notification`.
 - **Tests run on all three systems.**
   The `scribe-desktop` tests run in the Windows backend job (`ci.yml`), the Linux job (`linux.yml`) and the macOS job (`macos.yml`).
   Tests that touch real system state use a test location (a registry key under `HKCU\Software\ScribeTest`, a temporary home, a test name for the mutex and the D-Bus name), never the real entry of an installed Scribe; the real places are exercised only by the end-to-end and installer jobs on throwaway runners.
@@ -368,6 +369,8 @@ Built as written: the two new commands live in a new `commands/system.rs`, so th
 
 Opening uses the same calls as the opener plugin (`ShellExecuteW` "open" on Windows, `open` on macOS, the portal or `xdg-open` on Linux; read the plugin's source for its order).
 The new `open_link` command accepts only `https://` URLs, and `open_release_page` keeps its GitHub-only check (`commands/shell.rs:48`).
+Built as written, `scribe_desktop::open::link` is the one function for web links and refuses anything but `https`, so the release page and the GitHub sign-in page (`Host::open_url`) go through it too.
+The opener plugin also installed a click handler in every page that sent `target="_blank"`, `mailto:` and `tel:` links to the system; it is gone with the plugin, so an external link in the window must call `openLink` (`app/src/backend.ts`), and `app/src/externalLinks.test.ts` fails when a source file has a raw link without it.
 The `notify` command honors the notifications setting the way `notifyOutsideApp`'s callers do today (they check it before calling; keep that in the webview).
 
 **Tests:**
@@ -376,6 +379,7 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 - `RecordingHost` tests keep pinning the `Notify` and `OpenUrl` calls of `output::notify` and the engine's open paths;
 - the frontend tests (`npm test`) with the plugins' mocks replaced by the commands' mocks;
 - the Windows end-to-end job: a failed paste produces a notification (read through the log line `notify` writes once Windows has taken the toast), the `notify` command does too, `open_link` refuses everything but `https`, and "Open logs folder" opens a File Explorer window of the log folder (the job closes it);
+- the Windows end-to-end job, last before the update scenario: a copy of the build outside `target\release`, with a Start menu shortcut carrying its identifier, sends a notification whose log line names the identifier as the sender, and Windows' notification history for that identifier holds it (the other notifications of the job log `as PowerShell`);
 - the installer upgrade job: the Start menu shortcut of the published v0.16.3 setup and of the candidate carries the identifier notifications are sent as (an AppUserModelID Windows has no shortcut for is dropped without an error, so this is the link that keeps Scribe's name and icon on the toast);
 - a Scribe Dev try on the owner's PC: notifications show "Scribe Dev" with its icon and follow Do Not Disturb.
 

@@ -49,5 +49,5 @@ pub fn open_release_page(url: Option<String>) -> Result<(), CommandError> {
             "Refusing to open a non-release URL.",
         ));
     }
-    scribe_desktop::open::url(&url).map_err(|error| CommandError::new("open_url_failed", error))
+    scribe_desktop::open::link(&url).map_err(|error| CommandError::new("open_url_failed", error))
 }

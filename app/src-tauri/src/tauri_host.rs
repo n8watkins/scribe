@@ -113,7 +113,7 @@ impl Host for TauriHost {
     }
 
     fn open_url(&self, url: &str) -> Result<(), String> {
-        scribe_desktop::open::url(url)
+        scribe_desktop::open::link(url)
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {

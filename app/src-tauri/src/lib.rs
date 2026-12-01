@@ -1088,7 +1088,7 @@ mod command_list_tests {
         ];
         let mut defined = 0;
         for (_, source) in domains {
-            defined += source.matches("#[tauri::command]").count();
+            defined += source.matches("#[tauri::command").count();
         }
         assert_eq!(
             defined,
@@ -1286,8 +1286,8 @@ mod startup_order_tests {
         let host = include_str!("tauri_host.rs");
         assert!(host.contains("scribe_desktop::notify::show("));
         assert!(host.contains("scribe_desktop::open::path("));
-        assert!(host.contains("scribe_desktop::open::url("));
-        assert!(include_str!("commands/shell.rs").contains("scribe_desktop::open::url("));
+        assert!(host.contains("scribe_desktop::open::link("));
+        assert!(include_str!("commands/shell.rs").contains("scribe_desktop::open::link("));
     }
 
     /// Setup creates the windows only after the last `manage()` call, so no
