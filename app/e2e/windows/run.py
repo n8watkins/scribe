@@ -1642,7 +1642,7 @@ class Run:
                 )
             except CheckFailed as error:
                 windows = [f"{kind!r} {title!r}" for _, kind, title in visible_windows()]
-                explorers = [process["pid"] for process in processes_named(("explorer.exe",))]
+                explorers = [process["ProcessId"] for process in processes_named(("explorer.exe",))]
                 raise CheckFailed(f"{error}; explorer.exe processes {explorers}; visible windows {windows}") from error
         finally:
             if commands is not self.commands:
