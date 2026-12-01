@@ -2,8 +2,10 @@
 //! identity and focus, SendInput keystrokes, and the raw clipboard.
 
 mod clipboard_loan;
+mod mic_state;
 
 pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
+pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{PasteTarget, WindowId};
 use crate::error::CommandError;
 use std::{collections::HashMap, ffi::c_void, mem::size_of, thread, time::Duration};

@@ -326,7 +326,7 @@ fn transcribe_recording_inner(
             model_id
         );
         transition_after_empty(parts);
-        emit_dictation_empty(host);
+        emit_dictation_empty(parts);
         return Ok(None);
     };
 
@@ -676,11 +676,16 @@ pub struct DictationEmptyPayload {
 }
 
 /// Tells the frontend that a dictation finished without producing any text,
-/// so it can show a gentle info toast instead of an error.
-pub(crate) fn emit_dictation_empty(host: &dyn Host) {
-    host.emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
-        message: EMPTY_DICTATION_MESSAGE.to_string(),
-    }));
+/// so it can show a gentle info toast instead of an error, and plays the
+/// error cue (the player waits for the stop cue to finish first), so a
+/// dictation that heard nothing never passes in silence.
+pub(crate) fn emit_dictation_empty(parts: Parts) {
+    parts
+        .host
+        .emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
+            message: EMPTY_DICTATION_MESSAGE.to_string(),
+        }));
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Error);
 }
 
 /// Self-heals the Error state: after ERROR_RECOVERY_DELAY the app returns to
@@ -878,13 +883,19 @@ mod engine_tests {
     #[test]
     fn an_empty_dictation_sends_its_message() {
         let fixture = Fixture::new();
-        emit_dictation_empty(fixture.host.as_ref());
+        crate::sounds::tests::take_played();
+        emit_dictation_empty(fixture.parts());
         assert_eq!(
             fixture.sent(),
             [(
                 "scribe:dictation-empty",
                 json!({"message": EMPTY_DICTATION_MESSAGE})
             )]
+        );
+        assert_eq!(
+            crate::sounds::tests::take_played(),
+            [crate::sounds::Cue::Error],
+            "nothing heard plays the error cue"
         );
     }
 

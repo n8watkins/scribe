@@ -96,6 +96,9 @@ pub enum DictationCommand {
     /// The microphone of `session_id` stopped sending audio: stop and
     /// transcribe whatever it captured.
     FinishDisconnected { session_id: String },
+    /// The microphone of `session_id` sent only digital silence from the
+    /// start (a hardware mute switch): drop the recording and say so.
+    FinishSilentMicrophone { session_id: String },
 }
 
 /// What a command produced, for callers that wait for it.
@@ -179,7 +182,8 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         DictationCommand::Cancel
         | DictationCommand::PasteLast
         | DictationCommand::FinishTimedOut { .. }
-        | DictationCommand::FinishDisconnected { .. } => true,
+        | DictationCommand::FinishDisconnected { .. }
+        | DictationCommand::FinishSilentMicrophone { .. } => true,
     }
 }
 
@@ -596,6 +600,12 @@ impl Executor for AppExecutor {
 
     fn report(&self, error: CommandError) {
         refresh_tray(&self.core);
+        // A start refused because the microphone is off was already
+        // announced (cue, notification, `scribe:microphone-off`); a
+        // recording error on top would be a second toast for one press.
+        if crate::mic_check::MicOff::from_code(&error.code).is_some() {
+            return;
+        }
         audio::emit_recording_error(self.core.host().as_ref(), error);
     }
 }
@@ -642,6 +652,10 @@ fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandErr
             }
             Outcome::Done
         }
+        DictationCommand::FinishSilentMicrophone { session_id } => {
+            audio::finish_silent_recording(core, &session_id)?;
+            Outcome::Done
+        }
     };
     refresh_tray(core);
     Ok(outcome)
@@ -665,7 +679,7 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
         // A quick tap of the toggle hotkey is benign, not an error: the state
         // machine already returned to Idle (AudioTooShort), so just tell the
         // frontend nothing was heard.
-        dictation::emit_dictation_empty(core.host().as_ref());
+        dictation::emit_dictation_empty(crate::dictation_state::Parts::of(core));
         return Ok(());
     }
 
@@ -717,6 +731,7 @@ mod tests {
             DictationCommand::PasteLast => "paste-last",
             DictationCommand::FinishTimedOut { .. } => "timed-out",
             DictationCommand::FinishDisconnected { .. } => "disconnected",
+            DictationCommand::FinishSilentMicrophone { .. } => "silent-microphone",
         }
     }
 
@@ -910,7 +925,8 @@ mod tests {
                     return Err(CommandError::new("no_last_transcript", "Nothing to paste."))
                 }
                 DictationCommand::FinishTimedOut { .. }
-                | DictationCommand::FinishDisconnected { .. } => {}
+                | DictationCommand::FinishDisconnected { .. }
+                | DictationCommand::FinishSilentMicrophone { .. } => {}
             }
             Ok(Outcome::Done)
         }

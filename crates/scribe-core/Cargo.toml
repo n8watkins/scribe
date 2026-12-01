@@ -59,6 +59,8 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    # IAudioEndpointVolume: whether the microphone is muted (src/platform/windows/mic_state.rs).
+    "Win32_Media_Audio_Endpoints",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_UI_Shell_PropertiesSystem",

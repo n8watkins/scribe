@@ -27,6 +27,7 @@ use crate::{
     error::CommandError,
     events::CoreEvent,
     host::Host,
+    mic_check::{self, CaptureEndpoint, DigitalSilenceProbe, MicOff},
     settings::AppSettings,
 };
 
@@ -255,6 +256,15 @@ impl AudioService {
             .as_deref()
             .or(settings.selected_mic_id.as_deref());
         let input = open_input(selected_mic_id)?;
+        // Before anything starts (no capture, no start cue): a microphone
+        // Windows mutes or blocks would only record silence.
+        if let Some(off) = input.mic_off() {
+            return Err(off.error());
+        }
+        // Dictations only: a test clip from Settings records whatever the
+        // mic sends, so the user can hear it.
+        let silence_probe = (input.checks_silence && !is_test_clip)
+            .then(|| DigitalSilenceProbe::new(input.sample_rate));
         let microphone_fallback = input.fallback;
         if microphone_fallback {
             log::warn!(
@@ -328,6 +338,7 @@ impl AudioService {
                 silence_trim_enabled,
                 limits,
                 incremental,
+                silence_probe,
             )
         });
 
@@ -446,13 +457,14 @@ pub fn start_recording(
             parts.publish(&snapshot);
         }
 
-        let outcome = state.audio()?.start(
+        let started = state.audio()?.start(
             core,
             &settings,
             request.unwrap_or_default(),
             false,
             allow_auto_stop,
-        )?;
+        );
+        let outcome = announce_mic_off(parts, started)?;
 
         if outcome.started {
             // This dictation keeps the model it starts with, even if another
@@ -546,9 +558,8 @@ pub fn record_test_clip(
     };
     // Test clips are never silence auto-stopped: they run for a fixed
     // duration and must capture whatever the mic hears.
-    let outcome = state
-        .audio()?
-        .start(core, &settings, request, true, false)?;
+    let started = state.audio()?.start(core, &settings, request, true, false);
+    let outcome = announce_mic_off(Parts::of(core), started)?;
 
     if !outcome.started {
         return Err(CommandError::new(
@@ -571,6 +582,40 @@ pub fn record_test_clip(
 
     emit_recording_stopped(Parts::of(core), &result);
     Ok(result)
+}
+
+/// Passes a start's result through, first telling the user when it failed
+/// because the microphone is off (muted, blocked or missing): the error cue,
+/// a notification and `scribe:microphone-off`. Called once the audio lock is
+/// released.
+fn announce_mic_off<T>(parts: Parts, started: Result<T, CommandError>) -> Result<T, CommandError> {
+    if let Err(error) = &started {
+        if let Some(off) = MicOff::from_code(&error.code) {
+            mic_check::announce(parts, off);
+        }
+    }
+    started
+}
+
+/// Drops a dictation whose microphone sent only digital silence from the
+/// start (a hardware mute switch), and says so. Runs on the dictation worker,
+/// queued by the recording thread; a no-op when `session_id` is no longer
+/// the active recording (the user already stopped it).
+pub(crate) fn finish_silent_recording(core: &Core, session_id: &str) -> Result<(), CommandError> {
+    let parts = Parts::of(core);
+    let still_active = parts
+        .backend
+        .audio()?
+        .active_session_id()
+        .is_some_and(|active| active == session_id);
+    if !still_active {
+        return Ok(());
+    }
+    // Like a discard: nothing is transcribed and the stop cue plays; the
+    // error cue follows it.
+    cancel_recording_on(parts)?;
+    mic_check::announce(parts, MicOff::Silent);
+    Ok(())
 }
 
 /// The result of a stopped session's worker. When the worker failed (it
@@ -646,7 +691,7 @@ pub(crate) fn finish_timed_out_recording(
     // recording must be transcribed exactly like a manual stop, or the app
     // stays stuck on Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty(core.host().as_ref());
+        crate::dictation::emit_dictation_empty(Parts::of(core));
     } else {
         crate::dictation::transcribe_recording(core, result)?;
     }
@@ -712,7 +757,7 @@ pub(crate) fn finish_disconnected_recording(
     // (too short). Finish the same way the manual-stop / timeout paths do, or
     // the app stays stuck in Transcribing forever.
     if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty(parts.host.as_ref());
+        crate::dictation::emit_dictation_empty(parts);
     } else {
         crate::dictation::transcribe_recording(core, result)?;
     }
@@ -839,6 +884,7 @@ fn recording_worker(
     silence_trim_enabled: bool,
     limits: StopLimits,
     mut incremental: Option<crate::incremental::WorkerLink>,
+    mut silence_probe: Option<DigitalSilenceProbe>,
 ) -> Result<RecordingResult, CommandError> {
     let mut samples = Vec::<f32>::new();
     let mut last_level_emit = Instant::now()
@@ -859,6 +905,19 @@ fn recording_worker(
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
                         if let Some(signal) = stop_policy.observe(&chunk.samples) {
                             act_on_stop_signal(&core, &info.session_id, signal, limits);
+                        }
+                        if silence_probe.as_mut().is_some_and(|probe| probe.observe(&chunk.samples)) {
+                            silence_probe = None;
+                            log::warn!(
+                                "The microphone sent only digital silence for the first {} ms of session {}; dropping it",
+                                crate::mic_check::SILENCE_PROBE_MS,
+                                info.session_id
+                            );
+                            // Dropping the recording joins this thread, so
+                            // it runs on the dictation worker.
+                            core.dictation_worker().send(DictationCommand::FinishSilentMicrophone {
+                                session_id: info.session_id.clone(),
+                            });
                         }
                         if let Some(link) = incremental.as_mut() {
                             link.push_chunk(&chunk.samples);
@@ -1618,6 +1677,30 @@ struct OpenedInput {
     sample_rate: u32,
     channels: u16,
     source: InputSource,
+    /// Whether a dictation from this input is dropped when it starts with
+    /// digital silence ([`DigitalSilenceProbe`]).
+    checks_silence: bool,
+}
+
+impl OpenedInput {
+    /// Why this input can't be heard, checked right before recording from
+    /// it; `None` (also when the check itself fails) records as usual.
+    fn mic_off(&self) -> Option<MicOff> {
+        match &self.source {
+            InputSource::Microphone { .. } => {
+                let endpoint = match (&self.info.endpoint_id, self.info.is_default) {
+                    (Some(id), _) => CaptureEndpoint::Id(id),
+                    (None, true) => CaptureEndpoint::Default,
+                    (None, false) => CaptureEndpoint::Unknown,
+                };
+                mic_check::check_before_recording(&mic_check::SystemMicState, endpoint)
+            }
+            #[cfg(feature = "e2e-audio")]
+            InputSource::TestClip(clip) => {
+                mic_check::check_before_recording(&clip.simulated, CaptureEndpoint::Unknown)
+            }
+        }
+    }
 }
 
 /// Opens the selected microphone (or the fallback), or the test clip when the
@@ -1625,11 +1708,15 @@ struct OpenedInput {
 fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError> {
     #[cfg(feature = "e2e-audio")]
     if let Some(clip) = crate::test_audio::clip_for_recording()? {
+        if clip.simulated.is_missing() {
+            return Err(no_microphone());
+        }
         return Ok(OpenedInput {
             info: clip.microphone_info(),
             fallback: false,
             sample_rate: clip.sample_rate,
             channels: 1,
+            checks_silence: clip.simulated.checks_silence(),
             source: InputSource::TestClip(clip),
         });
     }
@@ -1646,6 +1733,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
         fallback,
         sample_rate: config.sample_rate.0,
         channels: config.channels,
+        checks_silence: true,
         source: InputSource::Microphone {
             device: candidate.device,
             config,
@@ -1660,13 +1748,18 @@ fn select_input_device(
     let mut candidates = device_candidates(selected_mic_id)?;
     let infos: Vec<&MicrophoneInfo> = candidates.iter().map(|candidate| &candidate.info).collect();
 
-    let (index, fell_back) = choose_input_index(&infos, selected_mic_id).ok_or_else(|| {
-        CommandError::new(
-            "no_microphone_selected",
-            "No microphone is available. Connect or enable a microphone, then try again.",
-        )
-    })?;
+    let (index, fell_back) =
+        choose_input_index(&infos, selected_mic_id).ok_or_else(no_microphone)?;
     Ok((candidates.remove(index), fell_back))
+}
+
+/// There is no input device at all. Its code is [`MicOff::Missing`]'s, so a
+/// dictation start announces it like a muted microphone.
+fn no_microphone() -> CommandError {
+    CommandError::new(
+        MicOff::Missing.code(),
+        "No microphone is available. Connect or enable a microphone, then try again.",
+    )
 }
 
 fn fallback_microphone_id(index: usize, name: &str) -> String {
@@ -2319,6 +2412,45 @@ mod tests {
 
     use crate::dictation_state::test_parts::Fixture;
     use serde_json::json;
+
+    #[test]
+    fn a_start_refused_for_an_off_microphone_is_announced_once() {
+        for off in [MicOff::Muted, MicOff::DesktopAppsBlocked, MicOff::Missing] {
+            let fixture = Fixture::new();
+            crate::sounds::tests::take_played();
+            let error = announce_mic_off::<()>(fixture.parts(), Err(off.error())).unwrap_err();
+            assert_eq!(error.code, off.code(), "the caller still gets the error");
+            assert_eq!(
+                crate::sounds::tests::take_played(),
+                [crate::sounds::Cue::Error]
+            );
+            let sent = fixture.sent();
+            assert_eq!(sent.len(), 1, "{off:?}: {sent:?}");
+            assert_eq!(sent[0].0, "scribe:microphone-off");
+            assert_eq!(sent[0].1["message"], off.message());
+        }
+        // The device lookup's own "no microphone" error is announced too.
+        assert_eq!(
+            MicOff::from_code(&no_microphone().code),
+            Some(MicOff::Missing)
+        );
+    }
+
+    #[test]
+    fn other_start_results_pass_through_silently() {
+        let fixture = Fixture::new();
+        crate::sounds::tests::take_played();
+        assert_eq!(announce_mic_off(fixture.parts(), Ok(7)).unwrap(), 7);
+        let error = CommandError::new("recording_failed", "The stream broke.");
+        assert_eq!(
+            announce_mic_off::<()>(fixture.parts(), Err(error))
+                .unwrap_err()
+                .code,
+            "recording_failed"
+        );
+        assert!(crate::sounds::tests::take_played().is_empty());
+        assert!(fixture.sent().is_empty());
+    }
 
     #[test]
     fn a_stop_with_no_recording_goes_back_to_idle_and_says_why() {

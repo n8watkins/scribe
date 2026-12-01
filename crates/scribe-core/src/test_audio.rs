@@ -26,7 +26,12 @@ use std::{
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use crate::{audio::MicrophoneInfo, error::CommandError, host::Host};
+use crate::{
+    audio::MicrophoneInfo,
+    error::CommandError,
+    host::Host,
+    mic_check::{CaptureEndpoint, MicOff, MicStateSource},
+};
 
 /// The environment variable that names the WAV file to record from.
 pub const ENV_VAR: &str = "SCRIBE_E2E_AUDIO_WAV";
@@ -77,6 +82,77 @@ pub struct Clip {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
     name: String,
+    /// The microphone state the clip stands in for (see [`SimulatedMic`]).
+    pub simulated: SimulatedMic,
+}
+
+/// The microphone state a test clip stands in for. Hosted runners have no
+/// capture device to mute, so the end-to-end job writes one word next to the
+/// clip, in `<clip>.mic`, read afresh with the clip for every recording:
+///
+/// - `muted`, `access-off`, `desktop-apps-blocked`: the press-time check
+///   reports that (see `crate::mic_check`);
+/// - `missing`: there is no microphone at all;
+/// - `check-silence`: record as usual, with the digital-silence check on
+///   (off for other clips, whose synthesized speech may open with exact
+///   zeros).
+///
+/// No file (or anything else in it) is a working microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SimulatedMic {
+    #[default]
+    Working,
+    Off(MicOff),
+    CheckSilence,
+}
+
+impl SimulatedMic {
+    /// Reads the word next to the clip at `clip_path`.
+    fn for_clip(clip_path: &Path) -> Self {
+        let mut path = clip_path.as_os_str().to_owned();
+        path.push(".mic");
+        let word = std::fs::read_to_string(PathBuf::from(path)).unwrap_or_default();
+        let simulated = Self::parse(word.trim());
+        if simulated != Self::Working {
+            log::warn!(
+                "E2E test audio stands in for a microphone that is {:?}",
+                simulated
+            );
+        }
+        simulated
+    }
+
+    fn parse(word: &str) -> Self {
+        match word {
+            "muted" => Self::Off(MicOff::Muted),
+            "access-off" => Self::Off(MicOff::AccessOff),
+            "desktop-apps-blocked" => Self::Off(MicOff::DesktopAppsBlocked),
+            "missing" => Self::Off(MicOff::Missing),
+            "check-silence" => Self::CheckSilence,
+            _ => Self::Working,
+        }
+    }
+
+    pub fn is_missing(self) -> bool {
+        self == Self::Off(MicOff::Missing)
+    }
+
+    pub fn checks_silence(self) -> bool {
+        self == Self::CheckSilence
+    }
+}
+
+impl MicStateSource for SimulatedMic {
+    fn privacy_block(&self) -> Result<Option<MicOff>, String> {
+        Ok(match self {
+            Self::Off(off @ (MicOff::AccessOff | MicOff::DesktopAppsBlocked)) => Some(*off),
+            _ => None,
+        })
+    }
+
+    fn endpoint_muted(&self, _endpoint: CaptureEndpoint<'_>) -> Result<Option<bool>, String> {
+        Ok(Some(*self == Self::Off(MicOff::Muted)))
+    }
 }
 
 impl Clip {
@@ -112,6 +188,7 @@ impl Clip {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            simulated: SimulatedMic::for_clip(path),
         })
     }
 
@@ -226,6 +303,48 @@ mod tests {
     }
 
     #[test]
+    fn the_word_next_to_the_clip_sets_the_simulated_microphone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.wav");
+        write_wav(&path, spec(1, 16_000), &[0, 0]);
+        assert_eq!(Clip::load(&path).unwrap().simulated, SimulatedMic::Working);
+
+        let word = dir.path().join("current.wav.mic");
+        for (text, expected) in [
+            ("muted\n", SimulatedMic::Off(MicOff::Muted)),
+            (
+                "desktop-apps-blocked",
+                SimulatedMic::Off(MicOff::DesktopAppsBlocked),
+            ),
+            ("access-off", SimulatedMic::Off(MicOff::AccessOff)),
+            ("missing", SimulatedMic::Off(MicOff::Missing)),
+            ("check-silence", SimulatedMic::CheckSilence),
+            ("", SimulatedMic::Working),
+            ("something else", SimulatedMic::Working),
+        ] {
+            std::fs::write(&word, text).unwrap();
+            assert_eq!(Clip::load(&path).unwrap().simulated, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_simulated_microphone_answers_the_press_time_check() {
+        use crate::mic_check::check_before_recording;
+        let check =
+            |simulated: SimulatedMic| check_before_recording(&simulated, CaptureEndpoint::Unknown);
+        assert_eq!(check(SimulatedMic::Working), None);
+        assert_eq!(check(SimulatedMic::CheckSilence), None);
+        assert_eq!(check(SimulatedMic::Off(MicOff::Muted)), Some(MicOff::Muted));
+        assert_eq!(
+            check(SimulatedMic::Off(MicOff::DesktopAppsBlocked)),
+            Some(MicOff::DesktopAppsBlocked)
+        );
+        assert!(SimulatedMic::Off(MicOff::Missing).is_missing());
+        assert!(SimulatedMic::CheckSilence.checks_silence());
+        assert!(!SimulatedMic::Working.checks_silence());
+    }
+
+    #[test]
     fn a_missing_file_is_a_recording_error() {
         let error = Clip::load(Path::new("does-not-exist.wav")).unwrap_err();
         assert_eq!(error.code, "recording_failed");
@@ -239,6 +358,7 @@ mod tests {
             samples: (1..=25).map(|value| value as f32).collect(),
             sample_rate: 1_000,
             name: "count.wav".to_string(),
+            simulated: SimulatedMic::Working,
         };
         let (stop_tx, stop_rx) = bounded::<()>(1);
         let mut received = Vec::new();
@@ -263,6 +383,7 @@ mod tests {
             samples: vec![0.5; 100],
             sample_rate: 1_000,
             name: "gone.wav".to_string(),
+            simulated: SimulatedMic::Working,
         };
         let (_stop_tx, stop_rx) = bounded::<()>(1);
         let mut sends = 0;
