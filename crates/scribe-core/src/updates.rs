@@ -13,9 +13,10 @@
 //! On macOS and Linux the feed carries no package for them, so `check` only
 //! tells the interface a new version is out and it links to the release.
 
+use std::path::Path;
 use std::time::Duration;
 
-use n8_update::{Feed, Limits, SignedVersion};
+use n8_update::{Feed, Limits, SignedVersion, Trust};
 use serde::Serialize;
 
 use crate::core::Core;
@@ -200,9 +201,12 @@ pub enum ShadowOutcome {
     Skipped(String),
     /// The feed names no newer version.
     UpToDate { feed_version: String },
-    /// The update downloaded and its signature (with the signed version)
-    /// checked out; the file was deleted again.
+    /// The update downloaded and its signature (with the signed version and
+    /// this flavor's file name) checked out; the file was deleted again.
     Verified { version: String },
+    /// This version was verified by an earlier start, so it is not
+    /// downloaded again.
+    AlreadyVerified { version: String },
     /// Reading the feed failed.
     CheckFailed(String),
     /// The update was refused or could not be downloaded.
@@ -211,16 +215,36 @@ pub enum ShadowOutcome {
 
 const LOG_PREFIX: &str = "Update check (native)";
 
+/// Download folders older than this are left by a run that ended
+/// mid-download (the plugin's install exits Scribe at once); no download or
+/// setup takes this long.
+const STALE_DOWNLOADS: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The file, in the cache folder, that remembers the last version the shadow
+/// run verified, so each version is downloaded and verified once.
+pub const VERIFIED_MEMO: &str = "update-verified.txt";
+
+/// The signed file name's prefix for a flavor: release.yml signs
+/// `Scribe_<v>_x64-setup.exe` and `Scribe Dev_<v>_x64-setup.exe` with the
+/// same key, so each flavor only takes its own.
+pub fn signed_file_prefix(flavor: Flavor) -> String {
+    format!("{}_", flavor.product_name())
+}
+
 /// Checks, downloads and verifies the newest update natively, logs the
-/// outcome and deletes the file. Never starts an installer.
-pub fn shadow_run(flavor: Flavor, app_version: &str) -> ShadowOutcome {
-    let outcome = shadow_outcome(flavor, app_version);
+/// outcome and deletes the file. Never starts an installer. `memo` is the
+/// file remembering the last verified version (see [`VERIFIED_MEMO`]).
+pub fn shadow_run(flavor: Flavor, app_version: &str, memo: &Path) -> ShadowOutcome {
+    let outcome = shadow_outcome(flavor, app_version, memo);
     match &outcome {
         ShadowOutcome::Skipped(reason) => log::info!("{LOG_PREFIX}: skipped: {reason}"),
         ShadowOutcome::UpToDate { feed_version } => {
             log::info!("{LOG_PREFIX}: up to date ({app_version}; the feed names {feed_version})")
         }
         ShadowOutcome::Verified { version } => log::info!("{LOG_PREFIX}: {version} verified"),
+        ShadowOutcome::AlreadyVerified { version } => {
+            log::info!("{LOG_PREFIX}: {version} already verified")
+        }
         ShadowOutcome::CheckFailed(reason) => log::warn!("{LOG_PREFIX}: check failed: {reason}"),
         ShadowOutcome::Refused { version, reason } => {
             log::warn!("{LOG_PREFIX}: {version} refused: {reason}")
@@ -229,7 +253,7 @@ pub fn shadow_run(flavor: Flavor, app_version: &str) -> ShadowOutcome {
     outcome
 }
 
-fn shadow_outcome(flavor: Flavor, app_version: &str) -> ShadowOutcome {
+fn shadow_outcome(flavor: Flavor, app_version: &str, memo: &Path) -> ShadowOutcome {
     let source = match source(flavor, app_version) {
         Ok(source) => source,
         Err(reason) => return ShadowOutcome::Skipped(reason.to_string()),
@@ -248,6 +272,9 @@ fn shadow_outcome(flavor: Flavor, app_version: &str) -> ShadowOutcome {
         };
     }
     let version = feed.version.to_string();
+    if std::fs::read_to_string(memo).is_ok_and(|verified| verified.trim() == version) {
+        return ShadowOutcome::AlreadyVerified { version };
+    }
     let refused = |reason: String| ShadowOutcome::Refused {
         version: version.clone(),
         reason,
@@ -264,8 +291,15 @@ fn shadow_outcome(flavor: Flavor, app_version: &str) -> ShadowOutcome {
     };
     let bytes = downloaded.len();
     // Every release from step 6 on is signed with its version, so the
-    // signature must name the version the feed announces.
-    match downloaded.verify(&release, &source.public_key, SignedVersion::Required) {
+    // signature must name the version the feed announces, and the file name
+    // this flavor's setup is signed under.
+    let prefix = signed_file_prefix(flavor);
+    let trust = Trust {
+        public_key: &source.public_key,
+        signed_version: SignedVersion::Required,
+        file_prefix: Some(&prefix),
+    };
+    match downloaded.verify(&release, &trust) {
         Ok(verified) => {
             log::info!(
                 "{LOG_PREFIX}: {version} signature checked ({bytes} bytes, {})",
@@ -274,6 +308,9 @@ fn shadow_outcome(flavor: Flavor, app_version: &str) -> ShadowOutcome {
             // Dropping it deletes the file and its folder: this step never
             // installs.
             drop(verified);
+            if let Err(error) = std::fs::write(memo, &version) {
+                log::warn!("{LOG_PREFIX}: could not remember {version}: {error}");
+            }
             ShadowOutcome::Verified { version }
         }
         Err(error) => refused(error.to_string()),
@@ -281,22 +318,29 @@ fn shadow_outcome(flavor: Flavor, app_version: &str) -> ShadowOutcome {
 }
 
 /// Starts the shadow run on a thread of its own at launch, on Windows only
-/// (where the webview's updater installs), when automatic update checks are
-/// on, as the webview's own launch check is.
+/// (where the webview's updater installs). The thread first removes download
+/// folders an earlier run left (the plugin's install exits Scribe at once,
+/// even mid-download), then, when automatic update checks are on, reads the
+/// same feed the plugin reads and verifies a newer version once.
 pub fn spawn_shadow_run(core: &Core, auto_check_enabled: bool) {
     if !cfg!(windows) {
         return;
     }
-    if !auto_check_enabled {
-        log::info!("{LOG_PREFIX}: skipped: automatic update checks are off");
-        return;
-    }
     let flavor = core.flavor();
     let app_version = core.host().app_version();
+    let memo = core.paths().cache_dir().join(VERIFIED_MEMO);
     let spawned = std::thread::Builder::new()
         .name("update-shadow".into())
         .spawn(move || {
-            shadow_run(flavor, &app_version);
+            let removed = n8_update::cleanup_stale(STALE_DOWNLOADS);
+            if removed > 0 {
+                log::info!("{LOG_PREFIX}: removed {removed} old download folder(s)");
+            }
+            if !auto_check_enabled {
+                log::info!("{LOG_PREFIX}: skipped: automatic update checks are off");
+                return;
+            }
+            shadow_run(flavor, &app_version, &memo);
         });
     if let Err(error) = spawned {
         log::warn!("{LOG_PREFIX}: could not start: {error}");
@@ -483,12 +527,27 @@ mod tests {
         assert!(matches!(error, n8_update::Error::InsecureUrl(_)), "{error}");
     }
 
+    /// The names release.yml's signing step gives the setups (the bundler's
+    /// names, before GitHub turns the space into a dot), so each flavor
+    /// takes only its own though both share the key.
+    #[test]
+    fn each_flavor_takes_only_its_own_signed_setup() {
+        let stable = signed_file_prefix(Flavor::Stable);
+        let dev = signed_file_prefix(Flavor::Dev);
+        assert_eq!(stable, "Scribe_");
+        assert_eq!(dev, "Scribe Dev_");
+        assert!("Scribe_0.16.3_x64-setup.exe".starts_with(&stable));
+        assert!(!"Scribe Dev_0.16.4-71_x64-setup.exe".starts_with(&stable));
+        assert!("Scribe Dev_0.16.4-71_x64-setup.exe".starts_with(&dev));
+        assert!(!"Scribe_0.16.3_x64-setup.exe".starts_with(&dev));
+    }
+
     #[cfg(feature = "e2e-audio")]
     #[test]
     fn the_end_to_end_build_never_checks() {
         assert!(source(Flavor::Stable, "0.16.3").is_err());
         assert!(matches!(
-            shadow_outcome(Flavor::Dev, "0.16.3"),
+            shadow_outcome(Flavor::Dev, "0.16.3", Path::new("unused")),
             ShadowOutcome::Skipped(_)
         ));
     }
@@ -499,7 +558,7 @@ mod tests {
         // One test owns these variables; nothing else in the crate reads them.
         std::env::remove_var(test_input::BASE);
         assert!(matches!(
-            shadow_outcome(Flavor::Stable, "0.98.0"),
+            shadow_outcome(Flavor::Stable, "0.98.0", Path::new("unused")),
             ShadowOutcome::Skipped(_)
         ));
         std::env::set_var(test_input::BASE, "http://127.0.0.1:47961/");
