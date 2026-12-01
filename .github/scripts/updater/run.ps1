@@ -5,8 +5,13 @@
 #
 #   the shadow run   0.98.0 downloads and verifies 0.99.0 natively, logs it,
 #                    starts no installer and keeps running;
-#   the refusals     each leaves 0.98.0 running and unchanged;
+#   once per version a second start does not download 0.99.0 again;
+#   the refusals     each leaves 0.98.0 running and unchanged (a changed
+#                    byte, another key, no signed version, another version,
+#                    Scribe Dev's setup, an older feed, a missing file, a
+#                    stall, a body over the cap);
 #   Scribe Dev       reads only the Dev feed;
+#   old folders      the next start removes download folders a run left;
 #   the plugin       0.98.0 installs 0.99.0 through tauri-plugin-updater as
 #                    today, relaunched with its sign-in argument;
 #   a downgrade      the published v0.16.3 setup run by hand with /S /UPDATE
@@ -18,8 +23,11 @@ param(
   [Parameter(Mandatory)] [string] $DevSetup98,  # Scribe Dev 0.98.0, test-updates
   [Parameter(Mandatory)] [string] $OldSetup,    # the published v0.16.3 setup
   [Parameter(Mandatory)] [string] $PubKey,      # the job key's public half (.pub file)
-  [Parameter(Mandatory)] [string] $Sig99,       # $Setup99's signature, --app-version 0.99.0
-  [Parameter(Mandatory)] [string] $SigOther,    # the same file signed by another key
+  # Each setup below has its signature next to it (<setup>.sig). $Setup99 is
+  # signed as release.yml signs: the job key, --app-version 0.99.0.
+  [Parameter(Mandatory)] [string] $OtherSigned,   # the same bytes, another key
+  [Parameter(Mandatory)] [string] $UnboundSigned, # the job key, no --app-version
+  [Parameter(Mandatory)] [string] $DevNamed,      # signed as "Scribe Dev_0.99.0_x64-setup.exe"
   [int] $Port = 47970
 )
 
@@ -30,18 +38,24 @@ $failures = New-Object System.Collections.Generic.List[string]
 $summary = New-Object System.Collections.Generic.List[string]
 $base = "http://127.0.0.1:$Port"
 $key = (Get-Content $PubKey -Raw).Trim()
-$sig = (Get-Content $Sig99 -Raw).Trim()
-$sigOther = (Get-Content $SigOther -Raw).Trim()
+function Signature([string] $setup) { (Get-Content "$setup.sig" -Raw).Trim() }
+$sig = Signature $Setup99
+$sigOther = Signature $OtherSigned
+$sigUnbound = Signature $UnboundSigned
+$sigDevNamed = Signature $DevNamed
 
 $stable = @{
   Exe = Join-Path $env:LOCALAPPDATA "Scribe\Scribe.exe"
   Log = Join-Path $env:LOCALAPPDATA "com.natkins.scribe\logs\Scribe.log"
   Data = Join-Path $env:APPDATA "com.natkins.scribe"
+  # The last version the shadow run verified (updates::VERIFIED_MEMO).
+  Memo = Join-Path $env:LOCALAPPDATA "com.natkins.scribe\update-verified.txt"
   Uninstall = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scribe"
 }
 $dev = @{
   Exe = Join-Path $env:LOCALAPPDATA "Scribe Dev\Scribe Dev.exe"
   Log = Join-Path $env:LOCALAPPDATA "com.natkins.scribe.dev\logs\Scribe Dev.log"
+  Memo = Join-Path $env:LOCALAPPDATA "com.natkins.scribe.dev\update-verified.txt"
 }
 $outcomePattern = 'Update check \(native\): (?<outcome>.+? verified|.+? refused: .*|check failed: .*|up to date .*|skipped: .*)$'
 
@@ -122,9 +136,11 @@ function Update-Folders { @(Get-ChildItem $env:TEMP -Directory -Filter "n8-updat
 
 # One native run: start the app, wait for its outcome line, and check that it
 # kept running at its version with no installer started and no file left.
-function Native-Scenario([string] $name, [hashtable] $app, [string] $scenario, [string] $expect, [hashtable] $extra = @{}) {
+function Native-Scenario([string] $name, [hashtable] $app, [string] $scenario, [string] $expect, [hashtable] $extra = @{}, [switch] $KeepMemo) {
   Write-Host "Scenario: $name"
   Stop-Scribe
+  # Each scenario starts from no remembered version, unless it tests that.
+  if (-not $KeepMemo) { Remove-Item $app.Memo -ErrorAction SilentlyContinue }
   $versionBefore = (Get-Item $app.Exe).VersionInfo.ProductVersion
   $offset = Log-Length $app.Log
   $process = Start-App $app.Exe $scenario $extra
@@ -148,12 +164,17 @@ Copy-Item $Setup99 (Join-Path $Work "files\setup.exe")
 $tampered = [System.IO.File]::ReadAllBytes($Setup99)
 $tampered[[int]($tampered.Length / 2)] = $tampered[[int]($tampered.Length / 2)] -bxor 0x01
 [System.IO.File]::WriteAllBytes((Join-Path $Work "files\tampered.exe"), $tampered)
+Copy-Item $OtherSigned (Join-Path $Work "files\other.exe")
+Copy-Item $UnboundSigned (Join-Path $Work "files\unbound.exe")
+Copy-Item $DevNamed (Join-Path $Work "files\devname.exe")
 
 $stablePath = "latest/download/latest.json"
 $devPath = "download/dev/latest-dev.json"
 Write-Json "ok/$stablePath" (Feed "0.99.0" "files/setup.exe" $sig)
 Write-Json "tampered/$stablePath" (Feed "0.99.0" "files/tampered.exe" $sig)
-Write-Json "otherkey/$stablePath" (Feed "0.99.0" "files/setup.exe" $sigOther)
+Write-Json "otherkey/$stablePath" (Feed "0.99.0" "files/other.exe" $sigOther)
+Write-Json "unbound/$stablePath" (Feed "0.99.0" "files/unbound.exe" $sigUnbound)
+Write-Json "devfile/$stablePath" (Feed "0.99.0" "files/devname.exe" $sigDevNamed)
 Write-Json "mismatch/$stablePath" (Feed "0.99.1" "files/setup.exe" $sig)
 Write-Json "older/$stablePath" (Feed "0.97.0" "files/setup.exe" $sig)
 Write-Json "missing/$stablePath" (Feed "0.99.0" "files/nope.exe" $sig)
@@ -161,7 +182,7 @@ Write-Json "stall/$stablePath" (Feed "0.99.0" "hang/files/setup.exe" $sig)
 # Scribe Dev: the stable feed names a newer, broken update; the Dev feed the
 # good one. A Dev build that read the stable feed would refuse 0.99.5.
 Write-Json "devscen/$stablePath" (Feed "0.99.5" "files/tampered.exe" $sig)
-Write-Json "devscen/$devPath" (Feed "0.99.0" "files/setup.exe" $sig)
+Write-Json "devscen/$devPath" (Feed "0.99.0" "files/devname.exe" $sigDevNamed)
 Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
 
 $server = Start-Process python -ArgumentList @("$PSScriptRoot\server.py", $Work, $Port) -PassThru -NoNewWindow `
@@ -179,6 +200,12 @@ try {
   Check "Scribe 0.98.0 is installed" ((Get-Item $stable.Exe).VersionInfo.ProductVersion -like "0.98.0*")
 
   Native-Scenario "shadow run" $stable "ok" '^0\.99\.0 verified$'
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  Native-Scenario "once per version" $stable "ok" '^0\.99\.0 already verified$' -KeepMemo
+  $again = @(Get-Content (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue | Where-Object { $_ -like "/files/*" })
+  Check "once per version: nothing was downloaded again" ($again.Count -eq 0) "($($again -join ', '))"
+  Native-Scenario "signed without a version" $stable "unbound" '^0\.99\.0 refused: the update was signed without a version'
+  Native-Scenario "a Scribe Dev setup offered to Scribe" $stable "devfile" '^0\.99\.0 refused: the update was signed as "Scribe Dev_0\.99\.0_x64-setup\.exe"'
   Native-Scenario "one changed byte" $stable "tampered" '^0\.99\.0 refused: the signature does not match'
   Native-Scenario "another key's signature" $stable "otherkey" '^0\.99\.0 refused: the signature'
   Native-Scenario "signed for another version" $stable "mismatch" '^0\.99\.1 refused: the update was signed for 0\.99\.0'
@@ -200,6 +227,8 @@ try {
   # ---- The plugin, as today -----------------------------------------------
   Write-Host "Scenario: 0.98.0 installs 0.99.0 through the updater plugin"
   Stop-Scribe
+  # The shadow run downloads beside the plugin, as on a real first update.
+  Remove-Item $stable.Memo -ErrorAction SilentlyContinue
   $marker = Join-Path $stable.Data "updater-test-marker.txt"
   New-Item -ItemType Directory -Force -Path $stable.Data | Out-Null
   Set-Content $marker "kept across the update" -Encoding utf8
@@ -237,6 +266,34 @@ try {
   }
   $summary.Add("| the plugin installs (the shadow run beside it) | ``$(if ($shadow) { $shadow } else { 'no outcome before the plugin installed' })`` |")
   Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
+
+  # ---- Folders a run left behind ------------------------------------------
+  # When the plugin's install exits Scribe mid-download, the shadow run's
+  # folder stays in %TEMP%. The next start removes download folders older
+  # than a day; make every leftover (and a stand-in, so the check never runs
+  # empty) look two days old, start 0.99.0 and check they are gone.
+  Write-Host "Scenario: the next start removes old download folders"
+  Stop-Scribe
+  $left = Update-Folders
+  $summary.Add("| download folders left after the plugin's install | $($left.Count) |")
+  $standIn = Join-Path $env:TEMP "n8-update-standin"
+  New-Item -ItemType Directory -Force -Path $standIn | Out-Null
+  Set-Content (Join-Path $standIn "Scribe-0.99.0-setup.exe") "partial" -Encoding ascii
+  $fresh = Join-Path $env:TEMP "n8-update-fresh"
+  New-Item -ItemType Directory -Force -Path $fresh | Out-Null
+  foreach ($folder in (Update-Folders | Where-Object { $_.FullName -ne $fresh })) {
+    (Get-Item $folder.FullName).LastWriteTime = (Get-Date).AddDays(-2)
+  }
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "older"
+  $outcome = Wait-Outcome $stable.Log $offset
+  Check "the next start ran" ($null -ne $outcome) "(no outcome line)"
+  $remaining = @(Update-Folders | Where-Object { $_.FullName -ne $fresh })
+  Check "old download folders were removed" ($remaining.Count -eq 0) "($($remaining.Name -join ', '))"
+  Check "a fresh download folder was kept" (Test-Path $fresh)
+  Check "the removal was logged" ((Read-Log $stable.Log $offset) -match 'removed \d+ old download folder')
+  Remove-Item $fresh -Recurse -Force -ErrorAction SilentlyContinue
+  Stop-Scribe
 
   # ---- A downgrade by hand, recorded --------------------------------------
   Write-Host "Recording: the published v0.16.3 setup run with /S /UPDATE over 0.99.0"

@@ -144,28 +144,50 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Building $($build.Name) failed" }
             $setup = @(Get-ChildItem "../target/release/bundle/nsis" -Filter "*-setup.exe")
             if ($setup.Count -ne 1) { throw "Expected one setup for $($build.Name), found $($setup.Count)" }
-            Copy-Item $setup[0].FullName "$out\$($build.Name)-setup.exe"
+            # Keep the bundler's name: the signature names the file, and the
+            # native updater checks that it is this flavor's.
+            New-Item -ItemType Directory -Force -Path "$out\$($build.Name)" | Out-Null
+            Copy-Item $setup[0].FullName "$out\$($build.Name)\$($setup[0].Name)"
             # The release check must see this test input, or it is blind.
             $exe = if ($build.Dev) { "../target/release/Scribe Dev.exe" } else { "../target/release/Scribe.exe" }
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Resolve-Path $exe)))
             if (-not $text.Contains("SCRIBE_TEST_UPDATE_")) { throw "$($build.Name) lacks the update test input, so release.yml's check is blind" }
+            if (-not $text.Contains("n8-update: loopback-http test feature compiled in")) { throw "$($build.Name) lacks n8-update's loopback marker, so release.yml's check is blind" }
           }
 
+      # The 0.99.0 setup, signed four ways: as release.yml signs it (the job
+      # key, with the version), by another key, without the version, and
+      # under Scribe Dev's file name (the same bytes, so the Dev build has a
+      # setup of its own flavor to verify, and Scribe one to refuse).
       - name: Sign the 0.99.0 setup
         working-directory: app
         shell: pwsh
         run: |
           $keys = "$env:RUNNER_TEMP\updater-keys"
-          $setup = "$env:RUNNER_TEMP\updater-setups\stable-0.99.0-setup.exe"
-          $other = "$env:RUNNER_TEMP\updater-setups\other-sign\stable-0.99.0-setup.exe"
-          New-Item -ItemType Directory -Force -Path (Split-Path $other) | Out-Null
-          Copy-Item $setup $other
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          $setup = @(Get-ChildItem "$setups\stable-0.99.0" -Filter "*-setup.exe")[0]
+          if ($setup.Name -ne "Scribe_0.99.0_x64-setup.exe") { throw "Unexpected setup name $($setup.Name)" }
           $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-          # As release.yml signs: with the version.
-          npx --no-install tauri signer sign -f "$keys\test.key" --app-version 0.99.0 $setup
+          $copies = @(
+            @{ Dir = "other"; Name = $setup.Name; Key = "other"; Version = $true },
+            @{ Dir = "unbound"; Name = $setup.Name; Key = "test"; Version = $false },
+            @{ Dir = "devname"; Name = "Scribe Dev_0.99.0_x64-setup.exe"; Key = "test"; Version = $true }
+          )
+          foreach ($copy in $copies) {
+            New-Item -ItemType Directory -Force -Path "$setups\$($copy.Dir)" | Out-Null
+            Copy-Item $setup.FullName "$setups\$($copy.Dir)\$($copy.Name)"
+          }
+          npx --no-install tauri signer sign -f "$keys\test.key" --app-version 0.99.0 $setup.FullName
           if ($LASTEXITCODE -ne 0) { throw "Signing with the test key failed" }
-          npx --no-install tauri signer sign -f "$keys\other.key" --app-version 0.99.0 $other
-          if ($LASTEXITCODE -ne 0) { throw "Signing with the other key failed" }
+          foreach ($copy in $copies) {
+            $file = "$setups\$($copy.Dir)\$($copy.Name)"
+            if ($copy.Version) {
+              npx --no-install tauri signer sign -f "$keys\$($copy.Key).key" --app-version 0.99.0 $file
+            } else {
+              npx --no-install tauri signer sign -f "$keys\$($copy.Key).key" $file
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Signing the $($copy.Dir) copy failed" }
+          }
 
       - name: Download the published v0.16.3 setup
         shell: pwsh
@@ -181,15 +203,17 @@ jobs:
         run: |
           $setups = "$env:RUNNER_TEMP\updater-setups"
           $old = (Get-ChildItem "$env:RUNNER_TEMP\old-v0.16.3" -Filter "*setup.exe" | Select-Object -First 1).FullName
+          function One([string] $dir) { @(Get-ChildItem "$setups\$dir" -Filter "*-setup.exe")[0].FullName }
           ./.github/scripts/updater/run.ps1 `
             -Work "$env:RUNNER_TEMP\updater-feeds" `
-            -Setup98 "$setups\stable-0.98.0-setup.exe" `
-            -Setup99 "$setups\stable-0.99.0-setup.exe" `
-            -DevSetup98 "$setups\dev-0.98.0-setup.exe" `
+            -Setup98 (One "stable-0.98.0") `
+            -Setup99 (One "stable-0.99.0") `
+            -DevSetup98 (One "dev-0.98.0") `
             -OldSetup $old `
             -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
-            -Sig99 "$setups\stable-0.99.0-setup.exe.sig" `
-            -SigOther "$setups\other-sign\stable-0.99.0-setup.exe.sig" `
+            -OtherSigned (One "other") `
+            -UnboundSigned (One "unbound") `
+            -DevNamed (One "devname") `
             -Port $env:FEED_PORT
 
       - name: Collect logs
