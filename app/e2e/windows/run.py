@@ -539,17 +539,25 @@ def window_title(hwnd: int) -> str:
 
 
 def file_explorer_windows(folder_name: str) -> list[int]:
-    """Visible File Explorer windows (class `CabinetWClass`, owned by explorer.exe,
-    not by Scribe) whose title is `folder_name`, as Explorer titles a window that
-    shows a folder."""
-    found: list[int] = []
+    """Visible File Explorer windows (class `CabinetWClass`, or `ExploreWClass` for
+    the older kind) whose title holds `folder_name`, as Explorer titles a window
+    that shows a folder."""
+    return [
+        hwnd
+        for hwnd, kind, title in visible_windows()
+        if kind in ("CabinetWClass", "ExploreWClass") and folder_name.lower() in title.lower()
+    ]
+
+
+def visible_windows() -> list[tuple[int, str, str]]:
+    """Every visible top-level window as (handle, class name, title)."""
+    found: list[tuple[int, str, str]] = []
 
     def visit(hwnd, _):
         if user32.IsWindowVisible(hwnd):
             kind = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, kind, 256)
-            if kind.value == "CabinetWClass" and window_title(hwnd) == folder_name:
-                found.append(hwnd)
+            found.append((hwnd, kind.value, window_title(hwnd)))
         return True
 
     user32.EnumWindows(WNDENUMPROC(visit), 0)
@@ -1628,7 +1636,14 @@ class Run:
         commands = self.commands or AppCommands(self.app.debug_port)
         try:
             commands.invoke("open_logs_folder")
-            opened = wait_until("a File Explorer window of the log folder", lambda: file_explorer_windows(folder), 30)
+            try:
+                opened = wait_until(
+                    "a File Explorer window of the log folder", lambda: file_explorer_windows(folder), 30
+                )
+            except CheckFailed as error:
+                windows = [f"{kind!r} {title!r}" for _, kind, title in visible_windows()]
+                explorers = [process["pid"] for process in processes_named(("explorer.exe",))]
+                raise CheckFailed(f"{error}; explorer.exe processes {explorers}; visible windows {windows}") from error
         finally:
             if commands is not self.commands:
                 commands.close()
