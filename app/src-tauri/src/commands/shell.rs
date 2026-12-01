@@ -35,16 +35,21 @@ pub async fn save_window_size(core: tauri::State<'_, Core>) -> Result<AppSetting
     .await
 }
 
+/// The engine's update check: this flavor's feed against the app's version.
+/// On Windows the webview asks the updater plugin instead (until step 7).
 #[tauri::command]
-pub async fn check_for_update() -> Result<crate::update_check::UpdateCheckResult, CommandError> {
-    tauri::async_runtime::spawn_blocking(crate::update_check::check_for_update)
-        .await
-        .map_err(|error| CommandError::new("update_check_failed", error.to_string()))?
+pub async fn check_for_update(
+    core: tauri::State<'_, Core>,
+) -> Result<crate::updates::UpdateCheckResult, CommandError> {
+    off_main_core(core.inner().clone(), |core| {
+        crate::updates::check(core.host().as_ref())
+    })
+    .await
 }
 
 #[tauri::command]
 pub fn open_release_page(app: tauri::AppHandle, url: Option<String>) -> Result<(), CommandError> {
-    let url = url.unwrap_or_else(|| crate::update_check::RELEASES_PAGE_URL.to_string());
+    let url = url.unwrap_or_else(|| crate::updates::RELEASES_PAGE_URL.to_string());
     if !url.starts_with("https://github.com/n8watkins/scribe/") {
         return Err(CommandError::new(
             "invalid_url",
