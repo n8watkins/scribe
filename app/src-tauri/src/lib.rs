@@ -1338,6 +1338,9 @@ mod startup_order_tests {
         let end = start + source[start..].find(".on_window_event(").unwrap();
         let setup = &source[start..end];
         let steps = [
+            // The app handle first: the hotkey handler reaches the Core
+            // through it.
+            "APP_HANDLE.set(",
             // The hotkey service the host registers through, before the host.
             "HotkeyService::start(",
             "TauriHost::new(",

@@ -777,6 +777,40 @@ def log_text() -> str:
     return "\n".join(parts)
 
 
+CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
+
+
+def log_mark() -> int:
+    """Where the current log file (`Scribe Dev.log`) ends now, for log_since.
+    Only that file is measured: log_text joins every file in name order, and
+    `Scribe Dev.log` sorts before the rotated `Scribe Dev_<date>.log` files,
+    so an offset into the joined text can land in the wrong file."""
+    try:
+        return CURRENT_LOG.stat().st_size
+    except OSError:
+        return 0
+
+
+def log_since(mark: int) -> str:
+    """What the app logged after log_mark() returned `mark`. When the file
+    rotated in between (it is now shorter than the mark), the rest of the
+    rotated file (the newest `Scribe Dev_*.log`) comes first."""
+    try:
+        current = CURRENT_LOG.read_bytes()
+    except OSError:
+        current = b""
+    if len(current) >= mark:
+        return current[mark:].decode("utf-8", errors="replace")
+    rotated = sorted(LOG_DIR.glob("Scribe Dev_*.log"), key=lambda path: path.stat().st_mtime)
+    earlier = b""
+    if rotated:
+        try:
+            earlier = rotated[-1].read_bytes()[mark:]
+        except OSError:
+            pass
+    return (earlier + current).decode("utf-8", errors="replace")
+
+
 def db() -> sqlite3.Connection:
     return sqlite3.connect(DB_PATH, timeout=10)
 
@@ -2105,7 +2139,7 @@ class Run:
         try:
             self.app.stop()
             patch_settings({"autoUpdateCheckEnabled": True, "autoInstallUpdates": True})
-            log_before = len(log_text())
+            log_before = log_mark()
             env = dict(
                 os.environ,
                 SCRIBE_E2E_AUDIO_WAV=str(self.clip_path),
@@ -2129,7 +2163,7 @@ class Run:
             server.close()
             patch_settings({"autoUpdateCheckEnabled": False, "autoInstallUpdates": False})
         installer = json.loads(report.read_text(encoding="utf-8"))
-        new_log = log_text()[log_before:]
+        new_log = log_since(log_before)
         print(f"Served: {server.served}")
         print(f"The installer saw: {installer}")
         print("Log from the update launch:")
@@ -2643,77 +2677,102 @@ class Run:
         command the Hotkeys page calls) lets go of the old key and holds the
         new one, whose press dictates; a key another program holds is refused
         alone, in a plain sentence, and the binding it would have replaced
-        stays held. The test bindings are put back at the end."""
+        stays held. Every binding is put back at the end, from a snapshot."""
         if self.commands is None:
             self.commands = AppCommands(self.app.debug_port)
         wait_idle()
+        snapshot = json.loads(setting_value("app_settings"))["hotkeys"]
         self.use_bindings("get_hotkey_status")
         old_toggle = self.chord("toggleDictation")
         old_paste = self.chord("pasteLastTranscript")
         new_toggle, taken = Chord(REBOUND_TOGGLE), Chord(TAKEN_PASTE)
         check(hotkey_grabbed(old_toggle), f"Scribe does not hold its toggle {old_toggle}")
         check(not hotkey_grabbed(new_toggle), f"{new_toggle} is held before the rebind")
+        failed = False
         try:
-            # The rebind, then a press of the new key.
-            self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": new_toggle.text})
-            check(
-                self.bindings["toggleDictation"]["shortcut"] == new_toggle.text,
-                f"The toggle is {self.bindings['toggleDictation']['shortcut']} after the rebind, not {new_toggle}",
-            )
-            check(hotkey_grabbed(new_toggle), f"Scribe does not hold {new_toggle} after the rebind")
-            check(not hotkey_grabbed(old_toggle), f"{old_toggle} is still held after the rebind")
-            target = self.targets["A"]
-            sentinel = "clipboard before the rebound toggle"
-            self.prepare(target, sentinel)
-            self.use_clip("rebound_combo")
-            previous, played = last_transcript(), clips_finished()
-            self.keys.press(new_toggle)
-            wait_recording()
-            wait_clip_played(played)
-            self.keys.press(new_toggle)
-            transcript = wait_new_transcript(previous)
-            check_words(transcript["text"], key_words(CLIPS["rebound_combo"]), "The transcript")
-            wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
-            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
-
-            # A key another program holds: refused alone, in a plain sentence.
-            check(not hotkey_grabbed(taken), f"{taken} is held before the runner takes it")
-            hold_as_another_program(taken)
-            try:
-                log_before = len(log_text())
-                reply = self.commands.try_invoke(
-                    "rebind_hotkey", {"action": "pasteLastTranscript", "shortcut": taken.text}
-                )
-                check(reply is not None and not reply.get("ok"), f"Rebinding to {taken}, which the runner holds, succeeded: {reply}")
-                error = str(reply.get("error"))
-                print(f"Rebind to a taken key answered: {error}")
-                expected = (
-                    f"Could not register {taken.text}. Another app may already be using this shortcut. "
-                    "Choose a different hotkey."
-                )
-                check(expected in error, f"The taken key's error is {error!r}, expected {expected!r}")
-                check("HotKey {" not in error, f"The taken key's error shows a debug dump: {error!r}")
-                logged = [line for line in log_text()[log_before:].splitlines() if TAKEN_LOG in line]
-                check(logged, f"The log has no line saying {taken} {TAKEN_LOG!r}")
-                check("HotKey {" not in logged[0], f"The log line is a debug dump: {logged[0]!r}")
-                print(f"Log: {logged[0]}")
-                self.use_bindings("get_hotkey_status")
-                check(
-                    self.bindings["pasteLastTranscript"]["shortcut"] == old_paste.text,
-                    f"Paste is {self.bindings['pasteLastTranscript']['shortcut']} after the refused rebind, not {old_paste}",
-                )
-                check(hotkey_grabbed(old_paste), f"Scribe let go of {old_paste} when {taken} was refused")
-                check(hotkey_grabbed(new_toggle), f"Scribe let go of {new_toggle} when {taken} was refused")
-            finally:
-                release_runner_hotkey()
-            check(not hotkey_grabbed(taken), f"{taken} is still held once the runner let it go")
+            self.rebind_then_taken_key(old_toggle, old_paste, new_toggle, taken)
+        except BaseException:
+            failed = True
+            raise
         finally:
-            self.keys.release_all()
-            wait_idle()
-            if self.bindings.get("toggleDictation", {}).get("shortcut") != old_toggle.text:
-                self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": old_toggle.text})
+            # A failure while putting the bindings back must not hide the
+            # scenario's own failure: it is printed, and the first one raised.
+            try:
+                self.put_hotkeys_back(snapshot)
+            except Exception as error:
+                if not failed:
+                    raise
+                print(f"Putting the hotkeys back after the failure also failed: {type(error).__name__}: {error}")
         check(hotkey_grabbed(old_toggle), f"Scribe does not hold {old_toggle} once it is put back")
+        check(hotkey_grabbed(old_paste), f"Scribe does not hold {old_paste} once it is put back")
         check(not hotkey_grabbed(new_toggle), f"{new_toggle} is still held once the toggle is put back")
+
+    def put_hotkeys_back(self, snapshot: dict) -> None:
+        """Restores every binding from `snapshot` (the hotkeys in the saved
+        settings), as restore_test_hotkeys does, and checks they are held."""
+        release_runner_hotkey()
+        self.keys.release_all()
+        wait_idle()
+        self.commands.invoke("patch_settings", {"patch": {"hotkeys": snapshot}})
+        self.use_bindings("get_hotkey_status")
+        for action, binding in self.bindings.items():
+            wanted = snapshot.get(action)
+            if isinstance(wanted, str):
+                check(binding["shortcut"] == wanted, f"{action} is {binding['shortcut']} once put back, not {wanted}")
+
+    def rebind_then_taken_key(self, old_toggle: Chord, old_paste: Chord, new_toggle: Chord, taken: Chord) -> None:
+        """The checks of rebind_and_taken_key, which puts the bindings back."""
+        # The rebind, then a press of the new key.
+        self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": new_toggle.text})
+        check(
+            self.bindings["toggleDictation"]["shortcut"] == new_toggle.text,
+            f"The toggle is {self.bindings['toggleDictation']['shortcut']} after the rebind, not {new_toggle}",
+        )
+        check(hotkey_grabbed(new_toggle), f"Scribe does not hold {new_toggle} after the rebind")
+        check(not hotkey_grabbed(old_toggle), f"{old_toggle} is still held after the rebind")
+        target = self.targets["A"]
+        sentinel = "clipboard before the rebound toggle"
+        self.prepare(target, sentinel)
+        self.use_clip("rebound_combo")
+        previous, played = last_transcript(), clips_finished()
+        self.keys.press(new_toggle)
+        wait_recording()
+        wait_clip_played(played)
+        self.keys.press(new_toggle)
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], key_words(CLIPS["rebound_combo"]), "The transcript")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+
+        # A key another program holds: refused alone, in a plain sentence.
+        check(not hotkey_grabbed(taken), f"{taken} is held before the runner takes it")
+        hold_as_another_program(taken)
+        try:
+            log_before = log_mark()
+            reply = self.commands.try_invoke("rebind_hotkey", {"action": "pasteLastTranscript", "shortcut": taken.text})
+            check(reply is not None and not reply.get("ok"), f"Rebinding to {taken}, which the runner holds, succeeded: {reply}")
+            error = str(reply.get("error"))
+            print(f"Rebind to a taken key answered: {error}")
+            expected = (
+                f"Could not register {taken.text}. Another app may already be using this shortcut. "
+                "Choose a different hotkey."
+            )
+            check(expected in error, f"The taken key's error is {error!r}, expected {expected!r}")
+            check("HotKey {" not in error, f"The taken key's error shows a debug dump: {error!r}")
+            logged = [line for line in log_since(log_before).splitlines() if TAKEN_LOG in line]
+            check(logged, f"The log has no line saying {taken} {TAKEN_LOG!r}")
+            check("HotKey {" not in logged[0], f"The log line is a debug dump: {logged[0]!r}")
+            print(f"Log: {logged[0]}")
+            self.use_bindings("get_hotkey_status")
+            check(
+                self.bindings["pasteLastTranscript"]["shortcut"] == old_paste.text,
+                f"Paste is {self.bindings['pasteLastTranscript']['shortcut']} after the refused rebind, not {old_paste}",
+            )
+            check(hotkey_grabbed(old_paste), f"Scribe let go of {old_paste} when {taken} was refused")
+            check(hotkey_grabbed(new_toggle), f"Scribe let go of {new_toggle} when {taken} was refused")
+        finally:
+            release_runner_hotkey()
+        check(not hotkey_grabbed(taken), f"{taken} is still held once the runner let it go")
 
     def no_folder_mismatch(self) -> None:
         """The engine and Tauri resolved the same folders at startup: the app

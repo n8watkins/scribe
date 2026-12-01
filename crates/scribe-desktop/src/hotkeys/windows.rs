@@ -49,7 +49,16 @@ impl OwnerThread {
         let (ready, started) = mpsc::channel();
         let join = std::thread::Builder::new()
             .name("scribe-hotkeys".into())
-            .spawn(move || run(make, queued, ready));
+            .spawn(move || {
+                // A panic would end the thread and with it every key, and
+                // the callers would only see "stopped": leave a trace.
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(make, queued, ready)
+                }));
+                if ran.is_err() {
+                    log::error!("The hotkey thread panicked; global hotkeys stop working");
+                }
+            });
         let (thread, join) = match join {
             Ok(join) => {
                 let thread = started
@@ -77,6 +86,16 @@ impl Place for OwnerThread {
     #[cfg(test)]
     fn thread_id(&self) -> Option<u32> {
         self.thread.as_ref().ok().copied()
+    }
+
+    /// The owner thread never waits for another call: that call waits for
+    /// the owner thread (the service refuses instead).
+    fn caller_may_wait(&self) -> bool {
+        match self.thread {
+            // SAFETY: only reads the calling thread's id.
+            Ok(thread) => (unsafe { GetCurrentThreadId() }) != thread,
+            Err(_) => true,
+        }
     }
 
     fn run(&self, op: Op) -> Result<(), HotkeyError> {
@@ -139,8 +158,15 @@ fn run(make: MakeManager, queued: Receiver<Call>, ready: Sender<Result<u32, Stri
         // message of this thread, its windows' and its own.
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         let got = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-        if got <= 0 {
-            // WM_QUIT (the service stopped), or the queue failed.
+        if got == 0 {
+            // WM_QUIT: the service stopped.
+            break;
+        }
+        if got < 0 {
+            log::error!(
+                "The hotkey thread's message loop failed ({}); global hotkeys stop working",
+                std::io::Error::last_os_error()
+            );
             break;
         }
         if msg.hwnd.is_null() && msg.message == WM_CALLS {

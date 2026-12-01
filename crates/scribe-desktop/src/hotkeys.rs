@@ -22,7 +22,9 @@
 //! - macOS: the manager needs the main thread's run loop, so the shell gives
 //!   [`HotkeyService::start`] a function that runs a task on its main thread
 //!   (Tauri's `run_on_main_thread` today, `slint::invoke_from_event_loop` in
-//!   Phase 3). A call made on the main thread itself runs at once. The
+//!   Phase 3). A call made on the main thread itself runs at once, or is
+//!   refused if another thread's call is in progress (it may be waiting for
+//!   the main thread), rather than hanging both. The
 //!   engine's rule stays: once the shell's event loop runs, it never
 //!   registers from the main thread (`scribe_core::host::Host`).
 //!
@@ -147,6 +149,12 @@ pub(crate) fn apply(backend: &dyn Backend, op: Op) -> Result<(), HotkeyError> {
 pub(crate) trait Place: Send + Sync {
     fn run(&self, op: Op) -> Result<(), HotkeyError>;
 
+    /// Whether the calling thread may wait for another call to finish: false
+    /// on the thread the manager lives on, which that call may be waiting for.
+    fn caller_may_wait(&self) -> bool {
+        true
+    }
+
     /// The Windows thread that owns the manager, for the tests' messages.
     #[cfg(all(test, windows))]
     fn thread_id(&self) -> Option<u32> {
@@ -232,12 +240,17 @@ impl HotkeyService {
         if route_slot.is_some() {
             return Err(HotkeyError::AlreadyRunning);
         }
+        // Before any manager exists: `global-hotkey` fixes its handler the
+        // first time it sends an event (`get_or_init(|| None)`), so an event
+        // sent before this would leave it unset for the life of the process.
+        // An event that arrives before the route below is set finds no
+        // service and is dropped; no key is held yet then.
+        HANDLER.call_once(|| GlobalHotKeyEvent::set_event_handler(Some(route)));
         let place = system_place(run_on_main_thread);
         let mut service = Self::with_place(place, Box::new(on_press));
         *route_slot = service.events.clone();
         drop(route_slot);
         service.live = true;
-        HANDLER.call_once(|| GlobalHotKeyEvent::set_event_handler(Some(route)));
         Ok(service)
     }
 
@@ -281,7 +294,7 @@ impl HotkeyService {
     /// Holds `hotkey` for Scribe. Fails when another program or Scribe
     /// itself already holds it; the keys held before stay held either way.
     pub fn register(&self, hotkey: HotKey) -> Result<(), HotkeyError> {
-        let _op = lock(&self.ops);
+        let _op = self.begin_op()?;
         if lock(&self.held).contains_key(&hotkey.id()) {
             return Err(HotkeyError::AlreadyHeld(hotkey));
         }
@@ -293,7 +306,7 @@ impl HotkeyService {
     /// Lets go of `hotkey`. A key the service does not hold is already let
     /// go. When the system refuses, the key stays held, as with the plugin.
     pub fn unregister(&self, hotkey: HotKey) -> Result<(), HotkeyError> {
-        let _op = lock(&self.ops);
+        let _op = self.begin_op()?;
         if !lock(&self.held).contains_key(&hotkey.id()) {
             return Ok(());
         }
@@ -309,6 +322,25 @@ impl HotkeyService {
 
     fn place(&self) -> Result<&dyn Place, HotkeyError> {
         self.place.as_deref().ok_or(HotkeyError::Stopped)
+    }
+
+    /// Takes the lock that keeps one register or unregister at a time. On
+    /// the thread the manager lives on (the main thread on macOS, the owner
+    /// thread on Windows) the call must not wait for it: the thread holding
+    /// it may itself be waiting for this thread, and both would hang. There
+    /// the call is refused instead. The shell's setup registers on the main
+    /// thread before anything else can, so it always gets the lock.
+    fn begin_op(&self) -> Result<MutexGuard<'_, ()>, HotkeyError> {
+        if self.place()?.caller_may_wait() {
+            return Ok(lock(&self.ops));
+        }
+        match self.ops.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => Err(HotkeyError::Unavailable(
+                "a hotkey was changed on the thread that owns the hotkeys while another thread was changing one".into(),
+            )),
+        }
     }
 
     /// Feeds an event as `global-hotkey` would.
@@ -343,10 +375,11 @@ impl Drop for HotkeyService {
 fn system_place(
     _run_on_main_thread: impl Fn(MainThreadTask) -> Result<(), String> + Send + Sync + 'static,
 ) -> Box<dyn Place> {
+    // OwnerThread::spawn logs why when the manager cannot be made.
     Box::new(windows::OwnerThread::spawn(Box::new(|| {
         global_hotkey::GlobalHotKeyManager::new()
             .map(|manager| Box::new(manager) as Box<dyn Backend>)
-            .map_err(|error| log_unavailable(&error))
+            .map_err(|error| error.to_string())
     })))
 }
 
@@ -377,6 +410,7 @@ fn system_place(
 }
 
 /// Logs that the manager could not be made, and returns the reason.
+#[cfg(not(windows))]
 fn log_unavailable(error: &global_hotkey::Error) -> String {
     log::error!("Global hotkeys are unavailable: {error}");
     error.to_string()

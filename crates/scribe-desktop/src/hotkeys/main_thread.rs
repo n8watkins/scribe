@@ -9,6 +9,12 @@
 //! the shell's run-on-main-thread function and waited for, as the plugin's
 //! `run_main_thread!` did (`lib.rs:96`-`:108`).
 //!
+//! A call on the main thread while another thread's call is in progress is
+//! refused rather than waited for, since that call may be waiting for the
+//! main thread (`HotkeyService::begin_op`). The engine never registers from
+//! the main thread once the loop runs, so this only turns a hang into an
+//! error if that rule is ever broken.
+//!
 //! Built on every system for its tests, with a stand-in main thread.
 
 use std::sync::mpsc;
@@ -52,6 +58,12 @@ fn run_here(manager: &Mutex<Manager>, make: &MakeManager, op: Op) -> Result<(), 
 }
 
 impl Place for MainThread {
+    /// The main thread never waits for another call: that call may be
+    /// waiting for the main thread (the service refuses instead).
+    fn caller_may_wait(&self) -> bool {
+        !(self.on_main_thread)()
+    }
+
     fn run(&self, op: Op) -> Result<(), HotkeyError> {
         if (self.on_main_thread)() {
             return run_here(&self.manager, &self.make, op);
@@ -192,6 +204,51 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
+        assert!(service.is_registered(toggle()));
+    }
+
+    /// A main-thread call while another thread's call waits for the main
+    /// thread is refused at once instead of hanging both.
+    #[test]
+    fn a_main_thread_call_during_another_call_is_refused_not_hung() {
+        let system = Arc::new(FakeSystem::default());
+        let (queued, take) = mpsc::channel::<MainThreadTask>();
+        let queued = Mutex::new(queued);
+        let place = MainThread::new(
+            Box::new(move |task| lock(&queued).send(task).map_err(|e| e.to_string())),
+            on_fake_main,
+            {
+                let system = Arc::clone(&system);
+                Arc::new(move || {
+                    Ok(Box::new(FakeBackend(Arc::clone(&system))) as Box<dyn Backend + Send>)
+                })
+            },
+        );
+        let service = Arc::new(HotkeyService::with_place(Box::new(place), recorder().1));
+        // Another thread's call, parked until "the main thread" runs its task.
+        let other = Arc::clone(&service);
+        let waiting = std::thread::spawn(move || other.register(toggle()));
+        let task = take
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the other call reached the main thread");
+        // Now the main thread itself calls: refused, not hung.
+        let (done, finished) = mpsc::channel();
+        let on_main = Arc::clone(&service);
+        lock(&fake_main().tasks)
+            .send(Box::new(move || {
+                let _ = done.send(on_main.register(crate::hotkeys::tests::paste()));
+            }))
+            .unwrap();
+        let refused = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the main-thread call returned");
+        assert!(
+            matches!(refused, Err(HotkeyError::Unavailable(_))),
+            "{refused:?}"
+        );
+        // The parked call still completes once its task runs.
+        lock(&fake_main().tasks).send(task).unwrap();
+        assert_eq!(waiting.join().unwrap(), Ok(()));
         assert!(service.is_registered(toggle()));
     }
 
