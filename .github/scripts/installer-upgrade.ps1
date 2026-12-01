@@ -279,7 +279,7 @@ public static class ShortcutId {
     key.PropertyId = 5;
     PropVariant value;
     ((IPropertyStore)link).GetValue(ref key, out value);
-    try { return value.Type == 31 ? Marshal.PtrToStringUni(value.Value) : null; }
+    try { return value.Type == 31 ? Marshal.PtrToStringUni(value.Value) : "<no ID, variant type " + value.Type + ">"; }
     finally { PropVariantClear(ref value); }
   }
 }
