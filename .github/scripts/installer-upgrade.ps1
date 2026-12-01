@@ -279,7 +279,9 @@ public static class ShortcutId {
     key.PropertyId = 5;
     PropVariant value;
     ((IPropertyStore)link).GetValue(ref key, out value);
-    try { return value.Type == 31 ? Marshal.PtrToStringUni(value.Value) : "<no ID, variant type " + value.Type + ">"; }
+    // VT_LPWSTR (31) is what Windows writes; the installer's plugin stores a VT_BSTR (8).
+    // Both point at a null-terminated UTF-16 string.
+    try { return (value.Type == 31 || value.Type == 8) ? Marshal.PtrToStringUni(value.Value) : "<no ID, variant type " + value.Type + ">"; }
     finally { PropVariantClear(ref value); }
   }
 }
