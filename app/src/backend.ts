@@ -1076,6 +1076,18 @@ export function collectDiagnostics(): Promise<string> {
   return invoke("collect_diagnostics");
 }
 
+/** Shows a system notification (the backend's own, `scribe_desktop::notify`).
+ * The caller checks the notifications setting first. */
+export function notify(title: string, body: string): Promise<void> {
+  return invoke("notify", { title, body });
+}
+
+/** Opens an `https` link in the user's browser; the backend refuses any
+ * other kind of link. */
+export function openLink(url: string): Promise<void> {
+  return invoke("open_link", { url });
+}
+
 export function openReleasePage(url?: string): Promise<void> {
   return invoke("open_release_page", { url });
 }
