@@ -34,6 +34,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import wave
 import winreg
 import zlib
 from ctypes import wintypes
@@ -88,6 +89,10 @@ CLIPS = {
 # Log lines of the Windows toggle-key watcher and the note chord
 # (crates/scribe-core/src/hotkeys.rs); the chord watcher logs nothing.
 TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
+# Logged when Scribe tells the user the microphone is off
+# (crates/scribe-core/src/mic_check.rs), followed by "(<error code>)".
+MIC_OFF_LOG = "Microphone off"
+MIC_OFF_TITLES = {"start": "Scribe didn't record", "silent": "Scribe stopped recording"}
 TOGGLE_WATCHER_LOG = TOGGLE_WATCHER_PREFIX + " (vk 0x{vk:X}, trigger {trigger})"
 TOGGLE_PRESSED_LOG = "Toggle key pressed (trigger Press)"
 TOGGLE_RELEASED_LOG = "Toggle key released (note chord fired: {fired})"
@@ -1928,6 +1933,116 @@ class Run:
             and self.clipboard.read() == sentinel,
         )
 
+    # -- the microphone is off ---------------------------------------------
+    #
+    # A hosted runner has no capture device to mute, so the test audio stands
+    # in for one in that state: one word in `<clip>.mic` (SimulatedMic in
+    # crates/scribe-core/src/test_audio.rs). The press-time check, the refused
+    # start, the notification and the digital-silence drop all run for real.
+
+    def simulate_mic(self, word: str | None) -> None:
+        path = Path(f"{self.clip_path}.mic")
+        if word is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(word, encoding="utf-8")
+
+    def wait_mic_off(self, code: str, title: str, before_logs: int, before_shown: int) -> None:
+        marker = f"{MIC_OFF_LOG} ({code})"
+        wait_until(f"Scribe to say the microphone is off ({code})", lambda: len(log_lines(marker)) > before_logs, 15)
+        shown = f'Showed the "{title}" notification'
+        wait_until(f"the {title!r} notification", lambda: len(log_lines(shown)) > before_shown, 15)
+        check(not log_lines(f'Could not show the "{title}" notification'), "Windows refused the notification")
+
+    def off_mic_starts_nothing(self, word: str, code: str, start, stop) -> None:
+        target = self.targets["A"]
+        self.prepare(target, f"clipboard before a {word} microphone")
+        self.use_clip("jfk")
+        self.simulate_mic(word)
+        title = MIC_OFF_TITLES["start"]
+        before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+        before_shown = len(log_lines(f'Showed the "{title}" notification'))
+        previous, count, started = last_transcript(), transcript_count(), log_text().count("Recording started")
+        try:
+            start()
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            stays(
+                f"a {word} microphone to record nothing",
+                lambda: status() in ("Idle", "Ready")
+                and log_text().count("Recording started") == started
+                and transcript_count() == count,
+            )
+        finally:
+            stop()
+            self.simulate_mic(None)
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was pasted: {target.text!r}")
+        check(
+            not log_lines(f"Recording error {code}:"),
+            "The refused start was also reported as a recording error",
+        )
+
+    def muted_mic_toggle(self) -> None:
+        """Toggle with the microphone muted in Windows: no recording starts, no
+        start cue, the error cue and a notification instead. Unmuted again, the
+        next dictation works as usual."""
+        self.off_mic_starts_nothing("muted", "microphone_muted", lambda: press("toggleDictation"), lambda: None)
+        target = self.targets["A"]
+        self.prepare(target, "clipboard after unmuting")
+        transcript = self.toggle_dictation("jfk")
+        check_words(transcript["text"], JFK_WORDS, "The dictation after unmuting")
+
+    def blocked_mic_hold(self) -> None:
+        """Hold to talk while Windows blocks desktop apps from the microphone:
+        nothing records while the keys are held, and the release does nothing."""
+        self.off_mic_starts_nothing(
+            "desktop-apps-blocked",
+            "microphone_blocked",
+            lambda: chord_down("holdToTalk"),
+            lambda: chord_up("holdToTalk"),
+        )
+
+    def missing_mic(self) -> None:
+        """No microphone at all: the same refusal, naming that cause."""
+        self.off_mic_starts_nothing("missing", "no_microphone_selected", lambda: press("toggleDictation"), lambda: None)
+
+    def silent_mic(self) -> None:
+        """A headset mute switch Windows can't see sends exact zeros: the
+        recording starts, then is dropped after about 400 ms with the error cue
+        and a notification, and nothing is transcribed or pasted."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a silent microphone")
+        silent = self.work / "digital-silence.wav"
+        with wave.open(str(silent), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(16_000)
+            writer.writeframes(b"\0\0" * 16_000 * 3)
+        shutil.copyfile(silent, self.clip_path)
+        self.simulate_mic("check-silence")
+        code, title = "microphone_silent", MIC_OFF_TITLES["silent"]
+        before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+        before_shown = len(log_lines(f'Showed the "{title}" notification'))
+        previous, count = last_transcript(), transcript_count()
+        try:
+            press("toggleDictation")
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            wait_idle(10)
+            stays(
+                "the silent recording to stay dropped",
+                lambda: status() in ("Idle", "Ready") and transcript_count() == count,
+            )
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+            self.simulate_mic(None)
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was pasted: {target.text!r}")
+        check(
+            log_lines("sent only digital silence for the first 400 ms"),
+            "Scribe did not log why it dropped the recording",
+        )
+
     def transform_selection(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before transform"
@@ -2707,6 +2822,10 @@ class Run:
                     ("Switching apps mid-dictation pastes nowhere", self.switch_apps),
                     ("Paste last transcript", self.paste_last),
                     ("Discard a dictation", self.discard),
+                    ("Muted microphone: toggle records nothing and says why; unmuted it works", self.muted_mic_toggle),
+                    ("Microphone blocked for desktop apps: hold to talk records nothing", self.blocked_mic_hold),
+                    ("No microphone: toggle records nothing and says why", self.missing_mic),
+                    ("A microphone sending digital silence is dropped after 400 ms", self.silent_mic),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
