@@ -216,6 +216,7 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.SendMessageTimeoutW.argtypes = [
     wintypes.HWND,
@@ -535,6 +536,24 @@ def window_title(hwnd: int) -> str:
     buffer = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(hwnd, buffer, 512)
     return buffer.value
+
+
+def file_explorer_windows(folder_name: str) -> list[int]:
+    """Visible File Explorer windows (class `CabinetWClass`, owned by explorer.exe,
+    not by Scribe) whose title is `folder_name`, as Explorer titles a window that
+    shows a folder."""
+    found: list[int] = []
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            kind = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, kind, 256)
+            if kind.value == "CabinetWClass" and window_title(hwnd) == folder_name:
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(visit), 0)
+    return found
 
 
 def top_windows(pid: int) -> list[int]:
@@ -1570,6 +1589,54 @@ class Run:
                 commands.close()
             cleanup()
 
+    def notify_and_link_commands(self) -> None:
+        """The window's `notify` command shows a system notification through
+        `scribe_desktop::notify` (the log line is written once Windows has taken
+        the toast), and `open_link` refuses everything but `https` links
+        (docs/NATIVE-PHASE2.md, step 5)."""
+        title = "Scribe E2E notification"
+        shown = f'Showed the "{title}" notification'
+        before = len(log_lines(shown))
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            commands.invoke("notify", {"title": title, "body": "A test notification from the end-to-end run."})
+            wait_until("the notification to be shown", lambda: len(log_lines(shown)) > before, 15)
+            check(not log_lines(f'Could not show the "{title}" notification'), "Windows refused the notification")
+            for link in [
+                "file:///C:/Windows/System32/calc.exe",
+                "http://example.com",
+                "javascript:alert(1)",
+                r"C:\Windows\System32\calc.exe",
+                "https://",
+            ]:
+                try:
+                    commands.invoke("open_link", {"url": link})
+                except CheckFailed as error:
+                    check("invalid_url" in str(error), f"open_link refused {link!r} for another reason: {error}")
+                else:
+                    raise CheckFailed(f"open_link opened {link!r}")
+        finally:
+            if commands is not self.commands:
+                commands.close()
+
+    def open_logs_folder_shows_a_window(self) -> None:
+        """"Open logs folder" hands the folder to Windows (`ShellExecuteExW`,
+        through `scribe_desktop::open`), which shows it in a File Explorer window;
+        the job closes that window again."""
+        folder = LOG_DIR.name
+        check(not file_explorer_windows(folder), f"A File Explorer window titled {folder!r} is already open")
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            commands.invoke("open_logs_folder")
+            opened = wait_until("a File Explorer window of the log folder", lambda: file_explorer_windows(folder), 30)
+        finally:
+            if commands is not self.commands:
+                commands.close()
+            for window in file_explorer_windows(folder):
+                user32.PostMessageW(window, WM_CLOSE, 0, 0)
+        check(opened, "No File Explorer window of the log folder opened")
+        wait_until("the File Explorer window to close", lambda: not file_explorer_windows(folder), 15)
+
     def toggle_paste_restores_clipboard(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before toggle"
@@ -1734,6 +1801,11 @@ class Run:
         patch_settings({"pasteMethod": "clipboard_paste"})
 
     def switch_apps(self) -> None:
+        # A paste Scribe holds back raises the "didn't paste" notification
+        # (always, whatever the notifications setting says), shown by
+        # `scribe_desktop::notify`, which logs it once Windows has taken it.
+        notified = 'Showed the "Scribe didn\'t paste" notification'
+        notified_before = len(log_lines(notified))
         start, other = self.targets["A"], self.targets["B"]
         other.focus()
         other.set_text("")
@@ -1745,6 +1817,8 @@ class Run:
             "nothing pasted into either app",
             lambda: start.text == "" and other.text == "",
         )
+        wait_until("the \"didn't paste\" notification", lambda: len(log_lines(notified)) > notified_before, 15)
+        check(not log_lines("Could not show the"), "Windows refused a notification")
         self.last_switch = transcript
 
     def paste_last(self) -> None:
@@ -2541,6 +2615,8 @@ class Run:
                     ("A second launch with `toggle` runs the dictation", self.second_launch_toggles_dictation),
                     ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
                     ("Launch at startup: an entry the autostart plugin wrote is switched off and on", self.plugin_sign_in_entry_is_migrated),
+                    ("The notify command shows a notification and open_link refuses anything but https", self.notify_and_link_commands),
+                    ("Open logs folder shows the folder in File Explorer", self.open_logs_folder_shows_a_window),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
                     ("A slow app still pastes the dictation", self.slow_app_paste),

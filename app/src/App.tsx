@@ -2,11 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getName as getAppName } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  isPermissionGranted,
-  requestPermission,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
 import { check as checkUpdaterPackage } from "@tauri-apps/plugin-updater";
 import { detectUpdate, updatesInstallInApp } from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
@@ -20,6 +15,7 @@ import {
   getDashboardData,
   listMicrophones,
   listModels,
+  notify,
   pasteLastTranscript,
   startRecording,
   SETTINGS_CHANGED_EVENT,
@@ -94,18 +90,12 @@ const EMPTY_CUSTOM_THEME = {
 } as const;
 
 /** Best-effort OS notification for news the user needs while they're in
- * another app. Silently no-ops when notifications are unavailable or denied. */
+ * another app. Silently no-ops when the system cannot show one. */
 async function notifyOutsideApp(title: string, body: string) {
   try {
-    let granted = await isPermissionGranted();
-    if (!granted) {
-      granted = (await requestPermission()) === "granted";
-    }
-    if (granted) {
-      sendNotification({ title, body });
-    }
+    await notify(title, body);
   } catch {
-    // Notifications can be unavailable (permissions, platform); fail quietly.
+    // Notifications can be unavailable on this system; fail quietly.
   }
 }
 

@@ -25,6 +25,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # crate `auto-launch` used, so the same answer).
 dirs = "7"
 
+# Notifications and opening files and links: the crates the Tauri plugins
+# were built on, at the versions already in the tree (`notify-rust` 4.18.2
+# under tauri-plugin-notification 2.8.1, `open` 5.4.5 with the plugin's
+# `shellexecute-on-windows` under tauri-plugin-opener 2.7.3).
+notify-rust = "4.18"
+open = { version = "5", features = ["shellexecute-on-windows"] }
+
 [target.'cfg(windows)'.dependencies]
 # The sign-in entry's Run value (the version scribe-core reads it with).
 windows-registry = "0.6"
