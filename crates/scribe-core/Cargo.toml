@@ -41,9 +41,9 @@ cpal = "0.15"
 rubato = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart"] }
 # The native updater's mechanism (feed, download, minisign check, NSIS
-# arguments), shared with N8 Tray (src/updates.rs). Pinned to the commit of
-# n8watkins/native-kit#1 until its first release tag; then the tag.
-n8-update = { git = "https://github.com/n8watkins/native-kit", rev = "d658605bcd214ed2c390f735fc8d031c15674617" }
+# arguments), shared with N8 Tray (src/updates.rs). By release tag;
+# updater.yml runs against the tag pinned here.
+n8-update = { git = "https://github.com/n8watkins/native-kit", tag = "v0.1.0" }
 sha2 = "0.10"
 arboard = "3.4"
 base64 = "0.22"
