@@ -1,38 +1,50 @@
 # The update test job's scenarios (.github/workflows/updater.yml,
-# docs/NATIVE-PHASE2.md step 6). Runs on a throwaway Windows runner: it
-# installs and uninstalls Scribe and Scribe Dev, writes the sign-in entry and
-# serves updates from 127.0.0.1, so it must never run on a real PC.
+# docs/NATIVE-PHASE2.md steps 6 and 7). Runs on a throwaway Windows runner:
+# it installs and uninstalls Scribe and Scribe Dev (NSIS and MSI), changes
+# their settings and the sign-in entry, and serves updates from 127.0.0.1, so
+# it must never run on a real PC.
 #
-#   the shadow run   0.98.0 downloads and verifies 0.99.0 natively, logs it,
-#                    starts no installer and keeps running;
-#   once per version a second start does not download 0.99.0 again;
-#   the refusals     each leaves 0.98.0 running and unchanged (a changed
-#                    byte, another key, no signed version, another version,
-#                    Scribe Dev's setup, an older feed, a missing file, a
-#                    stall, a body over the cap);
-#   Scribe Dev       reads only the Dev feed;
-#   old folders      the next start removes download folders a run left;
-#   the plugin       0.98.0 installs 0.99.0 through tauri-plugin-updater as
-#                    today, relaunched with its sign-in argument;
-#   a downgrade      the published v0.16.3 setup run by hand with /S /UPDATE
-#                    over 0.99.0, recorded, not judged.
+#   MSI              an MSI-installed 0.98.0 announces 0.99.0 and links to
+#                    the release: no installer starts;
+#   the refusals     each goes through the install path and leaves 0.98.0
+#                    running and unchanged (a changed byte, another key, no
+#                    signed version, another version, Scribe Dev's setup, a
+#                    missing file, a stall, a body over the cap); an older
+#                    feed is up to date;
+#   the fallback     the native download is made to fail, and the plugin
+#                    installs 0.99.0;
+#   the start guard  0.98.0 crashes during setup twice; the third start
+#                    installs 0.99.0 with automatic installs off;
+#   new to newer     0.98.0 installs 0.99.0 natively at launch and comes back
+#                    with its sign-in argument, everything else untouched;
+#   while busy       the same with the Parakeet model loaded, which Scribe
+#                    stops before the setup replaces its files;
+#   plugin to native main's build (the plugin) updates to 0.98.0, which then
+#                    updates natively to 0.99.0: every real install's path;
+#   old folders      a start removes download folders older than a day;
+#   Scribe Dev       reads only the Dev feed.
+#
+# A dictation in progress is the end-to-end job's scenario (it has the
+# test audio input): app/e2e/windows/run.py, update_waits_for_the_dictation.
 param(
   [Parameter(Mandatory)] [string] $Work,        # an empty folder for the feeds
-  [Parameter(Mandatory)] [string] $Setup98,     # Scribe 0.98.0, test-updates
+  [Parameter(Mandatory)] [string] $Setup98,     # Scribe 0.98.0, test-updates, signed for 0.98.0
+  [Parameter(Mandatory)] [string] $Msi98,       # the same build's MSI
   [Parameter(Mandatory)] [string] $Setup99,     # Scribe 0.99.0, the update
   [Parameter(Mandatory)] [string] $DevSetup98,  # Scribe Dev 0.98.0, test-updates
-  [Parameter(Mandatory)] [string] $OldSetup,    # the published v0.16.3 setup
+  [Parameter(Mandatory)] [string] $MainSetup97, # main's build (the plugin installs), 0.97.0
   [Parameter(Mandatory)] [string] $PubKey,      # the job key's public half (.pub file)
   # Each setup below has its signature next to it (<setup>.sig). $Setup99 is
   # signed as release.yml signs: the job key, --app-version 0.99.0.
   [Parameter(Mandatory)] [string] $OtherSigned,   # the same bytes, another key
   [Parameter(Mandatory)] [string] $UnboundSigned, # the job key, no --app-version
   [Parameter(Mandatory)] [string] $DevNamed,      # signed as "Scribe Dev_0.99.0_x64-setup.exe"
+  [Parameter(Mandatory)] [string] $ModelDir,      # the Parakeet model, for SCRIBE_MODEL_DIR
   [int] $Port = 47970
 )
 
 $ErrorActionPreference = "Stop"
-if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and changes its sign-in entry" }
+if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and changes its settings and sign-in entry" }
 
 $failures = New-Object System.Collections.Generic.List[string]
 $summary = New-Object System.Collections.Generic.List[string]
@@ -40,24 +52,30 @@ $base = "http://127.0.0.1:$Port"
 $key = (Get-Content $PubKey -Raw).Trim()
 function Signature([string] $setup) { (Get-Content "$setup.sig" -Raw).Trim() }
 $sig = Signature $Setup99
+$sig98 = Signature $Setup98
 $sigOther = Signature $OtherSigned
 $sigUnbound = Signature $UnboundSigned
 $sigDevNamed = Signature $DevNamed
 
 $stable = @{
+  Name = "Scribe"
   Exe = Join-Path $env:LOCALAPPDATA "Scribe\Scribe.exe"
+  Folder = Join-Path $env:LOCALAPPDATA "Scribe"
   Log = Join-Path $env:LOCALAPPDATA "com.natkins.scribe\logs\Scribe.log"
+  Cache = Join-Path $env:LOCALAPPDATA "com.natkins.scribe"
   Data = Join-Path $env:APPDATA "com.natkins.scribe"
-  # The last version the shadow run verified (updates::VERIFIED_MEMO).
-  Memo = Join-Path $env:LOCALAPPDATA "com.natkins.scribe\update-verified.txt"
-  Uninstall = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scribe"
 }
 $dev = @{
+  Name = "Scribe Dev"
   Exe = Join-Path $env:LOCALAPPDATA "Scribe Dev\Scribe Dev.exe"
+  Folder = Join-Path $env:LOCALAPPDATA "Scribe Dev"
   Log = Join-Path $env:LOCALAPPDATA "com.natkins.scribe.dev\logs\Scribe Dev.log"
-  Memo = Join-Path $env:LOCALAPPDATA "com.natkins.scribe.dev\update-verified.txt"
+  Cache = Join-Path $env:LOCALAPPDATA "com.natkins.scribe.dev"
+  Data = Join-Path $env:APPDATA "com.natkins.scribe.dev"
 }
-$outcomePattern = 'Update check \(native\): (?<outcome>.+? verified|.+? refused: .*|check failed: .*|up to date .*|skipped: .*)$'
+$msiExe = Join-Path $env:ProgramFiles "Scribe\Scribe.exe"
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$msiexec = Join-Path $env:SYSTEMROOT "System32\msiexec.exe"
 
 function Check([string] $name, [bool] $ok, [string] $detail = "") {
   if ($ok) { Write-Host "  PASS  $name" }
@@ -74,13 +92,17 @@ function Feed([string] $version, [string] $file, [string] $signature) {
   return [ordered]@{
     version = $version
     notes = "Update test $version"
-    pub_date = "2026-11-30T00:00:00Z"
+    pub_date = "2026-12-01T00:00:00Z"
     platforms = @{ "windows-x86_64" = @{ url = "$base/$file"; signature = $signature } }
   }
 }
 
-# What the updater plugin finds: nothing newer, except in the plugin scenario.
+# What the updater plugin finds: nothing newer, except where a scenario says.
 function Set-PluginFeed($feed) { Write-Json "plugin/latest.json" $feed }
+
+function Scribe-Processes {
+  @(Get-CimInstance Win32_Process -Filter "Name = 'Scribe.exe' OR Name = 'Scribe Dev.exe'")
+}
 
 function Stop-Scribe {
   foreach ($name in "Scribe", "Scribe Dev") {
@@ -89,10 +111,46 @@ function Stop-Scribe {
   Start-Sleep -Seconds 2
 }
 
-function Run-Installer([string] $installer, [string] $arguments) {
+function Version-Of([string] $exe) {
+  if (Test-Path $exe) { return (Get-Item $exe).VersionInfo.ProductVersion }
+  return "(missing)"
+}
+
+function Install-Nsis([string] $setup, [string] $what) {
   Stop-Scribe
-  $process = Start-Process $installer -ArgumentList $arguments -Wait -PassThru
-  return $process.ExitCode
+  $process = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+  Check "the $what setup exits with 0" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+}
+
+# `_?=` makes the NSIS uninstaller run in place and wait.
+function Uninstall-Nsis([hashtable] $app) {
+  Stop-Scribe
+  $uninstaller = Join-Path $app.Folder "uninstall.exe"
+  if (Test-Path $uninstaller) {
+    $process = Start-Process $uninstaller -ArgumentList "/S _?=$($app.Folder)" -Wait -PassThru
+    Check "$($app.Name) uninstalls" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+  }
+  Remove-Item $app.Folder -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Reinstall-98 {
+  Uninstall-Nsis $stable
+  Install-Nsis $Setup98 "0.98.0"
+  Check "Scribe 0.98.0 is installed" ((Version-Of $stable.Exe) -like "0.98.0*") "(is $(Version-Of $stable.Exe))"
+}
+
+function Set-Settings([hashtable] $app, [hashtable] $patch) {
+  Stop-Scribe
+  $database = Join-Path $app.Data "scribe.sqlite3"
+  if (-not (Test-Path $database)) {
+    # A first start (with nothing to install) writes the settings.
+    $offset = Log-Length $app.Log
+    $null = Start-App $app.Exe "$base/older"
+    $null = Wait-Line $app.Log $offset 'Scribe setup complete' 120
+    Stop-Scribe
+  }
+  python "$PSScriptRoot\settings.py" $database ($patch | ConvertTo-Json -Compress)
+  if ($LASTEXITCODE -ne 0) { throw "Changing the settings failed" }
 }
 
 function Log-Length([string] $log) {
@@ -110,21 +168,22 @@ function Read-Log([string] $log, [long] $offset) {
   } finally { $stream.Dispose() }
 }
 
-function Wait-Outcome([string] $log, [long] $offset, [int] $seconds = 180) {
+# The first log line from $offset on that matches $pattern, or $null.
+function Wait-Line([string] $log, [long] $offset, [string] $pattern, [int] $seconds = 180) {
   $deadline = (Get-Date).AddSeconds($seconds)
   while ((Get-Date) -lt $deadline) {
     foreach ($line in (Read-Log $log $offset) -split "`r?`n") {
-      if ($line -match $outcomePattern) { return $Matches.outcome }
+      if ($line -match $pattern) { return $line }
     }
     Start-Sleep -Milliseconds 500
   }
   return $null
 }
 
-function Start-App([string] $exe, [string] $scenario, [hashtable] $extra = @{}, [string[]] $arguments = @()) {
-  $env:SCRIBE_TEST_UPDATE_BASE = "$base/$scenario"
+function Start-App([string] $exe, [string] $feedBase, [hashtable] $extra = @{}, [string[]] $arguments = @()) {
+  $env:SCRIBE_TEST_UPDATE_BASE = $feedBase
   $env:SCRIBE_TEST_UPDATE_KEY = $key
-  foreach ($name in "SCRIBE_TEST_UPDATE_STALL_SECS", "SCRIBE_TEST_UPDATE_MAX_BYTES") {
+  foreach ($name in "SCRIBE_TEST_UPDATE_STALL_SECS", "SCRIBE_TEST_UPDATE_MAX_BYTES", "SCRIBE_TEST_UPDATE_FAIL_NATIVE", "SCRIBE_TEST_UPDATE_FAIL_STARTS", "SCRIBE_MODEL_DIR") {
     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
   }
   foreach ($name in $extra.Keys) { Set-Item "Env:$name" $extra[$name] }
@@ -134,33 +193,79 @@ function Start-App([string] $exe, [string] $scenario, [hashtable] $extra = @{}, 
 
 function Update-Folders { @(Get-ChildItem $env:TEMP -Directory -Filter "n8-update-*" -ErrorAction SilentlyContinue) }
 
-# One native run: start the app, wait for its outcome line, and check that it
-# kept running at its version with no installer started and no file left.
-function Native-Scenario([string] $name, [hashtable] $app, [string] $scenario, [string] $expect, [hashtable] $extra = @{}, [switch] $KeepMemo) {
-  Write-Host "Scenario: $name"
-  Stop-Scribe
-  # Each scenario starts from no remembered version, unless it tests that.
-  if (-not $KeepMemo) { Remove-Item $app.Memo -ErrorAction SilentlyContinue }
-  $versionBefore = (Get-Item $app.Exe).VersionInfo.ProductVersion
-  $offset = Log-Length $app.Log
-  $process = Start-App $app.Exe $scenario $extra
-  $outcome = Wait-Outcome $app.Log $offset
-  $summary.Add("| $name | ``$outcome`` |")
-  Check "$name`: the log says '$expect'" ($null -ne $outcome -and $outcome -match $expect) "(was '$outcome')"
-  Start-Sleep -Seconds 5
+function Installers { @(Get-Process | Where-Object { $_.Path -and ($_.Path -like "*n8-update-*" -or $_.Path -like "*-setup.exe") }) }
+
+# Waits until $exe is at $version and a copy of it runs again; returns that
+# process (with its command line), or $null.
+function Wait-Relaunched([string] $exe, [string] $version, [int] $seconds = 300) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 2
+    if ((Version-Of $exe) -like "$version*") {
+      $running = Scribe-Processes | Where-Object { $_.ExecutablePath -ieq $exe } | Select-Object -First 1
+      if ($running) { return $running }
+    }
+  }
+  return $null
+}
+
+# Checks a copy that must not have installed anything: still running, still
+# at its version, no installer, no download left.
+function Check-Unchanged([string] $name, $process, [string] $exe, [string] $versionBefore) {
+  Start-Sleep -Seconds 3
   $process.Refresh()
   Check "$name`: Scribe kept running" (-not $process.HasExited)
-  Check "$name`: Scribe is still $versionBefore" ((Get-Item $app.Exe).VersionInfo.ProductVersion -eq $versionBefore) "(is $((Get-Item $app.Exe).VersionInfo.ProductVersion))"
-  $installers = @(Get-Process | Where-Object { $_.Path -and ($_.Path -like "*n8-update-*" -or $_.Path -like "*-setup.exe") })
+  Check "$name`: Scribe is still $versionBefore" ((Version-Of $exe) -eq $versionBefore) "(is $(Version-Of $exe))"
+  $installers = Installers
   Check "$name`: no installer was started" ($installers.Count -eq 0) "($($installers.Path -join ', '))"
+  # A download folder is removed as the attempt ends; a virus scanner can
+  # hold a fresh program for a few seconds.
+  $deadline = (Get-Date).AddSeconds(15)
+  while ((Update-Folders).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
   $left = Update-Folders
   Check "$name`: the download was deleted" ($left.Count -eq 0) "($($left.Name -join ', '))"
+}
+
+# One refusal through the install path: the native updater refuses with
+# $expect, the stable build asks the plugin, which finds nothing, and 0.98.0
+# keeps running unchanged.
+function Refusal([string] $name, [string] $scenario, [string] $expect, [hashtable] $extra = @{}) {
+  Write-Host "Scenario: $name"
   Stop-Scribe
+  $versionBefore = Version-Of $stable.Exe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/$scenario" $extra
+  $native = Wait-Line $stable.Log $offset 'Update install \(native\) failed: (.*); using the plugin'
+  $plugin = Wait-Line $stable.Log $offset 'Update install \(plugin\): the plugin found no newer version' 60
+  $summary.Add("| $name | ``$native`` |")
+  Check "$name`: the native path refused it ($expect)" ($null -ne $native -and $native -match $expect) "(was '$native')"
+  Check "$name`: the plugin was asked and found nothing" ($null -ne $plugin)
+  Check-Unchanged $name $process $stable.Exe $versionBefore
+  Stop-Scribe
+}
+
+# Checks a native install of 0.99.0 over 0.98.0 at $stable.
+function Check-Installed([string] $name, $relaunched, [long] $offset, [string] $path, [string] $marker) {
+  Check "$name`: 0.99.0 installed and Scribe started again" ($null -ne $relaunched)
+  Check "$name`: Scribe is in the same folder" (Test-Path $stable.Exe)
+  $entries = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
+  Check "$name`: one Installed apps entry for Scribe" ($entries.Count -eq 1) "(found $($entries.Count))"
+  if ($entries.Count -ge 1) {
+    Check "$name`: the entry is at 0.99.0" ($entries[0].DisplayVersion -like "0.99.0*") "(was $($entries[0].DisplayVersion))"
+    Check "$name`: the entry's publisher is n8builds.dev" ($entries[0].Publisher -eq "n8builds.dev") "(was $($entries[0].Publisher))"
+  }
+  if ($marker) {
+    Check "$name`: the user's data is untouched" ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq "kept across the update"))
+  }
+  $installed = Wait-Line $stable.Log $offset "Update installed \($path\): 0\.98\.0 to 0\.99\.0" 120
+  Check "$name`: the new version logs that the $path path installed it" ($null -ne $installed)
+  $summary.Add("| $name | ``$installed`` |")
 }
 
 # ---- The feeds and files -------------------------------------------------
 New-Item -ItemType Directory -Force -Path (Join-Path $Work "files") | Out-Null
 Copy-Item $Setup99 (Join-Path $Work "files\setup.exe")
+Copy-Item $Setup98 (Join-Path $Work "files\setup98.exe")
 $tampered = [System.IO.File]::ReadAllBytes($Setup99)
 $tampered[[int]($tampered.Length / 2)] = $tampered[[int]($tampered.Length / 2)] -bxor 0x01
 [System.IO.File]::WriteAllBytes((Join-Path $Work "files\tampered.exe"), $tampered)
@@ -180,7 +285,7 @@ Write-Json "older/$stablePath" (Feed "0.97.0" "files/setup.exe" $sig)
 Write-Json "missing/$stablePath" (Feed "0.99.0" "files/nope.exe" $sig)
 Write-Json "stall/$stablePath" (Feed "0.99.0" "hang/files/setup.exe" $sig)
 # Scribe Dev: the stable feed names a newer, broken update; the Dev feed the
-# good one. A Dev build that read the stable feed would refuse 0.99.5.
+# good one. A Dev build that read the stable feed would announce 0.99.5.
 Write-Json "devscen/$stablePath" (Feed "0.99.5" "files/tampered.exe" $sig)
 Write-Json "devscen/$devPath" (Feed "0.99.0" "files/devname.exe" $sigDevNamed)
 Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
@@ -194,88 +299,180 @@ try {
 } catch { Check "the feed server answers" $false $_.Exception.Message }
 
 try {
-  # ---- Scribe 0.98.0 ------------------------------------------------------
-  Write-Host "Installing Scribe 0.98.0"
-  Check "the 0.98.0 setup exits with 0" ((Run-Installer $Setup98 "/S") -eq 0)
-  Check "Scribe 0.98.0 is installed" ((Get-Item $stable.Exe).VersionInfo.ProductVersion -like "0.98.0*")
-
-  Native-Scenario "shadow run" $stable "ok" '^0\.99\.0 verified$'
-  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
-  Native-Scenario "once per version" $stable "ok" '^0\.99\.0 already verified$' -KeepMemo
-  $again = @(Get-Content (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue | Where-Object { $_ -like "/files/*" })
-  Check "once per version: nothing was downloaded again" ($again.Count -eq 0) "($($again -join ', '))"
-  Native-Scenario "signed without a version" $stable "unbound" '^0\.99\.0 refused: the update was signed without a version'
-  Native-Scenario "a Scribe Dev setup offered to Scribe" $stable "devfile" '^0\.99\.0 refused: the update was signed as "Scribe Dev_0\.99\.0_x64-setup\.exe"'
-  Native-Scenario "one changed byte" $stable "tampered" '^0\.99\.0 refused: the signature does not match'
-  Native-Scenario "another key's signature" $stable "otherkey" '^0\.99\.0 refused: the signature'
-  Native-Scenario "signed for another version" $stable "mismatch" '^0\.99\.1 refused: the update was signed for 0\.99\.0'
-  Native-Scenario "an older feed" $stable "older" '^up to date \(0\.98\.0; the feed names 0\.97\.0\)'
-  Native-Scenario "a missing file" $stable "missing" '^0\.99\.0 refused: download failed'
-  Native-Scenario "a stalled download" $stable "stall" '^0\.99\.0 refused: the download stalled' @{ SCRIBE_TEST_UPDATE_STALL_SECS = "5" }
-  Native-Scenario "larger than the cap" $stable "ok" '^0\.99\.0 refused: the download is larger than 1048576 bytes' @{ SCRIBE_TEST_UPDATE_MAX_BYTES = "1048576" }
-
-  # ---- Scribe Dev 0.98.0 --------------------------------------------------
-  Write-Host "Installing Scribe Dev 0.98.0"
-  Check "the Dev 0.98.0 setup exits with 0" ((Run-Installer $DevSetup98 "/S") -eq 0)
-  Check "Scribe Dev 0.98.0 is installed" ((Get-Item $dev.Exe).VersionInfo.ProductVersion -like "0.98.0*")
-  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
-  Native-Scenario "Scribe Dev reads the Dev feed" $dev "devscen" '^0\.99\.0 verified$'
-  $requests = @(Get-Content (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue | Where-Object { $_ -like "/devscen/*" })
-  Check "Scribe Dev asked for the Dev feed" ($requests -contains "/devscen/$devPath") "($($requests -join ', '))"
-  Check "Scribe Dev never asked for the stable feed" (-not ($requests -contains "/devscen/$stablePath")) "($($requests -join ', '))"
-
-  # ---- The plugin, as today -----------------------------------------------
-  Write-Host "Scenario: 0.98.0 installs 0.99.0 through the updater plugin"
+  # ---- MSI ------------------------------------------------------------------
+  Write-Host "Scenario: an MSI install links to the release"
+  $code = (Start-Process $msiexec -ArgumentList "/i `"$Msi98`" /quiet /norestart /l*v `"$env:RUNNER_TEMP\msi-install.log`"" -Wait -PassThru).ExitCode
+  Check "MSI: msiexec installs 0.98.0" ($code -eq 0) "(exit code $code)"
+  Check "MSI: Scribe 0.98.0 is under Program Files" ((Version-Of $msiExe) -like "0.98.0*") "(is $(Version-Of $msiExe))"
+  $offset = Log-Length $stable.Log
+  $process = Start-App $msiExe "$base/ok"
+  $msi = Wait-Line $stable.Log $offset 'installed from the MSI package'
+  $announced = Wait-Line $stable.Log $offset 'Update check \(native\): 0\.99\.0 available \(this copy does not install updates itself\)'
+  $summary.Add("| MSI | ``$announced`` |")
+  Check "MSI: Scribe knows it came from the MSI" ($null -ne $msi)
+  Check "MSI: 0.99.0 is announced, not installed" ($null -ne $announced)
+  Check-Unchanged "MSI" $process $msiExe (Version-Of $msiExe)
   Stop-Scribe
-  # The shadow run downloads beside the plugin, as on a real first update.
-  Remove-Item $stable.Memo -ErrorAction SilentlyContinue
+  $code = (Start-Process $msiexec -ArgumentList "/x `"$Msi98`" /quiet /norestart" -Wait -PassThru).ExitCode
+  Check "MSI: msiexec uninstalls it" ($code -eq 0) "(exit code $code)"
+
+  # ---- Scribe 0.98.0 --------------------------------------------------------
+  Write-Host "Installing Scribe 0.98.0"
+  Install-Nsis $Setup98 "0.98.0"
+  Check "Scribe 0.98.0 is installed" ((Version-Of $stable.Exe) -like "0.98.0*") "(is $(Version-Of $stable.Exe))"
+
+  # The refusals, through the install path (automatic installs are on by
+  # default), each followed by the plugin, which finds nothing newer.
+  Refusal "signed without a version" "unbound" '^.*the update was signed without a version'
+  Refusal "a Scribe Dev setup offered to Scribe" "devfile" 'the update was signed as "Scribe Dev_0\.99\.0_x64-setup\.exe"'
+  Refusal "one changed byte" "tampered" 'the signature does not match'
+  Refusal "another key's signature" "otherkey" 'the signature'
+  Refusal "signed for another version" "mismatch" 'the update was signed for 0\.99\.0, but the feed announces 0\.99\.1'
+  Refusal "a missing file" "missing" 'download failed'
+  Refusal "a stalled download" "stall" 'the download stalled' @{ SCRIBE_TEST_UPDATE_STALL_SECS = "5" }
+  Refusal "larger than the cap" "ok" 'the download is larger than 1048576 bytes' @{ SCRIBE_TEST_UPDATE_MAX_BYTES = "1048576" }
+
+  Write-Host "Scenario: an older feed"
+  Stop-Scribe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/older"
+  $line = Wait-Line $stable.Log $offset 'Update check \(native\): up to date \(0\.98\.0; the feed names 0\.97\.0\)'
+  $summary.Add("| an older feed | ``$line`` |")
+  Check "an older feed: up to date" ($null -ne $line)
+  Check-Unchanged "an older feed" $process $stable.Exe (Version-Of $stable.Exe)
+  Stop-Scribe
+
+  # ---- The fallback ---------------------------------------------------------
+  Write-Host "Scenario: the native download fails and the plugin installs"
   $marker = Join-Path $stable.Data "updater-test-marker.txt"
-  New-Item -ItemType Directory -Force -Path $stable.Data | Out-Null
   Set-Content $marker "kept across the update" -Encoding utf8
-  $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+  Set-PluginFeed (Feed "0.99.0" "files/setup.exe" $sig)
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/ok" @{ SCRIBE_TEST_UPDATE_FAIL_NATIVE = "1" }
+  $fellBack = Wait-Line $stable.Log $offset 'Update install \(native\) failed: the test switch made the native download fail; using the plugin'
+  Check "fallback: the native failure is logged" ($null -ne $fellBack)
+  Check "fallback: the plugin starts its setup" ($null -ne (Wait-Line $stable.Log $offset 'Update install \(plugin\): starting the 0\.99\.0 setup' 120))
+  $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
+  Check-Installed "fallback" $relaunched $offset "plugin" $marker
+  Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
+  Stop-Scribe
+
+  # ---- The start guard --------------------------------------------------------
+  Write-Host "Scenario: two failed starts, then the third installs 0.99.0"
+  Reinstall-98
+  Set-Settings $stable @{ autoInstallUpdates = $false }
+  Remove-Item (Join-Path $stable.Cache "start-count") -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path $stable.Cache "safe-mode-tried.txt") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  $crash = @{ SCRIBE_TEST_UPDATE_FAIL_STARTS = "2@0.98.0" }
+  foreach ($attempt in 1, 2) {
+    $process = Start-App $stable.Exe "$base/ok" $crash
+    $exited = $process.WaitForExit(120000)
+    Check "start guard: start $attempt crashes during setup" ($exited -and $process.ExitCode -eq 101) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  }
+  $third = Start-App $stable.Exe "$base/ok" $crash
+  $safe = Wait-Line $stable.Log $offset 'Safe mode: the last 2 starts of Scribe 0\.98\.0 failed'
+  Check "start guard: the third start runs safe mode" ($null -ne $safe)
+  Check "start guard: safe mode installs 0.99.0" ($null -ne (Wait-Line $stable.Log $offset 'Safe mode: installing 0\.99\.0' 120))
+  Check "start guard: the user is told (a notification)" ($null -ne (Wait-Line $stable.Log $offset '(Showed|Could not show) the "Scribe is updating to fix a problem" notification' 30))
+  $exited = $third.WaitForExit(120000)
+  Check "start guard: the third start exits for the setup" ($exited -and $third.ExitCode -eq 0) "(exited: $exited)"
+  $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
+  Check "start guard: 0.99.0 installed and Scribe started again" ($null -ne $relaunched)
+  $installed = Wait-Line $stable.Log $offset 'Update installed \(native\): 0\.98\.0 to 0\.99\.0, in safe mode' 120
+  Check "start guard: the new version logs the safe mode install" ($null -ne $installed)
+  $summary.Add("| start guard | ``$installed`` |")
+  Set-Settings $stable @{ autoInstallUpdates = $true }
+
+  # ---- New to newer, natively -------------------------------------------------
+  Write-Host "Scenario: 0.98.0 installs 0.99.0 natively at launch"
+  Reinstall-98
+  Set-Content $marker "kept across the update" -Encoding utf8
   New-Item -Path $runKey -Force | Out-Null
   Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value "$($stable.Exe) --minimized"
   $runBefore = (Get-ItemProperty -LiteralPath $runKey).Scribe
-  Set-PluginFeed (Feed "0.99.0" "files/setup.exe" $sig)
   $offset = Log-Length $stable.Log
-  $null = Start-App $stable.Exe "ok" @{} @("--minimized")
-  $deadline = (Get-Date).AddSeconds(300)
-  $relaunched = $null
-  while ((Get-Date) -lt $deadline -and -not $relaunched) {
-    Start-Sleep -Seconds 2
-    if ((Get-Item $stable.Exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion -like "0.99.0*") {
-      $relaunched = Get-CimInstance Win32_Process -Filter "Name = 'Scribe.exe'" | Where-Object { $_.ExecutablePath -ieq $stable.Exe } | Select-Object -First 1
-    }
-  }
-  Check "the plugin installed 0.99.0 and Scribe started again" ($null -ne $relaunched)
+  $null = Start-App $stable.Exe "$base/ok" @{} @("--minimized")
+  $started = Wait-Line $stable.Log $offset 'Update install \(native\): starting the 0\.99\.0 setup'
+  Check "new to newer: the native path starts the setup" ($null -ne $started)
+  $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
+  Check-Installed "new to newer" $relaunched $offset "native" $marker
   if ($relaunched) {
-    Check "the relaunch kept the sign-in argument" ($relaunched.CommandLine -like "*--minimized*") "(command line: $($relaunched.CommandLine))"
+    Check "new to newer: the relaunch kept the sign-in argument" ($relaunched.CommandLine -like "*--minimized*") "(command line: $($relaunched.CommandLine))"
   }
-  Check "Scribe is in the same folder" (Test-Path $stable.Exe)
-  $entries = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
-  Check "one Installed apps entry for Scribe" ($entries.Count -eq 1) "(found $($entries.Count))"
-  if ($entries.Count -ge 1) {
-    Check "the entry is at 0.99.0" ($entries[0].DisplayVersion -like "0.99.0*") "(was $($entries[0].DisplayVersion))"
-    Check "the entry's publisher is n8builds.dev" ($entries[0].Publisher -eq "n8builds.dev") "(was $($entries[0].Publisher))"
+  Check "new to newer: the sign-in entry is unchanged" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $runBefore) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+  $statusFile = Join-Path $stable.Cache "status.json"
+  $deadline = (Get-Date).AddSeconds(60)
+  $statusVersion = $null
+  while ((Get-Date) -lt $deadline) {
+    try { $statusVersion = (Get-Content $statusFile -Raw | ConvertFrom-Json).appVersion } catch { }
+    if ($statusVersion -like "0.99.0*") { break }
+    Start-Sleep -Seconds 1
   }
-  Check "the user's data is untouched" ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq "kept across the update"))
-  Check "the sign-in entry is unchanged" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $runBefore) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
-  $shadow = $null
-  foreach ($line in (Read-Log $stable.Log $offset) -split "`r?`n") {
-    if ($line -match $outcomePattern) { $shadow = $Matches.outcome; break }
-  }
-  $summary.Add("| the plugin installs (the shadow run beside it) | ``$(if ($shadow) { $shadow } else { 'no outcome before the plugin installed' })`` |")
-  Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
-
-  # ---- Folders a run left behind ------------------------------------------
-  # When the plugin's install exits Scribe mid-download, the shadow run's
-  # folder stays in %TEMP%. The next start removes download folders older
-  # than a day; make every leftover (and a stand-in, so the check never runs
-  # empty) look two days old, start 0.99.0 and check they are gone.
-  Write-Host "Scenario: the next start removes old download folders"
+  Check "new to newer: status.json reports 0.99.0" ($statusVersion -like "0.99.0*") "(was '$statusVersion')"
+  $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'whisper-server.exe' OR Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -ne $relaunched.ProcessId })
+  Check "new to newer: no speech engine is left from 0.98.0" ($engines.Count -eq 0) "($($engines.ProcessId -join ', '))"
+  Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
   Stop-Scribe
-  $left = Update-Folders
-  $summary.Add("| download folders left after the plugin's install | $($left.Count) |")
+
+  # ---- While busy: a speech model loaded ----------------------------------------
+  Write-Host "Scenario: the same with the Parakeet model loaded"
+  Reinstall-98
+  Set-Settings $stable @{ selectedModelId = "parakeet-tdt-0.6b-v3"; keepParakeetLoaded = $true }
+  $flag = Join-Path $Work "busy-go"
+  Remove-Item $flag -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  # The feed waits for the flag, so the update arrives with the model loaded.
+  $process = Start-App $stable.Exe "$base/wait/busy-go/ok" @{ SCRIBE_MODEL_DIR = $ModelDir; SCRIBE_TEST_UPDATE_STALL_SECS = "600" }
+  $deadline = (Get-Date).AddSeconds(180)
+  $engine = $null
+  while ((Get-Date) -lt $deadline -and -not $engine) {
+    Start-Sleep -Milliseconds 500
+    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $process.Id } | Select-Object -First 1
+  }
+  Check "while busy: Parakeet is loaded by 0.98.0 from its install folder" ($null -ne $engine -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(found: $($engine.ExecutablePath))"
+  Set-Content $flag "go" -Encoding ascii
+  $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
+  Check-Installed "while busy" $relaunched $offset "native" $null
+  $old = Read-Log $stable.Log $offset
+  $stopped = $old.IndexOf("Stopped the speech engine process")
+  $setup = $old.IndexOf("Update install (native): starting the 0.99.0 setup")
+  Check "while busy: Scribe stopped Parakeet before it started the setup" ($stopped -ge 0 -and $setup -gt $stopped) "(stopped at $stopped, setup at $setup)"
+  if ($engine) {
+    Check "while busy: 0.98.0's Parakeet is gone" ($null -eq (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue))
+  }
+  # The new version loads its own (unlocked, replaced) engine again.
+  $deadline = (Get-Date).AddSeconds(180)
+  $again = $null
+  while ((Get-Date) -lt $deadline -and -not $again -and $relaunched) {
+    Start-Sleep -Milliseconds 500
+    $again = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $relaunched.ProcessId } | Select-Object -First 1
+  }
+  Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $again)
+  Stop-Scribe
+  Set-Settings $stable @{ selectedModelId = "base.en" }
+
+  # ---- The plugin's build to the native build --------------------------------------
+  Write-Host "Scenario: main's build (the plugin) updates to 0.98.0, which updates natively to 0.99.0"
+  Uninstall-Nsis $stable
+  Install-Nsis $MainSetup97 "main 0.97.0"
+  Check "main's 0.97.0 build is installed" ((Version-Of $stable.Exe) -like "0.97.0*") "(is $(Version-Of $stable.Exe))"
+  Set-Settings $stable @{ autoUpdateCheckEnabled = $true; autoInstallUpdates = $true }
+  Set-PluginFeed (Feed "0.98.0" "files/setup98.exe" $sig98)
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/ok"
+  $middle = Wait-Relaunched $stable.Exe "0.98.0" 300
+  Check "plugin to native: the plugin installed 0.98.0 and it started" ($null -ne $middle)
+  $relaunched = Wait-Relaunched $stable.Exe "0.99.0" 300
+  Check-Installed "plugin to native" $relaunched $offset "native" $null
+  Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
+  Stop-Scribe
+
+  # ---- Folders a run left behind ----------------------------------------------
+  # A run that ends mid-download leaves its folder in %TEMP%. The next start
+  # removes download folders older than a day; make a stand-in look two days
+  # old beside a fresh one, start, and check.
+  Write-Host "Scenario: the next start removes old download folders"
   $standIn = Join-Path $env:TEMP "n8-update-standin"
   New-Item -ItemType Directory -Force -Path $standIn | Out-Null
   Set-Content (Join-Path $standIn "Scribe-0.99.0-setup.exe") "partial" -Encoding ascii
@@ -287,23 +484,36 @@ try {
     (Get-Item $folder.FullName).LastWriteTime = (Get-Date).AddDays(-2)
   }
   $offset = Log-Length $stable.Log
-  $process = Start-App $stable.Exe "older"
-  $outcome = Wait-Outcome $stable.Log $offset
-  Check "the next start ran" ($null -ne $outcome) "(no outcome line)"
+  $null = Start-App $stable.Exe "$base/older"
+  Check "old folders: the next start ran" ($null -ne (Wait-Line $stable.Log $offset 'Update check \(native\): up to date'))
   $remaining = @(Update-Folders | Where-Object { $_.Name -ne "n8-update-fresh" })
-  Check "old download folders were removed" ($remaining.Count -eq 0) "($($remaining.Name -join ', '))"
-  Check "a fresh download folder was kept" (Test-Path $fresh)
-  Check "the removal was logged" ((Read-Log $stable.Log $offset) -match 'removed \d+ old download folder')
+  Check "old folders: old download folders were removed" ($remaining.Count -eq 0) "($($remaining.Name -join ', '))"
+  Check "old folders: a fresh download folder was kept" (Test-Path $fresh)
+  Check "old folders: the removal was logged" ((Read-Log $stable.Log $offset) -match 'removed \d+ old download folder')
   Remove-Item $fresh -Recurse -Force -ErrorAction SilentlyContinue
   Stop-Scribe
 
-  # ---- A downgrade by hand, recorded --------------------------------------
-  Write-Host "Recording: the published v0.16.3 setup run with /S /UPDATE over 0.99.0"
-  $code = Run-Installer $OldSetup "/S /UPDATE"
-  $after = (Get-Item $stable.Exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
-  $verdict = if ($after -like "0.99.0*") { "refused (still $after)" } else { "installed (now $after)" }
-  Write-Host "  v0.16.3 /S /UPDATE over 0.99.0: exit code $code, $verdict"
-  $summary.Add("| v0.16.3 setup run by hand with ``/S /UPDATE`` over 0.99.0 | exit code $code, $verdict |")
+  # ---- Scribe Dev ----------------------------------------------------------------
+  Write-Host "Scenario: Scribe Dev reads only the Dev feed"
+  Install-Nsis $DevSetup98 "Dev 0.98.0"
+  Check "Scribe Dev 0.98.0 is installed" ((Version-Of $dev.Exe) -like "0.98.0*") "(is $(Version-Of $dev.Exe))"
+  # A first start (up to date) makes its settings; then installs are off, so
+  # the stable-bytes test setup named for Dev is only announced.
+  $offset = Log-Length $dev.Log
+  $null = Start-App $dev.Exe "$base/older"
+  $null = Wait-Line $dev.Log $offset 'Scribe setup complete'
+  Set-Settings $dev @{ autoInstallUpdates = $false }
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $offset = Log-Length $dev.Log
+  $process = Start-App $dev.Exe "$base/devscen"
+  $line = Wait-Line $dev.Log $offset 'Update check \(native\): (\S+ available|up to date|check failed|skipped)'
+  $summary.Add("| Scribe Dev reads the Dev feed | ``$line`` |")
+  Check "Scribe Dev: 0.99.0 from the Dev feed is announced" ($line -match '0\.99\.0 available \(automatic installs are off\)') "(was '$line')"
+  $requests = @(Get-Content (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue | Where-Object { $_ -like "/devscen/*" })
+  Check "Scribe Dev asked for the Dev feed" ($requests -contains "/devscen/$devPath") "($($requests -join ', '))"
+  Check "Scribe Dev never asked for the stable feed" (-not ($requests -contains "/devscen/$stablePath")) "($($requests -join ', '))"
+  Check-Unchanged "Scribe Dev" $process $dev.Exe (Version-Of $dev.Exe)
+  Stop-Scribe
 } finally {
   Stop-Scribe
   if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }

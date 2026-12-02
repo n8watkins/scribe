@@ -181,15 +181,19 @@ jobs:
           $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
           npx --no-install tauri signer generate --ci -w "$dir\update.key"
           if ($LASTEXITCODE -ne 0) { throw "Making the test update key failed" }
-          npx --no-install tauri signer sign -f "$dir\update.key" --app-version 0.99.0 "$dir\installer.exe"
+          # Under Scribe Dev's setup name: the native updater takes only a
+          # setup signed as its own flavor's.
+          Copy-Item "$dir\installer.exe" "$dir\Scribe Dev_0.99.0_x64-setup.exe"
+          npx --no-install tauri signer sign -f "$dir\update.key" --app-version 0.99.0 "$dir\Scribe Dev_0.99.0_x64-setup.exe"
           if ($LASTEXITCODE -ne 0) { throw "Signing the stand-in installer failed" }
           $pubkey = (Get-Content "$dir\update.key.pub" -Raw).Trim()
           @{ plugins = @{ updater = @{ pubkey = $pubkey } } } | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\tauri.e2e-update-key.conf.json" -Encoding utf8
           "E2E_UPDATE_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # A release build of the Dev flavor (its own data folders), with the test
-      # audio input compiled in and the updater pointed at the update scenario's
-      # local server, trusting only this run's test key.
+      # audio input compiled in and the native updater's test input
+      # (test-updates), which the update scenario points at its local server
+      # and this run's test key; the plugin's config trusts only that key too.
       - name: Build Scribe Dev for testing
         working-directory: app
         shell: pwsh
@@ -200,7 +204,7 @@ jobs:
           $debugConfig = "$env:RUNNER_TEMP\tauri.e2e-webview-debug.conf.json"
           python e2e/windows/webview_debug_config.py --conf src-tauri/tauri.conf.json --cargo-lock ../Cargo.lock --port $env:E2E_WEBVIEW2_DEBUG_PORT --out $debugConfig
           if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" }
-          npm run tauri -- build --no-bundle --features e2e-audio `
+          npm run tauri -- build --no-bundle --features e2e-audio,test-updates `
             --config src-tauri/tauri.dev-flavor.conf.json `
             --config src-tauri/tauri.e2e.conf.json `
             --config "$env:RUNNER_TEMP\tauri.e2e-update-key.conf.json" `
