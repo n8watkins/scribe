@@ -20,6 +20,10 @@ crate-type = ["rlib"]
 # records a WAV file in place of the microphone
 # (crates/scribe-core/src/test_audio.rs). Shipped builds never turn it on.
 e2e-audio = ["scribe-core/e2e-audio"]
+# Test only: the update test job (.github/workflows/updater.yml) points the
+# native updater at a feed on the runner (crates/scribe-core/src/updates.rs).
+# Shipped builds never turn it on; release.yml checks.
+test-updates = ["scribe-core/test-updates"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

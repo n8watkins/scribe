@@ -255,8 +255,10 @@ jobs:
           }
           npm run tauri -- build @configs
 
-      # The end-to-end test input (the e2e-audio feature) must never ship: no
-      # executable of this build may carry its environment variable.
+      # The end-to-end test input (the e2e-audio feature) and the update test
+      # input (the test-updates feature: a feed and key from the environment,
+      # plain HTTP on 127.0.0.1) must never ship: no executable of this build
+      # may carry their environment variables.
       - name: Check the build has no test input
         shell: pwsh
         run: |
@@ -265,6 +267,9 @@ jobs:
           foreach ($exe in $exes) {
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe.FullName))
             if ($text.Contains("SCRIBE_E2E_AUDIO_WAV")) { throw "$($exe.Name) contains the end-to-end test input" }
+            if ($text.Contains("SCRIBE_TEST_UPDATE_")) { throw "$($exe.Name) contains the update test input" }
+            # n8-update's LOOPBACK_HTTP_MARKER: plain HTTP on 127.0.0.1 compiled in.
+            if ($text.Contains("n8-update: loopback-http test feature compiled in")) { throw "$($exe.Name) accepts plain HTTP updates" }
           }
 
       # Nor the e2e updater config (a throwaway key, plain HTTP to a local
@@ -278,7 +283,10 @@ jobs:
       # Only tagged releases and dev builds explicitly published from main
       # are signed, so other manual builds never touch the key. The signature
       # is what latest.json (or latest-dev.json) carries and what installed
-      # copies verify against the pubkey in tauri.conf.json.
+      # copies verify against the pubkey in tauri.conf.json. --app-version
+      # puts the version in the signed (trusted) comment, so the native
+      # updater can refuse an older signed setup offered as a newer version;
+      # the updater plugin ignores the field.
       - name: Sign updater artifact
         if: github.ref_type == 'tag' || (inputs.flavor == 'dev' && inputs.publish_dev && github.ref == 'refs/heads/main')
         working-directory: app
@@ -289,9 +297,11 @@ jobs:
         run: |
           $setup = @(Get-ChildItem -Path "../target/release/bundle/nsis" -Filter "*-setup.exe")
           if ($setup.Count -ne 1) { throw "Expected one NSIS installer to sign, found $($setup.Count)" }
-          npx --no-install tauri signer sign $setup[0].FullName
+          npx --no-install tauri signer sign --app-version "${{ steps.metadata.outputs.version }}" $setup[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Signing the updater artifact failed" }
           if (-not (Test-Path "$($setup[0].FullName).sig")) { throw "The signer did not write $($setup[0].Name).sig" }
+          $signed = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content "$($setup[0].FullName).sig" -Raw).Trim()))
+          if (-not $signed.Contains("`tversion:${{ steps.metadata.outputs.version }}")) { throw "The signature does not name version ${{ steps.metadata.outputs.version }}" }
 
       - name: Stage and validate release candidate
         shell: pwsh

@@ -135,7 +135,7 @@ The owner choice was where shared parts live: inside N8 Tray's repo first and mo
 **Decided 2026-11-30: a new public repo, `n8watkins/native-kit`, holding only `n8-update`, created when the first updater lane (step 6) starts.**
 The first option's own trigger, Scribe starting to use the code, is exactly Phase 2.
 A crate kept in one app's repo would version with that app's releases and pull its whole workspace into the other's builds.
-A small repo with its own CI on Windows, macOS and Linux, consumed by tag (`git = "https://github.com/n8watkins/native-kit", tag = "n8-update-v0.1.0"`), keeps the updater's history and tests in one place for both apps.
+A small repo with its own CI on Windows, macOS and Linux, consumed by tag (`git = "https://github.com/n8watkins/native-kit", tag = "v0.1.0"`; release-kit tags `vX.Y.Z`, and the version is `n8-update`'s), keeps the updater's history and tests in one place for both apps.
 Everything else stays where it is: Scribe's pieces in `scribe-desktop`, because their compatibility rules are Scribe's own, and Pulse's and N8 Tray's in their repos.
 A piece moves into the kit only when a second app needs it in the same form.
 The two other options, building `n8-update` inside N8 Tray's repo or keeping it in Scribe's workspace until N8 Tray needs it, were not taken.
@@ -393,7 +393,7 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 
 **Owns:**
 
-- the new repo `n8watkins/native-kit` with the crate `n8-update` (public, MIT, release-kit, CI on Windows, macOS and Linux), tagged `n8-update-v0.1.0` before Scribe depends on it;
+- the new repo `n8watkins/native-kit` with the crate `n8-update` (public, MIT, release-kit, CI on Windows, macOS and Linux), tagged `v0.1.0` (release-kit's form) before Scribe depends on it;
 - `crates/scribe-core/src/updates.rs` (new) and `update_check.rs` (folded into it), `crates/scribe-core/Cargo.toml`, `Cargo.lock`;
 - `app/src-tauri/src/commands/shell.rs` (`check_for_update` moves onto `updates`), the command list in `lib.rs`;
 - `.github/workflows/release.yml` (only the signing step's `--app-version`);
@@ -404,9 +404,11 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 - `Feed::parse` reads the Tauri `latest.json` format (version, notes, pub date, `platforms.windows-x86_64.url` and `.signature`);
 - version comparison with SemVer pre-releases (`0.16.4-57` for Dev);
 - `download(url, limits, progress)`: HTTPS only (a loopback HTTP feed only in a build with the test feature), a size cap, a stall limit (the webview's 90 s), into a fresh temporary folder;
-- `verify(bytes, signature, public_key, expected_version)`: minisign, as `tauri-plugin-updater`'s `verify_signature` does (the bridge spike's `verify/` reimplements it line for line and is the reference), plus the signed version when `expected_version` is given;
-- `Installer::nsis(path).args(restart, current_args)`: exactly the plugin's argument forms (`/S /UPDATE`, `/S /UPDATE /R /ARGS <args>`, with its quoting, `updater.rs:1053`-`:1080`), started with `ShellExecuteW` "open" as the plugin does;
-- `StartGuard`: a counter file that a start increments and a healthy start resets, for step 7.
+- `Downloaded::verify(release, Trust { public_key, signed_version, file_prefix })`: minisign, as `tauri-plugin-updater`'s `verify_signature` does (the bridge spike's `verify/` reimplements it line for line and is the reference), plus the signed version (`SignedVersion::Required`; `IfPresent` is for migration only) and, optionally, the signed file name's prefix, so Scribe (`Scribe_`) and Scribe Dev (`Scribe Dev_`), which share a key, never take each other's setup;
+- the downloaded file is held open with read sharing only from download through verification to the start, every check reads it through that handle, and `launch()` verifies it again right before it starts the setup, so nothing can swap it in between;
+- `Installer::nsis(verified, mode, current_version).restart_with(current_args)`: refuses a setup that is not strictly newer than the running version (by its signed version), requires a `.exe`, and uses exactly the plugin's argument forms (`/S /UPDATE`, `/S /UPDATE /R /ARGS <args>`, with its quoting, `updater.rs:1053`-`:1080`), started with `ShellExecuteW` "open" as the plugin does; a failed start removes the folder;
+- `cleanup_stale(age)`: removes download folders an earlier run left (an app that exited mid-download);
+- `StartGuard`: a counter file that a start increments and a healthy start resets, for step 7; `begin` runs after the single-instance lock (a launch that only forwards never counts), an error from it means "start normally", and `abandon` takes back a start that ends on purpose before it is healthy.
 
 **`scribe_core::updates` (policy):**
 
@@ -414,25 +416,26 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 - the public key as a constant, checked against `tauri.conf.json` by a test, and its key ID `7578F9FB33B16926` pinned so it can never change by accident;
 - the current version from `Host::app_version()`, never `CARGO_PKG_VERSION`;
 - `check()` for every system, replacing `update_check::check_for_update` (which fixes the Dev feed and version bug on macOS and Linux);
-- the shadow run: on Windows, after the webview's own launch check finds an update, the engine downloads and verifies it in the background and logs `Update check (native): <version> verified` or the reason it failed, then deletes the file; it never starts an installer in this step;
+- the shadow run: on Windows, at every launch (not a self-test run), a thread of its own first removes download folders older than a day, then, when automatic update checks are on, reads the same feed the plugin reads on its own (it does not wait for the webview's check, so it usually finishes before the plugin's install exits Scribe), downloads a newer version, verifies it with the signed version and this flavor's file name, logs `Update check (native): <version> verified` or the reason it failed, and deletes the file; it remembers the last verified version (`update-verified.txt` in the cache folder), so each version is downloaded once; it never starts an installer in this step;
 - builds with the `e2e-audio` feature never check, replacing the dead endpoint in `tauri.e2e.conf.json` for the native updater;
 - a `test-updates` feature (never in a release build, checked by `release.yml`'s "no test input" step) that lets a test build take its feed and key from the environment.
 
 **`release.yml`:** the signing step adds `--app-version <version>` (`release.yml:284`), so every release from now on can be held to the version it was signed for; the plugin ignores the field, and the existing signature check in the release job keeps passing (`:332`).
 
 **The update test job (`updater.yml`, Windows, on pull requests that touch the updater and on main):**
-It builds two copies of Scribe with the `test-updates` feature, versions 0.98.0 and 0.99.0, signs the 0.99.0 setup with a key made in the job (never the real one), serves a feed from the runner, and checks:
+It builds Scribe 0.98.0, Scribe 0.99.0 and Scribe Dev 0.98.0 with the `test-updates` feature, signs the 0.99.0 setup with a key made in the job (never the real one), serves a feed from the runner, and checks:
 
 - **old to new through the plugin:** main's build (the plugin, with a test config pointing it at the runner's feed and the job's key) installs 0.99.0 as today; the same folder, one Installed apps entry, data untouched, the Run value intact, relaunched with `--minimized` when started at sign-in;
-- **the shadow run:** 0.98.0 downloads and verifies 0.99.0, logs it, starts no installer, and keeps running;
-- **refusals, each leaving 0.98.0 running and unchanged with no installer started:** one byte changed in the setup, a signature by another key, a feed announcing a version other than the signed one, a feed older than the running version, a missing file, a server that stops sending halfway (with the stall limit shortened by the test feature), a body larger than the cap, an `http:` feed in a build without the test feature;
-- **Scribe Dev:** a Dev build reads only the Dev feed, and the stable feed changing does nothing to it.
+- **the shadow run:** 0.98.0 downloads and verifies 0.99.0, logs it, starts no installer, and keeps running; a second start does not download it again;
+- **refusals, each leaving 0.98.0 running and unchanged with no installer started:** one byte changed in the setup, a signature by another key, a setup signed without a version, a feed announcing a version other than the signed one, Scribe Dev's setup offered to Scribe, a feed older than the running version, a missing file, a server that stops sending halfway (with the stall limit shortened by the test feature), a body larger than the cap; an `http:` feed in a build without the test feature is refused by the policy's unit tests run in the same job (a fourth full build would only repeat them);
+- **Scribe Dev:** a Dev build reads only the Dev feed, and the stable feed changing does nothing to it;
+- **old folders:** the start after the plugin's install removes download folders older than a day and keeps a fresh one.
 
 `n8-update`'s own CI runs its unit tests (feed parsing, version order, the argument forms against the plugin's, signature checks against the bridge spike's fixtures) on all three systems.
 
 **Risk for today's users:** none to the installing path, which is still the plugin's; a background download per found update (the size of one setup); a bug shows only in the log.
 
-**Done when:** `n8-update-v0.1.0` is tagged with green CI, Scribe depends on it by tag, `update_check.rs` is gone, `updater.yml` passes every scenario above, `release.yml` signs with the version, and "Definition of done for every step" holds.
+**Done when:** native-kit's `v0.1.0` is tagged with green CI, Scribe depends on it by tag, `update_check.rs` is gone, `updater.yml` passes every scenario above, `release.yml` signs with the version, and "Definition of done for every step" holds.
 
 ### Step 7: `update-switch`
 

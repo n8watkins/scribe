@@ -60,6 +60,6 @@ pub mod sync_history;
 pub mod test_audio;
 pub mod text_replace;
 pub mod transcript;
-pub mod update_check;
+pub mod updates;
 pub mod whisper;
 pub mod whisper_server;

@@ -1,7 +1,7 @@
 [package]
 name = "scribe-core"
-# Always the app's version: the engine reports CARGO_PKG_VERSION (update
-# check and user agents), so release-kit bumps it with the app
+# Always the app's version: the engine reports CARGO_PKG_VERSION (its HTTP
+# user agents), so release-kit bumps it with the app
 # (.release.json) and a test in the app crate checks they match.
 version = "0.16.3"
 description = "Scribe's engine: recording, transcription, output, storage and sync, under the desktop shell."
@@ -15,6 +15,11 @@ publish = false
 # records a WAV file in place of the microphone (src/test_audio.rs). Shipped
 # builds never turn it on. The app's feature of the same name turns it on.
 e2e-audio = []
+# Test only: the update test job (.github/workflows/updater.yml) points the
+# native updater at a feed on the runner and a key made in the job, over
+# plain HTTP on 127.0.0.1 (src/updates.rs). release.yml refuses any
+# executable built with it.
+test-updates = ["n8-update/loopback-http"]
 
 [dependencies]
 # The global-shortcut types the engine names (HotKey, Code, the press
@@ -35,6 +40,10 @@ hound = "3.5"
 cpal = "0.15"
 rubato = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart"] }
+# The native updater's mechanism (feed, download, minisign check, NSIS
+# arguments), shared with N8 Tray (src/updates.rs). By release tag;
+# updater.yml runs against the tag pinned here.
+n8-update = { git = "https://github.com/n8watkins/native-kit", tag = "v0.1.0" }
 sha2 = "0.10"
 arboard = "3.4"
 base64 = "0.22"

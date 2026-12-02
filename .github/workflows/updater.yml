@@ -1,0 +1,237 @@
+name: Updater
+
+# The native updater (docs/NATIVE-PHASE2.md, step 6) on a real Windows
+# install, beside the updater plugin that still installs. Builds Scribe
+# 0.98.0, Scribe 0.99.0 and Scribe Dev 0.98.0 with the test-only
+# test-updates feature, signs the 0.99.0 setup with a key made in this job
+# (never the real one), serves the feeds from 127.0.0.1 and runs the
+# scenarios in .github/scripts/updater/run.ps1: the shadow run, every
+# refusal, Scribe Dev's own feed, and the plugin installing as today. It never
+# publishes anything and never reads the real signing key.
+on:
+  pull_request:
+    paths:
+      - "crates/scribe-core/src/updates.rs"
+      - "crates/scribe-core/Cargo.toml"
+      - "app/src-tauri/src/lib.rs"
+      - "app/src-tauri/src/commands/shell.rs"
+      - "app/src-tauri/Cargo.toml"
+      - "app/src-tauri/tauri.conf.json"
+      - "app/src-tauri/tauri.dev-flavor.conf.json"
+      - "app/src-tauri/tauri.unsigned-build.conf.json"
+      - "app/src-tauri/installer-hooks.nsh"
+      - "app/src/App.tsx"
+      - "app/src/lib/updates.ts"
+      - "app/src/components/UpdatesPanel.tsx"
+      - "Cargo.lock"
+      - ".github/workflows/updater.yml"
+      - ".github/scripts/updater/**"
+  push:
+    branches: [main]
+    paths:
+      - "crates/scribe-core/src/updates.rs"
+      - "Cargo.lock"
+      - ".github/workflows/updater.yml"
+      - ".github/scripts/updater/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updater-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The plugin's endpoint in the test builds (run.ps1 serves it on this port).
+  FEED_PORT: "47970"
+
+jobs:
+  updater:
+    name: Native updater (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          workspaces: ". -> target"
+          cache-on-failure: true
+
+      # The policy's own tests in each build the job relies on: with the test
+      # feature (its feed and key from the environment), without it (plain
+      # HTTP refused, the published feeds and key), and in the end-to-end
+      # build (never checks). One command per step: a pwsh step fails only on
+      # its last command's exit code.
+      - name: Lint the test-updates feature
+        run: cargo clippy --locked --workspace --all-targets --features app/test-updates -- -D warnings
+
+      - name: Test the update policy with the test feature
+        run: cargo test --locked -p scribe-core --lib --features test-updates updates
+
+      - name: Test the update policy without it
+        run: cargo test --locked -p scribe-core --lib updates
+
+      - name: Test the update policy in the end-to-end build
+        run: cargo test --locked -p scribe-core --lib --features e2e-audio updates
+
+      - name: Install application dependencies
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm rebuild esbuild
+          if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
+
+      # Two keys made for this run only: the builds trust the first, the
+      # second signs the "another key" refusal.
+      - name: Make the test keys
+        working-directory: app
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\updater-keys"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          foreach ($name in "test", "other") {
+            npx --no-install tauri signer generate --ci -w "$dir\$name.key"
+            if ($LASTEXITCODE -ne 0) { throw "Making the $name key failed" }
+          }
+          $pubkey = (Get-Content "$dir\test.key.pub" -Raw).Trim()
+          # The plugin in the test builds trusts the job key and reads its
+          # feed from the runner, as e2e-windows.yml does.
+          @{ plugins = @{ updater = @{
+              pubkey = $pubkey
+              endpoints = @("http://127.0.0.1:$env:FEED_PORT/plugin/latest.json")
+              dangerousInsecureTransportProtocol = $true
+          } } } | ConvertTo-Json -Depth 6 | Set-Content "$env:RUNNER_TEMP\updater-test.conf.json" -Encoding utf8
+
+      # The release build's command, with the test feature, the test updater
+      # config and a version per copy. No updater artifacts, so no key.
+      - name: Build Scribe 0.98.0, Scribe 0.99.0 and Scribe Dev 0.98.0
+        working-directory: app
+        shell: pwsh
+        env:
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
+        run: |
+          $out = "$env:RUNNER_TEMP\updater-setups"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $builds = @(
+            @{ Name = "stable-0.98.0"; Version = "0.98.0"; Dev = $false },
+            @{ Name = "stable-0.99.0"; Version = "0.99.0"; Dev = $false },
+            @{ Name = "dev-0.98.0"; Version = "0.98.0"; Dev = $true }
+          )
+          foreach ($build in $builds) {
+            $version = "$env:RUNNER_TEMP\version-$($build.Name).conf.json"
+            @{ version = $build.Version } | ConvertTo-Json | Set-Content $version -Encoding utf8
+            $configs = @("--config", "src-tauri/tauri.unsigned-build.conf.json")
+            if ($build.Dev) { $configs += @("--config", "src-tauri/tauri.dev-flavor.conf.json") }
+            $configs += @("--config", "$env:RUNNER_TEMP\updater-test.conf.json", "--config", $version)
+            Remove-Item "../target/release/bundle/nsis" -Recurse -Force -ErrorAction SilentlyContinue
+            npm run tauri -- build --bundles nsis --features test-updates @configs
+            if ($LASTEXITCODE -ne 0) { throw "Building $($build.Name) failed" }
+            $setup = @(Get-ChildItem "../target/release/bundle/nsis" -Filter "*-setup.exe")
+            if ($setup.Count -ne 1) { throw "Expected one setup for $($build.Name), found $($setup.Count)" }
+            # Keep the bundler's name: the signature names the file, and the
+            # native updater checks that it is this flavor's.
+            New-Item -ItemType Directory -Force -Path "$out\$($build.Name)" | Out-Null
+            Copy-Item $setup[0].FullName "$out\$($build.Name)\$($setup[0].Name)"
+            # The release check must see this test input, or it is blind.
+            $exe = if ($build.Dev) { "../target/release/Scribe Dev.exe" } else { "../target/release/Scribe.exe" }
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Resolve-Path $exe)))
+            if (-not $text.Contains("SCRIBE_TEST_UPDATE_")) { throw "$($build.Name) lacks the update test input, so release.yml's check is blind" }
+            if (-not $text.Contains("n8-update: loopback-http test feature compiled in")) { throw "$($build.Name) lacks n8-update's loopback marker, so release.yml's check is blind" }
+          }
+
+      # The 0.99.0 setup, signed four ways: as release.yml signs it (the job
+      # key, with the version), by another key, without the version, and
+      # under Scribe Dev's file name (the same bytes, so the Dev build has a
+      # setup of its own flavor to verify, and Scribe one to refuse).
+      - name: Sign the 0.99.0 setup
+        working-directory: app
+        shell: pwsh
+        run: |
+          $keys = "$env:RUNNER_TEMP\updater-keys"
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          $setup = @(Get-ChildItem "$setups\stable-0.99.0" -Filter "*-setup.exe")[0]
+          if ($setup.Name -ne "Scribe_0.99.0_x64-setup.exe") { throw "Unexpected setup name $($setup.Name)" }
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          $copies = @(
+            @{ Dir = "other"; Name = $setup.Name; Key = "other"; Version = $true },
+            @{ Dir = "unbound"; Name = $setup.Name; Key = "test"; Version = $false },
+            @{ Dir = "devname"; Name = "Scribe Dev_0.99.0_x64-setup.exe"; Key = "test"; Version = $true }
+          )
+          foreach ($copy in $copies) {
+            New-Item -ItemType Directory -Force -Path "$setups\$($copy.Dir)" | Out-Null
+            Copy-Item $setup.FullName "$setups\$($copy.Dir)\$($copy.Name)"
+          }
+          npx --no-install tauri signer sign -f "$keys\test.key" --app-version 0.99.0 $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Signing with the test key failed" }
+          foreach ($copy in $copies) {
+            $file = "$setups\$($copy.Dir)\$($copy.Name)"
+            if ($copy.Version) {
+              npx --no-install tauri signer sign -f "$keys\$($copy.Key).key" --app-version 0.99.0 $file
+            } else {
+              npx --no-install tauri signer sign -f "$keys\$($copy.Key).key" $file
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Signing the $($copy.Dir) copy failed" }
+          }
+
+      - name: Download the published v0.16.3 setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.16.3 --repo ${{ github.repository }} --pattern "*setup.exe" --dir "$env:RUNNER_TEMP\old-v0.16.3"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the v0.16.3 setup" }
+
+      - name: Run the native updater scenarios
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          $old = (Get-ChildItem "$env:RUNNER_TEMP\old-v0.16.3" -Filter "*setup.exe" | Select-Object -First 1).FullName
+          function One([string] $dir) { @(Get-ChildItem "$setups\$dir" -Filter "*-setup.exe")[0].FullName }
+          ./.github/scripts/updater/run.ps1 `
+            -Work "$env:RUNNER_TEMP\updater-feeds" `
+            -Setup98 (One "stable-0.98.0") `
+            -Setup99 (One "stable-0.99.0") `
+            -DevSetup98 (One "dev-0.98.0") `
+            -OldSetup $old `
+            -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
+            -OtherSigned (One "other") `
+            -UnboundSigned (One "unbound") `
+            -DevNamed (One "devname") `
+            -Port $env:FEED_PORT
+
+      - name: Collect logs
+        if: always()
+        shell: pwsh
+        run: |
+          $dest = "$env:RUNNER_TEMP\updater-logs"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          foreach ($id in "com.natkins.scribe", "com.natkins.scribe.dev") {
+            Copy-Item "$env:LOCALAPPDATA\$id\logs\*.log" $dest -ErrorAction SilentlyContinue
+          }
+          Copy-Item "$env:RUNNER_TEMP\updater-server.log", "$env:RUNNER_TEMP\updater-feeds\requests.log" $dest -ErrorAction SilentlyContinue
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: updater-logs
+          path: ${{ runner.temp }}/updater-logs
+          if-no-files-found: ignore
+          retention-days: 14

@@ -18,7 +18,7 @@ pub use scribe_core::{
     note_sync, output, parakeet, platform, process_info, prompt_budget, release_notes,
     remote_command, replacements_file, selection_transform, self_test, session_model, settings,
     settings_store, sounds, speech_engine, state_server, stats, status_file, sync_history,
-    text_replace, transcript, update_check, whisper, whisper_server,
+    text_replace, transcript, updates, whisper, whisper_server,
 };
 
 pub use scribe_core::{core::Core, events, host, paths};
@@ -682,6 +682,13 @@ pub fn run() {
             // on, so the first dictation is instant; publish its status.
             core.warm_transcriber().sync_with_settings(&settings);
 
+            // The native updater's shadow run (Windows): checks, downloads and
+            // verifies the update the plugin installs, logs the outcome and
+            // installs nothing. Not in a self-test run, which exits at once.
+            if self_test::parse_args(std::env::args()).is_none() {
+                updates::spawn_shadow_run(&core, settings.auto_update_check_enabled);
+            }
+
             log::info!("Scribe setup complete");
             // Launches that came in while Scribe was starting are acted on
             // now, off the setup thread (a remote command may take a moment).
@@ -908,9 +915,9 @@ mod install_identity_tests {
         assert_eq!(config["mainBinaryName"], "Scribe");
     }
 
-    /// The engine reports its own CARGO_PKG_VERSION in the update check and
-    /// its HTTP user agents (everything else reads the app's version from the
-    /// host), so it must carry the app's.
+    /// The engine reports its own CARGO_PKG_VERSION in its HTTP user agents
+    /// (everything else, the update check included, reads the app's version
+    /// from the host), so it must carry the app's.
     #[test]
     fn the_engine_carries_the_app_version() {
         let config: serde_json::Value =
