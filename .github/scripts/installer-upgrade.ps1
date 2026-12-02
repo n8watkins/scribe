@@ -234,6 +234,72 @@ Check "the launch kept the plugin's Run value" ((Get-ItemProperty -LiteralPath $
 Remove-Entry
 Run-Uninstaller $defaultDir
 
+# ---- Scenario G: the notification sender is the Start menu shortcut's ID ----
+# A notification from an installed copy is sent as the app identifier
+# (scribe_desktop::notify, docs/NATIVE-PHASE2.md step 5), and Windows shows it
+# with Scribe's name and icon only because the installer's Start menu shortcut
+# carries that same AppUserModelID; a sender Windows has no shortcut for is
+# dropped without an error. So both the published v0.16.3 installer and this
+# branch's must leave a shortcut whose ID is the identifier in tauri.conf.json.
+Write-Host "Scenario G: the Start menu shortcut carries the identifier notifications are sent as"
+Reset-Machine
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class ShortcutId {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+  [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPersistFile {
+    void GetClassID(out Guid classId);
+    [PreserveSig] int IsDirty();
+    void Load([MarshalAs(UnmanagedType.LPWStr)] string fileName, int mode);
+    void Save([MarshalAs(UnmanagedType.LPWStr)] string fileName, [MarshalAs(UnmanagedType.Bool)] bool remember);
+    void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string fileName);
+    void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string fileName);
+  }
+  [StructLayout(LayoutKind.Sequential, Pack = 4)]
+  struct PropertyKey { public Guid FormatId; public uint PropertyId; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PropVariant { public ushort Type; public ushort Reserved1; public ushort Reserved2; public ushort Reserved3; public IntPtr Value; public IntPtr Extra; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    void GetCount(out uint count);
+    void GetAt(uint index, out PropertyKey key);
+    void GetValue(ref PropertyKey key, out PropVariant value);
+    void SetValue(ref PropertyKey key, ref PropVariant value);
+    void Commit();
+  }
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant value);
+  // System.AppUserModel.ID of a shortcut, or null when it has none.
+  public static string AppUserModelId(string path) {
+    object link = new ShellLink();
+    ((IPersistFile)link).Load(path, 0);
+    PropertyKey key = new PropertyKey();
+    key.FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+    key.PropertyId = 5;
+    PropVariant value;
+    ((IPropertyStore)link).GetValue(ref key, out value);
+    // VT_LPWSTR (31) is what Windows writes; the installer's plugin stores a VT_BSTR (8).
+    // Both point at a null-terminated UTF-16 string.
+    try { return (value.Type == 31 || value.Type == 8) ? Marshal.PtrToStringUni(value.Value) : "<no ID, variant type " + value.Type + ">"; }
+    finally { PropVariantClear(ref value); }
+  }
+}
+"@
+$identifier = (Get-Content -Raw (Join-Path $PSScriptRoot "..\..\app\src-tauri\tauri.conf.json") | ConvertFrom-Json).identifier
+Check "the stable identifier is read from tauri.conf.json" ($identifier -eq "com.natkins.scribe") "(was '$identifier')"
+$programs = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+function Start-Menu-Id {
+  $links = @(Get-ChildItem -LiteralPath $programs -Recurse -Filter "Scribe.lnk" -ErrorAction SilentlyContinue)
+  if ($links.Count -ne 1) { return "<$($links.Count) shortcuts named Scribe.lnk>" }
+  return [ShortcutId]::AppUserModelId($links[0].FullName)
+}
+Run-Installer (Old-Installer "v0.16.3") "/S"
+Check "v0.16.3's Start menu shortcut carries the identifier" ((Start-Menu-Id) -eq $identifier) "(was '$(Start-Menu-Id)')"
+Run-Installer $Candidate "/S /UPDATE"
+Check "the update's Start menu shortcut carries the identifier" ((Start-Menu-Id) -eq $identifier) "(was '$(Start-Menu-Id)')"
+Run-Uninstaller $defaultDir
+
 if ($failures.Count -gt 0) {
   throw "$($failures.Count) check(s) failed: $($failures -join '; ')"
 }

@@ -34,6 +34,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import wave
 import winreg
 import zlib
 from ctypes import wintypes
@@ -84,10 +85,23 @@ CLIPS = {
     "chord_hold": "The train leaves the station at half past seven.",
     "press_trigger": "Our garden needs more sunflowers next spring.",
     "rebind_key": "Call the plumber about the leaking kitchen sink.",
+    # The rebind and taken-key scenario.
+    "rebound_combo": "Please water the tomato plants before the weekend.",
 }
+# The keys that scenario moves the toggle to, and takes from Scribe on purpose.
+REBOUND_TOGGLE = "Ctrl+Alt+Shift+F8"
+TAKEN_PASTE = "Ctrl+Alt+Shift+F9"
+RUNNER_HOTKEY_ID = 0xB0E5
+# The hotkey service's own sentence for a key another program holds
+# (crates/scribe-desktop/src/hotkeys.rs, HotkeyError::Taken), in the log.
+TAKEN_LOG = "is already in use by another app."
 # Log lines of the Windows toggle-key watcher and the note chord
 # (crates/scribe-core/src/hotkeys.rs); the chord watcher logs nothing.
 TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
+# Logged when Scribe tells the user the microphone is off
+# (crates/scribe-core/src/mic_check.rs), followed by "(<error code>)".
+MIC_OFF_LOG = "Microphone off"
+MIC_OFF_TITLES = {"start": "Scribe didn't record", "silent": "Scribe heard nothing"}
 TOGGLE_WATCHER_LOG = TOGGLE_WATCHER_PREFIX + " (vk 0x{vk:X}, trigger {trigger})"
 TOGGLE_PRESSED_LOG = "Toggle key pressed (trigger Press)"
 TOGGLE_RELEASED_LOG = "Toggle key released (note chord fired: {fired})"
@@ -216,6 +230,7 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.SendMessageTimeoutW.argtypes = [
     wintypes.HWND,
@@ -330,7 +345,7 @@ def press(action: str) -> None:
 
 # Keys as a hardware keyboard sends them, for the default-style hotkeys. Scribe's
 # Windows watchers poll GetAsyncKeyState (the chord watcher every 30 ms, the
-# toggle-key watcher every 10 ms) and the global-shortcut plugin uses
+# toggle-key watcher every 10 ms) and Scribe's hotkey service uses
 # RegisterHotKey. SendInput with scan codes goes through the same raw input
 # path as a keyboard: it updates the async key state, trips RegisterHotKey and
 # low-level hooks, and the focused window types the character through its
@@ -494,6 +509,20 @@ def hotkey_grabbed(chord: Chord) -> bool:
     raise OSError(f"Probing {chord} with RegisterHotKey failed: {error}")
 
 
+def hold_as_another_program(chord: Chord) -> None:
+    """Takes `chord` as a global hotkey for the runner (this thread), as
+    another program on the user's PC would; release_runner_hotkey gives it back."""
+    mods = MOD_NOREPEAT
+    for vk in chord.modifiers:
+        mods |= HOTKEY_MOD_FLAGS[vk]
+    if not user32.RegisterHotKey(None, RUNNER_HOTKEY_ID, mods, chord.key):
+        raise OSError(f"The runner could not take {chord}: {ctypes.get_last_error()}")
+
+
+def release_runner_hotkey() -> None:
+    user32.UnregisterHotKey(None, RUNNER_HOTKEY_ID)
+
+
 Q_KEY = Chord("Q")
 
 
@@ -535,6 +564,43 @@ def window_title(hwnd: int) -> str:
     buffer = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(hwnd, buffer, 512)
     return buffer.value
+
+
+def file_explorer_windows(folder_name: str) -> list[int]:
+    """Visible File Explorer windows (class `CabinetWClass`, or `ExploreWClass` for
+    the older kind) that show the folder: titled with its name, or its name and
+    ` - File Explorer`, or its full path (Explorer's "full path in the title bar"
+    setting)."""
+    return [hwnd for hwnd, _, _ in explorer_window_titles(folder_name)]
+
+
+def explorer_window_titles(folder_name: str) -> list[tuple[int, str, str]]:
+    wanted = folder_name.lower()
+    return [
+        (hwnd, kind, title)
+        for hwnd, kind, title in visible_windows()
+        if kind in ("CabinetWClass", "ExploreWClass")
+        and (
+            title.lower() == wanted
+            or title.lower().startswith(wanted + " - ")
+            or title.lower().replace("/", "\\").rstrip("\\").endswith("\\" + wanted)
+        )
+    ]
+
+
+def visible_windows() -> list[tuple[int, str, str]]:
+    """Every visible top-level window as (handle, class name, title)."""
+    found: list[tuple[int, str, str]] = []
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            kind = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, kind, 256)
+            found.append((hwnd, kind.value, window_title(hwnd)))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(visit), 0)
+    return found
 
 
 def top_windows(pid: int) -> list[int]:
@@ -714,6 +780,40 @@ def log_text() -> str:
         except OSError:
             pass
     return "\n".join(parts)
+
+
+CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
+
+
+def log_mark() -> int:
+    """Where the current log file (`Scribe Dev.log`) ends now, for log_since.
+    Only that file is measured: log_text joins every file in name order, and
+    `Scribe Dev.log` sorts before the rotated `Scribe Dev_<date>.log` files,
+    so an offset into the joined text can land in the wrong file."""
+    try:
+        return CURRENT_LOG.stat().st_size
+    except OSError:
+        return 0
+
+
+def log_since(mark: int) -> str:
+    """What the app logged after log_mark() returned `mark`. When the file
+    rotated in between (it is now shorter than the mark), the rest of the
+    rotated file (the newest `Scribe Dev_*.log`) comes first."""
+    try:
+        current = CURRENT_LOG.read_bytes()
+    except OSError:
+        current = b""
+    if len(current) >= mark:
+        return current[mark:].decode("utf-8", errors="replace")
+    rotated = sorted(LOG_DIR.glob("Scribe Dev_*.log"), key=lambda path: path.stat().st_mtime)
+    earlier = b""
+    if rotated:
+        try:
+            earlier = rotated[-1].read_bytes()[mark:]
+        except OSError:
+            pass
+    return (earlier + current).decode("utf-8", errors="replace")
 
 
 def db() -> sqlite3.Connection:
@@ -1107,15 +1207,20 @@ class AppCommands:
 
     def invoke(self, command: str, args: dict | None = None):
         """Runs a Tauri command as the dashboard does; a command error fails the check."""
+        reply = self.try_invoke(command, args)
+        if not reply or not reply.get("ok"):
+            raise CheckFailed(f"The app's {command} command failed: {(reply or {}).get('error')}")
+        return reply.get("value")
+
+    def try_invoke(self, command: str, args: dict | None = None) -> dict | None:
+        """Runs a Tauri command as the dashboard does and returns
+        {"ok": True, "value": ...} or {"ok": False, "error": <the error as the page sees it>}."""
         expression = (
             "(async () => { try { return { ok: true, value: await window.__TAURI_INTERNALS__.invoke("
             f"{json.dumps(command)}, {json.dumps(args or {})}) }}; }} catch (error) {{ return {{ ok: false, "
             "error: typeof error === 'string' ? error : JSON.stringify(error) }; } })()"
         )
-        reply = self.evaluate(expression)
-        if not reply or not reply.get("ok"):
-            raise CheckFailed(f"The app's {command} command failed: {(reply or {}).get('error')}")
-        return reply.get("value")
+        return self.evaluate(expression)
 
 
 class StateStream:
@@ -1570,6 +1675,114 @@ class Run:
                 commands.close()
             cleanup()
 
+    def notify_and_link_commands(self) -> None:
+        """The window's `notify` command shows a system notification through
+        `scribe_desktop::notify` (the log line is written once Windows has taken
+        the toast), and `open_link` refuses everything but `https` links
+        (docs/NATIVE-PHASE2.md, step 5)."""
+        title = "Scribe E2E notification"
+        # The e2e build runs from `target\release`, so Windows gets it as PowerShell's.
+        shown = f'Showed the "{title}" notification as PowerShell'
+        before = len(log_lines(shown))
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            commands.invoke("notify", {"title": title, "body": "A test notification from the end-to-end run."})
+            wait_until("the notification to be shown", lambda: len(log_lines(shown)) > before, 15)
+            check(not log_lines(f'Could not show the "{title}" notification'), "Windows refused the notification")
+            for link in [
+                "file:///C:/Windows/System32/calc.exe",
+                "http://example.com",
+                "javascript:alert(1)",
+                r"C:\Windows\System32\calc.exe",
+                "https://",
+            ]:
+                try:
+                    commands.invoke("open_link", {"url": link})
+                except CheckFailed as error:
+                    check("invalid_url" in str(error), f"open_link refused {link!r} for another reason: {error}")
+                else:
+                    raise CheckFailed(f"open_link opened {link!r}")
+        finally:
+            if commands is not self.commands:
+                commands.close()
+
+    def open_logs_folder_shows_a_window(self) -> None:
+        """"Open logs folder" hands the folder to Windows (`ShellExecuteExW`,
+        through `scribe_desktop::open`), which shows it in a File Explorer window;
+        the job closes that window again."""
+        folder = LOG_DIR.name
+        check(not file_explorer_windows(folder), f"A File Explorer window titled {folder!r} is already open")
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            commands.invoke("open_logs_folder")
+            try:
+                opened = wait_until(
+                    "a File Explorer window of the log folder", lambda: explorer_window_titles(folder), 30
+                )
+                print(f"Matched File Explorer window title: {opened[0][2]!r}")
+            except CheckFailed as error:
+                windows = [f"{kind!r} {title!r}" for _, kind, title in visible_windows()]
+                explorers = [process["ProcessId"] for process in processes_named(("explorer.exe",))]
+                raise CheckFailed(f"{error}; explorer.exe processes {explorers}; visible windows {windows}") from error
+        finally:
+            if commands is not self.commands:
+                commands.close()
+            for window in file_explorer_windows(folder):
+                user32.PostMessageW(window, WM_CLOSE, 0, 0)
+        check(opened, "No File Explorer window of the log folder opened")
+        wait_until("the File Explorer window to close", lambda: not file_explorer_windows(folder), 15)
+
+    def installed_copy_sends_as_the_app(self) -> None:
+        """A copy that is not in a `target\\release` folder, with a Start menu
+        shortcut carrying its identifier (what the installer makes), sends its
+        notifications as the app, not as PowerShell, and Windows keeps them in
+        its notification history for that identifier. A sender Windows has no
+        shortcut for would be dropped without an error, so the history is the
+        proof. Needs the app to be stopped first (one copy at a time)."""
+        check(not self.app.alive(), "the app must be stopped before the installed copy starts")
+        installed = self.work / "installed"
+        shutil.rmtree(installed, ignore_errors=True)
+        installed.mkdir()
+        exe = installed / self.app.exe.name
+        shutil.copy2(self.app.exe, exe)
+        programs = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        shortcut = programs / "Scribe Dev E2E.lnk"
+
+        def powershell(script: str, *args: str) -> str:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", str(HERE / script), *args],
+                capture_output=True, text=True, timeout=120,
+            )
+            check(result.returncode == 0, f"{script} failed: {result.stdout} {result.stderr}")
+            return result.stdout.strip()
+
+        def history() -> int:
+            return int(powershell("toast_history.ps1", "-AppId", IDENTIFIER) or 0)
+
+        title = "Scribe E2E installed copy"
+        shown = f'Showed the "{title}" notification as {IDENTIFIER}'
+        copy = Scribe(exe, self.clip_path, self.out, self.app.debug_port)
+        commands = None
+        try:
+            powershell("start_menu_shortcut.ps1", "-Path", str(shortcut), "-Target", str(exe), "-AppId", IDENTIFIER)
+            powershell("toast_history.ps1", "-AppId", IDENTIFIER, "-Clear")
+            check(history() == 0, "the notification history was not empty before the toast")
+            before = len(log_lines(shown))
+            copy.launch()
+            commands = AppCommands(copy.debug_port)
+            commands.invoke("notify", {"title": title, "body": "A toast from a copy outside target."})
+            wait_until("the installed copy to show its notification", lambda: len(log_lines(shown)) > before, 15)
+            count = wait_until("the toast in Windows' notification history", lambda: history() or None, 20)
+            print(f"{count} toast(s) in the history of {IDENTIFIER}")
+        finally:
+            if commands is not None:
+                commands.close()
+            copy.stop()
+            powershell("toast_history.ps1", "-AppId", IDENTIFIER, "-Clear")
+            shortcut.unlink(missing_ok=True)
+            shutil.rmtree(installed, ignore_errors=True)
+
     def toggle_paste_restores_clipboard(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before toggle"
@@ -1734,6 +1947,11 @@ class Run:
         patch_settings({"pasteMethod": "clipboard_paste"})
 
     def switch_apps(self) -> None:
+        # A paste Scribe holds back raises the "didn't paste" notification
+        # (always, whatever the notifications setting says), shown by
+        # `scribe_desktop::notify`, which logs it once Windows has taken it.
+        notified = 'Showed the "Scribe didn\'t paste" notification'
+        notified_before = len(log_lines(notified))
         start, other = self.targets["A"], self.targets["B"]
         other.focus()
         other.set_text("")
@@ -1745,6 +1963,8 @@ class Run:
             "nothing pasted into either app",
             lambda: start.text == "" and other.text == "",
         )
+        wait_until("the \"didn't paste\" notification", lambda: len(log_lines(notified)) > notified_before, 15)
+        check(not log_lines("Could not show the"), "Windows refused a notification")
         self.last_switch = transcript
 
     def paste_last(self) -> None:
@@ -1774,6 +1994,147 @@ class Run:
             and (last_transcript() or {}).get("id") == (previous or {}).get("id")
             and self.clipboard.read() == sentinel,
         )
+
+    # -- the microphone is off ---------------------------------------------
+    #
+    # A hosted runner has no capture device to mute, so the test audio stands
+    # in for one in that state: one word in `<clip>.mic` (SimulatedMic in
+    # crates/scribe-core/src/test_audio.rs). The press-time check, the refused
+    # start, the notification and the digital-silence drop all run for real.
+
+    def simulate_mic(self, word: str | None) -> None:
+        path = Path(f"{self.clip_path}.mic")
+        if word is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(word, encoding="utf-8")
+
+    def wait_mic_off(self, code: str, title: str, before_logs: int, before_shown: int) -> None:
+        marker = f"{MIC_OFF_LOG} ({code})"
+        wait_until(f"Scribe to say the microphone is off ({code})", lambda: len(log_lines(marker)) > before_logs, 15)
+        shown = f'Showed the "{title}" notification'
+        wait_until(f"the {title!r} notification", lambda: len(log_lines(shown)) > before_shown, 15)
+        check(not log_lines(f'Could not show the "{title}" notification'), "Windows refused the notification")
+
+    def off_mic_starts_nothing(self, word: str, code: str, start, stop) -> None:
+        target = self.targets["A"]
+        self.prepare(target, f"clipboard before a {word} microphone")
+        self.use_clip("jfk")
+        self.simulate_mic(word)
+        title = MIC_OFF_TITLES["start"]
+        before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+        before_shown = len(log_lines(f'Showed the "{title}" notification'))
+        previous, count, started = last_transcript(), transcript_count(), log_text().count("Recording started")
+        try:
+            start()
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            stays(
+                f"a {word} microphone to record nothing",
+                lambda: status() in ("Idle", "Ready")
+                and log_text().count("Recording started") == started
+                and transcript_count() == count,
+            )
+        finally:
+            stop()
+            self.simulate_mic(None)
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was pasted: {target.text!r}")
+        check(
+            not log_lines(f"Recording error {code}:"),
+            "The refused start was also reported as a recording error",
+        )
+
+    def muted_mic_toggle(self) -> None:
+        """Toggle with the microphone muted in Windows: no recording starts, no
+        start cue, the error cue and a notification instead. Unmuted again, the
+        next dictation works as usual."""
+        self.off_mic_starts_nothing("muted", "microphone_muted", lambda: press("toggleDictation"), lambda: None)
+        target = self.targets["A"]
+        self.prepare(target, "clipboard after unmuting")
+        transcript = self.toggle_dictation("jfk")
+        check_words(transcript["text"], JFK_WORDS, "The dictation after unmuting")
+
+    def blocked_mic_hold(self) -> None:
+        """Hold to talk while Windows blocks desktop apps from the microphone:
+        nothing records while the keys are held, and the release does nothing."""
+        self.off_mic_starts_nothing(
+            "desktop-apps-blocked",
+            "microphone_blocked",
+            lambda: chord_down("holdToTalk"),
+            lambda: chord_up("holdToTalk"),
+        )
+
+    def missing_mic(self) -> None:
+        """No microphone at all: the same refusal, naming that cause."""
+        self.off_mic_starts_nothing("missing", "no_microphone_selected", lambda: press("toggleDictation"), lambda: None)
+
+    def write_clip(self, name: str, leading_zeros_s: float, then: Path | None = None) -> Path:
+        """A 16 kHz mono clip: `leading_zeros_s` of exact zeros, then the
+        frames of `then` (a 16-bit mono WAV) if given."""
+        frames, rate = b"", 16_000
+        if then is not None:
+            with wave.open(str(then), "rb") as reader:
+                check(
+                    reader.getnchannels() == 1 and reader.getsampwidth() == 2,
+                    f"{then.name} is not 16-bit mono",
+                )
+                rate = reader.getframerate()
+                frames = reader.readframes(reader.getnframes())
+        path = self.work / f"{name}.wav"
+        with wave.open(str(path), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(rate)
+            writer.writeframes(b"\0\0" * int(rate * leading_zeros_s) + frames)
+        return path
+
+    def silent_mic(self) -> None:
+        """A headset mute switch Windows can't see sends exact zeros. The
+        recording runs to the end like any other (never cut short); at the
+        stop, nothing is transcribed or pasted, and instead of "Nothing
+        heard" the error cue and a notification say to check the mute
+        switch."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a silent microphone")
+        shutil.copyfile(self.write_clip("digital-silence", 3.0), self.clip_path)
+        code, title = "microphone_silent", MIC_OFF_TITLES["silent"]
+        before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+        before_shown = len(log_lines(f'Showed the "{title}" notification'))
+        previous, count, played = last_transcript(), transcript_count(), clips_finished()
+        try:
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            check(status() == "Recording", "The silent recording was cut short")
+            press("toggleDictation")
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            wait_idle(30)
+            stays(
+                "nothing transcribed from the silent recording",
+                lambda: status() in ("Idle", "Ready") and transcript_count() == count,
+            )
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was pasted: {target.text!r}")
+        check(
+            log_lines("was digital silence from start to stop"),
+            "Scribe did not log why it skipped the recording",
+        )
+
+    def leading_silence_then_speech(self) -> None:
+        """Exact zeros at the start (a Bluetooth headset switching profiles,
+        a noise gate, a pause before speaking) followed by speech: transcribed
+        and pasted as usual, with no microphone-off message."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before leading silence")
+        self.clips["leading_silence"] = self.write_clip("leading-silence", 2.0, self.fixtures / "jfk.wav")
+        before = len(log_lines(MIC_OFF_LOG))
+        transcript = self.toggle_dictation("leading_silence")
+        check_words(transcript["text"], JFK_WORDS, "The transcript after leading silence")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
+        check(len(log_lines(MIC_OFF_LOG)) == before, "Scribe said the microphone was off")
 
     def transform_selection(self) -> None:
         target = self.targets["A"]
@@ -1924,7 +2285,7 @@ class Run:
         try:
             self.app.stop()
             patch_settings({"autoUpdateCheckEnabled": True, "autoInstallUpdates": True})
-            log_before = len(log_text())
+            log_before = log_mark()
             env = dict(
                 os.environ,
                 SCRIBE_E2E_AUDIO_WAV=str(self.clip_path),
@@ -1948,7 +2309,7 @@ class Run:
             server.close()
             patch_settings({"autoUpdateCheckEnabled": False, "autoInstallUpdates": False})
         installer = json.loads(report.read_text(encoding="utf-8"))
-        new_log = log_text()[log_before:]
+        new_log = log_since(log_before)
         print(f"Served: {server.served}")
         print(f"The installer saw: {installer}")
         print("Log from the update launch:")
@@ -1975,7 +2336,7 @@ class Run:
     # -- default-style hotkeys: the Windows watcher paths ------------------
     #
     # The scenarios above bind every action to Ctrl+Alt+F7..F12, which the
-    # global-shortcut plugin handles. The bindings Windows users get by default
+    # hotkey service (scribe_desktop::hotkeys) handles. The bindings Windows users get by default
     # go through three other mechanisms (crates/scribe-core/src/hotkeys.rs):
     # the chord watcher for a modifier-only hold to talk, the toggle-key
     # watcher for a bare toggle key, and the note chord it arms. This group
@@ -2188,7 +2549,7 @@ class Run:
     def dev_default_hotkeys(self) -> None:
         """The build's own defaults, as the Hotkeys page's Reset sets them
         (Scribe Dev: a modifier-only hold to talk and a toggle with modifiers):
-        hold to talk through the chord watcher, the toggle through the plugin
+        hold to talk through the chord watcher, the toggle through the hotkey service
         on its trigger edge, discarded with the default discard hotkey."""
         self.use_bindings("reset_hotkeys_to_defaults")
         self.chord_hold_dictation(self.chord("holdToTalk"), "dev_hold")
@@ -2352,7 +2713,7 @@ class Run:
         """Rebinding the toggle while its watcher runs: to another bare key
         (the old key types again and starts nothing, the new key toggles),
         then to a combination with modifiers (no watcher, the new bare key
-        types again, the plugin toggles)."""
+        types again, the hotkey service toggles)."""
         old = self.chord("toggleDictation")
         check(old.bare_key, f"The toggle is {old}, not a bare key")
         new_text = "K" if old.key != KEY_NAMES["k"] else "J"
@@ -2388,7 +2749,7 @@ class Run:
         self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": combo_text})
         combo = self.chord("toggleDictation")
         check(not self.hotkey_status.get("noteChordActive"), f"The note chord is still active with {combo}")
-        check(hotkey_grabbed(combo), f"The plugin does not hold {combo}")
+        check(hotkey_grabbed(combo), f"Scribe's hotkey service does not hold {combo}")
         check(not hotkey_grabbed(new), f"{new} is still grabbed after rebinding the toggle to {combo}")
         check(not hotkey_grabbed(old), f"{old} is grabbed again after rebinding the toggle to {combo}")
         stays(
@@ -2441,7 +2802,7 @@ class Run:
 
     def restore_test_hotkeys(self) -> None:
         """Puts the test bindings back through the settings path, so the
-        scenarios after this group drive the plugin path as before."""
+        scenarios after this group drive the hotkey service as before."""
         check(self.test_hotkeys is not None, "The test bindings were never read")
         self.keys.release_all()
         wait_idle()
@@ -2455,6 +2816,109 @@ class Run:
         print(f"Watcher log lines ({len(evidence)}), also in hotkey-watcher-log.txt:")
         for line in evidence:
             print(f"  {line}")
+
+    def rebind_and_taken_key(self) -> None:
+        """Scribe's own hotkey service (scribe_desktop::hotkeys, which replaced
+        the global-shortcut plugin): a rebind in Settings (the rebind_hotkey
+        command the Hotkeys page calls) lets go of the old key and holds the
+        new one, whose press dictates; a key another program holds is refused
+        alone, in a plain sentence, and the binding it would have replaced
+        stays held. Every binding is put back at the end, from a snapshot."""
+        if self.commands is None:
+            self.commands = AppCommands(self.app.debug_port)
+        wait_idle()
+        snapshot = json.loads(setting_value("app_settings"))["hotkeys"]
+        self.use_bindings("get_hotkey_status")
+        old_toggle = self.chord("toggleDictation")
+        old_paste = self.chord("pasteLastTranscript")
+        new_toggle, taken = Chord(REBOUND_TOGGLE), Chord(TAKEN_PASTE)
+        check(hotkey_grabbed(old_toggle), f"Scribe does not hold its toggle {old_toggle}")
+        check(not hotkey_grabbed(new_toggle), f"{new_toggle} is held before the rebind")
+        failed = False
+        try:
+            self.rebind_then_taken_key(old_toggle, old_paste, new_toggle, taken)
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            # A failure while putting the bindings back must not hide the
+            # scenario's own failure: it is printed, and the first one raised.
+            try:
+                self.put_hotkeys_back(snapshot)
+            except Exception as error:
+                if not failed:
+                    raise
+                print(f"Putting the hotkeys back after the failure also failed: {type(error).__name__}: {error}")
+        check(hotkey_grabbed(old_toggle), f"Scribe does not hold {old_toggle} once it is put back")
+        check(hotkey_grabbed(old_paste), f"Scribe does not hold {old_paste} once it is put back")
+        check(not hotkey_grabbed(new_toggle), f"{new_toggle} is still held once the toggle is put back")
+
+    def put_hotkeys_back(self, snapshot: dict) -> None:
+        """Restores every binding from `snapshot` (the hotkeys in the saved
+        settings), as restore_test_hotkeys does, and checks they are held."""
+        release_runner_hotkey()
+        self.keys.release_all()
+        wait_idle()
+        self.commands.invoke("patch_settings", {"patch": {"hotkeys": snapshot}})
+        self.use_bindings("get_hotkey_status")
+        for action, binding in self.bindings.items():
+            wanted = snapshot.get(action)
+            if isinstance(wanted, str):
+                check(binding["shortcut"] == wanted, f"{action} is {binding['shortcut']} once put back, not {wanted}")
+
+    def rebind_then_taken_key(self, old_toggle: Chord, old_paste: Chord, new_toggle: Chord, taken: Chord) -> None:
+        """The checks of rebind_and_taken_key, which puts the bindings back."""
+        # The rebind, then a press of the new key.
+        self.use_bindings("rebind_hotkey", {"action": "toggleDictation", "shortcut": new_toggle.text})
+        check(
+            self.bindings["toggleDictation"]["shortcut"] == new_toggle.text,
+            f"The toggle is {self.bindings['toggleDictation']['shortcut']} after the rebind, not {new_toggle}",
+        )
+        check(hotkey_grabbed(new_toggle), f"Scribe does not hold {new_toggle} after the rebind")
+        check(not hotkey_grabbed(old_toggle), f"{old_toggle} is still held after the rebind")
+        target = self.targets["A"]
+        sentinel = "clipboard before the rebound toggle"
+        self.prepare(target, sentinel)
+        self.use_clip("rebound_combo")
+        previous, played = last_transcript(), clips_finished()
+        self.keys.press(new_toggle)
+        wait_recording()
+        wait_clip_played(played)
+        self.keys.press(new_toggle)
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], key_words(CLIPS["rebound_combo"]), "The transcript")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+
+        # A key another program holds: refused alone, in a plain sentence.
+        check(not hotkey_grabbed(taken), f"{taken} is held before the runner takes it")
+        hold_as_another_program(taken)
+        try:
+            log_before = log_mark()
+            reply = self.commands.try_invoke("rebind_hotkey", {"action": "pasteLastTranscript", "shortcut": taken.text})
+            check(reply is not None and not reply.get("ok"), f"Rebinding to {taken}, which the runner holds, succeeded: {reply}")
+            error = str(reply.get("error"))
+            print(f"Rebind to a taken key answered: {error}")
+            expected = (
+                f"Could not register {taken.text}. Another app may already be using this shortcut. "
+                "Choose a different hotkey."
+            )
+            check(expected in error, f"The taken key's error is {error!r}, expected {expected!r}")
+            check("HotKey {" not in error, f"The taken key's error shows a debug dump: {error!r}")
+            logged = [line for line in log_since(log_before).splitlines() if TAKEN_LOG in line]
+            check(logged, f"The log has no line saying {taken} {TAKEN_LOG!r}")
+            check("HotKey {" not in logged[0], f"The log line is a debug dump: {logged[0]!r}")
+            print(f"Log: {logged[0]}")
+            self.use_bindings("get_hotkey_status")
+            check(
+                self.bindings["pasteLastTranscript"]["shortcut"] == old_paste.text,
+                f"Paste is {self.bindings['pasteLastTranscript']['shortcut']} after the refused rebind, not {old_paste}",
+            )
+            check(hotkey_grabbed(old_paste), f"Scribe let go of {old_paste} when {taken} was refused")
+            check(hotkey_grabbed(new_toggle), f"Scribe let go of {new_toggle} when {taken} was refused")
+        finally:
+            release_runner_hotkey()
+        check(not hotkey_grabbed(taken), f"{taken} is still held once the runner let it go")
 
     def no_folder_mismatch(self) -> None:
         """The engine and Tauri resolved the same folders at startup: the app
@@ -2541,6 +3005,8 @@ class Run:
                     ("A second launch with `toggle` runs the dictation", self.second_launch_toggles_dictation),
                     ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
                     ("Launch at startup: an entry the autostart plugin wrote is switched off and on", self.plugin_sign_in_entry_is_migrated),
+                    ("The notify command shows a notification and open_link refuses anything but https", self.notify_and_link_commands),
+                    ("Open logs folder shows the folder in File Explorer", self.open_logs_folder_shows_a_window),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
                     ("A slow app still pastes the dictation", self.slow_app_paste),
@@ -2552,11 +3018,20 @@ class Run:
                     ("Switching apps mid-dictation pastes nowhere", self.switch_apps),
                     ("Paste last transcript", self.paste_last),
                     ("Discard a dictation", self.discard),
+                    ("Muted microphone: toggle records nothing and says why; unmuted it works", self.muted_mic_toggle),
+                    ("Microphone blocked for desktop apps: hold to talk records nothing", self.blocked_mic_hold),
+                    ("No microphone: toggle records nothing and says why", self.missing_mic),
+                    ("A microphone that sent only digital silence: no transcript, says check the mute switch", self.silent_mic),
+                    ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
                 self.default_hotkey_group()
                 for name, body in [
+                    (
+                        "Hotkeys: a rebind in Settings holds the new key, which dictates; a key another app holds is refused alone",
+                        self.rebind_and_taken_key,
+                    ),
                     ("Keep the speech model loaded off: loads on dictation, unloads after a minute", self.keep_loaded_off),
                     ("Parakeet v3: switch engines, dictate, never both loaded", self.parakeet_engine),
                     ("Never two speech models in memory at once", self.never_two_models),
@@ -2568,6 +3043,10 @@ class Run:
                 # app no longer needs to be running.
                 self.scenario("The app log is Scribe Dev.log, in its usual folder and format", self.log_file_in_place)
                 self.scenario("The engine's folders match Tauri's (app log)", self.no_folder_mismatch)
+                self.scenario(
+                    "An installed copy sends its notifications as the app and Windows keeps them",
+                    self.installed_copy_sends_as_the_app,
+                )
                 # Last: it starts Scribe again and ends it with an update.
                 self.scenario(
                     "An in-app update shuts Scribe down before the installer starts",

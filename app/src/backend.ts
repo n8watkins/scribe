@@ -1076,6 +1076,18 @@ export function collectDiagnostics(): Promise<string> {
   return invoke("collect_diagnostics");
 }
 
+/** Shows a system notification (the backend's own, `scribe_desktop::notify`).
+ * The caller checks the notifications setting first. */
+export function notify(title: string, body: string): Promise<void> {
+  return invoke("notify", { title, body });
+}
+
+/** Opens an `https` link in the user's browser; the backend refuses any
+ * other kind of link. */
+export function openLink(url: string): Promise<void> {
+  return invoke("open_link", { url });
+}
+
 export function openReleasePage(url?: string): Promise<void> {
   return invoke("open_release_page", { url });
 }
@@ -1108,6 +1120,26 @@ export function resetHotkeysToDefaults(): Promise<HotkeyStatus> {
  * running Scribe Dev alone with your real binds. */
 export function loadProductionHotkeyDefaults(): Promise<HotkeyStatus> {
   return invoke("load_production_hotkey_defaults");
+}
+
+/** Codes of a recording refused because the microphone is muted, blocked,
+ * missing or silent (crates/scribe-core/src/mic_check.rs). Scribe already
+ * said so (error sound, notification and a `scribe:microphone-off` toast), so
+ * callers show nothing more for these. */
+const MICROPHONE_OFF_CODES = new Set([
+  "microphone_muted",
+  "microphone_access_off",
+  "microphone_blocked",
+  "no_microphone_selected",
+  "microphone_silent",
+]);
+
+export function isMicrophoneOffError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = (error as CommandError).code;
+  return typeof code === "string" && MICROPHONE_OFF_CODES.has(code);
 }
 
 export function commandErrorMessage(error: unknown): string {

@@ -328,6 +328,21 @@ fn process_second_launch(launch: scribe_desktop::instance::SecondLaunch) {
     let _ = window.set_focus();
 }
 
+/// A press or release of a global hotkey (`scribe_desktop::hotkeys`,
+/// replacing the global-shortcut plugin's handler), on the hotkey service's
+/// delivery thread. Setup manages the Core before it registers a hotkey;
+/// this guards the engine work a key press starts if that order ever changes.
+fn handle_hotkey(
+    shortcut: scribe_desktop::hotkeys::HotKey,
+    event: scribe_desktop::hotkeys::GlobalHotKeyEvent,
+) {
+    let Some(core) = APP_HANDLE.get().and_then(|app| app.try_state::<Core>()) else {
+        log::warn!("Scribe is still starting; ignored a hotkey");
+        return;
+    };
+    hotkeys::handle_shortcut(&core, &shortcut, event);
+}
+
 /// Starts Scribe's log (`scribe_desktop::logging`) where `tauri-plugin-log`
 /// wrote it: the app's log folder (Tauri's `app_log_dir()`, the engine's
 /// `Paths::log_dir()`), in a file named after the product (`Scribe.log`,
@@ -395,24 +410,8 @@ pub fn run() {
             }
         };
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    // Setup manages the Core before it registers a hotkey;
-                    // this guards the engine work a key press starts if that
-                    // order ever changes.
-                    let Some(core) = app.try_state::<Core>() else {
-                        log::warn!("Scribe is still starting; ignored a hotkey");
-                        return;
-                    };
-                    hotkeys::handle_shortcut(&core, shortcut, event);
-                })
-                .build(),
-        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(platform_script())
         .setup(move |app| {
             // Tauri ends the process without running destructors, so the
@@ -435,10 +434,22 @@ pub fn run() {
                 Vec::<String>::new(),
                 "the engine's folders differ from Tauri's"
             );
+            // The global hotkey service (`scribe_desktop::hotkeys`, replacing
+            // the global-shortcut plugin), which the host registers through.
+            // It holds no key until `hotkeys::setup` below. On macOS its
+            // manager lives on this, the main thread, reached through Tauri.
+            let main_thread = app.handle().clone();
+            let hotkey_service =
+                scribe_desktop::hotkeys::HotkeyService::start(handle_hotkey, move |task| {
+                    main_thread
+                        .run_on_main_thread(task)
+                        .map_err(|error| error.to_string())
+                })?;
             // Before anything can run engine code that touches the tray or a
             // window, an event or a folder.
-            let host: std::sync::Arc<dyn host::Host> =
-                std::sync::Arc::new(tauri_host::TauriHost::new(app.handle().clone(), paths));
+            let host: std::sync::Arc<dyn host::Host> = std::sync::Arc::new(
+                tauri_host::TauriHost::new(app.handle().clone(), paths, hotkey_service),
+            );
             let app_data_dir = app.path().app_data_dir()?;
             let audio_temp_dir = app.path().app_cache_dir()?.join("recordings");
             std::fs::create_dir_all(&app_data_dir)?;
@@ -827,6 +838,9 @@ pub fn run() {
             commands::sync::github_disconnect,
             commands::sync::github_sync_now,
             commands::sync::github_sync_activity,
+            // system
+            commands::system::notify,
+            commands::system::open_link,
             // shell
             commands::shell::open_dashboard,
             commands::shell::save_window_size,
@@ -967,7 +981,7 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 79] = [
+    const COMMANDS: [&str; 81] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",
@@ -1013,9 +1027,11 @@ mod command_list_tests {
         "list_recent_transcripts",
         "llm_status",
         "load_production_hotkey_defaults",
+        "notify",
         "open_dashboard",
         "open_data_folder",
         "open_failed_recordings_folder",
+        "open_link",
         "open_logs_folder",
         "open_models_folder",
         "open_release_page",
@@ -1088,10 +1104,11 @@ mod command_list_tests {
             ("sync", include_str!("commands/sync.rs")),
             ("status", include_str!("commands/status.rs")),
             ("shell", include_str!("commands/shell.rs")),
+            ("system", include_str!("commands/system.rs")),
         ];
         let mut defined = 0;
         for (_, source) in domains {
-            defined += source.matches("#[tauri::command]").count();
+            defined += source.matches("#[tauri::command").count();
         }
         assert_eq!(
             defined,
@@ -1239,6 +1256,60 @@ mod startup_order_tests {
         );
     }
 
+    /// Notifications and links go through `scribe_desktop::{notify, open}`
+    /// (Phase 2 step 5): neither plugin is registered, a dependency, a
+    /// capability or a webview package any more, and the host and the
+    /// commands call the crate.
+    #[test]
+    fn notifications_and_links_are_ours() {
+        // Written in pieces so this test does not find itself.
+        for (crate_name, package, permission) in [
+            (
+                concat!("tauri", "-plugin", "-notification"),
+                concat!("plugin", "-notification"),
+                concat!("notification", ":"),
+            ),
+            (
+                concat!("tauri", "-plugin", "-opener"),
+                concat!("plugin", "-opener"),
+                concat!("opener", ":"),
+            ),
+        ] {
+            let ident = crate_name.replace('-', "_");
+            for (file, source) in [
+                ("lib.rs", include_str!("lib.rs")),
+                ("tauri_host.rs", include_str!("tauri_host.rs")),
+                ("commands/shell.rs", include_str!("commands/shell.rs")),
+                ("commands/system.rs", include_str!("commands/system.rs")),
+            ] {
+                let used = source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"));
+                assert!(
+                    !used.into_iter().any(|line| line.contains(&ident)),
+                    "{crate_name} is used again in {file}"
+                );
+            }
+            assert!(
+                !include_str!("../Cargo.toml").contains(crate_name),
+                "{crate_name} is a dependency again"
+            );
+            assert!(
+                !include_str!("../capabilities/default.json").contains(permission),
+                "the {permission} permission is granted again"
+            );
+            assert!(
+                !include_str!("../../package.json").contains(package),
+                "@tauri-apps/{package} is a webview dependency again"
+            );
+        }
+        let host = include_str!("tauri_host.rs");
+        assert!(host.contains("scribe_desktop::notify::show("));
+        assert!(host.contains("scribe_desktop::open::path("));
+        assert!(host.contains("scribe_desktop::open::link("));
+        assert!(include_str!("commands/shell.rs").contains("scribe_desktop::open::link("));
+    }
+
     /// Setup creates the windows only after the last `manage()` call, so no
     /// command can run before the state it reads exists.
     #[test]
@@ -1274,6 +1345,12 @@ mod startup_order_tests {
         let end = start + source[start..].find(".on_window_event(").unwrap();
         let setup = &source[start..end];
         let steps = [
+            // The app handle first: the hotkey handler reaches the Core
+            // through it.
+            "APP_HANDLE.set(",
+            // The hotkey service the host registers through, before the host.
+            "HotkeyService::start(",
+            "TauriHost::new(",
             "Database::open(",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
@@ -1330,9 +1407,14 @@ mod startup_order_tests {
             source[remote..guard].contains("try_state::<Core>()"),
             "a remote command must wait for the Core"
         );
-        let shortcuts = source
-            .find("tauri_plugin_global_shortcut::Builder")
-            .unwrap();
+        // The hotkey service's handler is `handle_hotkey`, and only it.
+        // (Whitespace aside: a Windows checkout may have CRLF line ends.)
+        let start = setup.find("HotkeyService::start(").unwrap() + "HotkeyService::start(".len();
+        assert!(
+            setup[start..].trim_start().starts_with("handle_hotkey,"),
+            "the hotkey service must hand presses to handle_hotkey"
+        );
+        let shortcuts = source.find("fn handle_hotkey(").unwrap();
         let handle = shortcuts
             + source[shortcuts..]
                 .find("hotkeys::handle_shortcut(&core,")

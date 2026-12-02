@@ -91,6 +91,25 @@ impl ClipboardLoan {
     }
 }
 
+/// Which privacy switch stops Scribe from hearing the microphone. Only
+/// Windows has one Scribe can read without asking for anything: `None`
+/// (nothing known) here. macOS asks for its microphone permission when a
+/// recording starts, and Linux has no such switch.
+#[cfg(not(windows))]
+pub fn microphone_privacy_block() -> Result<Option<crate::mic_check::MicOff>, String> {
+    Ok(None)
+}
+
+/// Whether the capture endpoint is muted at the system level: `None` (not
+/// known) outside Windows. A muted mic here still gets the digital-silence
+/// check once recording starts (`crate::mic_check`).
+#[cfg(not(windows))]
+pub fn capture_endpoint_muted(
+    _endpoint: crate::mic_check::CaptureEndpoint<'_>,
+) -> Result<Option<bool>, String> {
+    Ok(None)
+}
+
 /// The paste shortcut, as the user presses it here, for messages that ask
 /// the user to paste themselves.
 pub const PASTE_SHORTCUT: &str = if cfg!(target_os = "macos") {

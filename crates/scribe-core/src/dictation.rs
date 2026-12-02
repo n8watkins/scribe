@@ -109,6 +109,23 @@ fn transcribe_recording_checked(
     })?);
     let cleanup = WavCleanup::new(wav_path.clone());
 
+    // The microphone sent nothing but exact zeros from start to stop: there
+    // is nothing to transcribe, and "Nothing heard" would hide the cause.
+    // (A disconnect mid-recording already told the user what happened.)
+    if recording.digital_silence && !recording.disconnected {
+        log::warn!(
+            "Session {} was digital silence from start to stop ({} ms); not transcribing it",
+            recording.session_id,
+            recording.duration_ms
+        );
+        if let Some(handle) = incremental {
+            handle.cancel();
+        }
+        cleanup.remove();
+        finish_silent_recording(Parts::of(core));
+        return Ok(None);
+    }
+
     let result =
         transcribe_recording_inner(core, recording, wav_path.clone(), incremental, stopped);
     match &result {
@@ -326,7 +343,7 @@ fn transcribe_recording_inner(
             model_id
         );
         transition_after_empty(parts);
-        emit_dictation_empty(host);
+        nothing_heard(parts);
         return Ok(None);
     };
 
@@ -676,11 +693,31 @@ pub struct DictationEmptyPayload {
 }
 
 /// Tells the frontend that a dictation finished without producing any text,
-/// so it can show a gentle info toast instead of an error.
-pub(crate) fn emit_dictation_empty(host: &dyn Host) {
-    host.emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
-        message: EMPTY_DICTATION_MESSAGE.to_string(),
-    }));
+/// so it can show a gentle info toast instead of an error. On its own (a
+/// quick tap too short to transcribe) no sound beyond the stop cue.
+pub(crate) fn emit_dictation_empty(parts: Parts) {
+    parts
+        .host
+        .emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
+            message: EMPTY_DICTATION_MESSAGE.to_string(),
+        }));
+}
+
+/// A dictation was transcribed and heard nothing: "Nothing heard", plus the
+/// error cue (the player waits for the stop cue to finish first), so it never
+/// passes in silence.
+fn nothing_heard(parts: Parts) {
+    emit_dictation_empty(parts);
+    crate::sounds::play(parts.backend, crate::sounds::Cue::Error);
+}
+
+/// A dictation that was digital silence from start to stop: back to Idle
+/// like an empty transcript, and the user is told to check the mute switch
+/// (error cue, notification, `scribe:microphone-off`) in place of "Nothing
+/// heard".
+fn finish_silent_recording(parts: Parts) {
+    transition_after_empty(parts);
+    crate::mic_check::announce(parts, crate::mic_check::MicOff::Silent);
 }
 
 /// Self-heals the Error state: after ERROR_RECOVERY_DELAY the app returns to
@@ -860,6 +897,7 @@ mod engine_tests {
             is_note,
             is_transform: false,
             disconnected: false,
+            digital_silence: false,
         }
     }
 
@@ -878,13 +916,60 @@ mod engine_tests {
     #[test]
     fn an_empty_dictation_sends_its_message() {
         let fixture = Fixture::new();
-        emit_dictation_empty(fixture.host.as_ref());
+        crate::sounds::tests::take_played();
+        emit_dictation_empty(fixture.parts());
         assert_eq!(
             fixture.sent(),
             [(
                 "scribe:dictation-empty",
                 json!({"message": EMPTY_DICTATION_MESSAGE})
             )]
+        );
+        assert!(
+            crate::sounds::tests::take_played().is_empty(),
+            "a quick tap that was too short does not buzz"
+        );
+    }
+
+    #[test]
+    fn a_dictation_that_heard_nothing_plays_the_error_cue() {
+        let fixture = Fixture::new();
+        crate::sounds::tests::take_played();
+        nothing_heard(fixture.parts());
+        assert_eq!(
+            fixture.sent(),
+            [(
+                "scribe:dictation-empty",
+                json!({"message": EMPTY_DICTATION_MESSAGE})
+            )]
+        );
+        assert_eq!(
+            crate::sounds::tests::take_played(),
+            [crate::sounds::Cue::Error]
+        );
+    }
+
+    #[test]
+    fn an_all_silent_dictation_says_check_the_mute_switch_instead_of_nothing_heard() {
+        let fixture = Fixture::new();
+        fixture.drive(&TO_TRANSCRIBING);
+        crate::sounds::tests::take_played();
+        finish_silent_recording(fixture.parts());
+        assert_eq!(fixture.status(), AppStatus::Idle);
+        let sent = fixture.sent();
+        assert!(sent
+            .iter()
+            .all(|(name, _)| *name != "scribe:dictation-empty"));
+        assert!(sent.contains(&(
+            "scribe:microphone-off",
+            json!({
+                "reason": "silent",
+                "message": "Your microphone is sending no sound. Check its mute switch."
+            })
+        )));
+        assert_eq!(
+            crate::sounds::tests::take_played(),
+            [crate::sounds::Cue::Error]
         );
     }
 

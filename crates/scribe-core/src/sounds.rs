@@ -61,6 +61,10 @@ pub enum Cue {
     Start,
     /// Falling two-tone blip: a recording stopped.
     Stop,
+    /// Low falling two-tone buzz: the microphone is off (muted, blocked,
+    /// missing or silent), or a dictation heard nothing. Played after any cue
+    /// still sounding, never on top of it.
+    Error,
 }
 
 /// One sine blip inside a cue.
@@ -96,6 +100,29 @@ const STOP_TONES: [Tone; 2] = [
         duration_s: 0.075,
     },
 ];
+
+/// Low and falling, an octave and more under the stop cue, and a little
+/// longer than either blip, so it is never taken for the stop cue.
+const ERROR_TONES: [Tone; 2] = [
+    Tone {
+        frequency_hz: 220.0,
+        start_s: 0.0,
+        duration_s: 0.075,
+    },
+    Tone {
+        frequency_hz: 165.0,
+        start_s: 0.075,
+        duration_s: 0.085,
+    },
+];
+
+/// The silence between a cue still sounding and an error cue queued behind
+/// it, so the two are heard one after the other.
+const ERROR_CUE_GAP: Duration = Duration::from_millis(40);
+
+/// Peak of `sin x + sin 3x / 3 + sin 5x / 5`, the buzz waveform before it is
+/// scaled to full scale.
+const BUZZ_PEAK: f32 = 0.933_333_3;
 
 /// Peak gain of each blip (full scale is 1.0).
 const PEAK_GAIN: f32 = 0.15;
@@ -148,6 +175,20 @@ impl Cue {
         match self {
             Cue::Start => &START_TONES,
             Cue::Stop => &STOP_TONES,
+            Cue::Error => &ERROR_TONES,
+        }
+    }
+
+    /// One cycle of the cue's waveform at `phase` radians, peaking at 1.0.
+    /// The start and stop cues are pure sines. The error cue adds the third
+    /// and fifth harmonics: a buzz, and audible on laptop speakers that
+    /// barely play its 165-220 Hz fundamental.
+    fn waveform(self, phase: f32) -> f32 {
+        match self {
+            Cue::Start | Cue::Stop => phase.sin(),
+            Cue::Error => {
+                (phase.sin() + (3.0 * phase).sin() / 3.0 + (5.0 * phase).sin() / 5.0) / BUZZ_PEAK
+            }
         }
     }
 }
@@ -288,6 +329,8 @@ impl Dispatcher {
 /// audio: the only wait is a short lock around handing the cue over. `state`
 /// is where the player reads the Sounds setting from.
 pub fn play(state: &BackendState, cue: Cue) {
+    #[cfg(test)]
+    tests::PLAYED.with(|played| played.borrow_mut().push(cue));
     let request = Request {
         event: Event::Cue(cue),
         queued_at: Instant::now(),
@@ -535,10 +578,16 @@ where
             return;
         }
 
+        // An error cue waits for the cue still sounding (the stop cue of the
+        // dictation that heard nothing), so the two never blur together.
+        let delay = match cue {
+            Cue::Error => error_cue_delay(self.last_cue_end, now),
+            Cue::Start | Cue::Stop => Duration::ZERO,
+        };
         // Render before taking the lock the output callback needs.
-        let samples = render(cue, output.sample_rate);
+        let samples = render_after(cue, output.sample_rate, delay);
         lock(&output.mixer).add(samples);
-        self.last_cue_end = Some(now + Duration::from_secs_f32(cue_length_s(cue)));
+        self.last_cue_end = Some(now + delay + Duration::from_secs_f32(cue_length_s(cue)));
         if cue == Cue::Start {
             self.recording_since = Some(now);
             self.reopened = false;
@@ -645,6 +694,26 @@ fn cue_length_s(cue: Cue) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// How long an error cue arriving at `now` waits: until the cue still
+/// sounding has finished, plus a short gap. Nothing when the output is quiet.
+fn error_cue_delay(last_cue_end: Option<Instant>, now: Instant) -> Duration {
+    match last_cue_end {
+        Some(end) if end > now => end.duration_since(now) + ERROR_CUE_GAP,
+        _ => Duration::ZERO,
+    }
+}
+
+/// [`render`] after `delay` of silence, so a cue mixed in now starts later.
+fn render_after(cue: Cue, sample_rate: u32, delay: Duration) -> Vec<f32> {
+    let lead = (delay.as_secs_f64() * f64::from(sample_rate)).round() as usize;
+    if lead == 0 {
+        return render(cue, sample_rate);
+    }
+    let mut samples = vec![0.0; lead];
+    samples.extend(render(cue, sample_rate));
+    samples
+}
+
 /// Renders `cue` as mono samples at `sample_rate`.
 fn render(cue: Cue, sample_rate: u32) -> Vec<f32> {
     let rate = sample_rate as f32;
@@ -658,7 +727,7 @@ fn render(cue: Cue, sample_rate: u32) -> Vec<f32> {
                 .map(|tone| {
                     let local = t - tone.start_s;
                     envelope(local, tone.duration_s)
-                        * (std::f32::consts::TAU * tone.frequency_hz * local).sin()
+                        * cue.waveform(std::f32::consts::TAU * tone.frequency_hz * local)
                 })
                 .sum();
             sum.clamp(-1.0, 1.0)
@@ -854,6 +923,17 @@ pub(crate) mod tests {
     /// Counts [`recording_ended`] calls, for the audio.rs test.
     pub(crate) static RECORDING_ENDED_NOTICES: AtomicUsize = AtomicUsize::new(0);
 
+    thread_local! {
+        /// The cues [`play`] was asked for on this test's thread.
+        pub(crate) static PLAYED: std::cell::RefCell<Vec<Cue>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The cues asked for on this thread since the last call.
+    pub(crate) fn take_played() -> Vec<Cue> {
+        PLAYED.with(|played| std::mem::take(&mut *played.borrow_mut()))
+    }
+
     /// Sign changes in `samples[from..to]`.
     fn zero_crossings(samples: &[f32], from: usize, to: usize) -> usize {
         samples[from..to]
@@ -923,7 +1003,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cues_never_clip() {
-        for cue in [Cue::Start, Cue::Stop] {
+        for cue in [Cue::Start, Cue::Stop, Cue::Error] {
             for rate in [22_050, 44_100, 48_000, 96_000] {
                 let samples = render(cue, rate);
                 let peak = peak(&samples);
@@ -942,7 +1022,7 @@ pub(crate) mod tests {
         // A tone switched on or off abruptly reaches near its peak within the
         // first or last millisecond (most of a cycle at 440-880 Hz). The
         // envelope keeps both edges about 40 dB under the peak.
-        for cue in [Cue::Start, Cue::Stop] {
+        for cue in [Cue::Start, Cue::Stop, Cue::Error] {
             for rate in [44_100, 48_000] {
                 let samples = render(cue, rate);
                 let one_ms = rate as usize / 1_000;
@@ -967,6 +1047,107 @@ pub(crate) mod tests {
                 "{cue:?} clicks at the hand-over"
             );
         }
+        let samples = render(Cue::Error, RATE);
+        let handover = (0.075 * RATE as f32) as usize;
+        let one_ms = RATE as usize / 1_000;
+        let around = peak(&samples[handover - one_ms / 2..handover + one_ms / 2]);
+        assert!(around < PEAK_GAIN / 100.0, "the error cue clicks");
+    }
+
+    #[test]
+    fn error_cue_is_a_low_falling_buzz_from_220_to_165_hz() {
+        let samples = render(Cue::Error, RATE);
+        let first = estimated_frequency(&samples, 0.005, 0.070);
+        let second = estimated_frequency(&samples, 0.080, 0.155);
+        assert!((first - 220.0).abs() < 15.0, "first tone was {first} Hz");
+        assert!((second - 165.0).abs() < 15.0, "second tone was {second} Hz");
+        // Not a pure sine: the third and fifth harmonics make it a buzz.
+        let sine: Vec<f32> = (0..samples.len())
+            .map(|index| {
+                let t = index as f32 / RATE as f32;
+                envelope(t, 0.075) * (std::f32::consts::TAU * 220.0 * t).sin()
+            })
+            .collect();
+        let difference = samples[..3_000]
+            .iter()
+            .zip(&sine[..3_000])
+            .fold(0.0f32, |max, (a, b)| max.max((a - b).abs()));
+        assert!(
+            difference > PEAK_GAIN / 10.0,
+            "the error cue is a pure sine"
+        );
+    }
+
+    #[test]
+    fn error_cue_is_longer_and_lower_than_start_and_stop() {
+        let error = render(Cue::Error, RATE).len();
+        assert_eq!(error, 7_680, "error is 160 ms");
+        assert!(error > render(Cue::Start, RATE).len());
+        assert!(error > render(Cue::Stop, RATE).len());
+        // Every tone of the error cue sits well under every start or stop
+        // tone (the lowest is the stop cue's 440 Hz), so it can't pass for
+        // either.
+        let highest_error = ERROR_TONES
+            .iter()
+            .map(|tone| tone.frequency_hz)
+            .fold(0.0, f32::max);
+        let lowest_other = START_TONES
+            .iter()
+            .chain(&STOP_TONES)
+            .map(|tone| tone.frequency_hz)
+            .fold(f32::MAX, f32::min);
+        assert!(highest_error * 2.0 <= lowest_other);
+    }
+
+    #[test]
+    fn an_error_cue_waits_for_the_cue_still_sounding() {
+        let base = Instant::now();
+        assert_eq!(error_cue_delay(None, base), Duration::ZERO);
+        assert_eq!(error_cue_delay(Some(base), at(base, 10)), Duration::ZERO);
+        let delay = error_cue_delay(Some(at(base, 130)), at(base, 30));
+        assert_eq!(delay, Duration::from_millis(140), "100 ms left + 40 ms gap");
+
+        let delayed = render_after(Cue::Error, RATE, Duration::from_millis(140));
+        let lead = RATE as usize * 140 / 1_000;
+        assert_eq!(delayed.len(), lead + render(Cue::Error, RATE).len());
+        assert!(delayed[..lead].iter().all(|sample| *sample == 0.0));
+        assert_eq!(&delayed[lead..], &render(Cue::Error, RATE)[..]);
+    }
+
+    #[test]
+    fn the_player_plays_an_error_cue_after_the_stop_cue_not_over_it() {
+        let fake = Fake::new();
+        let mut player = fake.player();
+        let base = Instant::now();
+        player.step(cue(Cue::Stop, base), base);
+        // "Nothing heard" lands 5 ms later, while the 130 ms stop cue sounds.
+        player.step(cue(Cue::Error, at(base, 5)), at(base, 5));
+        let mixer = fake.mixers.borrow().last().cloned().expect("a stream");
+        let voices: Vec<Vec<f32>> = lock(&mixer)
+            .voices
+            .iter()
+            .map(|voice| voice.samples.clone())
+            .collect();
+        assert_eq!(voices.len(), 2, "both cues are in the mix");
+        let stop_len = render(Cue::Stop, RATE).len();
+        // The error cue's own sound starts only once the stop cue is over
+        // (it was mixed in 5 ms after the stop cue started).
+        let lead = voices[1].iter().position(|sample| *sample != 0.0).unwrap();
+        let five_ms = RATE as usize * 5 / 1_000;
+        assert!(
+            lead + five_ms >= stop_len,
+            "the error cue starts {} samples before the stop cue ends",
+            stop_len - (lead + five_ms)
+        );
+        // The stream's timers count the error cue's wait: 130 ms stop cue,
+        // 40 ms gap, 160 ms error cue.
+        let end = player.last_cue_end.expect("a cue end");
+        let expected = at(base, 330);
+        assert!(
+            end.max(expected) - end.min(expected) < Duration::from_millis(1),
+            "the error cue ends {:?} after the stop cue started",
+            end - base
+        );
     }
 
     #[test]

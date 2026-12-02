@@ -2,7 +2,8 @@
 //!
 //! Each file is owned by one lane of the core split (docs/CORE-SPLIT.md):
 //! `audio`, `output`, `models`, `hotkeys`, `data`, `sync` and `status`.
-//! `shell` holds the commands that belong to the shell itself. Commands keep
+//! `shell` holds the commands that belong to the shell itself, and `system`
+//! what a window asks of the desktop (a notification, a link). Commands keep
 //! the names the windows call them by; `lib.rs` registers every one.
 
 pub mod audio;
@@ -13,6 +14,7 @@ pub mod output;
 pub mod shell;
 pub mod status;
 pub mod sync;
+pub mod system;
 
 use scribe_core::{core::Core, error::CommandError};
 

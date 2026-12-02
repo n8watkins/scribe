@@ -12,22 +12,25 @@ use scribe_core::{
     paths::Paths,
     settings::AppSettings,
 };
-use scribe_desktop::autostart::{self, Entry};
+use scribe_desktop::{
+    autostart::{self, Entry},
+    hotkeys::{HotKey, HotkeyService},
+    notify::Sender,
+};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, Shortcut};
-use tauri_plugin_notification::NotificationExt as _;
-use tauri_plugin_opener::OpenerExt as _;
 
 /// The engine's host in the Tauri shell: events go to every webview through
-/// `app.emit`, the tray and the main window are the shell's own.
+/// `app.emit`, the tray and the main window are the shell's own; the global
+/// hotkeys are held by `scribe_desktop::hotkeys`.
 pub struct TauriHost {
     app: AppHandle,
     paths: Paths,
     flavor: Flavor,
+    hotkeys: HotkeyService,
 }
 
 impl TauriHost {
-    pub fn new(app: AppHandle, paths: Paths) -> Self {
+    pub fn new(app: AppHandle, paths: Paths, hotkeys: HotkeyService) -> Self {
         let flavor = Flavor::from_identifier(&app.config().identifier);
         // The startup entry is written under the product name (`package_info().name`, as the
         // autostart plugin did) but read under the flavour's
@@ -42,7 +45,12 @@ impl TauriHost {
             );
         }
         debug_assert_eq!(product_name, flavor.product_name());
-        Self { app, paths, flavor }
+        Self {
+            app,
+            paths,
+            flavor,
+            hotkeys,
+        }
     }
 
     /// The sign-in entry for this copy, named after the product ("Scribe",
@@ -108,45 +116,32 @@ impl Host for TauriHost {
     }
 
     fn open_path(&self, path: &Path) -> Result<(), String> {
-        self.app
-            .opener()
-            .open_path(path.to_string_lossy(), None::<&str>)
-            .map_err(|error| error.to_string())
+        scribe_desktop::open::path(path)
     }
 
     fn open_url(&self, url: &str) -> Result<(), String> {
-        self.app
-            .opener()
-            .open_url(url, None::<&str>)
-            .map_err(|error| error.to_string())
+        scribe_desktop::open::link(url)
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        self.app
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show()
-            .map_err(|error| error.to_string())
+        let sender = Sender::for_this_app(&self.app.config().identifier);
+        scribe_desktop::notify::show(&sender, title, body)
     }
 
-    fn register_shortcut(&self, shortcut: Shortcut) -> Result<(), String> {
-        self.app
-            .global_shortcut()
+    fn register_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
+        self.hotkeys
             .register(shortcut)
             .map_err(|error| error.to_string())
     }
 
-    fn unregister_shortcut(&self, shortcut: Shortcut) -> Result<(), String> {
-        self.app
-            .global_shortcut()
+    fn unregister_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
+        self.hotkeys
             .unregister(shortcut)
             .map_err(|error| error.to_string())
     }
 
-    fn is_shortcut_registered(&self, shortcut: Shortcut) -> bool {
-        self.app.global_shortcut().is_registered(shortcut)
+    fn is_shortcut_registered(&self, shortcut: HotKey) -> bool {
+        self.hotkeys.is_registered(shortcut)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

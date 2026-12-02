@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Check,
   ChevronDown,
@@ -26,6 +25,7 @@ import {
   deleteModel,
   downloadModel,
   listModels,
+  openLink,
   openModelsFolder,
   retryModelDownload,
   selectModel,
@@ -564,7 +564,7 @@ export function ModelsView({
                                 href={model.credit.licenseUrl}
                                 onClick={(event) => {
                                   event.preventDefault();
-                                  void openUrl(model.credit!.licenseUrl);
+                                  void openLink(model.credit!.licenseUrl);
                                 }}
                               >
                                 {model.credit.license}

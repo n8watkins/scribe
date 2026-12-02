@@ -11,9 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, ModelInfo } from "../backend";
 import type { ViewActions } from "../types";
 
-const { deleteModelMock, listModelsMock } = vi.hoisted(() => ({
+const { deleteModelMock, listModelsMock, openLinkMock } = vi.hoisted(() => ({
   deleteModelMock: vi.fn(),
   listModelsMock: vi.fn(),
+  openLinkMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -27,6 +28,7 @@ vi.mock("../backend", async (importOriginal) => {
     deleteModel: deleteModelMock,
     getEngineStatus: vi.fn(() => new Promise(() => {})),
     listModels: listModelsMock,
+    openLink: openLinkMock,
   };
 });
 
@@ -117,6 +119,33 @@ describe("ModelsView delete", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(deleteModelMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("ModelsView license link", () => {
+  const credit = {
+    text: "NVIDIA Parakeet TDT 0.6B v3, licensed",
+    license: "CC BY 4.0",
+    licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+    sourceUrl: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+  };
+
+  beforeEach(() => {
+    openLinkMock.mockReset();
+    openLinkMock.mockResolvedValue(undefined);
+    listModelsMock.mockReset();
+    listModelsMock.mockResolvedValue([{ ...tinyEn, credit }]);
+  });
+
+  it("opens the license through the backend, not in the window", async () => {
+    render(<ModelsView actions={actions} settings={settings} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /browse models/i }),
+    );
+    const link = await screen.findByRole("link", { name: "CC BY 4.0" });
+    // The click is the app's to handle: the webview never navigates away.
+    expect(fireEvent.click(link)).toBe(false);
+    expect(openLinkMock).toHaveBeenCalledWith(credit.licenseUrl);
   });
 });
 

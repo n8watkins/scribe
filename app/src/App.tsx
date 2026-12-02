@@ -2,14 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getName as getAppName } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  isPermissionGranted,
-  requestPermission,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
 import { check as checkUpdaterPackage } from "@tauri-apps/plugin-updater";
 import { detectUpdate, updatesInstallInApp } from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
+import { notifyOutsideApp } from "./lib/notifyOutside";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Download, Eraser, Mic, Minus, Square, X } from "lucide-react";
 import {
@@ -18,6 +14,7 @@ import {
   commandErrorMessage,
   copyLastTranscript,
   getDashboardData,
+  isMicrophoneOffError,
   listMicrophones,
   listModels,
   pasteLastTranscript,
@@ -93,26 +90,10 @@ const EMPTY_CUSTOM_THEME = {
   textMuted: "#000000",
 } as const;
 
-/** Best-effort OS notification for news the user needs while they're in
- * another app. Silently no-ops when notifications are unavailable or denied. */
-async function notifyOutsideApp(title: string, body: string) {
-  try {
-    let granted = await isPermissionGranted();
-    if (!granted) {
-      granted = (await requestPermission()) === "granted";
-    }
-    if (granted) {
-      sendNotification({ title, body });
-    }
-  } catch {
-    // Notifications can be unavailable (permissions, platform); fail quietly.
-  }
-}
-
 /** Fires an OS notification that an update is available, so the user sees it
  * even when Scribe is minimized to the tray (the in-app topbar button can't
- * reach a backgrounded window). Best-effort: requests notification permission
- * once if needed and silently no-ops if denied or unavailable. */
+ * reach a backgrounded window). Best-effort: silently no-ops when the system
+ * cannot show one. */
 async function notifyUpdateAvailable(version: string) {
   await notifyOutsideApp(
     "Scribe update available",
@@ -686,6 +667,16 @@ function App() {
           }
           scheduleRefresh();
         }),
+        // The microphone is muted, blocked, missing or sent only silence, so
+        // nothing was recorded. The user pressed a key expecting a dictation:
+        // always say why (the backend also shows a system notification).
+        listen<{ reason: string; message: string }>(
+          "scribe:microphone-off",
+          (event) => {
+            pushToast({ tone: "error", message: event.payload.message });
+            scheduleRefresh();
+          },
+        ),
         listen<{ message: string }>("scribe:output-failed", (event) => {
           showNotice(event.payload.message, "error");
           scheduleRefresh();
@@ -860,7 +851,11 @@ function App() {
         microphoneId: dashboardData.settings.selectedMicId,
       });
     } catch (error) {
-      setSaveError(commandErrorMessage(error));
+      // An off microphone was already announced (toast, notification and
+      // sound): one message per press.
+      if (!isMicrophoneOffError(error)) {
+        setSaveError(commandErrorMessage(error));
+      }
       await refresh();
     } finally {
       setRecordingBusy(false);

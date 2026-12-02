@@ -1,8 +1,6 @@
 //! Commands that belong to the shell itself (windows, the release page, the
 //! update check), not to an engine domain. No P1-3 lane owns this file.
 
-use tauri_plugin_opener::OpenerExt;
-
 use super::off_main_core;
 use crate::{error::CommandError, settings::AppSettings, settings_store, Core};
 
@@ -48,7 +46,7 @@ pub async fn check_for_update(
 }
 
 #[tauri::command]
-pub fn open_release_page(app: tauri::AppHandle, url: Option<String>) -> Result<(), CommandError> {
+pub fn open_release_page(url: Option<String>) -> Result<(), CommandError> {
     let url = url.unwrap_or_else(|| crate::updates::RELEASES_PAGE_URL.to_string());
     if !url.starts_with("https://github.com/n8watkins/scribe/") {
         return Err(CommandError::new(
@@ -56,7 +54,5 @@ pub fn open_release_page(app: tauri::AppHandle, url: Option<String>) -> Result<(
             "Refusing to open a non-release URL.",
         ));
     }
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|error| CommandError::new("open_url_failed", error.to_string()))
+    scribe_desktop::open::link(&url).map_err(|error| CommandError::new("open_url_failed", error))
 }

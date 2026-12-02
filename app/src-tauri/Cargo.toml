@@ -34,14 +34,11 @@ tauri-build = { version = "2", features = [] }
 scribe-core = { path = "../../crates/scribe-core" }
 # What the shell needs from the desktop outside its windows, replacing the
 # Tauri plugins one by one (docs/NATIVE-PHASE2.md): the log and the sign-in
-# entry so far.
+# entry, the global hotkeys, notifications and opening files and links so far.
 scribe-desktop = { path = "../../crates/scribe-desktop" }
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-tauri-plugin-notification = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
