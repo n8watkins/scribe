@@ -1122,6 +1122,26 @@ export function loadProductionHotkeyDefaults(): Promise<HotkeyStatus> {
   return invoke("load_production_hotkey_defaults");
 }
 
+/** Codes of a recording refused because the microphone is muted, blocked,
+ * missing or silent (crates/scribe-core/src/mic_check.rs). Scribe already
+ * said so (error sound, notification and a `scribe:microphone-off` toast), so
+ * callers show nothing more for these. */
+const MICROPHONE_OFF_CODES = new Set([
+  "microphone_muted",
+  "microphone_access_off",
+  "microphone_blocked",
+  "no_microphone_selected",
+  "microphone_silent",
+]);
+
+export function isMicrophoneOffError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = (error as CommandError).code;
+  return typeof code === "string" && MICROPHONE_OFF_CODES.has(code);
+}
+
 export function commandErrorMessage(error: unknown): string {
   if (error && typeof error === "object") {
     const commandError = error as CommandError;

@@ -14,6 +14,7 @@ import {
   commandErrorMessage,
   copyLastTranscript,
   getDashboardData,
+  isMicrophoneOffError,
   listMicrophones,
   listModels,
   pasteLastTranscript,
@@ -666,6 +667,16 @@ function App() {
           }
           scheduleRefresh();
         }),
+        // The microphone is muted, blocked, missing or sent only silence, so
+        // nothing was recorded. The user pressed a key expecting a dictation:
+        // always say why (the backend also shows a system notification).
+        listen<{ reason: string; message: string }>(
+          "scribe:microphone-off",
+          (event) => {
+            pushToast({ tone: "error", message: event.payload.message });
+            scheduleRefresh();
+          },
+        ),
         listen<{ message: string }>("scribe:output-failed", (event) => {
           showNotice(event.payload.message, "error");
           scheduleRefresh();
@@ -840,7 +851,11 @@ function App() {
         microphoneId: dashboardData.settings.selectedMicId,
       });
     } catch (error) {
-      setSaveError(commandErrorMessage(error));
+      // An off microphone was already announced (toast, notification and
+      // sound): one message per press.
+      if (!isMicrophoneOffError(error)) {
+        setSaveError(commandErrorMessage(error));
+      }
       await refresh();
     } finally {
       setRecordingBusy(false);

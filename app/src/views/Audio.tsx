@@ -4,6 +4,7 @@ import { Cpu, Mic, Play } from "lucide-react";
 import {
   commandErrorMessage,
   getTestClipAudio,
+  isMicrophoneOffError,
   listMicrophones,
   probeGpuDevices,
   recordTestClip,
@@ -132,7 +133,11 @@ export function MicrophoneView({
       await loadMicrophones();
       await actions.refresh();
     } catch (error) {
-      setMicrophonesError(commandErrorMessage(error));
+      // An off microphone was already announced (toast, notification and
+      // sound): one message per press.
+      if (!isMicrophoneOffError(error)) {
+        setMicrophonesError(commandErrorMessage(error));
+      }
     } finally {
       setTestingMic(false);
     }

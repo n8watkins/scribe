@@ -596,6 +596,12 @@ impl Executor for AppExecutor {
 
     fn report(&self, error: CommandError) {
         refresh_tray(&self.core);
+        // A start refused because the microphone is off was already
+        // announced (cue, notification, `scribe:microphone-off`); a
+        // recording error on top would be a second toast for one press.
+        if crate::mic_check::MicOff::from_code(&error.code).is_some() {
+            return;
+        }
         audio::emit_recording_error(self.core.host().as_ref(), error);
     }
 }
@@ -665,7 +671,7 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
         // A quick tap of the toggle hotkey is benign, not an error: the state
         // machine already returned to Idle (AudioTooShort), so just tell the
         // frontend nothing was heard.
-        dictation::emit_dictation_empty(core.host().as_ref());
+        dictation::emit_dictation_empty(crate::dictation_state::Parts::of(core));
         return Ok(());
     }
 

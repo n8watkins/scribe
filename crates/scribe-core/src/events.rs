@@ -17,6 +17,7 @@ use crate::{
     dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
     hotkeys::HotkeyRegistrationFailure,
     incremental::PartialTranscriptEvent,
+    mic_check::MicrophoneOffPayload,
     model_manager::ModelDownloadProgress,
     output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
     replacements_file::ReplacementsInfo,
@@ -90,6 +91,9 @@ pub enum CoreEvent {
     Navigate(NavigatePayload),
     /// `scribe:replacements-changed`: replacements.txt changed outside Scribe.
     ReplacementsChanged(ReplacementsInfo),
+    /// `scribe:microphone-off`: a dictation didn't record (or was dropped)
+    /// because the microphone is muted, blocked, missing or silent.
+    MicrophoneOff(MicrophoneOffPayload),
 }
 
 impl CoreEvent {
@@ -118,6 +122,7 @@ impl CoreEvent {
             Self::OutputFailed(_) => "scribe:output-failed",
             Self::Navigate(_) => "scribe:navigate",
             Self::ReplacementsChanged(_) => crate::replacements_file::REPLACEMENTS_CHANGED_EVENT,
+            Self::MicrophoneOff(_) => "scribe:microphone-off",
         }
     }
 
@@ -186,6 +191,8 @@ mod tests {
             is_note: false,
             is_transform: false,
             disconnected: false,
+            // Engine-side only: never part of the payload.
+            digital_silence: true,
         }
     }
 
@@ -215,6 +222,7 @@ mod tests {
             CoreEvent::OutputFailed(_) => 19,
             CoreEvent::Navigate(_) => 20,
             CoreEvent::ReplacementsChanged(_) => 21,
+            CoreEvent::MicrophoneOff(_) => 22,
         }
     }
 
@@ -525,13 +533,21 @@ mod tests {
                     "skippedLines": [3]
                 }),
             ),
+            (
+                CoreEvent::MicrophoneOff(MicrophoneOffPayload {
+                    reason: crate::mic_check::MicOff::DesktopAppsBlocked,
+                    message: "Blocked.".into(),
+                }),
+                "scribe:microphone-off",
+                json!({"reason": "desktop_apps_blocked", "message": "Blocked."}),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 22);
+        assert_eq!(samples.len(), 23);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -546,7 +562,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 22);
+        assert_eq!(names.len(), 23);
     }
 
     /// The settings event carries the settings the windows read, key for key.
