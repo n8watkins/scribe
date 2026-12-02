@@ -534,8 +534,10 @@ try {
   Set-PluginFeed (Feed "0.98.0" "files/setup98.exe" $sig98)
   $offset = Log-Length $stable.Log
   $null = Start-App $stable.Exe "$base/ok"
-  $middle = Wait-Relaunched $stable.Exe "0.98.0" 300
-  Check "plugin to native: the plugin installed 0.98.0 and it started" ($null -ne $middle)
+  # 0.98.0 may run only seconds before it installs 0.99.0, so its start is
+  # read from the log: only it (not main's build) writes this line.
+  $middle = Wait-Line $stable.Log $offset 'Update install \(native\): starting the 0\.99\.0 setup' 300
+  Check "plugin to native: the plugin installed 0.98.0, which started its own native install" ($null -ne $middle)
   # The copy the plugin's setup started is the first start of 0.98.0: it
   # updates natively from there.
   $relaunched = Wait-Relaunched $stable.Exe "0.99.0" 300
