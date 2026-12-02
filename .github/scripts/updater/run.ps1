@@ -315,6 +315,10 @@ try {
   Stop-Scribe
   $code = (Start-Process $msiexec -ArgumentList "/x `"$Msi98`" /quiet /norestart" -Wait -PassThru).ExitCode
   Check "MSI: msiexec uninstalls it" ($code -eq 0) "(exit code $code)"
+  # The running MSI copy remembered its folder where the NSIS setup looks
+  # for an earlier install (HKCU\Software\<publisher>\Scribe), which would
+  # send the NSIS setup to Program Files; a fresh machine has no such key.
+  Remove-Item -LiteralPath "HKCU:\Software\n8builds.dev\Scribe" -Recurse -Force -ErrorAction SilentlyContinue
 
   # ---- Scribe 0.98.0 --------------------------------------------------------
   Write-Host "Installing Scribe 0.98.0"
