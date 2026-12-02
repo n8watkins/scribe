@@ -140,6 +140,20 @@ describe("App and the engine's updater", () => {
     expect(screen.getByRole("dialog", { name: "Update paused" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // A later check sends the same failure again: it stays dismissed.
+    await emit(
+      snapshot({
+        available: newer,
+        lastChecked: 5,
+        activity: {
+          kind: "failed",
+          version: "0.99.0",
+          message: "The update could not be installed: download failed.",
+          automatic: true,
+        },
+      }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows the chip and one toast for an announced version", async () => {

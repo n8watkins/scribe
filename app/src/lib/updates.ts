@@ -125,6 +125,12 @@ export function updateInfoFrom(
   };
 }
 
+/** An activity's identity by content, so a later event carrying the same
+ * activity (a check that changed something else) is the same one. */
+export function activityKey(activity: UpdateActivity): string {
+  return JSON.stringify(activity);
+}
+
 /** The full-window update screen for an automatic install, or null. */
 export function overlayStateFrom(
   activity: UpdateActivity | undefined,

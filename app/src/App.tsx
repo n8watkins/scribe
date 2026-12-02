@@ -3,12 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { getName as getAppName } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  activityKey,
   checkForUpdates,
   overlayStateFrom,
   updateInfoFrom,
   updatesInstallInApp,
   useUpdateSnapshot,
-  type UpdateActivity,
 } from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
 import { Download, Eraser, Mic, Minus, Square, X } from "lucide-react";
@@ -188,12 +188,14 @@ function App() {
   // observable (the "last checked" line ticks each cycle).
   const lastUpdateCheck = updateSnapshot?.lastChecked ?? null;
   // The branded update screen, shown while an automatic (launch) install
-  // runs or failed; its Continue button dismisses that failure.
-  const [dismissedUpdate, setDismissedUpdate] = useState<UpdateActivity | null>(
-    null,
-  );
+  // runs or failed; its Continue button dismisses that failure. Compared by
+  // content: every state event (a later check, say) is a new object.
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
+  const updateActivityKey = updateSnapshot
+    ? activityKey(updateSnapshot.activity)
+    : null;
   const updateOverlay =
-    updateSnapshot && updateSnapshot.activity !== dismissedUpdate
+    updateSnapshot && updateActivityKey !== dismissedUpdate
       ? overlayStateFrom(updateSnapshot.activity)
       : null;
   // Mirror the auto-update-check setting into a ref so the long-lived focus
@@ -759,7 +761,7 @@ function App() {
         <UpdateOverlay
           state={updateOverlay}
           notes={updateSnapshot?.available?.notes ?? null}
-          onDismiss={() => setDismissedUpdate(updateSnapshot?.activity ?? null)}
+          onDismiss={() => setDismissedUpdate(updateActivityKey)}
         />
       ) : null}
       <TitleBar isDev={isDevFlavor} />
