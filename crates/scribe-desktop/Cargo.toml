@@ -32,6 +32,11 @@ dirs = "7"
 notify-rust = "4.18"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 
+# Global hotkeys (hotkeys.rs): the crate tauri-plugin-global-shortcut 2.4.1
+# wrapped, at the version the engine already names its types from, so
+# `scribe_core::hotkeys` and this crate share one `HotKey`.
+global-hotkey = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 # The sign-in entry's Run value (the version scribe-core reads it with).
 windows-registry = "0.6"
@@ -46,6 +51,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    # The hotkey tests' probe registrations (hotkeys/windows.rs).
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
