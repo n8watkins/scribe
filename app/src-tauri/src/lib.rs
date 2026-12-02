@@ -399,10 +399,27 @@ fn count_start_and_run_safe_mode<R: tauri::Runtime>(context: &tauri::Context<R>)
     };
     let failed_before = START.begin(cache_dir.join(updates::START_COUNT_FILE));
     // A sign-out, restart or shut down ends Scribe on purpose, however soon
-    // after the start; the watch only records that and never delays it.
-    if !scribe_desktop::session::watch_end(|| {
-        log::info!("The Windows session ends; Scribe is ended on purpose");
+    // after the start; the watch records that and never delays it. A close
+    // the Restart Manager asks for (an installer replacing files) must also
+    // end Scribe, promptly: through the usual exit, which stops the engine.
+    if !scribe_desktop::session::watch_end(|end| {
         START.ended_on_purpose();
+        match end {
+            scribe_desktop::session::SessionEnd::Session => {
+                log::info!("The Windows session ends; Scribe is ended on purpose");
+            }
+            scribe_desktop::session::SessionEnd::CloseApp => {
+                log::info!("Windows asks Scribe to close (Restart Manager); exiting");
+                match APP_HANDLE.get() {
+                    Some(app) => app.exit(0),
+                    // Still starting: nothing to stop yet.
+                    None => {
+                        log::logger().flush();
+                        std::process::exit(0);
+                    }
+                }
+            }
+        }
         log::logger().flush();
     }) {
         log::warn!("The end of the Windows session cannot be watched");

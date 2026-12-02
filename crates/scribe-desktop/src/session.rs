@@ -1,6 +1,7 @@
-//! The end of the user's session (sign-out, restart, shut down), so a start
-//! that Windows ends on purpose is not counted as a failed one by the start
-//! guard (`crate::start`).
+//! The end of the user's session (sign-out, restart, shut down) or a close
+//! the Restart Manager asks for (an installer that must replace files), so a
+//! start that Windows ends on purpose is not counted as a failed one by the
+//! start guard (`crate::start`), and a close actually closes.
 //!
 //! On Windows a hidden top-level window on a thread of its own hears
 //! `WM_ENDSESSION` (message-only windows are not sent it) and calls back
@@ -10,15 +11,40 @@
 
 use std::sync::OnceLock;
 
-type Callback = Box<dyn Fn() + Send + Sync>;
+/// Why Windows is ending this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The user signs out, or Windows restarts or shuts down: Windows ends
+    /// the process itself once the callbacks return.
+    Session,
+    /// The Restart Manager asks this app to close (`ENDSESSION_CLOSEAPP`),
+    /// and the session goes on: the app must exit by itself, promptly.
+    CloseApp,
+}
+
+type Callback = Box<dyn Fn(SessionEnd) + Send + Sync>;
 
 /// The callback; one watch per process.
 static ON_END: OnceLock<Callback> = OnceLock::new();
 
-/// Calls `on_end` when Windows ends the session, just before it ends this
-/// process. Returns whether the watch runs (one per process; `false`
-/// elsewhere and on a second call). `on_end` runs on the watch's thread.
-pub fn watch_end(on_end: impl Fn() + Send + Sync + 'static) -> bool {
+/// `ENDSESSION_CLOSEAPP`, the Restart Manager's close, in `WM_ENDSESSION`'s
+/// `lParam`.
+const ENDSESSION_CLOSEAPP: isize = 0x0000_0001;
+
+/// What a `WM_ENDSESSION` with this `lParam` means.
+pub fn session_end_from(lparam: isize) -> SessionEnd {
+    if lparam & ENDSESSION_CLOSEAPP != 0 {
+        SessionEnd::CloseApp
+    } else {
+        SessionEnd::Session
+    }
+}
+
+/// Calls `on_end` when Windows ends the session (just before it ends this
+/// process) or the Restart Manager asks the app to close. Returns whether
+/// the watch runs (one per process; `false` elsewhere and on a second
+/// call). `on_end` runs on the watch's thread.
+pub fn watch_end(on_end: impl Fn(SessionEnd) + Send + Sync + 'static) -> bool {
     if ON_END.set(Box::new(on_end)).is_err() {
         return false;
     }
@@ -58,7 +84,7 @@ mod windows {
             WM_ENDSESSION => {
                 if wparam != 0 {
                     if let Some(on_end) = super::ON_END.get() {
-                        on_end();
+                        on_end(super::session_end_from(lparam));
                     }
                 }
                 0
@@ -117,5 +143,19 @@ mod windows {
                 }
             });
         spawned.is_ok() && answer.recv().unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_manager_close_is_told_from_a_session_end() {
+        assert_eq!(session_end_from(0), SessionEnd::Session);
+        // ENDSESSION_LOGOFF (0x80000000) alone is a sign-out.
+        assert_eq!(session_end_from(0x8000_0000), SessionEnd::Session);
+        assert_eq!(session_end_from(1), SessionEnd::CloseApp);
+        assert_eq!(session_end_from(0x8000_0001), SessionEnd::CloseApp);
     }
 }
