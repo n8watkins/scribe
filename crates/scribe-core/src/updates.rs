@@ -478,10 +478,20 @@ pub trait PluginFallback: Send + Sync {
 pub trait FallbackSteps {
     fn found(&self, version: &str, notes: Option<&str>);
     fn progress(&self, percent: Option<f64>);
-    /// Waits for any dictation to end, records the install, and shows it.
-    /// Called right before the plugin starts the setup.
+    /// Waits for any dictation to end and closes the dictation worker to new
+    /// ones, records the install, and shows it. Called right before the
+    /// plugin starts the setup.
     fn ready_to_install(&self, version: &str);
+    /// The plugin's install failed before it stopped Scribe: no setup ran,
+    /// so the record goes (a later launch may try again) and dictation
+    /// opens again.
+    fn not_started(&self);
 }
+
+/// The exit code the engine asks the shell to exit with for an update's
+/// setup. Only an exit with this code may start the setup: a quit, a
+/// Restart Manager close or a sign-out never becomes an update.
+pub const UPDATE_EXIT_CODE: i32 = 75;
 
 /// A verified setup the engine handed to the shell to start once the engine
 /// has stopped.
@@ -511,6 +521,12 @@ struct Shared {
     /// Tells the install thread the shell refused the exit (a dictation
     /// started); dropped when the shell takes the pending setup.
     exit_answer: Mutex<Option<mpsc::Sender<()>>>,
+    /// The shell let the exit with [`UPDATE_EXIT_CODE`] go ahead: its exit
+    /// path may start the pending setup.
+    exiting_for_update: AtomicBool,
+    /// The shell is exiting (for any reason), so an exit asked for an
+    /// update would never reach its exit path.
+    exiting: AtomicBool,
     fallback: OnceLock<Arc<dyn PluginFallback>>,
 }
 
@@ -579,14 +595,28 @@ impl Updater {
         lock(&self.0.pending).is_some()
     }
 
-    /// The setup to start, taken by the shell's exit path after the engine
-    /// has stopped. Taking it tells the install thread the hand-off is done.
+    /// The setup to start, taken by the shell's exit path (before it stops
+    /// the engine). Only an exit the shell let through for the update
+    /// ([`exit_requested`]) gets it; any other exit (a quit, a sign-out)
+    /// drops a setup that was waiting, and its record, so the next start
+    /// checks again. Taking it tells the install thread the hand-off is done.
     pub fn take_pending_install(&self) -> Option<PendingInstall> {
-        let pending = lock(&self.0.pending).take();
+        self.0.exiting.store(true, Ordering::SeqCst);
+        let pending = take(&self.0.pending);
         if pending.is_some() {
             lock(&self.0.exit_answer).take();
         }
-        pending
+        if self.0.exiting_for_update.load(Ordering::SeqCst) {
+            return pending;
+        }
+        if let Some(dropped) = pending {
+            log::info!(
+                "{NATIVE_LOG}: Scribe is closing for another reason; {} installs at a later start",
+                dropped.version
+            );
+            let _ = std::fs::remove_file(&dropped.record);
+        }
+        None
     }
 
     /// The shell refused the exit for the setup because a dictation started
@@ -611,12 +641,44 @@ fn dictation_busy(core: &Core) -> bool {
             .unwrap_or(false)
 }
 
-/// Asked by the shell when it is about to exit: when the exit is for a
-/// setup and a dictation started since the engine asked for it, the shell
-/// refuses the exit (`true`) and the engine waits for the dictation again.
-pub fn refuse_exit_while_dictating(core: &Core) -> bool {
+/// Whether the status says a dictation is under way.
+fn status_busy(core: &Core) -> bool {
+    core.backend()
+        .app_state()
+        .map(|machine| crate::dictation_state::is_busy(machine.status()))
+        .unwrap_or(false)
+}
+
+/// Waits until no dictation runs, then closes the dictation worker to new
+/// dictations and pastes (with a notice), so none starts between here and
+/// the setup. A dictation that starts while closing reopens it and is
+/// waited for too.
+fn close_for_update(core: &Core, version: &str, automatic: bool) {
+    loop {
+        wait_for_dictation(core, version, automatic);
+        if core.dictation_worker().close_for_update() {
+            if !status_busy(core) {
+                return;
+            }
+            core.dictation_worker().reopen();
+        }
+    }
+}
+
+/// Asked by the shell for every exit request, with its code (`None` when
+/// the last window closed). An exit with [`UPDATE_EXIT_CODE`] for a pending
+/// setup goes ahead only when no dictation runs and the dictation worker is
+/// closed to new ones; otherwise the shell refuses it (`true`) and the
+/// engine waits for the dictation again. Any other exit just goes ahead.
+pub fn exit_requested(core: &Core, code: Option<i32>) -> bool {
     let updater = core.updates();
-    if !updater.has_pending_install() || !dictation_busy(core) {
+    if code != Some(UPDATE_EXIT_CODE) || !updater.has_pending_install() {
+        updater.0.exiting.store(true, Ordering::SeqCst);
+        return false;
+    }
+    if !status_busy(core) && core.dictation_worker().close_for_update() {
+        updater.0.exiting_for_update.store(true, Ordering::SeqCst);
+        updater.0.exiting.store(true, Ordering::SeqCst);
         return false;
     }
     log::info!("{NATIVE_LOG}: a dictation started before Scribe could exit for the setup; waiting for it to end");
@@ -754,42 +816,85 @@ pub fn start_install(core: &Core) -> Result<(), CommandError> {
     })
 }
 
-/// The native install, then the fallback if it fails before a setup
-/// starts. `known_failure` skips the native path when the launch check
-/// already failed.
-fn install(mut ticket: Ticket, known_failure: Option<String>) {
+/// The native install, then the fallback if it fails for a reason the
+/// plugin might get past. `known_failure` skips the native path when the
+/// launch check already failed to read the feed.
+fn install(mut ticket: Ticket, known_failure: Option<NativeFailure>) {
     let core = ticket.core.clone();
     let prepared = match known_failure {
-        Some(reason) => Err(reason),
+        Some(failure) => Err(failure),
         None => prepare_native(&mut ticket),
     };
     match prepared {
         // Nothing to install now; the chip still offers what the check found.
         Ok(Prepared::Nothing) => ticket.finish(),
         Ok(Prepared::Ready(installer)) => hand_off_native(&core, ticket, *installer),
-        Err(reason) => fall_back(&core, ticket, reason),
+        Err(NativeFailure::Refused(reason)) => refuse(ticket, reason),
+        Err(NativeFailure::Transport(reason)) => fall_back(&core, ticket, reason),
     }
 }
 
 enum Prepared {
-    /// Up to date, or not installing on purpose: the plugin already
-    /// installed this version once without it finishing, so the launch
-    /// install leaves it to the user (General > Updates) instead of trying
-    /// again at every start.
+    /// Up to date, or not installing on purpose: this version was already
+    /// handed to a setup that did not finish, so the launch install leaves
+    /// it to the user (General > Updates) instead of trying again at every
+    /// start.
     Nothing,
     Ready(Box<Installer>),
 }
 
-/// Checks, downloads and verifies natively. An `Err` is a failure the
-/// fallback may cover.
-fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
+/// Why the native path produced no setup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NativeFailure {
+    /// Reading the feed or downloading failed: the plugin, which reads the
+    /// same feed another way, may get through (stable only).
+    Transport(String),
+    /// The update was refused (its signature, its version, its file): no
+    /// path installs it, the plugin least of all.
+    Refused(String),
+}
+
+impl NativeFailure {
+    /// Only a failure to get the bytes may fall back; anything that judged
+    /// the bytes, or that n8-update adds later, is a refusal.
+    fn from_error(error: n8_update::Error) -> Self {
+        use n8_update::Error;
+        let reason = error.to_string();
+        match error {
+            Error::Http(_)
+            | Error::Stalled { .. }
+            | Error::Incomplete { .. }
+            | Error::TooLarge { .. }
+            | Error::Io(_)
+            | Error::InvalidFeed(_) => Self::Transport(reason),
+            _ => Self::Refused(reason),
+        }
+    }
+}
+
+/// Shows a refused update as failed, with the release page as the way out;
+/// never asks the plugin.
+fn refuse(ticket: Ticket, reason: String) {
+    let version = ticket
+        .version
+        .clone()
+        .unwrap_or_else(|| "The update".into());
+    log::warn!("{NATIVE_LOG}: {version} refused: {reason}; not installing it");
+    ticket.fail(format!(
+        "Scribe {version} was not installed because it could not be verified ({reason}). Download it from the release page: {RELEASES_PAGE_URL}"
+    ));
+}
+
+/// Checks, downloads and verifies natively.
+fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, NativeFailure> {
     let core = ticket.core.clone();
     let host = core.host().as_ref();
     let current = host.app_version();
     ticket.progress(None);
-    let source = source(host.flavor(), &current).map_err(str::to_string)?;
-    let current_version = n8_update::parse_version(&current).map_err(|e| e.to_string())?;
-    let feed = Feed::fetch(&source.feed, &source.limits).map_err(|e| e.to_string())?;
+    let source =
+        source(host.flavor(), &current).map_err(|reason| NativeFailure::Refused(reason.into()))?;
+    let current_version = n8_update::parse_version(&current).map_err(NativeFailure::from_error)?;
+    let feed = Feed::fetch(&source.feed, &source.limits).map_err(NativeFailure::from_error)?;
     let newer = n8_update::is_newer(&feed.version, &current_version);
     remember_check(&core, &feed, newer, false);
     if !newer {
@@ -808,10 +913,10 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
                 "the last install of {version} ({}) did not finish",
                 path.describe()
             );
-            if path == InstallPath::Native {
+            if path == InstallPath::Native && core.updates().fallback(core.flavor()).is_some() {
                 // The plugin may still install it (stable), and a manual
                 // install tries the native path again.
-                return Err(reason);
+                return Err(NativeFailure::Transport(reason));
             }
             log::warn!(
                 "{NATIVE_LOG}: not installing {version} automatically again: {reason}; it can be installed from General"
@@ -821,10 +926,12 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
     }
     let release = feed
         .release_for(&[WINDOWS_TARGET])
-        .map_err(|e| e.to_string())?;
+        .map_err(NativeFailure::from_error)?;
     log::info!("{NATIVE_LOG}: {version} found, downloading");
     if test_fail_native() {
-        return Err("the test switch made the native download fail".into());
+        return Err(NativeFailure::Transport(
+            "the test switch made the native download fail".into(),
+        ));
     }
     let installer = download_and_verify(
         host.flavor(),
@@ -834,7 +941,7 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
         restart_args(),
         |percent| ticket.progress(percent),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(NativeFailure::from_error)?;
     Ok(Prepared::Ready(Box::new(installer)))
 }
 
@@ -946,8 +1053,18 @@ fn hand_off_native(core: &Core, ticket: Ticket, installer: Installer) {
             version: version.clone(),
             record: record.clone(),
         });
+        if updater.0.exiting.load(Ordering::SeqCst) {
+            // A quit (or a sign-out) is already under way: it would never
+            // reach the exit path that starts the setup.
+            log::warn!(
+                "{NATIVE_LOG}: Scribe is already closing, so {version} was not handed to its setup; it installs at a later start"
+            );
+            take(&updater.0.pending);
+            let _ = std::fs::remove_file(&record);
+            return ticket.handed_off();
+        }
         log::info!("{NATIVE_LOG}: {version} is ready; Scribe stops to start the setup");
-        core.host().exit(0);
+        core.host().exit(UPDATE_EXIT_CODE);
         match refused.recv() {
             Ok(()) => match take(&updater.0.pending) {
                 Some(back) => {
@@ -963,12 +1080,20 @@ fn hand_off_native(core: &Core, ticket: Ticket, installer: Installer) {
     }
 }
 
-/// The native path failed before a setup started: the stable build asks
-/// the plugin; Scribe Dev shows the failure.
+/// The native path could not get the update (the network, the server): the
+/// stable build asks the plugin; Scribe Dev has no fallback.
+///
+/// The interface shows a failure only when an update is known to exist and
+/// getting or installing it failed, or the user asked for the install. An
+/// automatic install that never learned of an update (an offline launch)
+/// goes quietly back to idle.
 fn fall_back(core: &Core, ticket: Ticket, reason: String) {
     let Some(fallback) = core.updates().fallback(core.flavor()).cloned() else {
         log::warn!("{NATIVE_LOG} failed: {reason}");
-        return ticket.fail(format!("The update could not be installed: {reason}."));
+        return settle(
+            ticket,
+            format!("The update could not be installed: {reason}."),
+        );
     };
     log::warn!("{NATIVE_LOG} failed: {reason}; using the plugin");
     let steps = Steps {
@@ -983,16 +1108,33 @@ fn fall_back(core: &Core, ticket: Ticket, reason: String) {
     match outcome {
         Ok(()) => {
             log::info!("{PLUGIN_LOG}: the plugin found no newer version");
-            ticket.fail(format!(
-                "The update could not be installed: {reason}. The backup updater found nothing to install."
-            ));
+            settle(
+                ticket,
+                format!(
+                    "The update could not be installed: {reason}. The backup updater found nothing to install."
+                ),
+            );
         }
         Err(error) => {
             log::warn!("{PLUGIN_LOG} failed: {error}");
-            ticket.fail(format!(
-                "The update could not be installed: {reason}. The backup updater failed too: {error}."
-            ));
+            settle(
+                ticket,
+                format!(
+                    "The update could not be installed: {reason}. The backup updater failed too: {error}."
+                ),
+            );
         }
+    }
+}
+
+/// Ends an install that could not get its update: failed when an update is
+/// known (or the user asked), else back to idle with the reason in the log.
+fn settle(ticket: Ticket, message: String) {
+    if ticket.version.is_some() || !ticket.automatic {
+        ticket.fail(message);
+    } else {
+        log::info!("{NATIVE_LOG}: no update was found to install; nothing to show");
+        ticket.finish();
     }
 }
 
@@ -1033,7 +1175,9 @@ impl FallbackSteps for Steps<'_> {
 
     fn ready_to_install(&self, version: &str) {
         let core = &self.ticket.core;
-        wait_for_dictation(core, version, self.ticket.automatic);
+        // The plugin's install ends the process at once: no dictation may be
+        // under way or start from here on.
+        close_for_update(core, version, self.ticket.automatic);
         self.ticket.show(UpdateActivity::Installing {
             version: version.to_string(),
             automatic: self.ticket.automatic,
@@ -1048,6 +1192,13 @@ impl FallbackSteps for Steps<'_> {
             ),
         );
         log::info!("{PLUGIN_LOG}: starting the {version} setup; Scribe exits for it");
+    }
+
+    fn not_started(&self) {
+        let core = &self.ticket.core;
+        log::warn!("{PLUGIN_LOG}: the setup did not start; nothing was installed");
+        let _ = std::fs::remove_file(core.paths().cache_dir().join(INSTALL_RECORD));
+        core.dictation_worker().reopen();
     }
 }
 
@@ -1184,7 +1335,13 @@ pub fn spawn(core: &Core) {
                 }
             }
             confirm_last_install(&core);
-            launch_check(&core);
+            // A panic in the launch install (the panic hook logs it) must
+            // not end this thread, which runs the six-hourly checks.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| launch_check(&core)))
+                .is_err()
+            {
+                log::error!("{CHECK_LOG}: the launch check stopped unexpectedly");
+            }
             loop {
                 std::thread::sleep(POLL_EVERY);
                 match settings(&core) {
@@ -1253,7 +1410,7 @@ fn launch_check(core: &Core) {
             // plugin, on stable) finds out, as it would have installed.
             if installs && core.updates().fallback(core.flavor()).is_some() {
                 if let Some(ticket) = Ticket::begin(core, true) {
-                    install(ticket, Some(error.message));
+                    install(ticket, Some(NativeFailure::Transport(error.message)));
                 }
             }
         }
@@ -1469,11 +1626,17 @@ const SAFE_MODE_TOTAL: Duration = Duration::from_secs(60);
 
 /// Safe mode's check, before the shell builds anything: the newest version,
 /// downloaded and verified, unless it is not newer or safe mode already
-/// tried it. Ignores both update settings: a copy that cannot start must be
-/// repairable by publishing a fixed release (`docs/NATIVE-PHASE2.md`, "How
-/// a broken updater is recovered"). The memo is written before the setup is
-/// returned, so safe mode tries each version once and can never loop.
-pub fn safe_mode(flavor: Flavor, app_version: &str, cache_dir: &Path) -> SafeMode {
+/// tried it ([`start_safe_mode_install`] keeps the memo). Ignores both
+/// update settings: a copy that cannot start must be repairable by
+/// publishing a fixed release (`docs/NATIVE-PHASE2.md`, "How a broken
+/// updater is recovered"). `on_checking` runs right before the network is
+/// asked, so the user hears what the wait is for.
+pub fn safe_mode(
+    flavor: Flavor,
+    app_version: &str,
+    cache_dir: &Path,
+    on_checking: impl FnOnce(),
+) -> SafeMode {
     if let Some(reason) = manual_reason(flavor) {
         return SafeMode::Off(match reason {
             ManualReason::Msi => "this copy was installed from the MSI package".into(),
@@ -1484,6 +1647,7 @@ pub fn safe_mode(flavor: Flavor, app_version: &str, cache_dir: &Path) -> SafeMod
         Ok(source) => source,
         Err(reason) => return SafeMode::Off(reason.into()),
     };
+    on_checking();
     let began = Instant::now();
     let limits = Limits {
         connect: SAFE_MODE_CONNECT,
@@ -1520,15 +1684,7 @@ pub fn safe_mode(flavor: Flavor, app_version: &str, cache_dir: &Path) -> SafeMod
         restart_args(),
         |_| {},
     ) {
-        Ok(installer) => {
-            if let Err(error) = std::fs::create_dir_all(cache_dir)
-                .and_then(|()| std::fs::write(&memo, format!("{version}\n")))
-            {
-                // Without the memo it could try this version again and again.
-                return SafeMode::Failed(format!("the safe mode memo was not written: {error}"));
-            }
-            SafeMode::Install(Box::new(SafeModeInstall { installer, version }))
-        }
+        Ok(installer) => SafeMode::Install(Box::new(SafeModeInstall { installer, version })),
         Err(error) => SafeMode::Failed(error.to_string()),
     }
 }
@@ -1540,6 +1696,7 @@ pub fn run_safe_mode(
     app_version: &str,
     cache_dir: &Path,
     failed_before: u32,
+    on_checking: impl FnOnce(),
 ) -> Option<SafeModeInstall> {
     if failed_before < SAFE_MODE_AFTER {
         return None;
@@ -1548,7 +1705,7 @@ pub fn run_safe_mode(
         "{SAFE_MODE_LOG}: the last {failed_before} starts of Scribe {app_version} failed; checking for an update before starting"
     );
     let began = Instant::now();
-    let outcome = safe_mode(flavor, app_version, cache_dir);
+    let outcome = safe_mode(flavor, app_version, cache_dir, on_checking);
     log::info!(
         "{SAFE_MODE_LOG}: the check took {:.1} s",
         began.elapsed().as_secs_f64()
@@ -1579,6 +1736,12 @@ pub fn start_safe_mode_install(
     install: SafeModeInstall,
 ) -> Result<(), String> {
     let SafeModeInstall { installer, version } = install;
+    // The memo goes in right before the setup starts, so safe mode tries
+    // each version once and can never loop.
+    let memo = cache_dir.join(SAFE_MODE_MEMO);
+    std::fs::create_dir_all(cache_dir)
+        .and_then(|()| std::fs::write(&memo, format!("{version}\n")))
+        .map_err(|error| format!("the safe mode memo was not written: {error}"))?;
     let record = cache_dir.join(INSTALL_RECORD);
     write_record(
         &record,
@@ -2161,7 +2324,12 @@ mod tests {
             Ticket::begin(&core, false).is_none(),
             "one install at a time"
         );
-        install(ticket, Some("the native download failed".into()));
+        install(
+            ticket,
+            Some(NativeFailure::Transport(
+                "the native download failed".into(),
+            )),
+        );
         let ended = ended.join().unwrap();
         let ready = lock(&fallback.ready_at).unwrap();
         assert!(
@@ -2249,8 +2417,200 @@ mod tests {
             .backend()
             .transition_app_state(AppEvent::StartRecording)
             .unwrap();
-        assert!(!refuse_exit_while_dictating(&test.core));
+        assert!(!exit_requested(&test.core, Some(UPDATE_EXIT_CODE)));
         assert!(test.core.updates().take_pending_install().is_none());
+    }
+
+    /// A quit, a sign-out or a Restart Manager close is never refused and
+    /// never lets a waiting setup start.
+    #[test]
+    fn only_the_update_exit_code_may_start_a_setup() {
+        let test = crate::core::test_core::TestCore::new();
+        let updater = test.core.updates();
+        for code in [None, Some(0), Some(1)] {
+            assert!(!exit_requested(&test.core, code));
+            assert!(!updater.0.exiting_for_update.load(Ordering::SeqCst));
+        }
+        assert!(updater.0.exiting.load(Ordering::SeqCst));
+        assert_ne!(UPDATE_EXIT_CODE, 0);
+    }
+
+    /// The plugin, as a test stands it in, finding nothing or failing to
+    /// check (offline); it counts how often it is asked.
+    struct NoUpdateFallback {
+        asked: std::sync::atomic::AtomicUsize,
+        offline: bool,
+    }
+
+    impl PluginFallback for NoUpdateFallback {
+        fn check(&self) -> Result<Option<(String, Option<String>)>, String> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.offline {
+                Err("offline".into())
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn install(&self, _steps: &dyn FallbackSteps) -> Result<(), String> {
+            self.check().map(|_| ())
+        }
+    }
+
+    fn no_update(offline: bool) -> Arc<NoUpdateFallback> {
+        Arc::new(NoUpdateFallback {
+            asked: std::sync::atomic::AtomicUsize::new(0),
+            offline,
+        })
+    }
+
+    /// An offline launch: the launch check failed, the plugin cannot check
+    /// either, and no update is known, so nothing is shown.
+    #[test]
+    fn an_offline_launch_shows_nothing() {
+        for offline in [true, false] {
+            let test = crate::core::test_core::TestCore::new();
+            let fallback = no_update(offline);
+            test.core.updates().set_fallback(fallback.clone());
+            let ticket = Ticket::begin(&test.core, true).unwrap();
+            install(
+                ticket,
+                Some(NativeFailure::Transport("download failed: offline".into())),
+            );
+            assert_eq!(fallback.asked.load(Ordering::SeqCst), 1);
+            let seen = activities(&test.host);
+            assert_eq!(seen.last(), Some(&UpdateActivity::Idle), "{seen:?}");
+            assert!(
+                !seen
+                    .iter()
+                    .any(|a| matches!(a, UpdateActivity::Failed { .. })),
+                "{seen:?}"
+            );
+        }
+    }
+
+    /// An update known to exist whose download failed, with the plugin
+    /// finding nothing, is a failure the user sees.
+    #[test]
+    fn a_known_update_that_could_not_be_downloaded_is_shown_as_failed() {
+        let test = crate::core::test_core::TestCore::new();
+        test.core.updates().set_fallback(no_update(false));
+        let mut ticket = Ticket::begin(&test.core, true).unwrap();
+        ticket.version = Some("0.99.0".into());
+        fall_back(
+            &test.core,
+            ticket,
+            "download failed: http status: 404".into(),
+        );
+        assert!(matches!(
+            activities(&test.host).last(),
+            Some(UpdateActivity::Failed { version: Some(v), .. }) if v == "0.99.0"
+        ));
+    }
+
+    /// A refused update is never handed to the plugin.
+    #[test]
+    fn a_refused_update_never_falls_back() {
+        let test = crate::core::test_core::TestCore::new();
+        let fallback = no_update(false);
+        test.core.updates().set_fallback(fallback.clone());
+        let mut ticket = Ticket::begin(&test.core, true).unwrap();
+        ticket.version = Some("0.99.0".into());
+        let ticket = ticket;
+        install(
+            ticket,
+            Some(NativeFailure::Refused(
+                "the signature does not match".into(),
+            )),
+        );
+        assert_eq!(fallback.asked.load(Ordering::SeqCst), 0);
+        match activities(&test.host).last() {
+            Some(UpdateActivity::Failed { message, .. }) => {
+                assert!(message.contains(RELEASES_PAGE_URL), "{message}");
+                assert!(
+                    message.contains("the signature does not match"),
+                    "{message}"
+                );
+            }
+            other => panic!("ended {other:?}"),
+        }
+    }
+
+    /// Only a failure to get the bytes may fall back; every trust refusal,
+    /// and anything unknown, is a refusal.
+    #[test]
+    fn only_transport_failures_fall_back() {
+        use n8_update::Error;
+        let transport = [
+            Error::Http("404".into()),
+            Error::Stalled { seconds: 5 },
+            Error::Incomplete {
+                expected: 2,
+                received: 1,
+            },
+            Error::TooLarge { limit: 1 },
+            Error::Io(std::io::Error::other("disk")),
+            Error::InvalidFeed("not json".into()),
+        ];
+        for error in transport {
+            assert!(matches!(
+                NativeFailure::from_error(error),
+                NativeFailure::Transport(_)
+            ),);
+        }
+        let refused = [
+            Error::BadSignature("no".into()),
+            Error::InvalidSignatureFormat("no".into()),
+            Error::MissingSignedVersion,
+            Error::SignedVersionMismatch {
+                signed: "1".into(),
+                announced: "2".into(),
+            },
+            Error::WrongFile {
+                signed: "a".into(),
+                expected_prefix: "b".into(),
+            },
+            Error::NotNewer {
+                offered: "1".into(),
+                current: "2".into(),
+            },
+            Error::NotAnInstaller,
+            Error::InsecureUrl("http://x".into()),
+        ];
+        for error in refused {
+            assert!(matches!(
+                NativeFailure::from_error(error),
+                NativeFailure::Refused(_)
+            ));
+        }
+    }
+
+    /// Once Scribe closes for the setup, a dictation that starts meanwhile
+    /// is refused with a notice instead of being cut off by the exit.
+    #[test]
+    fn a_dictation_started_while_closing_for_the_setup_is_refused() {
+        let test = crate::core::test_core::TestCore::new();
+        close_for_update(&test.core, "0.99.0", false);
+        let refused = test
+            .core
+            .dictation_worker()
+            .call(crate::dictation_worker::DictationCommand::Start {
+                request: None,
+                allow_auto_stop: true,
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, "closing_for_update");
+        assert!(lock(&test.ran).is_empty());
+    }
+
+    /// The plugin's own check must require the signed version too, as the
+    /// native check does.
+    #[test]
+    fn the_plugin_requires_the_signed_version() {
+        assert_eq!(
+            config("tauri.conf.json")["plugins"]["updater"]["requireSignedVersion"],
+            true
+        );
     }
 
     /// The plugin's check stands in when the native one fails, and a new
@@ -2286,7 +2646,14 @@ mod tests {
     fn safe_mode_needs_two_failed_starts() {
         let dir = tempfile::tempdir().unwrap();
         for failed_before in 0..SAFE_MODE_AFTER {
-            assert!(run_safe_mode(Flavor::Stable, "0.98.0", dir.path(), failed_before).is_none());
+            let checked = std::cell::Cell::new(false);
+            assert!(
+                run_safe_mode(Flavor::Stable, "0.98.0", dir.path(), failed_before, || {
+                    checked.set(true)
+                })
+                .is_none()
+            );
+            assert!(!checked.get(), "no check before two failed starts");
         }
         assert_eq!(SAFE_MODE_AFTER, 2);
         // Safe mode's whole budget stays well under two minutes, with nothing

@@ -426,24 +426,31 @@ fn count_start_and_run_safe_mode<R: tauri::Runtime>(context: &tauri::Context<R>)
     }
     let flavor = host::Flavor::from_identifier(identifier);
     let version = context.package_info().version.to_string();
-    let Some(install) = updates::run_safe_mode(flavor, &version, &cache_dir, failed_before) else {
+    let sender = scribe_desktop::notify::Sender::for_this_app(identifier);
+    let name = flavor.display_name();
+    // Nothing is on screen during the check (at most a minute): say why.
+    let install = updates::run_safe_mode(flavor, &version, &cache_dir, failed_before, || {
+        let _ = scribe_desktop::notify::show(
+            &sender,
+            &format!("{name} is looking for a fix"),
+            &format!(
+                "{name} didn't start the last {failed_before} times. It's checking for a newer version first."
+            ),
+        );
+    });
+    let Some(install) = install else {
         return;
     };
-    let sender = scribe_desktop::notify::Sender::for_this_app(identifier);
-    let shown = scribe_desktop::notify::show(
+    // Sent (or given up on) before this process exits for the setup.
+    scribe_desktop::notify::show_and_wait(
         &sender,
-        &format!("{} is updating to fix a problem", flavor.display_name()),
+        &format!("{name} is updating to fix a problem"),
         &format!(
-            "{} didn't start the last {failed_before} times, so it's installing version {}. It starts again when that's done.",
-            flavor.display_name(),
+            "{name} is installing version {}. It starts again when that's done.",
             install.version()
         ),
+        std::time::Duration::from_secs(3),
     );
-    if shown.is_ok() {
-        // The notification is sent from a thread of its own: give it a
-        // moment before this process exits for the setup.
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
     match updates::start_safe_mode_install(&cache_dir, &version, install) {
         Ok(()) => {
             START.handed_to_installer();
@@ -988,9 +995,9 @@ pub fn run() {
             // if a dictation started meanwhile: the engine asks again once
             // it has ended (updates.rs, "Updates wait until the current
             // dictation ends").
-            tauri::RunEvent::ExitRequested { api, .. } => {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 if let Some(core) = app.try_state::<Core>() {
-                    if updates::refuse_exit_while_dictating(&core) {
+                    if updates::exit_requested(&core, code) {
                         api.prevent_exit();
                     }
                 }
@@ -1525,7 +1532,7 @@ mod startup_order_tests {
         assert!(taken < stopped && stopped < handed, "out of order");
         assert!(exit.contains("START.ended_on_purpose()"));
         let requested = &run[run.find("tauri::RunEvent::ExitRequested").unwrap()..];
-        assert!(requested.contains("refuse_exit_while_dictating(&core)"));
+        assert!(requested.contains("updates::exit_requested(&core, code)"));
         // The hand-off exits at once after the setup starts, and starts
         // Scribe again if it does not.
         let hand_off = &source[source.find("fn hand_off_to_setup(").unwrap()..];

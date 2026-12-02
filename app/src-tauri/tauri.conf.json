@@ -49,6 +49,7 @@
       "endpoints": [
         "https://github.com/n8watkins/scribe/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "quiet"
       }

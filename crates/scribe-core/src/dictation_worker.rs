@@ -28,7 +28,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     pin::Pin,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex, MutexGuard, PoisonError,
     },
@@ -308,6 +308,9 @@ pub struct DictationWorker {
     /// its stop job, partly while the status reads Ready, so only this says
     /// for sure that no dictation is mid-way (the updater waits for it).
     jobs: Arc<AtomicUsize>,
+    /// Set while Scribe closes for an update's setup: new dictations and
+    /// pastes are refused (see [`DictationWorker::close_for_update`]).
+    closing: Arc<AtomicBool>,
 }
 
 fn is_start(command: &DictationCommand) -> bool {
@@ -372,6 +375,7 @@ impl DictationWorker {
             sender,
             pending_starts,
             jobs,
+            closing: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -380,6 +384,27 @@ impl DictationWorker {
     /// paste, and between the paste and its save).
     pub fn has_work(&self) -> bool {
         self.jobs.load(Ordering::SeqCst) > 0
+    }
+
+    /// Scribe is about to close for an update's setup: from now on the
+    /// worker refuses commands that would start a dictation or a paste,
+    /// with a short notice, until [`DictationWorker::reopen`]. Returns
+    /// whether it is closed with no work left; when work arrived meanwhile
+    /// it reopens and returns `false` (the caller waits and tries again).
+    /// Race-free with [`Self::enqueue`]: a command counts as work before it
+    /// looks at the latch, and the latch is set before the work is counted.
+    pub fn close_for_update(&self) -> bool {
+        self.closing.store(true, Ordering::SeqCst);
+        if self.has_work() {
+            self.reopen();
+            return false;
+        }
+        true
+    }
+
+    /// Takes back [`Self::close_for_update`] (the exit was refused).
+    pub fn reopen(&self) {
+        self.closing.store(false, Ordering::SeqCst);
     }
 
     /// Resolves `intent` against `status` (and any start still queued) and
@@ -394,23 +419,27 @@ impl DictationWorker {
         let start_pending = self.pending_starts.load(Ordering::SeqCst) > 0;
         let status = status()?;
         match resolve(&status, start_pending, intent) {
-            Some(command) => self.send(command),
-            None => log::debug!("Ignored {:?} while {:?}", intent, status),
+            // A refusal (Scribe is closing for an update) goes back to the
+            // caller, which shows it.
+            Some(command) => self.enqueue(command, None),
+            None => {
+                log::debug!("Ignored {:?} while {:?}", intent, status);
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     /// Queues a command without waiting. Its error, if any, is reported as a
     /// recording error, the same way hotkey errors always were.
     pub fn send(&self, command: DictationCommand) {
-        self.enqueue(command, None);
+        let _ = self.enqueue(command, None);
     }
 
     /// Queues a command and blocks until it has run. Never call this on the
     /// main thread; async callers use [`DictationWorker::call_async`].
     pub fn call(&self, command: DictationCommand) -> Result<Outcome, CommandError> {
         let (reply, receiver) = channel();
-        self.enqueue(command, Some(Reply::Blocking(reply)));
+        let _ = self.enqueue(command, Some(Reply::Blocking(reply)));
         receiver.recv().unwrap_or_else(|_| Err(worker_gone()))
     }
 
@@ -422,16 +451,32 @@ impl DictationWorker {
         command: DictationCommand,
     ) -> impl Future<Output = Result<Outcome, CommandError>> + Send + 'static {
         let (reply, future) = async_reply();
-        self.enqueue(command, Some(Reply::Async(reply)));
+        let _ = self.enqueue(command, Some(Reply::Async(reply)));
         future
     }
 
-    fn enqueue(&self, command: DictationCommand, reply: Option<Reply>) {
+    /// Queues a command. `Err` only when it is refused because Scribe is
+    /// closing for an update (a waiting caller hears it through `reply`
+    /// too).
+    fn enqueue(&self, command: DictationCommand, reply: Option<Reply>) -> Result<(), CommandError> {
         let start = is_start(&command);
+        // Counted as work first, then checked against the latch (see
+        // close_for_update).
+        self.jobs.fetch_add(1, Ordering::SeqCst);
+        if self.closing.load(Ordering::SeqCst) && begins_output(&command) {
+            self.jobs.fetch_sub(1, Ordering::SeqCst);
+            log::info!(
+                "Refused {:?}: Scribe is closing to install an update",
+                command
+            );
+            if let Some(reply) = reply {
+                reply.send(Err(closing_for_update()));
+            }
+            return Err(closing_for_update());
+        }
         if start {
             self.pending_starts.fetch_add(1, Ordering::SeqCst);
         }
-        self.jobs.fetch_add(1, Ordering::SeqCst);
         if let Err(error) = self.sender.send(Job { command, reply }) {
             self.jobs.fetch_sub(1, Ordering::SeqCst);
             if start {
@@ -447,7 +492,21 @@ impl DictationWorker {
                 reply.send(Err(worker_gone()));
             }
         }
+        Ok(())
     }
+}
+
+/// Commands that start something the update's exit would cut off: a
+/// dictation (of any kind) or a paste.
+fn begins_output(command: &DictationCommand) -> bool {
+    is_start(command) || matches!(command, DictationCommand::PasteLast)
+}
+
+fn closing_for_update() -> CommandError {
+    CommandError::new(
+        "closing_for_update",
+        "Scribe is restarting to install an update. Try again in a moment.",
+    )
 }
 
 fn worker_gone() -> CommandError {
@@ -1020,6 +1079,38 @@ mod tests {
         assert!(!worker.has_work());
     }
 
+    /// While Scribe closes for an update, a new dictation or paste is
+    /// refused with a notice; a closing that finds work under way reopens.
+    #[test]
+    fn closing_for_an_update_refuses_new_dictations() {
+        let fake = Fake {
+            stop_delay: Duration::from_millis(300),
+            ..Fake::default()
+        };
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
+        assert!(worker.close_for_update());
+        let refused = worker.call(start()).unwrap_err();
+        assert_eq!(refused.code, "closing_for_update");
+        assert_eq!(
+            worker.call(DictationCommand::PasteLast).unwrap_err().code,
+            "closing_for_update"
+        );
+        let toggled = worker.submit_intent(Intent::Toggle, || Ok(fake.current()));
+        assert_eq!(toggled.unwrap_err().code, "closing_for_update");
+        assert!(fake.ran().is_empty(), "nothing ran: {:?}", fake.ran());
+        assert!(!worker.has_work());
+        assert_eq!(worker.pending_starts.load(Ordering::SeqCst), 0);
+
+        // Reopened, and a dictation under way keeps it open.
+        worker.reopen();
+        worker.send(start());
+        worker.send(DictationCommand::Stop);
+        assert!(!worker.close_for_update(), "work was under way");
+        // Still open: a later start is admitted.
+        let _ = worker.call(DictationCommand::Cancel);
+        assert!(worker.call(start()).is_ok());
+    }
+
     #[test]
     fn a_waiting_caller_gets_the_error_and_a_fire_and_forget_error_is_reported() {
         let fake = Fake::default();
@@ -1307,6 +1398,7 @@ mod tests {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
+            closing: Arc::new(AtomicBool::new(false)),
         };
         let error = block_on(gone.call_async(DictationCommand::Stop)).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");
@@ -1468,6 +1560,7 @@ mod tests {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
+            closing: Arc::new(AtomicBool::new(false)),
         };
         let error = worker.call(DictationCommand::Stop).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");

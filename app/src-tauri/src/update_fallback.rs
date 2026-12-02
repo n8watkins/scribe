@@ -89,7 +89,11 @@ impl PluginFallback for TauriPluginFallback {
             .err()
             .map(|error| error.to_string())
             .unwrap_or_else(|| "the plugin returned without starting the setup".into());
-        if cleaned_up.load(Ordering::SeqCst) {
+        if !cleaned_up.load(Ordering::SeqCst) {
+            // Failed before it stopped Scribe (the bytes did not unpack, say):
+            // nothing ran, so a later launch may try again.
+            steps.not_started();
+        } else {
             // The engine and the single-copy guard are gone: start again.
             log::error!(
                 "Update install (plugin): the setup did not start after Scribe stopped ({error}); starting Scribe again"

@@ -120,6 +120,26 @@ pub fn show(sender: &Sender, title: &str, body: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// [`show`], then waits up to `limit` for the notification to be handed to
+/// the system, for a process about to exit (safe mode exits for an update's
+/// setup right after). Returns whether it was sent in time.
+pub fn show_and_wait(sender: &Sender, title: &str, body: &str, limit: std::time::Duration) -> bool {
+    let notification = prepare(sender, title, body);
+    let title = title.to_string();
+    let sender = sender.name();
+    let (sent, finished) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("notification".into())
+        .spawn(move || {
+            match send(&notification) {
+                Ok(()) => log::info!("Showed the \"{title}\" notification as {sender}"),
+                Err(error) => log::warn!("Could not show the \"{title}\" notification: {error}"),
+            }
+            let _ = sent.send(());
+        });
+    spawned.is_ok() && finished.recv_timeout(limit).is_ok()
+}
+
 /// The notification as it is sent, with the platform's sender set.
 fn prepare(sender: &Sender, title: &str, body: &str) -> notify_rust::Notification {
     #[allow(unused_mut)]
