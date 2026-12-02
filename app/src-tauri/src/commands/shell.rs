@@ -37,15 +37,20 @@ pub async fn save_window_size(core: tauri::State<'_, Core>) -> Result<AppSetting
 /// same payload as the `scribe:update-state` event. The main window asks
 /// for it as soon as its page runs, which is also how the start guard
 /// learns the window answered (`scribe_desktop::start`).
+/// Off the main thread: the start guard writes its counter file then.
 #[tauri::command]
-pub fn update_state(
+pub async fn update_state(
     window: tauri::Window,
     core: tauri::State<'_, Core>,
-) -> crate::updates::UpdateSnapshot {
-    if window.label() == "main" {
-        scribe_desktop::start::START.window_answered();
-    }
-    core.updates().snapshot(core.host().as_ref())
+) -> Result<crate::updates::UpdateSnapshot, CommandError> {
+    let main_window = window.label() == "main";
+    off_main_core(core.inner().clone(), move |core| {
+        if main_window {
+            scribe_desktop::start::START.window_answered();
+        }
+        Ok(core.updates().snapshot(core.host().as_ref()))
+    })
+    .await
 }
 
 /// Checks this flavor's feed: `background` is the window's focus check,

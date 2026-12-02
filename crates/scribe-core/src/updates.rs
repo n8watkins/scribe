@@ -251,6 +251,9 @@ pub struct UpdateCheckResult {
     pub release_notes: Option<String>,
 }
 
+/// The error code of a check in a build that never checks.
+const CHECKS_OFF: &str = "update_checks_off";
+
 fn failure(message: impl Into<String>) -> CommandError {
     CommandError::new("update_check_failed", message)
 }
@@ -1109,9 +1112,11 @@ pub fn check_now(core: &Core, background: bool) -> Result<UpdateCheckResult, Com
     }
     let host = core.host().as_ref();
     let current = host.app_version();
-    let native = source(host.flavor(), &current)
-        .map_err(str::to_string)
-        .and_then(|source| Feed::fetch(&source.feed, &source.limits).map_err(|e| e.to_string()));
+    // A build that never checks (the end-to-end build, a test build with no
+    // test feed) says so; it is not a failure for the plugin to cover.
+    let source =
+        source(host.flavor(), &current).map_err(|reason| CommandError::new(CHECKS_OFF, reason))?;
+    let native = Feed::fetch(&source.feed, &source.limits).map_err(|e| e.to_string());
     match native {
         Ok(feed) => {
             let result = result_from_feed(&feed, &current)?;
@@ -1231,6 +1236,9 @@ fn launch_check(core: &Core) {
             result.current_version,
             result.latest_version
         ),
+        Err(error) if error.code == CHECKS_OFF => {
+            log::info!("{CHECK_LOG}: skipped: {}", error.message)
+        }
         Err(error) => {
             log::warn!("{CHECK_LOG}: check failed: {}", error.message);
             // Whether an update is out is unknown: the install path (the
