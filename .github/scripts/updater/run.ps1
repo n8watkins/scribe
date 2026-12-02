@@ -135,6 +135,7 @@ function Uninstall-Nsis([hashtable] $app) {
 
 function Reinstall-98 {
   Uninstall-Nsis $stable
+  Remove-Item (Join-Path $stable.Cache "start-count") -ErrorAction SilentlyContinue
   Install-Nsis $Setup98 "0.98.0"
   Check "Scribe 0.98.0 is installed" ((Version-Of $stable.Exe) -like "0.98.0*") "(is $(Version-Of $stable.Exe))"
 }
@@ -180,13 +181,31 @@ function Wait-Line([string] $log, [long] $offset, [string] $pattern, [int] $seco
   return $null
 }
 
-function Start-App([string] $exe, [string] $feedBase, [hashtable] $extra = @{}, [string[]] $arguments = @()) {
-  $env:SCRIBE_TEST_UPDATE_BASE = $feedBase
-  $env:SCRIBE_TEST_UPDATE_KEY = $key
-  foreach ($name in "SCRIBE_TEST_UPDATE_STALL_SECS", "SCRIBE_TEST_UPDATE_MAX_BYTES", "SCRIBE_TEST_UPDATE_FAIL_NATIVE", "SCRIBE_TEST_UPDATE_FAIL_STARTS", "SCRIBE_MODEL_DIR") {
-    Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+$testVariables = @("SCRIBE_TEST_UPDATE_BASE", "SCRIBE_TEST_UPDATE_KEY", "SCRIBE_TEST_UPDATE_STALL_SECS", "SCRIBE_TEST_UPDATE_MAX_BYTES", "SCRIBE_TEST_UPDATE_FAIL_NATIVE", "SCRIBE_TEST_UPDATE_FAIL_STARTS", "SCRIBE_MODEL_DIR")
+
+# Set in this process and at User scope: the setup's /R relaunch does not
+# inherit Scribe's environment, but it does get the user's, so the copy an
+# update starts reads the same test feed as a real copy reads its built-in
+# one, with no hand restart.
+function Set-TestVariable([string] $name, $value) {
+  [Environment]::SetEnvironmentVariable($name, $value, "Process")
+  [Environment]::SetEnvironmentVariable($name, $value, "User")
+}
+
+function Clear-TestVariables {
+  foreach ($name in $testVariables) { Set-TestVariable $name $null }
+}
+
+# Starts Scribe with the test feed. Each start counts from no failed starts
+# unless -KeepStartCount (the start guard scenario counts across starts).
+function Start-App([string] $exe, [string] $feedBase, [hashtable] $extra = @{}, [string[]] $arguments = @(), [switch] $KeepStartCount) {
+  if (-not $KeepStartCount) {
+    foreach ($app in $stable, $dev) { Remove-Item (Join-Path $app.Cache "start-count") -ErrorAction SilentlyContinue }
   }
-  foreach ($name in $extra.Keys) { Set-Item "Env:$name" $extra[$name] }
+  Clear-TestVariables
+  Set-TestVariable "SCRIBE_TEST_UPDATE_BASE" $feedBase
+  Set-TestVariable "SCRIBE_TEST_UPDATE_KEY" $key
+  foreach ($name in $extra.Keys) { Set-TestVariable $name $extra[$name] }
   if ($arguments.Count -gt 0) { return Start-Process $exe -ArgumentList $arguments -PassThru }
   return Start-Process $exe -PassThru
 }
@@ -226,10 +245,31 @@ function Check-Unchanged([string] $name, $process, [string] $exe, [string] $vers
   Check "$name`: the download was deleted" ($left.Count -eq 0) "($($left.Name -join ', '))"
 }
 
-# One refusal through the install path: the native updater refuses with
-# $expect, the stable build asks the plugin, which finds nothing, and 0.98.0
-# keeps running unchanged.
-function Refusal([string] $name, [string] $scenario, [string] $expect, [hashtable] $extra = @{}) {
+# One refusal through the install path: the native updater refuses the
+# update with $expect and never hands it to the plugin, even with the
+# plugin pointed at the same refused update; 0.98.0 keeps running
+# unchanged and no installer starts.
+function Refusal([string] $name, [string] $scenario, [string] $expect) {
+  Write-Host "Scenario: $name"
+  Stop-Scribe
+  Set-PluginFeed (Get-Content (Join-Path $Work "$scenario/$stablePath") -Raw | ConvertFrom-Json)
+  $versionBefore = Version-Of $stable.Exe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/$scenario"
+  $native = Wait-Line $stable.Log $offset 'Update install \(native\): \S+ refused: (.*); not installing it'
+  $summary.Add("| $name | ``$native`` |")
+  Check "$name`: the native path refused it ($expect)" ($null -ne $native -and $native -match $expect) "(was '$native')"
+  Start-Sleep -Seconds 5
+  $log = Read-Log $stable.Log $offset
+  Check "$name`: the plugin was never asked" (-not ($log -match 'using the plugin|Update install \(plugin\)'))
+  Check-Unchanged $name $process $stable.Exe $versionBefore
+  Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
+  Stop-Scribe
+}
+
+# A download that fails (not a refusal): the stable build asks the plugin,
+# which finds nothing newer, and 0.98.0 keeps running unchanged.
+function Transport-Failure([string] $name, [string] $scenario, [string] $expect, [hashtable] $extra = @{}) {
   Write-Host "Scenario: $name"
   Stop-Scribe
   $versionBefore = Version-Of $stable.Exe
@@ -238,7 +278,7 @@ function Refusal([string] $name, [string] $scenario, [string] $expect, [hashtabl
   $native = Wait-Line $stable.Log $offset 'Update install \(native\) failed: (.*); using the plugin'
   $plugin = Wait-Line $stable.Log $offset 'Update install \(plugin\): the plugin found no newer version' 60
   $summary.Add("| $name | ``$native`` |")
-  Check "$name`: the native path refused it ($expect)" ($null -ne $native -and $native -match $expect) "(was '$native')"
+  Check "$name`: the native download failed ($expect)" ($null -ne $native -and $native -match $expect) "(was '$native')"
   Check "$name`: the plugin was asked and found nothing" ($null -ne $plugin)
   Check-Unchanged $name $process $stable.Exe $versionBefore
   Stop-Scribe
@@ -306,7 +346,9 @@ try {
   Check "MSI: Scribe 0.98.0 is under Program Files" ((Version-Of $msiExe) -like "0.98.0*") "(is $(Version-Of $msiExe))"
   $offset = Log-Length $stable.Log
   $process = Start-App $msiExe "$base/ok"
-  $msi = Wait-Line $stable.Log $offset 'installed from the MSI package'
+  # Both signs hold for this install; the upgrade code is the one checked
+  # first and named.
+  $msi = Wait-Line $stable.Log $offset 'installed from the MSI package \(its upgrade code is registered\)'
   $announced = Wait-Line $stable.Log $offset 'Update check \(native\): 0\.99\.0 available \(this copy does not install updates itself\)'
   $summary.Add("| MSI | ``$announced`` |")
   Check "MSI: Scribe knows it came from the MSI" ($null -ne $msi)
@@ -332,9 +374,9 @@ try {
   Refusal "one changed byte" "tampered" 'the signature does not match'
   Refusal "another key's signature" "otherkey" 'the signature'
   Refusal "signed for another version" "mismatch" 'the update was signed for 0\.99\.0, but the feed announces 0\.99\.1'
-  Refusal "a missing file" "missing" 'download failed'
-  Refusal "a stalled download" "stall" 'the download stalled' @{ SCRIBE_TEST_UPDATE_STALL_SECS = "5" }
-  Refusal "larger than the cap" "ok" 'the download is larger than 1048576 bytes' @{ SCRIBE_TEST_UPDATE_MAX_BYTES = "1048576" }
+  Transport-Failure "a missing file" "missing" 'download failed'
+  Transport-Failure "a stalled download" "stall" 'the download stalled' @{ SCRIBE_TEST_UPDATE_STALL_SECS = "5" }
+  Transport-Failure "larger than the cap" "ok" 'the download is larger than 1048576 bytes' @{ SCRIBE_TEST_UPDATE_MAX_BYTES = "1048576" }
 
   Write-Host "Scenario: an older feed"
   Stop-Scribe
@@ -370,15 +412,15 @@ try {
   $offset = Log-Length $stable.Log
   $crash = @{ SCRIBE_TEST_UPDATE_FAIL_STARTS = "2@0.98.0" }
   foreach ($attempt in 1, 2) {
-    $process = Start-App $stable.Exe "$base/ok" $crash
+    $process = Start-App $stable.Exe "$base/ok" $crash -KeepStartCount
     $exited = $process.WaitForExit(120000)
     Check "start guard: start $attempt crashes during setup" ($exited -and $process.ExitCode -eq 101) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
   }
-  $third = Start-App $stable.Exe "$base/ok" $crash
+  $third = Start-App $stable.Exe "$base/ok" $crash -KeepStartCount
   $safe = Wait-Line $stable.Log $offset 'Safe mode: the last 2 starts of Scribe 0\.98\.0 failed'
   Check "start guard: the third start runs safe mode" ($null -ne $safe)
   Check "start guard: safe mode installs 0.99.0" ($null -ne (Wait-Line $stable.Log $offset 'Safe mode: installing 0\.99\.0' 120))
-  Check "start guard: the user is told (a notification)" ($null -ne (Wait-Line $stable.Log $offset '(Showed|Could not show) the "Scribe is updating to fix a problem" notification' 30))
+  Check "start guard: the user is told (a notification)" ($null -ne (Wait-Line $stable.Log $offset 'Showed the "Scribe is updating to fix a problem" notification' 30))
   $exited = $third.WaitForExit(120000)
   Check "start guard: the third start exits for the setup" ($exited -and $third.ExitCode -eq 0) "(exited: $exited)"
   $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
@@ -447,14 +489,19 @@ try {
   if ($engine) {
     Check "while busy: 0.98.0's Parakeet is gone" ($null -eq (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue))
   }
-  # The new version loads its own (unlocked, replaced) engine again. The
-  # setup's relaunch does not pass on this job's environment (the model
-  # folder), so it is started again the way the next launch would be.
-  Stop-Scribe
-  $offset = Log-Length $stable.Log
-  $again = Start-App $stable.Exe "$base/older" @{ SCRIBE_MODEL_DIR = $ModelDir }
-  $loaded = Wait-Line $stable.Log $offset 'Loaded parakeet-tdt-0\.6b-v3 in' 180
-  $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $again.Id } | Select-Object -First 1
+  # The copy the setup started loads its own (unlocked, replaced) engine.
+  $loaded = $null
+  $deadline = (Get-Date).AddSeconds(180)
+  while ((Get-Date) -lt $deadline -and -not $loaded) {
+    $text = Read-Log $stable.Log $offset
+    $at = $text.IndexOf("Update install (native): starting the 0.99.0 setup")
+    if ($at -ge 0 -and $text.IndexOf("Loaded parakeet-tdt-0.6b-v3 in", $at) -ge 0) { $loaded = "loaded" }
+    else { Start-Sleep -Seconds 1 }
+  }
+  $engine = $null
+  if ($relaunched) {
+    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $relaunched.ProcessId } | Select-Object -First 1
+  }
   Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $loaded -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(loaded: $loaded; engine: $($engine.ExecutablePath))"
   Stop-Scribe
   Set-Settings $stable @{ selectedModelId = "base.en" }
@@ -470,11 +517,8 @@ try {
   $null = Start-App $stable.Exe "$base/ok"
   $middle = Wait-Relaunched $stable.Exe "0.98.0" 300
   Check "plugin to native: the plugin installed 0.98.0 and it started" ($null -ne $middle)
-  # The setup's relaunch does not pass on this job's environment (the test
-  # feed; a real build has its feed built in), so 0.98.0 is started again
-  # as the next launch would start it, and updates natively from there.
-  Stop-Scribe
-  $null = Start-App $stable.Exe "$base/ok"
+  # The copy the plugin's setup started is the first start of 0.98.0: it
+  # updates natively from there.
   $relaunched = Wait-Relaunched $stable.Exe "0.99.0" 300
   Check-Installed "plugin to native" $relaunched $offset "native" $null
   Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
@@ -528,6 +572,7 @@ try {
   Stop-Scribe
 } finally {
   Stop-Scribe
+  Clear-TestVariables
   if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
   if ($env:GITHUB_STEP_SUMMARY) {
     @("## Native updater scenarios", "", "| Scenario | Outcome |", "|---|---|") + $summary | Add-Content $env:GITHUB_STEP_SUMMARY

@@ -2307,6 +2307,9 @@ class Run:
         try:
             self.app.stop()
             patch_settings({"autoUpdateCheckEnabled": True, "autoInstallUpdates": True})
+            # Earlier scenarios kill Scribe on purpose, some before its window
+            # answered; this start must not run safe mode for them.
+            (CACHE_DIR / "start-count").unlink(missing_ok=True)
             log_before = log_mark()
             env = dict(
                 os.environ,
