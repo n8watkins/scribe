@@ -587,12 +587,17 @@ impl Updater {
     }
 }
 
-/// Whether a dictation is running (recording, transcribing or pasting).
+/// Whether a dictation is running: recording, transcribing or pasting, or
+/// any dictation command queued or running on the dictation worker (a
+/// dictation's paste and save run in its stop job, partly while the status
+/// reads Ready).
 fn dictation_busy(core: &Core) -> bool {
-    core.backend()
-        .app_state()
-        .map(|machine| crate::dictation_state::is_busy(machine.status()))
-        .unwrap_or(false)
+    core.dictation_worker().has_work()
+        || core
+            .backend()
+            .app_state()
+            .map(|machine| crate::dictation_state::is_busy(machine.status()))
+            .unwrap_or(false)
 }
 
 /// Asked by the shell when it is about to exit: when the exit is for a

@@ -304,6 +304,10 @@ pub struct DictationWorker {
     sender: Sender<Job>,
     /// Start commands queued but not yet run (see [`resolve`]).
     pending_starts: Arc<AtomicUsize>,
+    /// Commands queued or running. A dictation's output and save run inside
+    /// its stop job, partly while the status reads Ready, so only this says
+    /// for sure that no dictation is mid-way (the updater waits for it).
+    jobs: Arc<AtomicUsize>,
 }
 
 fn is_start(command: &DictationCommand) -> bool {
@@ -359,13 +363,23 @@ impl DictationWorker {
         let (sender, receiver) = channel::<Job>();
         let pending_starts = Arc::new(AtomicUsize::new(0));
         let pending = Arc::clone(&pending_starts);
+        let jobs = Arc::new(AtomicUsize::new(0));
+        let running = Arc::clone(&jobs);
         thread::Builder::new()
             .name("scribe-dictation".to_string())
-            .spawn(move || worker_loop(find_executor, &receiver, &pending))?;
+            .spawn(move || worker_loop(find_executor, &receiver, &pending, &running))?;
         Ok(Self {
             sender,
             pending_starts,
+            jobs,
         })
+    }
+
+    /// Whether a command is queued or running: a dictation may be mid-way
+    /// even while the status reads Ready (between the transcript and its
+    /// paste, and between the paste and its save).
+    pub fn has_work(&self) -> bool {
+        self.jobs.load(Ordering::SeqCst) > 0
     }
 
     /// Resolves `intent` against `status` (and any start still queued) and
@@ -417,7 +431,9 @@ impl DictationWorker {
         if start {
             self.pending_starts.fetch_add(1, Ordering::SeqCst);
         }
+        self.jobs.fetch_add(1, Ordering::SeqCst);
         if let Err(error) = self.sender.send(Job { command, reply }) {
+            self.jobs.fetch_sub(1, Ordering::SeqCst);
             if start {
                 self.pending_starts.fetch_sub(1, Ordering::SeqCst);
             }
@@ -451,6 +467,7 @@ fn worker_loop<E: Executor>(
     mut find_executor: impl FnMut() -> CoreLookup<E>,
     receiver: &Receiver<Job>,
     pending_starts: &AtomicUsize,
+    jobs: &AtomicUsize,
 ) {
     // Jobs that arrived while the worker waited for its executor, in order.
     let mut backlog = VecDeque::new();
@@ -467,6 +484,7 @@ fn worker_loop<E: Executor>(
             if start {
                 pending_starts.fetch_sub(1, Ordering::SeqCst);
             }
+            jobs.fetch_sub(1, Ordering::SeqCst);
         };
         match wait_for_executor(&mut find_executor, receiver, &mut backlog) {
             // The executor, and the engine it holds, is dropped with its job.
@@ -978,6 +996,30 @@ mod tests {
         assert_eq!(worker.pending_starts.load(Ordering::SeqCst), 0);
     }
 
+    /// The updater waits on this: a job queued or running counts as work,
+    /// whatever the status says meanwhile.
+    #[test]
+    fn has_work_while_a_job_is_queued_or_running() {
+        let fake = Fake {
+            stop_delay: Duration::from_millis(300),
+            ..Fake::default()
+        };
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
+        assert!(!worker.has_work());
+        worker.send(start());
+        worker.send(DictationCommand::Stop);
+        assert!(worker.has_work());
+        // Mid-stop the fake reads Transcribing; the job is still running.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while fake.current() != AppStatus::Transcribing && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.has_work());
+        // Queued last, so it returns once the stop has finished.
+        let _ = worker.call(DictationCommand::Cancel);
+        assert!(!worker.has_work());
+    }
+
     #[test]
     fn a_waiting_caller_gets_the_error_and_a_fire_and_forget_error_is_reported() {
         let fake = Fake::default();
@@ -1264,9 +1306,12 @@ mod tests {
         let gone = DictationWorker {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
+            jobs: Arc::new(AtomicUsize::new(0)),
         };
         let error = block_on(gone.call_async(DictationCommand::Stop)).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");
+        // A job that could not be queued is not work.
+        assert!(!gone.has_work());
 
         // The worker shuts down (its last sender dropped) while the command
         // still waits for an engine that never came.
@@ -1422,6 +1467,7 @@ mod tests {
         let worker = DictationWorker {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
+            jobs: Arc::new(AtomicUsize::new(0)),
         };
         let error = worker.call(DictationCommand::Stop).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");
