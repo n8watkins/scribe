@@ -995,23 +995,32 @@ class FakeLocalAi:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
-# The test build's update endpoint (src-tauri/tauri.e2e.conf.json).
+# The test build's update server (the plugin's endpoint in
+# src-tauri/tauri.e2e.conf.json; the native updater's feed is given at launch,
+# SCRIBE_TEST_UPDATE_BASE).
 UPDATE_SERVER_PORT = 47960
 UPDATE_VERSION = "0.99.0"
+# The stand-in installer, signed under Scribe Dev's setup name: the native
+# updater takes only a setup signed as its own flavor's (e2e-windows.yml).
+UPDATE_SETUP_NAME = f"Scribe Dev_{UPDATE_VERSION}_x64-setup.exe"
+# Scribe Dev's feed under the test base (crates/scribe-core/src/updates.rs).
+DEV_FEED_PATH = "/download/dev/latest-dev.json"
 
 
 class FakeUpdateServer:
-    """Serves the updater a newer version: a latest.json for Windows and the
-    signed stand-in installer (fake_installer.cs) the e2e workflow made.
+    """Serves the updater a newer version: Scribe Dev's feed for Windows and
+    the signed stand-in installer (fake_installer.cs) the e2e workflow made.
 
-    latest.json is held back until `release` is set, so the launch check
-    that finds it waits until the scenario is ready for the update (the
-    speech model loaded)."""
+    The feed is held back until `release` is set, so the launch check that
+    finds it waits until the scenario is ready for the update (the speech
+    model loaded, a dictation running)."""
 
     def __init__(self, update_dir: Path) -> None:
-        installer = update_dir / "installer.exe"
+        installer = update_dir / UPDATE_SETUP_NAME
         self.installer = installer.read_bytes()
-        signature = (update_dir / "installer.exe.sig").read_text(encoding="utf-8").strip()
+        signature = (update_dir / f"{UPDATE_SETUP_NAME}.sig").read_text(encoding="utf-8").strip()
+        self.public_key = (update_dir / "update.key.pub").read_text(encoding="utf-8").strip()
+        self.base = f"http://127.0.0.1:{UPDATE_SERVER_PORT}"
         self.manifest = json.dumps(
             {
                 "version": UPDATE_VERSION,
@@ -1033,8 +1042,8 @@ class FakeUpdateServer:
                 pass
 
             def do_GET(self):
-                if self.path.startswith("/latest.json"):
-                    outer.release.wait(180)
+                if self.path.startswith(DEV_FEED_PATH):
+                    outer.release.wait(240)
                     body, kind = outer.manifest, "application/json"
                 elif self.path.startswith("/installer.exe"):
                     body, kind = outer.installer, "application/octet-stream"
@@ -1050,6 +1059,16 @@ class FakeUpdateServer:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", UPDATE_SERVER_PORT), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def environment(self) -> dict[str, str]:
+        """What a launch needs for the native updater to read this server
+        (test-updates builds only): the feed, the key, and a stall limit long
+        enough for the held feed."""
+        return {
+            "SCRIBE_TEST_UPDATE_BASE": self.base,
+            "SCRIBE_TEST_UPDATE_KEY": self.public_key,
+            "SCRIBE_TEST_UPDATE_STALL_SECS": "600",
+        }
 
     def close(self) -> None:
         self.release.set()
@@ -2263,13 +2282,16 @@ class Run:
         )
         print(f"Speech engine gone {time.monotonic() - killed_at:.1f} s after the kill")
 
-    def update_shuts_down_before_installing(self) -> None:
+    def update_waits_for_the_dictation(self) -> None:
         """An in-app update the way users get it: with automatic updates on,
-        Scribe finds a newer version at launch, downloads the signed installer
-        and starts it. Before the installer starts, Scribe must shut its engine
-        down as a normal quit does: the dictation-state discovery file is
-        removed and the speech engine is stopped by Scribe itself, not left to
-        Windows to kill when Scribe's process ends."""
+        Scribe finds a newer version at launch, and the native updater
+        downloads and verifies the signed installer. This one arrives while a
+        dictation is recording: the install waits until the dictation ends,
+        and the dictation's text is pasted first (decided 2026-11-30). Then,
+        before the installer starts, Scribe shuts its engine down as a normal
+        quit does: the dictation-state discovery file is removed and the
+        speech engine is stopped by Scribe itself, not left to Windows to kill
+        when Scribe's process ends."""
         check(self.update_dir is not None, "No --update-dir given: the e2e workflow makes the test update")
         report = self.work / "update-report.json"
         report.unlink(missing_ok=True)
@@ -2285,11 +2307,15 @@ class Run:
         try:
             self.app.stop()
             patch_settings({"autoUpdateCheckEnabled": True, "autoInstallUpdates": True})
+            # Earlier scenarios kill Scribe on purpose, some before its window
+            # answered; this start must not run safe mode for them.
+            (CACHE_DIR / "start-count").unlink(missing_ok=True)
             log_before = log_mark()
             env = dict(
                 os.environ,
                 SCRIBE_E2E_AUDIO_WAV=str(self.clip_path),
                 SCRIBE_E2E_UPDATE_REPORT=str(report),
+                **server.environment(),
             )
             self.app.process = subprocess.Popen([str(self.app.exe)], env=env)
             pid = self.app.process.pid
@@ -2298,10 +2324,26 @@ class Run:
             wait_until("the dictation-state discovery file", lambda: control_pid() == pid, 60)
             engines = wait_until("the speech model to load at startup", self.owned_engines, 120, 0.2)
             print(f"Loaded before the update: {engines}")
-            # Now let the launch check find the update.
+            # A dictation starts, then the launch check finds the update.
+            target = self.targets["A"]
+            self.prepare(target, "clipboard before the update")
+            self.use_clip("jfk")
+            played = clips_finished()
+            press("toggleDictation")
+            wait_recording()
             server.release.set()
+            wait_until(
+                "the update to wait for the dictation",
+                lambda: "waits for the dictation to end" in log_since(log_before),
+                120,
+                0.2,
+            )
+            stays("Scribe running while the dictation records", self.app.alive, 3)
+            check(status() == "Recording", f"The dictation was cut off: the status is {status()}")
+            wait_clip_played(played)
+            press("toggleDictation")
             try:
-                code = self.app.process.wait(180)
+                code = self.app.process.wait(240)
             except subprocess.TimeoutExpired:
                 raise CheckFailed(f"Scribe did not exit for the update (served: {server.served})")
             wait_until("the stand-in installer's report", report.exists, 30)
@@ -2313,10 +2355,19 @@ class Run:
         print(f"Served: {server.served}")
         print(f"The installer saw: {installer}")
         print("Log from the update launch:")
-        for line in new_log.splitlines()[-30:]:
+        for line in new_log.splitlines()[-40:]:
             print(f"  {line}")
         check("/installer.exe" in server.served, f"The updater never downloaded the installer: {server.served}")
         check(code == 0, f"Scribe exited with {code} for the update")
+        # The dictation finished first: its text is in the app it was for
+        # and in History, and the install started only after that.
+        check_words(target.text, JFK_WORDS, "The text pasted before the update")
+        transcript = last_transcript()
+        check(transcript is not None, "The dictation before the update was not saved")
+        check_words(transcript["text"], JFK_WORDS, "The transcript saved before the update")
+        ended = new_log.find("Update install: the dictation ended")
+        setup = new_log.find("Update install (native): starting the 0.99.0 setup")
+        check(0 <= ended < setup, f"The setup did not wait for the dictation (ended at {ended}, setup at {setup})")
         check("/UPDATE" in installer["args"], f"The installer was not started as an update: {installer['args']}")
         check(
             not installer["controlFileExists"],
@@ -3049,8 +3100,8 @@ class Run:
                 )
                 # Last: it starts Scribe again and ends it with an update.
                 self.scenario(
-                    "An in-app update shuts Scribe down before the installer starts",
-                    self.update_shuts_down_before_installing,
+                    "An update found mid-dictation waits for it, then shuts Scribe down before the installer starts",
+                    self.update_waits_for_the_dictation,
                 )
         finally:
             self.keys.release_all()

@@ -37,8 +37,11 @@ scribe-core = { path = "../../crates/scribe-core" }
 # entry, the global hotkeys, notifications and opening files and links so far.
 scribe-desktop = { path = "../../crates/scribe-desktop" }
 tauri = { version = "2", features = ["tray-icon"] }
+# Only the stable build's fallback when the native updater (scribe-core's
+# updates.rs) fails before it starts a setup; called from Rust
+# (src/update_fallback.rs), never from the webview. Goes with the Tauri shell
+# in Phase 5.
 tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -141,6 +141,11 @@ fn collect_from(
         std::env::consts::ARCH
     ));
     line(format!("State: {:?}", snapshot.status));
+    // Which path installed the last update (native or the plugin fallback),
+    // so a fallback install is never silent.
+    if let Some(update) = crate::updates::last_install_summary(host.paths().cache_dir()) {
+        line(update);
+    }
     if let Some(failure) = logging_failure {
         line(format!(
             "Logging failed: {}; file logging is off this session",

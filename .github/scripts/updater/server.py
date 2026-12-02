@@ -6,6 +6,10 @@ differently, for the refusal scenarios:
 
   /hang/<path>  sends the headers and the first 4 KiB of <path>, then stops
                 sending and holds the connection open (a stalled download);
+  /wait/<flag>/<path>
+                holds the request until the file <root>/<flag> exists (up to
+                ten minutes), then answers it as /<path>, so a scenario can
+                let the update through once Scribe is ready for it;
   anything else is the file at that path, or 404.
 
 Every request path is appended to <root>/requests.log, so the job can tell
@@ -37,6 +41,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with LOG_LOCK:
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(path + "\n")
+        if path.startswith("/wait/"):
+            flag, _, rest = path[len("/wait/") :].partition("/")
+            flag_file = os.path.normpath(os.path.join(ROOT, flag))
+            deadline = time.monotonic() + 600
+            while flag_file.startswith(ROOT + os.sep) and not os.path.exists(flag_file):
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.2)
+            path = "/" + rest
         hang = path.startswith("/hang/")
         if hang:
             path = path[len("/hang") :]

@@ -7,6 +7,7 @@ pub mod engine_shutdown;
 pub mod instance_guard;
 pub mod tauri_host;
 pub mod tray;
+pub mod update_fallback;
 pub mod window_size;
 
 #[cfg(feature = "e2e-audio")]
@@ -376,6 +377,122 @@ fn start_logging<R: tauri::Runtime>(
     }
 }
 
+/// The start guard and safe mode (`docs/NATIVE-PHASE2.md`, step 7, item 5),
+/// right after the single-copy guard and before Tauri builds anything: this
+/// start is counted until it is healthy (`scribe_desktop::start`), and after
+/// two starts in a row that never got there, this one installs a newer
+/// version, even with automatic installs off, and exits for its setup.
+/// Windows only, where Scribe installs updates itself.
+fn count_start_and_run_safe_mode<R: tauri::Runtime>(context: &tauri::Context<R>) {
+    use scribe_desktop::start::START;
+
+    if !cfg!(windows) {
+        return;
+    }
+    let identifier = &context.config().identifier;
+    let cache_dir = match paths::Paths::resolve(identifier, &context.package_info().name) {
+        Ok(paths) => paths.cache_dir().to_path_buf(),
+        Err(error) => {
+            log::warn!("The start counter has no folder ({error}); safe mode is off");
+            return;
+        }
+    };
+    let failed_before = START.begin(cache_dir.join(updates::START_COUNT_FILE));
+    // A sign-out, restart or shut down ends Scribe on purpose, however soon
+    // after the start; the watch records that and never delays it. A close
+    // the Restart Manager asks for (an installer replacing files) must also
+    // end Scribe, promptly: through the usual exit, which stops the engine.
+    if !scribe_desktop::session::watch_end(|end| {
+        START.ended_on_purpose();
+        match end {
+            scribe_desktop::session::SessionEnd::Session => {
+                log::info!("The Windows session ends; Scribe is ended on purpose");
+            }
+            scribe_desktop::session::SessionEnd::CloseApp => {
+                log::info!("Windows asks Scribe to close (Restart Manager); exiting");
+                match APP_HANDLE.get() {
+                    Some(app) => app.exit(0),
+                    // Still starting: nothing to stop yet.
+                    None => {
+                        log::logger().flush();
+                        std::process::exit(0);
+                    }
+                }
+            }
+        }
+        log::logger().flush();
+    }) {
+        log::warn!("The end of the Windows session cannot be watched");
+    }
+    let flavor = host::Flavor::from_identifier(identifier);
+    let version = context.package_info().version.to_string();
+    let sender = scribe_desktop::notify::Sender::for_this_app(identifier);
+    let name = flavor.display_name();
+    // Nothing is on screen during the check (at most a minute): say why.
+    let install = updates::run_safe_mode(flavor, &version, &cache_dir, failed_before, || {
+        let _ = scribe_desktop::notify::show(
+            &sender,
+            &format!("{name} is looking for a fix"),
+            &format!(
+                "{name} didn't start the last {failed_before} times. It's checking for a newer version first."
+            ),
+        );
+    });
+    let Some(install) = install else {
+        return;
+    };
+    // Sent (or given up on) before this process exits for the setup.
+    scribe_desktop::notify::show_and_wait(
+        &sender,
+        &format!("{name} is updating to fix a problem"),
+        &format!(
+            "{name} is installing version {}. It starts again when that's done.",
+            install.version()
+        ),
+        std::time::Duration::from_secs(3),
+    );
+    match updates::start_safe_mode_install(&cache_dir, &version, install) {
+        Ok(()) => {
+            START.handed_to_installer();
+            // Nothing else runs yet: exit at once, so the copy the setup
+            // starts finds the single-copy guard free.
+            log::logger().flush();
+            std::process::exit(0);
+        }
+        Err(error) => {
+            log::warn!("Safe mode: the setup did not start ({error}); starting normally")
+        }
+    }
+}
+
+/// The shell's last act for a native update, after the engine has stopped:
+/// starts the setup the engine verified (`updates::launch_pending`) and
+/// exits at once, as the plugin does, so the copy the setup starts finds
+/// the single-copy guard free. If the setup does not start, Scribe starts
+/// again in place: it never stays stopped with no setup running.
+fn hand_off_to_setup(app: &tauri::AppHandle, pending: updates::PendingInstall) {
+    use scribe_desktop::start::START;
+
+    match updates::launch_pending(pending) {
+        Ok(()) => {
+            START.handed_to_installer();
+            // Releases the single-copy guard (the engine is already
+            // stopped), then leaves without Tauri's slower teardown.
+            app.cleanup_before_exit();
+            log::logger().flush();
+            std::process::exit(0);
+        }
+        Err(error) => {
+            log::error!(
+                "Update install (native): the setup did not start ({error}); starting Scribe again"
+            );
+            START.ended_on_purpose();
+            log::logger().flush();
+            app.restart();
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Built first, before the builder, for the identifier and product name
@@ -409,11 +526,23 @@ pub fn run() {
                 std::process::exit(1);
             }
         };
+    count_start_and_run_safe_mode(&context);
     tauri::Builder::default()
+        // Only the stable build's fallback for the native updater
+        // (update_fallback.rs); the webview has no updater of its own.
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(platform_script())
         .setup(move |app| {
+            // Test builds only: the update test job makes a start crash here
+            // to test safe mode (updates::test_fail_start).
+            if updates::test_fail_start(
+                &app.package_info().version.to_string(),
+                scribe_desktop::start::START.failed_before(),
+            ) {
+                log::error!("Test: this start crashes on purpose during setup");
+                log::logger().flush();
+                std::process::exit(101);
+            }
             // Tauri ends the process without running destructors, so the
             // single-copy guard is freed by its exit clean-up instead.
             instance_guard::hold_until_cleanup(app.handle(), single_copy);
@@ -623,8 +752,9 @@ pub fn run() {
                 });
             }
             app.manage(core.clone());
-            // The engine shuts down on a normal quit (RunEvent::Exit, below)
-            // and on the exits that skip it: an in-app update and Tauri's
+            // The engine shuts down on a normal quit and before a native
+            // update's setup starts (RunEvent::Exit, below), and on the exits
+            // that skip it: the plugin's install (the fallback) and Tauri's
             // restart paths, which only run Tauri's cleanup (see
             // engine_shutdown.rs).
             let shutdown = engine_shutdown::EngineShutdown::new({
@@ -682,14 +812,23 @@ pub fn run() {
             // on, so the first dictation is instant; publish its status.
             core.warm_transcriber().sync_with_settings(&settings);
 
-            // The native updater's shadow run (Windows): checks, downloads and
-            // verifies the update the plugin installs, logs the outcome and
-            // installs nothing. Not in a self-test run, which exits at once.
+            // The native updater installs on Windows; the stable build falls
+            // back to the plugin when the native path fails before a setup
+            // starts. Scribe Dev has none, so Dev proves the native path.
+            if cfg!(windows) && !core.flavor().is_dev() {
+                core.updates().set_fallback(std::sync::Arc::new(
+                    update_fallback::TauriPluginFallback::new(app.handle().clone()),
+                ));
+            }
+            // The launch check (and install), then a check every six hours.
+            // Not in a self-test run, which exits at once.
             if self_test::parse_args(std::env::args()).is_none() {
-                updates::spawn_shadow_run(&core, settings.auto_update_check_enabled);
+                updates::spawn(&core);
             }
 
             log::info!("Scribe setup complete");
+            // Healthy once the main window answers too (the start guard).
+            scribe_desktop::start::START.setup_done();
             // Launches that came in while Scribe was starting are acted on
             // now, off the setup thread (a remote command may take a moment).
             if SECOND_LAUNCHES.open() {
@@ -844,26 +983,51 @@ pub fn run() {
             // shell
             commands::shell::open_dashboard,
             commands::shell::save_window_size,
-            commands::shell::check_for_update,
+            commands::shell::update_state,
+            commands::shell::update_check,
+            commands::shell::update_install,
             commands::shell::open_release_page
         ])
         .build(context)
         .expect("error while running tauri application")
-        .run(|_app, event| {
+        .run(|app, event| match event {
+            // An exit the engine asked for to start an update's setup waits
+            // if a dictation started meanwhile: the engine asks again once
+            // it has ended (updates.rs, "Updates wait until the current
+            // dictation ends").
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                if let Some(core) = app.try_state::<Core>() {
+                    if updates::exit_requested(&core, code) {
+                        api.prevent_exit();
+                    }
+                }
+            }
             // A normal quit shuts the engine down here, so no speech engine
             // process survives it. Tauri's cleanup right after finds it done.
-            if let tauri::RunEvent::Exit = event {
+            // An exit for an update's setup does the same, then starts it.
+            tauri::RunEvent::Exit => {
+                let pending = app
+                    .try_state::<Core>()
+                    .and_then(|core| core.updates().take_pending_install());
                 // The status file, the dictation-state server and the speech
                 // engine, in that order (see Core::shutdown). A setup that
                 // fails never gets here: Tauri panics with "Failed to setup
                 // app" instead, so the shutdown is always set up by now.
                 match ENGINE_SHUTDOWN.get() {
                     Some(shutdown) => {
-                        shutdown.run("Scribe is quitting");
+                        shutdown.run(match &pending {
+                            Some(_) => "Scribe is installing an update",
+                            None => "Scribe is quitting",
+                        });
                     }
                     None => log::warn!("Scribe exited before its engine was set up"),
                 }
+                match pending {
+                    Some(pending) => hand_off_to_setup(app, pending),
+                    None => scribe_desktop::start::START.ended_on_purpose(),
+                }
             }
+            _ => {}
         });
 }
 
@@ -981,13 +1145,12 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 81] = [
+    const COMMANDS: [&str; 83] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",
         "cancel_model_download",
         "cancel_recording",
-        "check_for_update",
         "clear_last_transcript",
         "clear_notes",
         "clear_transcript_history",
@@ -1061,6 +1224,9 @@ mod command_list_tests {
         "stop_dictation",
         "transcribe_file",
         "transform_selection",
+        "update_check",
+        "update_install",
+        "update_state",
         "update_transcript",
         "whats_new_pending",
     ];
@@ -1169,6 +1335,9 @@ mod startup_order_tests {
             "start_logging(&context)",
             "install_panic_logger();",
             "scribe_desktop::instance::acquire(",
+            // Counted only by the first copy, before Tauri builds anything,
+            // so safe mode runs before any window exists.
+            "count_start_and_run_safe_mode(&context);",
             "tauri::Builder::default()",
             ".build(context)",
         ];
@@ -1310,6 +1479,69 @@ mod startup_order_tests {
         assert!(include_str!("commands/shell.rs").contains("scribe_desktop::open::link("));
     }
 
+    /// The native updater installs (Phase 2 step 7): the process plugin is
+    /// gone everywhere, the updater plugin stays only as the stable build's
+    /// fallback, called from Rust (update_fallback.rs), and the webview may
+    /// use neither (no package, no capability).
+    #[test]
+    fn updates_install_natively_with_the_plugin_as_fallback() {
+        // Written in pieces so this test does not find itself.
+        let process = concat!("tauri_plugin", "_process");
+        for (file, source) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("update_fallback.rs", include_str!("update_fallback.rs")),
+            ("commands/shell.rs", include_str!("commands/shell.rs")),
+        ] {
+            assert!(
+                !source.contains(process),
+                "the process plugin is used in {file}"
+            );
+        }
+        let cargo = include_str!("../Cargo.toml");
+        assert!(!cargo.contains(concat!("tauri-plugin", "-process")));
+        assert!(cargo.contains(concat!("tauri-plugin", "-updater")));
+        let capabilities = include_str!("../capabilities/default.json");
+        for permission in [concat!("updater", ":"), concat!("process", ":")] {
+            assert!(
+                !capabilities.contains(permission),
+                "the webview is granted {permission} again"
+            );
+        }
+        let package = include_str!("../../package.json");
+        for name in [concat!("plugin", "-updater"), concat!("plugin", "-process")] {
+            assert!(
+                !package.contains(name),
+                "@tauri-apps/{name} is a webview dependency again"
+            );
+        }
+        // Registered once, for the fallback.
+        let updater = concat!("tauri_plugin", "_updater::Builder");
+        assert_eq!(include_str!("lib.rs").matches(updater).count(), 1);
+    }
+
+    /// The exit for a native update stops the engine first and only then
+    /// starts the setup; a normal quit takes back an unhealthy start.
+    #[test]
+    fn the_exit_stops_the_engine_before_the_setup_starts() {
+        let source = include_str!("lib.rs");
+        let run = &source[source.find("pub fn run() {").unwrap()..];
+        let exit = &run[run.find("tauri::RunEvent::Exit =>").unwrap()..];
+        let taken = exit.find("take_pending_install()").unwrap();
+        let stopped = exit.find("shutdown.run(").unwrap();
+        let handed = exit.find("hand_off_to_setup(app, pending)").unwrap();
+        assert!(taken < stopped && stopped < handed, "out of order");
+        assert!(exit.contains("START.ended_on_purpose()"));
+        let requested = &run[run.find("tauri::RunEvent::ExitRequested").unwrap()..];
+        assert!(requested.contains("updates::exit_requested(&core, code)"));
+        // The hand-off exits at once after the setup starts, and starts
+        // Scribe again if it does not.
+        let hand_off = &source[source.find("fn hand_off_to_setup(").unwrap()..];
+        let launched = hand_off.find("updates::launch_pending(pending)").unwrap();
+        let exited = hand_off.find("std::process::exit(0)").unwrap();
+        let restarted = hand_off.find("app.restart()").unwrap();
+        assert!(launched < exited && exited < restarted);
+    }
+
     /// Setup creates the windows only after the last `manage()` call, so no
     /// command can run before the state it reads exists.
     #[test]
@@ -1367,7 +1599,8 @@ mod startup_order_tests {
             "cell.fill(&core)",
             ".watch(",
             "app.manage(core.clone())",
-            // An in-app update ends Scribe through Tauri's cleanup only.
+            // The plugin's install (the fallback) ends Scribe through
+            // Tauri's cleanup only.
             "shut_down_on_cleanup(app.handle(), shutdown.clone())",
             "ENGINE_SHUTDOWN.set(shutdown)",
             "hotkeys::setup(",
@@ -1376,6 +1609,12 @@ mod startup_order_tests {
             "status_file::publish_idle(",
             "self_test::spawn(",
             "sync_with_settings(",
+            // The fallback is registered before the launch check can need
+            // it, and the start is healthy only after setup completes.
+            "set_fallback(",
+            "updates::spawn(&core)",
+            "\"Scribe setup complete\"",
+            "START.setup_done()",
         ];
         let mut previous = 0;
         for step in steps {

@@ -131,6 +131,12 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
+# The bundler's MSI upgrade code is a UUID v5 of the product name
+# (src/updates.rs checks the constant against it).
+uuid = { version = "1", features = ["v5"] }
+# Signs test updates the way `tauri signer sign` does (src/updates.rs checks
+# the plugin fallback's downloads with them), as n8-update's own tests do.
+minisign = "0.7"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A stand-in desktop portal on a private session bus, for the portal client

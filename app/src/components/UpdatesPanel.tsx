@@ -1,6 +1,4 @@
 import { useState } from "react";
-import { check as checkUpdaterPackage } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import {
   commandErrorMessage,
@@ -8,7 +6,14 @@ import {
   type UpdateCheckResult,
 } from "../backend";
 import { forPlatform } from "../lib/platform";
-import { detectUpdate, updatesInstallInApp } from "../lib/updates";
+import {
+  checkForUpdates,
+  installStatusFrom,
+  installUpdate,
+  updatesInstallInApp,
+  useUpdateSnapshot,
+  type UpdateActivity,
+} from "../lib/updates";
 import { BlockedNote, SectionPanel } from "./layout";
 import { Toggle } from "./primitives";
 import { ReleaseNotesBody } from "./ReleaseNotes";
@@ -42,8 +47,23 @@ export function UpdatesPanel({
     null,
   );
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [installStatus, setInstallStatus] = useState<string | null>(null);
+  // The engine installs; this shows what it is doing.
+  const snapshot = useUpdateSnapshot();
+  const activity = snapshot?.activity;
+  // The engine's state when Install was clicked: the click counts as
+  // "installing" until that state moves on.
+  const [clickedDuring, setClickedDuring] = useState<
+    UpdateActivity | undefined | false
+  >(false);
+  const requested = clickedDuring !== false && clickedDuring === activity;
+  const installing =
+    requested ||
+    activity?.kind === "downloading" ||
+    activity?.kind === "waiting" ||
+    activity?.kind === "installing";
+  const installStatus = installStatusFrom(activity);
+  const installError =
+    activity?.kind === "failed" && !activity.automatic ? activity.message : null;
 
   const handleCheckForUpdate = async () => {
     if (checking) {
@@ -53,7 +73,7 @@ export function UpdatesPanel({
     setUpdateError(null);
     setUpdateResult(null);
     try {
-      setUpdateResult(await detectUpdate());
+      setUpdateResult(await checkForUpdates(false));
     } catch (cause) {
       setUpdateError(commandErrorMessage(cause));
     } finally {
@@ -65,48 +85,15 @@ export function UpdatesPanel({
     if (installing) {
       return;
     }
-    setInstalling(true);
+    setClickedDuring(activity);
     setUpdateError(null);
-    setInstallStatus("Contacting the release server...");
     try {
-      const update = await checkUpdaterPackage();
-      if (!update) {
-        setInstallStatus(null);
-        setUpdateError(
-          "The latest release has no signed update package. Use View release to download the installer.",
-        );
-        return;
-      }
-      let downloaded = 0;
-      let total: number | null = null;
-      await update.downloadAndInstall((event) => {
-        switch (event.event) {
-          case "Started":
-            total = event.data.contentLength ?? null;
-            setInstallStatus("Downloading update...");
-            break;
-          case "Progress":
-            downloaded += event.data.chunkLength;
-            setInstallStatus(
-              total
-                ? `Downloading update... ${Math.round((downloaded / total) * 100)}%`
-                : "Downloading update...",
-            );
-            break;
-          case "Finished":
-            setInstallStatus("Installing... the app will restart.");
-            break;
-        }
-      });
-      // On Windows the installer closes and restarts the app itself, so
-      // execution rarely gets past downloadAndInstall; relaunch covers the
-      // platforms/paths where it does.
-      await relaunch();
+      // Returns at once: the engine downloads, checks and installs, and its
+      // state says how far it got.
+      await installUpdate();
     } catch (cause) {
-      setInstallStatus(null);
       setUpdateError(commandErrorMessage(cause));
-    } finally {
-      setInstalling(false);
+      setClickedDuring(false);
     }
   };
 
@@ -114,11 +101,13 @@ export function UpdatesPanel({
   // to the app's background-poll result so an available update always shows here
   // (even after dismissing the topbar chip).
   const effectiveUpdate = updateResult ?? autoUpdateInfo ?? null;
-  const inAppInstall = updatesInstallInApp();
+  const inAppInstall = updatesInstallInApp(snapshot);
+  const msiInstall = snapshot?.manualReason === "msi";
 
   const updateStatus =
     updateError ??
     installStatus ??
+    installError ??
     (effectiveUpdate
       ? effectiveUpdate.updateAvailable
         ? `You're on an old version. v${effectiveUpdate.latestVersion} is available.`
@@ -224,7 +213,9 @@ export function UpdatesPanel({
             ) : (
               <small className="about-autoinstall-hint">
                 {forPlatform({
-                  windows: "",
+                  windows: msiInstall
+                    ? "This copy was installed with the MSI package, so Scribe doesn't install updates itself. Download the new MSI from the release and run it."
+                    : "",
                   macos:
                     "The macOS beta doesn't install updates itself yet. Download the new version and drag it into Applications to replace this one.",
                   linux:
