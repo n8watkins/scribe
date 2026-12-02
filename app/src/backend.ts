@@ -890,10 +890,6 @@ export function dismissWhatsNew(version: string): Promise<void> {
   return invoke("dismiss_whats_new", { version });
 }
 
-export function checkForUpdate(): Promise<UpdateCheckResult> {
-  return invoke("check_for_update");
-}
-
 /** Runs the notes-analysis prompt over a transcript via the configured
  * local LLM server; returns the transcript with its stored analysis. */
 export function analyzeNote(transcriptId: string): Promise<Transcript> {

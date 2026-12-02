@@ -1,54 +1,179 @@
-import { check } from "@tauri-apps/plugin-updater";
-import { getVersion } from "@tauri-apps/api/app";
-import { checkForUpdate, type UpdateCheckResult } from "../backend";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UpdateCheckResult } from "../backend";
+import type { UpdateOverlayState } from "../components/UpdateOverlay";
 import { currentPlatform } from "./platform";
 
-const RELEASES_URL = "https://github.com/n8watkins/scribe/releases";
-
 /**
- * Detect whether an update is available via the updater's `latest.json` endpoint
- * (a GitHub *release asset*, served from the CDN) instead of the GitHub REST API.
- *
- * Why: the REST API (`api.github.com/.../releases/latest`, used by the old
- * `checkForUpdate` command) is capped at ~60 requests/hour for unauthenticated
- * callers, so frequent polling trips a 403 rate limit and silently kills update
- * detection. `latest.json` is not subject to that limit, and it's the exact same
- * source the actual install uses — so detection and install can never disagree.
- *
- * Shaped like `UpdateCheckResult` so existing callers (the topbar chip, About)
- * are unchanged. Network/parse failures propagate to the caller (the poll
- * swallows them; About surfaces them).
+ * The engine owns updates (crates/scribe-core/src/updates.rs): it checks at
+ * launch and every six hours, installs on Windows (natively, with the plugin
+ * as the stable build's fallback, never mid-dictation), and announces new
+ * versions. The webview only shows its state and asks for a check or an
+ * install. It imports no updater or process package.
  */
-export async function detectUpdate(): Promise<UpdateCheckResult> {
-  if (!updatesInstallInApp()) {
-    // latest.json carries a signed package for Windows only, so the updater
-    // plugin can't resolve one here; the backend reads the same manifest's
-    // version and the UI links to the release for a manual install.
-    return checkForUpdate();
+
+/** The `scribe:update-state` event, and the `update_state` command's answer. */
+export const UPDATE_STATE_EVENT = "scribe:update-state";
+
+/** What the updater is doing. `automatic` is the launch install nobody
+ * clicked, which shows on the full-window update screen. */
+export type UpdateActivity =
+  | { kind: "idle" }
+  | {
+      kind: "downloading";
+      version: string | null;
+      percent: number | null;
+      automatic: boolean;
+    }
+  | { kind: "waiting"; version: string; automatic: boolean }
+  | { kind: "installing"; version: string; automatic: boolean }
+  | {
+      kind: "failed";
+      version: string | null;
+      message: string;
+      automatic: boolean;
+    };
+
+export type AvailableUpdate = {
+  version: string;
+  notes: string | null;
+  releaseUrl: string;
+  /** The engine sent its notification; the app shows its toast once. */
+  announced: boolean;
+};
+
+export type UpdateSnapshot = {
+  currentVersion: string;
+  /** Windows installs updates from inside Scribe, except an MSI install. */
+  installInApp: boolean;
+  /** Why this copy links to the release instead. */
+  manualReason: "msi" | "platform" | null;
+  /** When the last check answered (ms since 1970). */
+  lastChecked: number | null;
+  available: AvailableUpdate | null;
+  activity: UpdateActivity;
+};
+
+export function getUpdateState(): Promise<UpdateSnapshot> {
+  return invoke("update_state");
+}
+
+/** Checks the feed. `background` is the window's focus check: it honors
+ * "Automatically check for updates" and lets the engine announce. */
+export function checkForUpdates(background: boolean): Promise<UpdateCheckResult> {
+  return invoke("update_check", { background });
+}
+
+/** Starts installing the newest update; progress arrives as events. */
+export function installUpdate(): Promise<void> {
+  return invoke("update_install");
+}
+
+/** The updater's state, kept current from its event. `null` until the
+ * engine answers (and in tests and previews without a backend). */
+export function useUpdateSnapshot(): UpdateSnapshot | null {
+  const [snapshot, setSnapshot] = useState<UpdateSnapshot | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    // Listen first, so a change between the two is never missed; the first
+    // answer never overwrites an event that came in before it.
+    let heard = false;
+    void listen<UpdateSnapshot>(UPDATE_STATE_EVENT, (event) => {
+      heard = true;
+      setSnapshot(event.payload);
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        void getUpdateState()
+          .then((state) => {
+            if (!disposed && !heard) {
+              setSnapshot(state);
+            }
+          })
+          .catch(() => {});
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+  return snapshot;
+}
+
+/** The chip's and the panel's view of the newest release. */
+export function updateInfoFrom(
+  snapshot: UpdateSnapshot | null,
+): UpdateCheckResult | null {
+  if (!snapshot?.available) {
+    return null;
   }
-  const currentVersion = await getVersion();
-  const update = await check();
-  return update
-    ? {
-        updateAvailable: true,
-        currentVersion,
-        latestVersion: update.version,
-        releaseUrl: RELEASES_URL,
-        releaseNotes: update.body?.trim() || null,
-      }
-    : {
-        updateAvailable: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        releaseUrl: RELEASES_URL,
+  return {
+    currentVersion: snapshot.currentVersion,
+    latestVersion: snapshot.available.version,
+    updateAvailable: true,
+    releaseUrl: snapshot.available.releaseUrl,
+    releaseNotes: snapshot.available.notes,
+  };
+}
+
+/** The full-window update screen for an automatic install, or null. */
+export function overlayStateFrom(
+  activity: UpdateActivity | undefined,
+): UpdateOverlayState | null {
+  if (!activity || activity.kind === "idle" || !activity.automatic) {
+    return null;
+  }
+  switch (activity.kind) {
+    case "downloading":
+      return {
+        phase: "downloading",
+        version: activity.version ?? undefined,
+        percent: activity.percent,
       };
+    case "waiting":
+      // Ready, held until the dictation ends.
+      return { phase: "preparing", version: activity.version };
+    case "installing":
+      return { phase: "restarting", version: activity.version };
+    case "failed":
+      return {
+        phase: "error",
+        version: activity.version ?? undefined,
+        message: `${activity.message} You can still install it from General, under Updates.`,
+      };
+  }
+}
+
+/** The Updates panel's status line for an install in progress, or null. */
+export function installStatusFrom(activity: UpdateActivity | undefined): string | null {
+  switch (activity?.kind) {
+    case "downloading":
+      return activity.percent === null
+        ? "Downloading update..."
+        : `Downloading update... ${Math.round(activity.percent)}%`;
+    case "waiting":
+      return "Ready. Installs when your dictation finishes.";
+    case "installing":
+      return "Installing... the app will restart.";
+    default:
+      return null;
+  }
 }
 
 /**
- * Whether new versions download and install from inside the app. Only the
- * Windows build publishes a signed updater package; the macOS and Linux betas
- * update by installing the new release by hand.
+ * Whether new versions download and install from inside the app, before the
+ * engine has answered: only the Windows build has a signed package (an MSI
+ * install says otherwise once the engine answers).
  */
-export function updatesInstallInApp(): boolean {
-  return currentPlatform() === "windows";
+export function updatesInstallInApp(snapshot?: UpdateSnapshot | null): boolean {
+  return snapshot ? snapshot.installInApp : currentPlatform() === "windows";
 }

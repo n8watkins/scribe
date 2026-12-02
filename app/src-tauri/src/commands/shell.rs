@@ -1,5 +1,5 @@
 //! Commands that belong to the shell itself (windows, the release page, the
-//! update check), not to an engine domain. No P1-3 lane owns this file.
+//! updater), not to an engine domain. No P1-3 lane owns this file.
 
 use super::off_main_core;
 use crate::{error::CommandError, settings::AppSettings, settings_store, Core};
@@ -33,16 +33,41 @@ pub async fn save_window_size(core: tauri::State<'_, Core>) -> Result<AppSetting
     .await
 }
 
-/// The engine's update check: this flavor's feed against the app's version.
-/// On Windows the webview asks the updater plugin instead (until step 7).
+/// What the updater shows (the overlay, the chip, the Updates panel); the
+/// same payload as the `scribe:update-state` event. The main window asks
+/// for it as soon as its page runs, which is also how the start guard
+/// learns the window answered (`scribe_desktop::start`).
 #[tauri::command]
-pub async fn check_for_update(
+pub fn update_state(
+    window: tauri::Window,
     core: tauri::State<'_, Core>,
+) -> crate::updates::UpdateSnapshot {
+    if window.label() == "main" {
+        scribe_desktop::start::START.window_answered();
+    }
+    core.updates().snapshot(core.host().as_ref())
+}
+
+/// Checks this flavor's feed: `background` is the window's focus check,
+/// which honors "Automatically check for updates" and announces a new
+/// version; otherwise it is the panel's "Check for updates".
+#[tauri::command]
+pub async fn update_check(
+    core: tauri::State<'_, Core>,
+    background: Option<bool>,
 ) -> Result<crate::updates::UpdateCheckResult, CommandError> {
-    off_main_core(core.inner().clone(), |core| {
-        crate::updates::check(core.host().as_ref())
+    let background = background.unwrap_or(false);
+    off_main_core(core.inner().clone(), move |core| {
+        crate::updates::check_now(core, background)
     })
     .await
+}
+
+/// Installs the newest update (the panel's Install button): returns at
+/// once; progress arrives as `scribe:update-state`.
+#[tauri::command]
+pub fn update_install(core: tauri::State<'_, Core>) -> Result<(), CommandError> {
+    crate::updates::start_install(core.inner())
 }
 
 #[tauri::command]

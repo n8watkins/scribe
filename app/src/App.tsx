@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getName as getAppName } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { check as checkUpdaterPackage } from "@tauri-apps/plugin-updater";
-import { detectUpdate, updatesInstallInApp } from "./lib/updates";
+import {
+  checkForUpdates,
+  overlayStateFrom,
+  updateInfoFrom,
+  updatesInstallInApp,
+  useUpdateSnapshot,
+  type UpdateActivity,
+} from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
-import { notifyOutsideApp } from "./lib/notifyOutside";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { Download, Eraser, Mic, Minus, Square, X } from "lucide-react";
 import {
   cancelRecording,
@@ -53,10 +57,7 @@ import {
   visibleNavGroups,
 } from "./lib/navigation";
 import { ErrorPanel, InlineError, LoadingPanel, Toast } from "./components/feedback";
-import {
-  UpdateOverlay,
-  type UpdateOverlayState,
-} from "./components/UpdateOverlay";
+import { UpdateOverlay } from "./components/UpdateOverlay";
 import { DashboardView } from "./views/Dashboard";
 import { HotkeysView } from "./views/Hotkeys";
 import { AboutView } from "./views/About";
@@ -89,19 +90,6 @@ const EMPTY_CUSTOM_THEME = {
   text: "#000000",
   textMuted: "#000000",
 } as const;
-
-/** Fires an OS notification that an update is available, so the user sees it
- * even when Scribe is minimized to the tray (the in-app topbar button can't
- * reach a backgrounded window). Best-effort: silently no-ops when the system
- * cannot show one. */
-async function notifyUpdateAvailable(version: string) {
-  await notifyOutsideApp(
-    "Scribe update available",
-    updatesInstallInApp()
-      ? `Version ${version} is ready to install. Open Scribe, then General, to update.`
-      : `Version ${version} is out. Open Scribe, then General, to download it.`,
-  );
-}
 
 /** Custom window title bar (the main window runs with `decorations: false`).
  * The bar itself is the OS drag region (`data-tauri-drag-region`); the three
@@ -190,43 +178,34 @@ function App() {
   // it appears once per unplugging rather than on every dictation.
   const micFallbackNoticeShownRef = useRef(false);
   const [isDevFlavor, setIsDevFlavor] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  // Drives the branded auto-update screen. Non-null while an on-launch silent
-  // install is downloading/installing (or showing its error/Continue state);
-  // null hides the overlay and returns to the app.
-  const [autoUpdateState, setAutoUpdateState] =
-    useState<UpdateOverlayState | null>(null);
-  // The release notes of the update the launch auto-install is applying.
-  const [autoUpdateNotes, setAutoUpdateNotes] = useState<string | null>(null);
-  // Timestamp of the last successful auto poll, surfaced in General so the polling
-  // is observable (the "last checked" line ticks each cycle).
-  const [lastUpdateCheck, setLastUpdateCheck] = useState<number | null>(null);
-  // Mirror the auto-update-check setting into a ref so the long-lived poll
-  // effect (deps: []) honors the current value without re-subscribing. Defaults
-  // to on until settings load.
+  // The engine checks for updates (at launch, every six hours) and installs
+  // them (on launch when "Install updates automatically" is on, never
+  // mid-dictation); this window shows its state (lib/updates.ts). Asking for
+  // it is also how the start guard learns this window runs.
+  const updateSnapshot = useUpdateSnapshot();
+  const updateInfo = updateInfoFrom(updateSnapshot);
+  // When the last check answered, surfaced in General so the polling is
+  // observable (the "last checked" line ticks each cycle).
+  const lastUpdateCheck = updateSnapshot?.lastChecked ?? null;
+  // The branded update screen, shown while an automatic (launch) install
+  // runs or failed; its Continue button dismisses that failure.
+  const [dismissedUpdate, setDismissedUpdate] = useState<UpdateActivity | null>(
+    null,
+  );
+  const updateOverlay =
+    updateSnapshot && updateSnapshot.activity !== dismissedUpdate
+      ? overlayStateFrom(updateSnapshot.activity)
+      : null;
+  // Mirror the auto-update-check setting into a ref so the long-lived focus
+  // listener (deps: []) honors the current value without re-subscribing.
+  // Defaults to on until settings load (the engine checks the stored setting
+  // again).
   const autoUpdateCheckRef = useRef(true);
   autoUpdateCheckRef.current =
     dashboardData?.settings.autoUpdateCheckEnabled ?? true;
-  // Mirror the auto-install setting the same way. Defaults to on until settings
-  // load; the on-launch flow only proceeds when BOTH this and the check toggle
-  // are on (and waits for settings to actually load first).
-  const autoInstallUpdatesRef = useRef(true);
-  autoInstallUpdatesRef.current =
-    dashboardData?.settings.autoInstallUpdates ?? true;
-  // One-shot guard: the silent auto-install runs at most once per launch (and
-  // never loops, even if the download fails and we fall back to the chip).
-  const autoInstallAttemptedRef = useRef(false);
-  // Only auto-install once the user's actual settings have loaded — until then
-  // the toggle refs hold their (on) defaults, and we don't want to silently
-  // install against a saved opt-out that simply hasn't been read yet.
-  const settingsLoadedRef = useRef(false);
-  if (dashboardData) {
-    settingsLoadedRef.current = true;
-  }
-  // Version found by the on-LAUNCH check that's awaiting a silent auto-install.
-  // Set ONLY by the launch check (never mid-session), so auto-install stays
-  // launch-only even though it may actually fire from the settings-loaded effect.
-  const launchInstallVersionRef = useRef<string | null>(null);
+  // The version the "update available" toast was shown for, so it shows
+  // once per version the engine announced.
+  const toastedUpdateRef = useRef<string | null>(null);
 
   // The dev flavor labels itself so two running instances are tellable apart.
   useEffect(() => {
@@ -366,186 +345,40 @@ function App() {
     void refresh();
   }, [refresh]);
 
-  // Seamless, branded auto-install — ON LAUNCH ONLY. Downloads the signed
-  // update package quietly (NSIS installMode "quiet"; currentUser = no
-  // elevation) behind the Scribe-branded UpdateOverlay, wiring real progress
-  // into it, then relaunches. Guarded to run at most once per launch.
-  //
-  // HARD GUARDRAILS: any failure/timeout (offline, unsigned release, install
-  // error) hides the overlay, logs a warning, and falls back to the normal
-  // chip/manual path — it must NEVER block the app or brick updates. Runs only
-  // when BOTH autoUpdateCheckEnabled AND autoInstallUpdates are on.
-  const runAutoInstall = useCallback(async (version: string) => {
-    setAutoUpdateState({ phase: "preparing", version });
-    // Inactivity watchdog: if the download produces no event for STALL_MS, treat
-    // it as stalled so the overlay can't hang forever with no escape (review m2).
-    const STALL_MS = 90_000;
-    let lastActivity = Date.now();
-    let stallTimer: number | undefined;
-    try {
-      // The updater's own check() resolves the *signed* package — the same call
-      // the manual General > Updates install uses. null means no updater artifact is
-      // published for the latest release yet (e.g. the GitHub tag exists but
-      // latest.json hasn't landed) OR the updater considers us current. On the
-      // silent launch path that's NOT an error: just dismiss and keep the chip —
-      // don't pop a scary error screen on launch (review m1).
-      const update = await checkUpdaterPackage();
-      if (!update) {
-        console.warn("Auto-install: no signed update package yet; skipping silently.");
-        setAutoUpdateState(null);
-        return;
+  // A check whenever the window regains focus, beside the engine's launch
+  // check and six-hourly poll. Honors "Automatically check for updates" (the
+  // engine checks the stored setting too); manual checks in General still
+  // work when it's off. Failures (offline, rate limit) are ignored.
+  useEffect(() => {
+    const onFocus = () => {
+      if (autoUpdateCheckRef.current) {
+        void checkForUpdates(true).catch(() => {});
       }
-      setAutoUpdateNotes(update.body?.trim() || null);
-      let downloaded = 0;
-      let total: number | null = null;
-      const stalled = new Promise<never>((_, reject) => {
-        const tick = () => {
-          if (Date.now() - lastActivity > STALL_MS) {
-            reject(
-              new Error("The update download stalled. Check your connection."),
-            );
-          } else {
-            stallTimer = window.setTimeout(tick, 5000);
-          }
-        };
-        stallTimer = window.setTimeout(tick, 5000);
-      });
-      await Promise.race([
-        update.downloadAndInstall((event) => {
-          lastActivity = Date.now();
-          switch (event.event) {
-            case "Started":
-              total = event.data.contentLength ?? null;
-              setAutoUpdateState({
-                phase: "downloading",
-                version,
-                percent: total ? 0 : null,
-              });
-              break;
-            case "Progress":
-              downloaded += event.data.chunkLength;
-              setAutoUpdateState({
-                phase: "downloading",
-                version,
-                percent: total ? (downloaded / total) * 100 : null,
-              });
-              break;
-            case "Finished":
-              setAutoUpdateState({ phase: "restarting", version });
-              break;
-          }
-        }),
-        stalled,
-      ]);
-      // On Windows the installer typically restarts the app itself, so we rarely
-      // get here; relaunch covers the paths/platforms where execution continues.
-      await relaunch();
-    } catch (cause) {
-      // Fall back to the normal manual path: keep the chip (updateInfo is
-      // already set) and surface the branded error with a Continue button.
-      console.warn("Auto-install failed; falling back to manual update.", cause);
-      const message =
-        cause instanceof Error ? cause.message : String(cause ?? "Unknown error");
-      setAutoUpdateState({
-        phase: "error",
-        version,
-        message: `${message} You can still install it from General, under Updates.`,
-      });
-    } finally {
-      if (stallTimer) {
-        window.clearTimeout(stallTimer);
-      }
-    }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // Fire the on-launch auto-install once everything required is true: a LAUNCH
-  // check found an update, the user's settings have actually loaded (so a saved
-  // opt-out is honored, not raced), both update toggles are on, and we haven't
-  // attempted it. Called right after the launch check AND from the
-  // settings-loaded effect below — whichever resolves last triggers it, so a slow
-  // startup DB read no longer silently skips the install (review M1).
-  const maybeRunLaunchInstall = useCallback(() => {
-    if (
-      updatesInstallInApp() &&
-      launchInstallVersionRef.current &&
-      settingsLoadedRef.current &&
-      autoUpdateCheckRef.current &&
-      autoInstallUpdatesRef.current &&
-      !autoInstallAttemptedRef.current
-    ) {
-      autoInstallAttemptedRef.current = true;
-      void runAutoInstall(launchInstallVersionRef.current);
+  // The in-app toast for a new version, once per version the engine
+  // announced (it sends the system notification, which reaches the user in
+  // the tray). Update availability is high-signal, so it shows regardless of
+  // the in-app notifications setting.
+  const announcedVersion = updateSnapshot?.available?.announced
+    ? updateSnapshot.available.version
+    : null;
+  const announcedInApp = updatesInstallInApp(updateSnapshot);
+  useEffect(() => {
+    if (!announcedVersion || toastedUpdateRef.current === announcedVersion) {
+      return;
     }
-  }, [runAutoInstall]);
-
-  // If the launch check found an update before settings finished loading, install
-  // once they do. No-op after the one-shot guard trips, so re-running on every
-  // dashboardData change is harmless (review M1).
-  useEffect(() => {
-    maybeRunLaunchInstall();
-  }, [maybeRunLaunchInstall, dashboardData]);
-
-  // Update check: ~5s after launch, every six hours, and
-  // whenever the window regains focus. The first time a given version is seen we
-  // fire an in-app toast AND an OS notification (the latter reaches the user even
-  // when minimized to the tray). Honors the "automatically check for updates"
-  // toggle; manual checks in General still work when it's off. Network failures
-  // (offline, rate limit) are ignored.
-  useEffect(() => {
-    let lastNotifiedVersion: string | null = null;
-
-    const runCheck = (launch: boolean) => {
-      if (!autoUpdateCheckRef.current) {
-        return;
-      }
-      void detectUpdate()
-        .then((result) => {
-          // Record every successful poll so the "last checked" line in General
-          // advances — this is how the polling is observable even when you're
-          // already on the latest version.
-          setLastUpdateCheck(Date.now());
-          if (!result.updateAvailable) {
-            return;
-          }
-          setUpdateInfo(result);
-          // Notify once per newly-detected version so repeated checks don't nag.
-          if (lastNotifiedVersion !== result.latestVersion) {
-            lastNotifiedVersion = result.latestVersion;
-            // Update availability is high-signal, so it shows regardless of the
-            // in-app notifications setting.
-            pushToast({
-              tone: "info",
-              message: updatesInstallInApp()
-                ? `Scribe ${result.latestVersion} is available. Open General to install it.`
-                : `Scribe ${result.latestVersion} is available. Open General to download it.`,
-            });
-            void notifyUpdateAvailable(result.latestVersion);
-          }
-          // Seamless install only on the launch check (never mid-session — we
-          // don't interrupt active work; mid-session detection keeps just the
-          // chip). Record the launch-detected version and try; if settings
-          // haven't loaded yet, the settings-loaded effect fires it once they do,
-          // so it isn't silently skipped on a slow startup (review M1).
-          if (launch) {
-            launchInstallVersionRef.current = result.latestVersion;
-            maybeRunLaunchInstall();
-          }
-        })
-        .catch(() => {});
-    };
-
-    const timer = window.setTimeout(() => runCheck(true), 5000);
-    // On-launch and on-focus checks keep releases timely without polling the
-    // updater CDN unnecessarily while the app stays open for long sessions.
-    const interval = window.setInterval(() => runCheck(false), 6 * 60 * 60 * 1000);
-    const onFocus = () => runCheck(false);
-    window.addEventListener("focus", onFocus);
-    return () => {
-      window.clearTimeout(timer);
-      window.clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [maybeRunLaunchInstall, pushToast]);
+    toastedUpdateRef.current = announcedVersion;
+    pushToast({
+      tone: "info",
+      message: announcedInApp
+        ? `Scribe ${announcedVersion} is available. Open General to install it.`
+        : `Scribe ${announcedVersion} is available. Open General to download it.`,
+    });
+  }, [announcedVersion, announcedInApp, pushToast]);
 
   useEffect(() => {
     let refreshTimer: number | null = null;
@@ -922,11 +755,11 @@ function App() {
 
   return (
     <div className="app-shell">
-      {autoUpdateState ? (
+      {updateOverlay ? (
         <UpdateOverlay
-          state={autoUpdateState}
-          notes={autoUpdateNotes}
-          onDismiss={() => setAutoUpdateState(null)}
+          state={updateOverlay}
+          notes={updateSnapshot?.available?.notes ?? null}
+          onDismiss={() => setDismissedUpdate(updateSnapshot?.activity ?? null)}
         />
       ) : null}
       <TitleBar isDev={isDevFlavor} />
@@ -976,7 +809,7 @@ function App() {
               <button
                 className="secondary-button update-available-button"
                 onClick={() => setActiveView("General")}
-                title={`Scribe v${updateInfo.latestVersion} is available. Open General to ${updatesInstallInApp() ? "install" : "download"} it`}
+                title={`Scribe v${updateInfo.latestVersion} is available. Open General to ${updatesInstallInApp(updateSnapshot) ? "install" : "download"} it`}
                 type="button"
               >
                 <Download aria-hidden="true" size={14} />

@@ -19,3 +19,8 @@ pub mod hotkeys;
 pub mod instance;
 pub mod notify;
 pub mod open;
+
+// Step 7 (the native updater): the start guard behind safe mode, and the
+// end of the Windows session, which must not count as a failed start.
+pub mod session;
+pub mod start;

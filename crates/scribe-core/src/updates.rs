@@ -346,9 +346,14 @@ fn windows_manual_reason(
 /// A GUID in Windows Installer's packed form, as the `UpgradeCodes` keys
 /// name it: the first three groups reversed, each byte of the last two
 /// with its two digits swapped.
+#[cfg(any(windows, test))]
 fn packed_guid(guid: &str) -> Option<String> {
     let groups: Vec<&str> = guid.trim_matches(['{', '}']).split('-').collect();
-    if groups.len() != 5 || groups.iter().any(|g| !g.chars().all(|c| c.is_ascii_hexdigit())) {
+    if groups.len() != 5
+        || groups
+            .iter()
+            .any(|g| !g.chars().all(|c| c.is_ascii_hexdigit()))
+    {
         return None;
     }
     let mut packed = String::with_capacity(32);
@@ -378,7 +383,9 @@ fn msi_upgrade_code_registered() -> bool {
         .iter()
         .any(|base| LOCAL_MACHINE.open(format!(r"{base}\{packed}")).is_ok())
         || CURRENT_USER
-            .open(format!(r"Software\Microsoft\Installer\UpgradeCodes\{packed}"))
+            .open(format!(
+                r"Software\Microsoft\Installer\UpgradeCodes\{packed}"
+            ))
             .is_ok()
 }
 
@@ -741,19 +748,20 @@ fn install(mut ticket: Ticket, known_failure: Option<String>) {
         None => prepare_native(&mut ticket),
     };
     match prepared {
-        Ok(Prepared::UpToDate) => ticket.finish(),
-        Ok(Prepared::Stop(message)) => ticket.fail(message),
-        Ok(Prepared::Ready(installer)) => hand_off_native(&core, ticket, installer),
+        // Nothing to install now; the chip still offers what the check found.
+        Ok(Prepared::Nothing) => ticket.finish(),
+        Ok(Prepared::Ready(installer)) => hand_off_native(&core, ticket, *installer),
         Err(reason) => fall_back(&core, ticket, reason),
     }
 }
 
 enum Prepared {
-    UpToDate,
-    /// Not installing, on purpose (a setup for this version already ran
-    /// and did not finish); the message says so.
-    Stop(String),
-    Ready(Installer),
+    /// Up to date, or not installing on purpose: the plugin already
+    /// installed this version once without it finishing, so the launch
+    /// install leaves it to the user (General > Updates) instead of trying
+    /// again at every start.
+    Nothing,
+    Ready(Box<Installer>),
 }
 
 /// Checks, downloads and verifies natively. An `Err` is a failure the
@@ -773,7 +781,7 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
             "{NATIVE_LOG}: up to date ({current}; the feed names {})",
             feed.version
         );
-        return Ok(Prepared::UpToDate);
+        return Ok(Prepared::Nothing);
     }
     let version = feed.version.to_string();
     ticket.version = Some(version.clone());
@@ -790,11 +798,9 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
                 return Err(reason);
             }
             log::warn!(
-                "{NATIVE_LOG}: not installing {version} automatically again: {reason}"
+                "{NATIVE_LOG}: not installing {version} automatically again: {reason}; it can be installed from General"
             );
-            return Ok(Prepared::Stop(format!(
-                "Scribe {version} did not install last time. Install it from General, under Updates."
-            )));
+            return Ok(Prepared::Nothing);
         }
     }
     let release = feed
@@ -813,7 +819,7 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, String> {
         |percent| ticket.progress(percent),
     )
     .map_err(|e| e.to_string())?;
-    Ok(Prepared::Ready(installer))
+    Ok(Prepared::Ready(Box::new(installer)))
 }
 
 /// This launch's arguments, for the copy the setup starts again (so a copy
@@ -1039,7 +1045,11 @@ fn remember_check(core: &Core, feed: &Feed, newer: bool, announce: bool) -> Opti
     remember(core, newer.then_some((version, notes)), announce)
 }
 
-fn remember(core: &Core, newer: Option<(String, Option<String>)>, announce: bool) -> Option<String> {
+fn remember(
+    core: &Core,
+    newer: Option<(String, Option<String>)>,
+    announce: bool,
+) -> Option<String> {
     let mut to_announce = None;
     core.updates().change(core.host().as_ref(), |state| {
         state.last_checked = Some(Utc::now().timestamp_millis());
@@ -1127,7 +1137,9 @@ pub fn check_now(core: &Core, background: bool) -> Result<UpdateCheckResult, Com
                     .unwrap_or_else(|| current.clone()),
                 update_available: found.is_some(),
                 release_url: RELEASES_PAGE_URL.to_string(),
-                release_notes: found.as_ref().and_then(|(_, notes)| clean_notes(notes.as_deref())),
+                release_notes: found
+                    .as_ref()
+                    .and_then(|(_, notes)| clean_notes(notes.as_deref())),
             };
             let newer = found.map(|(version, notes)| (version, clean_notes(notes.as_deref())));
             if let Some(version) = remember(core, newer, background) {
@@ -1338,7 +1350,11 @@ fn confirm_last_install(core: &Core) {
                 record.path.log_name(),
                 record.from,
                 record.to,
-                if record.safe_mode { ", in safe mode" } else { "" }
+                if record.safe_mode {
+                    ", in safe mode"
+                } else {
+                    ""
+                }
             ),
             _ => log::warn!(
                 "Update install ({}) of {} did not finish; this copy is still {}",
@@ -1357,9 +1373,7 @@ fn settle_record(path: &Path, current: &str) -> Option<InstallRecord> {
     if record.outcome != Outcome::Pending {
         return None;
     }
-    let same = |a: &str, b: &str| {
-        matches!((n8_update::parse_version(a), n8_update::parse_version(b)), (Ok(a), Ok(b)) if a == b)
-    };
+    let same = |a: &str, b: &str| matches!((n8_update::parse_version(a), n8_update::parse_version(b)), (Ok(a), Ok(b)) if a == b);
     record.outcome = if same(&record.to, current) {
         Outcome::Installed
     } else if same(&record.from, current) {
@@ -1477,7 +1491,14 @@ pub fn safe_mode(flavor: Flavor, app_version: &str, cache_dir: &Path) -> SafeMod
         },
         ..source
     };
-    match download_and_verify(flavor, app_version, &release, &source, restart_args(), |_| {}) {
+    match download_and_verify(
+        flavor,
+        app_version,
+        &release,
+        &source,
+        restart_args(),
+        |_| {},
+    ) {
         Ok(installer) => {
             if let Err(error) = std::fs::create_dir_all(cache_dir)
                 .and_then(|()| std::fs::write(&memo, format!("{version}\n")))
@@ -1514,9 +1535,9 @@ pub fn run_safe_mode(
     match outcome {
         SafeMode::Off(reason) => log::info!("{SAFE_MODE_LOG}: off ({reason}); starting normally"),
         SafeMode::UpToDate => log::info!("{SAFE_MODE_LOG}: no newer version; starting normally"),
-        SafeMode::AlreadyTried(version) => log::info!(
-            "{SAFE_MODE_LOG}: {version} was already tried once; starting normally"
-        ),
+        SafeMode::AlreadyTried(version) => {
+            log::info!("{SAFE_MODE_LOG}: {version} was already tried once; starting normally")
+        }
         SafeMode::Failed(reason) => {
             log::warn!("{SAFE_MODE_LOG}: no update installed ({reason}); starting normally")
         }
@@ -1976,10 +1997,7 @@ mod tests {
     #[test]
     fn macos_and_linux_only_announce() {
         if !cfg!(windows) {
-            assert_eq!(
-                manual_reason(Flavor::Stable),
-                Some(ManualReason::Platform)
-            );
+            assert_eq!(manual_reason(Flavor::Stable), Some(ManualReason::Platform));
             assert_eq!(manual_reason(Flavor::Dev), Some(ManualReason::Platform));
         }
     }
@@ -2118,11 +2136,17 @@ mod tests {
             })
         };
         let ticket = Ticket::begin(&core, true).unwrap();
-        assert!(Ticket::begin(&core, false).is_none(), "one install at a time");
+        assert!(
+            Ticket::begin(&core, false).is_none(),
+            "one install at a time"
+        );
         install(ticket, Some("the native download failed".into()));
         let ended = ended.join().unwrap();
         let ready = lock(&fallback.ready_at).unwrap();
-        assert!(ready >= ended, "the install started before the dictation ended");
+        assert!(
+            ready >= ended,
+            "the install started before the dictation ended"
+        );
 
         let record = read_record(&core.paths().cache_dir().join(INSTALL_RECORD)).unwrap();
         assert_eq!(record.path, InstallPath::Plugin);
@@ -2131,7 +2155,15 @@ mod tests {
 
         let seen = activities(&test.host);
         let position = |wanted: fn(&UpdateActivity) -> bool| seen.iter().position(wanted);
-        let waiting = position(|a| matches!(a, UpdateActivity::Waiting { automatic: true, .. }));
+        let waiting = position(|a| {
+            matches!(
+                a,
+                UpdateActivity::Waiting {
+                    automatic: true,
+                    ..
+                }
+            )
+        });
         let installing = position(|a| matches!(a, UpdateActivity::Installing { .. }));
         assert!(waiting.is_some() && waiting < installing, "{seen:?}");
         match seen.last().unwrap() {
@@ -2140,13 +2172,19 @@ mod tests {
             } => {
                 assert_eq!(version.as_deref(), Some("0.99.0"));
                 assert!(message.contains("the native download failed"), "{message}");
-                assert!(message.contains("the test's setup did not start"), "{message}");
+                assert!(
+                    message.contains("the test's setup did not start"),
+                    "{message}"
+                );
             }
             other => panic!("ended {other:?}"),
         }
         let snapshot = core.updates().snapshot(core.host().as_ref());
         assert_eq!(snapshot.available.unwrap().notes.as_deref(), Some("Fixes"));
-        assert!(Ticket::begin(&core, false).is_some(), "the next install may start");
+        assert!(
+            Ticket::begin(&core, false).is_some(),
+            "the next install may start"
+        );
     }
 
     /// Scribe Dev proves the native path alone: it never uses the plugin.
