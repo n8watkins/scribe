@@ -23,7 +23,12 @@ use crate::{
     replacements_file::ReplacementsInfo,
     settings::AppSettings,
     speech_engine::EngineStatus,
+    updates::UpdateSnapshot,
 };
+
+/// The updater's state event, which the webview listens for
+/// (`app/src/lib/updates.ts`).
+pub const UPDATE_STATE_EVENT: &str = "scribe:update-state";
 
 /// The `scribe:hotkey-registration-failed` payload.
 #[derive(Debug, Clone, Serialize)]
@@ -94,6 +99,9 @@ pub enum CoreEvent {
     /// `scribe:microphone-off`: a dictation didn't record (or was dropped)
     /// because the microphone is muted, blocked, missing or silent.
     MicrophoneOff(MicrophoneOffPayload),
+    /// `scribe:update-state`: the updater's state changed (a check answered,
+    /// an install moved on).
+    UpdateState(UpdateSnapshot),
 }
 
 impl CoreEvent {
@@ -123,6 +131,7 @@ impl CoreEvent {
             Self::Navigate(_) => "scribe:navigate",
             Self::ReplacementsChanged(_) => crate::replacements_file::REPLACEMENTS_CHANGED_EVENT,
             Self::MicrophoneOff(_) => "scribe:microphone-off",
+            Self::UpdateState(_) => UPDATE_STATE_EVENT,
         }
     }
 
@@ -223,6 +232,7 @@ mod tests {
             CoreEvent::Navigate(_) => 20,
             CoreEvent::ReplacementsChanged(_) => 21,
             CoreEvent::MicrophoneOff(_) => 22,
+            CoreEvent::UpdateState(_) => 23,
         }
     }
 
@@ -541,13 +551,35 @@ mod tests {
                 "scribe:microphone-off",
                 json!({"reason": "desktop_apps_blocked", "message": "Blocked."}),
             ),
+            (
+                CoreEvent::UpdateState(UpdateSnapshot {
+                    current_version: "0.98.0".into(),
+                    install_in_app: true,
+                    manual_reason: None,
+                    last_checked: None,
+                    available: None,
+                    activity: crate::updates::UpdateActivity::Installing {
+                        version: "0.99.0".into(),
+                        automatic: true,
+                    },
+                }),
+                "scribe:update-state",
+                json!({
+                    "currentVersion": "0.98.0",
+                    "installInApp": true,
+                    "manualReason": null,
+                    "lastChecked": null,
+                    "available": null,
+                    "activity": {"kind": "installing", "version": "0.99.0", "automatic": true}
+                }),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 23);
+        assert_eq!(samples.len(), 24);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -562,7 +594,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 24);
     }
 
     /// The settings event carries the settings the windows read, key for key.

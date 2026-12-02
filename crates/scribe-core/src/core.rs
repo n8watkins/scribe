@@ -22,6 +22,7 @@ use crate::{
     paths::Paths,
     replacements_file::ReplacementStore,
     state_server::DictationServer,
+    updates::Updater,
     whisper_server::WarmTranscriber,
 };
 
@@ -46,11 +47,18 @@ pub struct Core(Arc<Inner>);
 struct Inner {
     host: Arc<dyn Host>,
     parts: CoreParts,
+    /// The update state: what the interface shows, and the setup the shell
+    /// starts on its way out (`updates.rs`).
+    updates: Updater,
 }
 
 impl Core {
     pub fn new(host: Arc<dyn Host>, parts: CoreParts) -> Self {
-        Self(Arc::new(Inner { host, parts }))
+        Self(Arc::new(Inner {
+            host,
+            parts,
+            updates: Updater::default(),
+        }))
     }
 
     /// The shell this engine runs under.
@@ -102,6 +110,12 @@ impl Core {
     /// The registered hotkeys and their live state.
     pub fn hotkey_runtime(&self) -> &HotkeyRuntimeState {
         &self.0.parts.hotkey_runtime
+    }
+
+    /// The updater's state: the newest release, what an install is doing,
+    /// and a verified setup waiting for the shell's exit.
+    pub fn updates(&self) -> &Updater {
+        &self.0.updates
     }
 
     /// replacements.txt.
