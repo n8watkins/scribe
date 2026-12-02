@@ -2358,7 +2358,7 @@ class Run:
         check(code == 0, f"Scribe exited with {code} for the update")
         # The dictation finished first: its text is in the app it was for
         # and in History, and the install started only after that.
-        check_words(target.text(), JFK_WORDS, "The text pasted before the update")
+        check_words(target.text, JFK_WORDS, "The text pasted before the update")
         transcript = last_transcript()
         check(transcript is not None, "The dictation before the update was not saved")
         check_words(transcript["text"], JFK_WORDS, "The transcript saved before the update")
