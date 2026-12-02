@@ -435,6 +435,8 @@ try {
     $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $process.Id } | Select-Object -First 1
   }
   Check "while busy: Parakeet is loaded by 0.98.0 from its install folder" ($null -ne $engine -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(found: $($engine.ExecutablePath))"
+  # Loaded, not only started: the model is in memory when the update comes.
+  Check "while busy: the model finished loading" ($null -ne (Wait-Line $stable.Log $offset 'Loaded parakeet-tdt-0\.6b-v3 in' 180))
   Set-Content $flag "go" -Encoding ascii
   $relaunched = Wait-Relaunched $stable.Exe "0.99.0"
   Check-Installed "while busy" $relaunched $offset "native" $null
@@ -445,14 +447,15 @@ try {
   if ($engine) {
     Check "while busy: 0.98.0's Parakeet is gone" ($null -eq (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue))
   }
-  # The new version loads its own (unlocked, replaced) engine again.
-  $deadline = (Get-Date).AddSeconds(180)
-  $again = $null
-  while ((Get-Date) -lt $deadline -and -not $again -and $relaunched) {
-    Start-Sleep -Milliseconds 500
-    $again = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $relaunched.ProcessId } | Select-Object -First 1
-  }
-  Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $again)
+  # The new version loads its own (unlocked, replaced) engine again. The
+  # setup's relaunch does not pass on this job's environment (the model
+  # folder), so it is started again the way the next launch would be.
+  Stop-Scribe
+  $offset = Log-Length $stable.Log
+  $again = Start-App $stable.Exe "$base/older" @{ SCRIBE_MODEL_DIR = $ModelDir }
+  $loaded = Wait-Line $stable.Log $offset 'Loaded parakeet-tdt-0\.6b-v3 in' 180
+  $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $again.Id } | Select-Object -First 1
+  Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $loaded -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(loaded: $loaded; engine: $($engine.ExecutablePath))"
   Stop-Scribe
   Set-Settings $stable @{ selectedModelId = "base.en" }
 
@@ -467,6 +470,11 @@ try {
   $null = Start-App $stable.Exe "$base/ok"
   $middle = Wait-Relaunched $stable.Exe "0.98.0" 300
   Check "plugin to native: the plugin installed 0.98.0 and it started" ($null -ne $middle)
+  # The setup's relaunch does not pass on this job's environment (the test
+  # feed; a real build has its feed built in), so 0.98.0 is started again
+  # as the next launch would start it, and updates natively from there.
+  Stop-Scribe
+  $null = Start-App $stable.Exe "$base/ok"
   $relaunched = Wait-Relaunched $stable.Exe "0.99.0" 300
   Check-Installed "plugin to native" $relaunched $offset "native" $null
   Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
