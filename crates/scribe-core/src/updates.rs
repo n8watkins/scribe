@@ -527,6 +527,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Takes the value out, releasing the lock at once.
+fn take<T>(mutex: &Mutex<Option<T>>) -> Option<T> {
+    lock(mutex).take()
+}
+
 impl Updater {
     /// The stable shell registers the plugin here; Scribe Dev never does.
     pub fn set_fallback(&self, fallback: Arc<dyn PluginFallback>) {
@@ -544,10 +549,13 @@ impl Updater {
 
     /// What the interface shows.
     pub fn snapshot(&self, host: &dyn Host) -> UpdateSnapshot {
+        // The host is asked before the lock is taken (never call the host
+        // while holding an engine lock).
         let reason = manual_reason(host.flavor());
+        let current_version = host.app_version();
         let state = lock(&self.0.state);
         UpdateSnapshot {
-            current_version: host.app_version(),
+            current_version,
             install_in_app: reason.is_none(),
             manual_reason: reason,
             last_checked: state.last_checked,
@@ -941,7 +949,7 @@ fn hand_off_native(core: &Core, ticket: Ticket, installer: Installer) {
         log::info!("{NATIVE_LOG}: {version} is ready; Scribe stops to start the setup");
         core.host().exit(0);
         match refused.recv() {
-            Ok(()) => match lock(&updater.0.pending).take() {
+            Ok(()) => match take(&updater.0.pending) {
                 Some(back) => {
                     lock(&updater.0.exit_answer).take();
                     installer = back.installer;
