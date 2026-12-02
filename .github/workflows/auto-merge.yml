@@ -15,7 +15,7 @@ name: Auto-merge
 on:
   pull_request:
   workflow_run:
-    workflows: ["Bundle bridge spike", "CI", "Commit messages", "Windows end-to-end", "Installer upgrade", "Linux (beta)", "macOS (beta)", "Security scan"]
+    workflows: ["Bundle bridge spike", "CI", "Commit messages", "Windows end-to-end", "Installer upgrade", "Linux (beta)", "macOS (beta)", "Security scan", "Updater"]
     types: [completed]
   schedule:
     - cron: "37 7 * * *" # release-kit: look again at waiting update pull requests
@@ -37,7 +37,7 @@ jobs:
       pull-requests: write # turn on auto-merge
       checks: read # merge when green: read the checks on the pull request
       statuses: read
-    uses: n8watkins/release-kit/.github/workflows/auto-merge.yml@v2.12.0
+    uses: n8watkins/release-kit/.github/workflows/auto-merge.yml@v2.12.1
     with:
       # The rollout bot's release-kit/update pull requests merge like Dependabot's.
       bots: "dependabot[bot],release-kit-bot-n8watkins[bot]"
