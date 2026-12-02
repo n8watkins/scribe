@@ -485,6 +485,14 @@ That is why the plugin stays as a fallback in the Tauri shell until Phase 5, why
 
 **Done when:** the native path installs in every `updater.yml` scenario, the fallback and the start guard work in theirs, the webview no longer imports an updater or process package, and "Definition of done for every step" holds.
 
+**Built as (#195):**
+
+- The "dictation in progress" scenario runs in `e2e-windows.yml` (`app/e2e/windows/run.py`, `update_waits_for_the_dictation`), not in `updater.yml`, because only the end-to-end job has the test audio input that records a real dictation.
+  The end-to-end build therefore also carries `test-updates`, and its update scenario goes through the native path.
+- The install waits while the status is busy or while any dictation job is queued or running (`DictationWorker::has_work`), because a dictation's paste and save run in its stop job while the status already reads Ready.
+- Files changed outside the "Owns" line, each needed by an item above: `crates/scribe-core/src/dictation_worker.rs` (the job counter, item 7), `crates/scribe-core/src/diagnostics.rs` (the last install's line, item 3), `app/src/backend.ts` (the dead `checkForUpdate` wrapper), `app/src-tauri/src/update_fallback.rs` (new, the plugin fallback, item 3), `app/e2e/windows/run.py` and `.github/workflows/e2e-windows.yml` (the scenario above).
+- Safe mode ignores both update settings, so a copy that cannot start is repaired once a fixed release is out; a Restart Manager close (`ENDSESSION_CLOSEAPP`) exits Scribe and, like a sign-out, never counts as a failed start.
+
 ## How a broken updater is recovered
 
 From the least to the most work for a user:
