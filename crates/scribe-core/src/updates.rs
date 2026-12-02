@@ -468,16 +468,30 @@ pub trait PluginFallback: Send + Sync {
     fn check(&self) -> Result<Option<(String, Option<String>)>, String>;
 
     /// The plugin's check, download and install. `steps` hears the version,
-    /// the progress, and is asked right before the install (it waits for any
-    /// dictation to end). On success the plugin ends the process; an `Ok`
-    /// return means it found nothing newer.
-    fn install(&self, steps: &dyn FallbackSteps) -> Result<(), String>;
+    /// the progress, checks the download, and is asked right before the
+    /// install (it waits for any dictation to end). On success the plugin
+    /// ends the process; an `Ok` return means it found nothing newer.
+    fn install(&self, steps: &dyn FallbackSteps) -> Result<(), FallbackError>;
+}
+
+/// How a plugin install failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FallbackError {
+    /// The check, the download or the install failed.
+    Failed(String),
+    /// The download did not pass the native path's own checks
+    /// ([`FallbackSteps::verify`]): it is never installed.
+    Refused(String),
 }
 
 /// The engine's side of a plugin install.
 pub trait FallbackSteps {
     fn found(&self, version: &str, notes: Option<&str>);
     fn progress(&self, percent: Option<f64>);
+    /// Checks the plugin's download as the native path checks its own: the
+    /// trusted key, signed for `version`, under this flavor's file name.
+    /// The plugin checks only the first two.
+    fn verify(&self, bytes: &[u8], signature: &str, version: &str) -> Result<(), String>;
     /// Waits for any dictation to end and closes the dictation worker to new
     /// ones, records the install, and shows it. Called right before the
     /// plugin starts the setup.
@@ -497,6 +511,8 @@ pub const UPDATE_EXIT_CODE: i32 = 75;
 /// has stopped.
 pub struct PendingInstall {
     installer: Installer,
+    /// The running version, for the record.
+    from: String,
     version: String,
     record: PathBuf,
 }
@@ -614,7 +630,8 @@ impl Updater {
                 "{NATIVE_LOG}: Scribe is closing for another reason; {} installs at a later start",
                 dropped.version
             );
-            let _ = std::fs::remove_file(&dropped.record);
+            // Its record was never written (exit_requested writes it), so
+            // the last install's record stays.
         }
         None
     }
@@ -676,10 +693,28 @@ pub fn exit_requested(core: &Core, code: Option<i32>) -> bool {
         updater.0.exiting.store(true, Ordering::SeqCst);
         return false;
     }
-    if !status_busy(core) && core.dictation_worker().close_for_update() {
-        updater.0.exiting_for_update.store(true, Ordering::SeqCst);
-        updater.0.exiting.store(true, Ordering::SeqCst);
-        return false;
+    // Closed first, then checked, as close_for_update does: a dictation
+    // that starts after this is refused; one under way reopens it.
+    if core.dictation_worker().close_for_update() {
+        if !status_busy(core) {
+            updater.0.exiting_for_update.store(true, Ordering::SeqCst);
+            updater.0.exiting.store(true, Ordering::SeqCst);
+            // Recorded only now that the setup will start, so a setup
+            // dropped before this never replaces the last install's record.
+            if let Some(pending) = lock(&updater.0.pending).as_ref() {
+                write_record(
+                    &pending.record,
+                    &InstallRecord::new(
+                        &pending.from,
+                        &pending.version,
+                        InstallPath::Native,
+                        false,
+                    ),
+                );
+            }
+            return false;
+        }
+        core.dictation_worker().reopen();
     }
     log::info!("{NATIVE_LOG}: a dictation started before Scribe could exit for the setup; waiting for it to end");
     updater.refuse_exit();
@@ -695,6 +730,7 @@ pub fn launch_pending(pending: PendingInstall) -> Result<(), String> {
         installer,
         version,
         record,
+        ..
     } = pending;
     log::info!(
         "{NATIVE_LOG}: starting the {version} setup: \"{}\" {}",
@@ -774,6 +810,9 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         if self.armed {
+            // It may have closed dictation for the setup (the plugin's
+            // ready_to_install) before it stopped: open it again.
+            self.core.dictation_worker().reopen();
             log::warn!("{NATIVE_LOG}: the update stopped unexpectedly");
             self.show(UpdateActivity::Failed {
                 version: self.version.clone(),
@@ -1037,19 +1076,13 @@ fn hand_off_native(core: &Core, ticket: Ticket, installer: Installer) {
             version: version.clone(),
             automatic: ticket.automatic,
         });
-        write_record(
-            &record,
-            &InstallRecord::new(
-                &core.host().app_version(),
-                &version,
-                InstallPath::Native,
-                false,
-            ),
-        );
+        // The record is written by the shell's exit_requested, once the
+        // exit for the setup is accepted.
         let (answer, refused) = mpsc::channel();
         *lock(&updater.0.exit_answer) = Some(answer);
         *lock(&updater.0.pending) = Some(PendingInstall {
             installer,
+            from: core.host().app_version(),
             version: version.clone(),
             record: record.clone(),
         });
@@ -1060,7 +1093,6 @@ fn hand_off_native(core: &Core, ticket: Ticket, installer: Installer) {
                 "{NATIVE_LOG}: Scribe is already closing, so {version} was not handed to its setup; it installs at a later start"
             );
             take(&updater.0.pending);
-            let _ = std::fs::remove_file(&record);
             return ticket.handed_off();
         }
         log::info!("{NATIVE_LOG}: {version} is ready; Scribe stops to start the setup");
@@ -1099,6 +1131,7 @@ fn fall_back(core: &Core, ticket: Ticket, reason: String) {
     let steps = Steps {
         ticket: &ticket,
         version: Mutex::new(ticket.version.clone()),
+        previous_record: Mutex::new(None),
     };
     let outcome = fallback.install(&steps);
     let version = lock(&steps.version).clone();
@@ -1115,7 +1148,17 @@ fn fall_back(core: &Core, ticket: Ticket, reason: String) {
                 ),
             );
         }
-        Err(error) => {
+        Err(FallbackError::Refused(why)) => {
+            let version = ticket
+                .version
+                .clone()
+                .unwrap_or_else(|| "The update".into());
+            log::warn!("{PLUGIN_LOG}: {version} refused: {why}; not installing it");
+            ticket.fail(format!(
+                "Scribe {version} was not installed because it could not be verified ({why}). Download it from the release page: {RELEASES_PAGE_URL}"
+            ));
+        }
+        Err(FallbackError::Failed(error)) => {
             log::warn!("{PLUGIN_LOG} failed: {error}");
             settle(
                 ticket,
@@ -1141,6 +1184,35 @@ fn settle(ticket: Ticket, message: String) {
 struct Steps<'a> {
     ticket: &'a Ticket,
     version: Mutex<Option<String>>,
+    /// The record file as it was before `ready_to_install` wrote the plugin's
+    /// (`Some(None)`: there was none), so a setup that never started puts
+    /// the last install's record back.
+    previous_record: Mutex<Option<Option<Vec<u8>>>>,
+}
+
+/// Checks a download as the native path does: signed by `public_key`, for
+/// `version`, under a file name starting `prefix`.
+fn check_signed_download(
+    bytes: &[u8],
+    signature: &str,
+    public_key: &str,
+    version: &str,
+    prefix: &str,
+) -> Result<(), String> {
+    let verified = n8_update::verify(
+        bytes,
+        signature,
+        public_key,
+        version,
+        SignedVersion::Required,
+    )
+    .map_err(|error| error.to_string())?;
+    match verified.signed_file.as_deref() {
+        Some(file) if file.starts_with(prefix) => Ok(()),
+        file => Err(format!(
+            "the update was signed as {file:?}, not a file starting {prefix:?}"
+        )),
+    }
 }
 
 impl FallbackSteps for Steps<'_> {
@@ -1182,8 +1254,10 @@ impl FallbackSteps for Steps<'_> {
             version: version.to_string(),
             automatic: self.ticket.automatic,
         });
+        let record = core.paths().cache_dir().join(INSTALL_RECORD);
+        *lock(&self.previous_record) = Some(std::fs::read(&record).ok());
         write_record(
-            &core.paths().cache_dir().join(INSTALL_RECORD),
+            &record,
             &InstallRecord::new(
                 &core.host().app_version(),
                 version,
@@ -1194,10 +1268,32 @@ impl FallbackSteps for Steps<'_> {
         log::info!("{PLUGIN_LOG}: starting the {version} setup; Scribe exits for it");
     }
 
+    fn verify(&self, bytes: &[u8], signature: &str, version: &str) -> Result<(), String> {
+        let host = self.ticket.core.host();
+        let source = source(host.flavor(), &host.app_version()).map_err(str::to_string)?;
+        check_signed_download(
+            bytes,
+            signature,
+            &source.public_key,
+            version,
+            &signed_file_prefix(host.flavor()),
+        )
+    }
+
     fn not_started(&self) {
         let core = &self.ticket.core;
         log::warn!("{PLUGIN_LOG}: the setup did not start; nothing was installed");
-        let _ = std::fs::remove_file(core.paths().cache_dir().join(INSTALL_RECORD));
+        // The last install's record comes back as it was.
+        let record = core.paths().cache_dir().join(INSTALL_RECORD);
+        match take(&self.previous_record) {
+            Some(Some(previous)) => {
+                let _ = std::fs::write(&record, previous);
+            }
+            Some(None) => {
+                let _ = std::fs::remove_file(&record);
+            }
+            None => {}
+        }
         core.dictation_worker().reopen();
     }
 }
@@ -2273,13 +2369,15 @@ mod tests {
             Ok(Some(("0.99.0".into(), Some("Notes".into()))))
         }
 
-        fn install(&self, steps: &dyn FallbackSteps) -> Result<(), String> {
+        fn install(&self, steps: &dyn FallbackSteps) -> Result<(), FallbackError> {
             steps.found("0.99.0", Some(" Fixes "));
             steps.progress(Some(50.0));
             lock(&self.heard).push("downloaded".into());
             steps.ready_to_install("0.99.0");
             *lock(&self.ready_at) = Some(Instant::now());
-            Err("the test's setup did not start".into())
+            Err(FallbackError::Failed(
+                "the test's setup did not start".into(),
+            ))
         }
     }
 
@@ -2452,8 +2550,8 @@ mod tests {
             }
         }
 
-        fn install(&self, _steps: &dyn FallbackSteps) -> Result<(), String> {
-            self.check().map(|_| ())
+        fn install(&self, _steps: &dyn FallbackSteps) -> Result<(), FallbackError> {
+            self.check().map(|_| ()).map_err(FallbackError::Failed)
         }
     }
 
@@ -2601,6 +2699,157 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.code, "closing_for_update");
         assert!(lock(&test.ran).is_empty());
+    }
+
+    /// A key pair and a signature in Tauri's form (base64 of minisign's
+    /// text), as `tauri signer sign --app-version` writes them.
+    fn signed(data: &[u8], file: &str, version: Option<&str>) -> (String, String) {
+        use base64::engine::general_purpose::STANDARD;
+        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let public = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+        let mut comment = format!("timestamp:1796000000\tfile:{file}");
+        if let Some(version) = version {
+            comment.push_str(&format!("\tversion:{version}"));
+        }
+        let signature = minisign::sign(
+            Some(&pair.pk),
+            &pair.sk,
+            std::io::Cursor::new(data),
+            Some(&comment),
+            Some("signature from tauri secret key"),
+        )
+        .unwrap();
+        (public, STANDARD.encode(signature.to_string()))
+    }
+
+    /// The plugin's download passes only the native path's checks: the key,
+    /// the signed version, and this flavor's file name.
+    #[test]
+    fn the_plugins_download_is_checked_like_a_native_one() {
+        let data = b"MZ a setup";
+        let (key, signature) = signed(data, "Scribe_0.99.0_x64-setup.exe", Some("0.99.0"));
+        assert_eq!(
+            check_signed_download(data, &signature, &key, "0.99.0", "Scribe_"),
+            Ok(())
+        );
+        // Scribe Dev's setup, offered to Scribe.
+        let (dev_key, dev) = signed(data, "Scribe Dev_0.99.0_x64-setup.exe", Some("0.99.0"));
+        let refused = check_signed_download(data, &dev, &dev_key, "0.99.0", "Scribe_").unwrap_err();
+        assert!(
+            refused.contains("Scribe Dev_0.99.0_x64-setup.exe"),
+            "{refused}"
+        );
+        // Another version, no version, a changed byte, another key.
+        assert!(check_signed_download(data, &signature, &key, "0.99.1", "Scribe_").is_err());
+        let (bare_key, bare) = signed(data, "Scribe_0.99.0_x64-setup.exe", None);
+        assert!(check_signed_download(data, &bare, &bare_key, "0.99.0", "Scribe_").is_err());
+        assert!(
+            check_signed_download(b"MZ a setuq", &signature, &key, "0.99.0", "Scribe_").is_err()
+        );
+        assert!(check_signed_download(data, &signature, &dev_key, "0.99.0", "Scribe_").is_err());
+    }
+
+    /// The plugin, as a test stands it in, offering a download the engine
+    /// refuses: it is never installed, and the last record stays.
+    struct RefusingFallback;
+
+    impl PluginFallback for RefusingFallback {
+        fn check(&self) -> Result<Option<(String, Option<String>)>, String> {
+            Ok(None)
+        }
+
+        fn install(&self, steps: &dyn FallbackSteps) -> Result<(), FallbackError> {
+            steps.found("0.99.0", None);
+            let data = b"MZ a setup";
+            let (_, signature) = signed(data, "Scribe Dev_0.99.0_x64-setup.exe", Some("0.99.0"));
+            match steps.verify(data, &signature, "0.99.0") {
+                Ok(()) => panic!("a setup signed by another key passed"),
+                Err(reason) => {
+                    steps.not_started();
+                    Err(FallbackError::Refused(reason))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_download_the_plugin_got_but_the_engine_refuses_is_never_installed() {
+        let test = crate::core::test_core::TestCore::new();
+        let record = test.core.paths().cache_dir().join(INSTALL_RECORD);
+        write_record(
+            &record,
+            &InstallRecord::new("0.97.0", "0.98.0", InstallPath::Native, false),
+        );
+        let before = std::fs::read(&record).unwrap();
+        test.core.updates().set_fallback(Arc::new(RefusingFallback));
+        let ticket = Ticket::begin(&test.core, true).unwrap();
+        install(
+            ticket,
+            Some(NativeFailure::Transport("download failed".into())),
+        );
+        match activities(&test.host).last() {
+            Some(UpdateActivity::Failed { message, .. }) => {
+                assert!(message.contains(RELEASES_PAGE_URL), "{message}")
+            }
+            other => panic!("ended {other:?}"),
+        }
+        assert_eq!(std::fs::read(&record).unwrap(), before);
+    }
+
+    /// A plugin setup that did not start puts the last install's record
+    /// back, as it was.
+    #[test]
+    fn a_plugin_setup_that_did_not_start_keeps_the_last_record() {
+        let test = crate::core::test_core::TestCore::new();
+        let record = test.core.paths().cache_dir().join(INSTALL_RECORD);
+        write_record(
+            &record,
+            &InstallRecord::new("0.97.0", "0.98.0", InstallPath::Native, false),
+        );
+        let before = std::fs::read(&record).unwrap();
+        let ticket = Ticket::begin(&test.core, false).unwrap();
+        let steps = Steps {
+            ticket: &ticket,
+            version: Mutex::new(None),
+            previous_record: Mutex::new(None),
+        };
+        steps.ready_to_install("0.99.0");
+        assert_ne!(std::fs::read(&record).unwrap(), before);
+        steps.not_started();
+        assert_eq!(std::fs::read(&record).unwrap(), before);
+        drop(steps);
+        ticket.finish();
+    }
+
+    /// An install that stops after it closed dictation for the setup (a
+    /// panic between ready_to_install and not_started) opens it again.
+    #[test]
+    fn an_install_that_dies_after_closing_dictation_opens_it_again() {
+        let test = crate::core::test_core::TestCore::new();
+        let core = test.core.clone();
+        let ticket = Ticket::begin(&core, false).unwrap();
+        let died = std::thread::spawn(move || {
+            let steps = Steps {
+                ticket: &ticket,
+                version: Mutex::new(None),
+                previous_record: Mutex::new(None),
+            };
+            steps.ready_to_install("0.99.0");
+            panic!("the plugin's install panicked");
+        })
+        .join();
+        assert!(died.is_err());
+        let start =
+            test.core
+                .dictation_worker()
+                .call(crate::dictation_worker::DictationCommand::Start {
+                    request: None,
+                    allow_auto_stop: true,
+                });
+        assert!(
+            !matches!(&start, Err(error) if error.code == "closing_for_update"),
+            "{start:?}"
+        );
     }
 
     /// The plugin's own check must require the signed version too, as the

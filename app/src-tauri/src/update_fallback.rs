@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use scribe_core::updates::{self, FallbackSteps, PluginFallback};
+use scribe_core::updates::{self, FallbackError, FallbackSteps, PluginFallback};
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -61,11 +61,12 @@ impl PluginFallback for TauriPluginFallback {
             .map_err(|error| error.to_string())
     }
 
-    fn install(&self, steps: &dyn FallbackSteps) -> Result<(), String> {
+    fn install(&self, steps: &dyn FallbackSteps) -> Result<(), FallbackError> {
+        let failed = |error: String| FallbackError::Failed(error);
         let cleaned_up = Arc::new(AtomicBool::new(false));
-        let updater = self.updater(cleaned_up.clone())?;
-        let found =
-            tauri::async_runtime::block_on(updater.check()).map_err(|error| error.to_string())?;
+        let updater = self.updater(cleaned_up.clone()).map_err(failed)?;
+        let found = tauri::async_runtime::block_on(updater.check())
+            .map_err(|error| failed(error.to_string()))?;
         let Some(update) = found else {
             return Ok(());
         };
@@ -78,7 +79,14 @@ impl PluginFallback for TauriPluginFallback {
             },
             || {},
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| failed(error.to_string()))?;
+        // The plugin checked the key and the signed version; the engine
+        // checks them again and the signed file name too (a Scribe Dev
+        // setup is never installed over Scribe).
+        if let Err(reason) = steps.verify(&bytes, &update.signature, &update.version) {
+            steps.not_started();
+            return Err(FallbackError::Refused(reason));
+        }
         // Waits for any dictation to end, then records the plugin as the
         // path that installs this version.
         steps.ready_to_install(&update.version);
@@ -101,6 +109,6 @@ impl PluginFallback for TauriPluginFallback {
             log::logger().flush();
             self.app.restart();
         }
-        Err(error)
+        Err(FallbackError::Failed(error))
     }
 }

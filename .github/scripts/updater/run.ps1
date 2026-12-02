@@ -378,6 +378,25 @@ try {
   Transport-Failure "a stalled download" "stall" 'the download stalled' @{ SCRIBE_TEST_UPDATE_STALL_SECS = "5" }
   Transport-Failure "larger than the cap" "ok" 'the download is larger than 1048576 bytes' @{ SCRIBE_TEST_UPDATE_MAX_BYTES = "1048576" }
 
+  # The plugin's download passes the plugin's own checks (the job key, the
+  # signed version) but is Scribe Dev's setup: the engine refuses it before
+  # the plugin may install it.
+  Write-Host "Scenario: the plugin gets a Scribe Dev setup"
+  Stop-Scribe
+  Set-PluginFeed (Get-Content (Join-Path $Work "devfile/$stablePath") -Raw | ConvertFrom-Json)
+  $versionBefore = Version-Of $stable.Exe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/devfile" @{ SCRIBE_TEST_UPDATE_FAIL_NATIVE = "1" }
+  $fellBack = Wait-Line $stable.Log $offset 'Update install \(native\) failed: the test switch made the native download fail; using the plugin'
+  $refused = Wait-Line $stable.Log $offset 'Update install \(plugin\): 0\.99\.0 refused: (.*); not installing it' 120
+  $summary.Add("| the plugin gets a Scribe Dev setup | ``$refused`` |")
+  Check "plugin refusal: the native path fell back" ($null -ne $fellBack)
+  Check "plugin refusal: the engine refused the plugin's download" ($null -ne $refused -and $refused -match 'Scribe Dev_0\.99\.0_x64-setup\.exe') "(was '$refused')"
+  Check "plugin refusal: the plugin never started its setup" (-not ((Read-Log $stable.Log $offset) -match 'Update install \(plugin\): starting the'))
+  Check-Unchanged "plugin refusal" $process $stable.Exe $versionBefore
+  Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
+  Stop-Scribe
+
   Write-Host "Scenario: an older feed"
   Stop-Scribe
   $offset = Log-Length $stable.Log
