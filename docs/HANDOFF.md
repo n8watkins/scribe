@@ -11,7 +11,8 @@ Scribe is a free, open-source (MIT), Windows-only desktop app for private, on-de
 
 - Repository: https://github.com/n8watkins/scribe, cloned at `~/projects/desktop/scribe/scribe-app`.
 - Releases: GitHub Releases (NSIS and MSI installers plus a signed updater `latest.json`); installed copies auto-update from the latest release.
-- Website: https://scribe.n8builds.dev, from the separate `n8watkins/scribe-web` repository (`~/projects/desktop/scribe/scribe-web`).
+- Website: https://n8builds.dev/builds/scribe, a page of `n8watkins/n8builds-web`.
+  The separate site at scribe.n8builds.dev was retired on 2026-12-02 and its `scribe-web` repository was deleted on 2026-12-03.
 
 Current product and operations docs are listed in the [documentation index](README.md); the current release state is in [STATUS_AND_NEXT_STEPS.md](STATUS_AND_NEXT_STEPS.md), and the assessment plan is [ASSESSMENT_PLAN_2026-10.md](ASSESSMENT_PLAN_2026-10.md).
 
@@ -68,7 +69,7 @@ Current product and operations docs are listed in the [documentation index](READ
 1. Run the full assessment per [ASSESSMENT_PLAN_2026-10.md](ASSESSMENT_PLAN_2026-10.md), including the real Windows screenshots and recordings the website needs, and confirm or rule out open problems 2 and 3.
 2. Present the release decision to the owner, with the security fixes (#40) as the main reason to release; once approved, cut it with `npm run release -- --push` (see "Release process" below).
 3. Merge Dependabot #38 before the release so it ships with up-to-date Actions.
-4. Hand the screenshots and recordings to the `scribe-web` repository to replace the drawn previews.
+4. Hand the screenshots and recordings to `n8watkins/n8builds-web` (`public/builds/scribe/`) for Scribe's build page; the old `scribe-web` site is retired.
 5. Act on the assessment findings the owner picks.
 6. When `tauri-plugin-updater` 3 is stable, upgrade and remove the `.cargo/audit.toml` ignores; when Tauri moves to `glib` 0.20, the last alert closes.
 7. Code signing once the owner has a certificate.
