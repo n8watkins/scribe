@@ -47,7 +47,7 @@ Builds reject OAuth App client IDs that start with `Ov` so they cannot request t
 Release builds read this value from the GitHub Actions repository variable named `SCRIBE_GITHUB_APP_CLIENT_ID` and fail before compiling when it is missing or invalid.
 
 The GitHub App must have Device Flow enabled.
-Set its homepage URL to `https://scribe.n8builds.dev`.
+Set its homepage URL to `https://n8builds.dev/builds/scribe`.
 It should request only repository Contents read and write access.
 Repository access is controlled by the app installation, not OAuth scopes.
 Users create a private backup repository themselves, install the GitHub App on that repository, and enter its `owner/name` in Scribe.
