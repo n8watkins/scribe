@@ -9,7 +9,7 @@ The current open work, owner blockers and next steps are in the start-here secti
 
 Repository: <https://github.com/n8watkins/scribe>
 
-Website: <https://scribe.n8builds.dev>
+Website: <https://n8builds.dev/builds/scribe> (the separate scribe.n8builds.dev site was retired on 2026-12-02)
 
 ## Current product state
 

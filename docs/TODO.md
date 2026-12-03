@@ -87,8 +87,8 @@ What CI cannot answer (still needs a real Mac, see 3.1): Gatekeeper's first-laun
 
 - [x] README and FAQ cover all three platforms, with per-platform guides in `docs/install/` and a beta testing checklist (2026-11-09).
 - [ ] The website still describes a Windows-only app.
-- [ ] Website download section: add Linux/macOS downloads; `scribe-web/lib/site.ts` reads only the `x64-setup.exe` asset today. Every release now has stable names for `releases/latest/download/<name>` links: `Scribe-macos-universal.dmg`, `Scribe-linux-x86_64.AppImage`, `Scribe-linux-amd64.deb`. Copy the Gatekeeper steps from `docs/install/macos.md`.
-- [ ] Website fallback release in `scribe-web/lib/site.ts` still points at 0.9.0 (used only when GitHub is unreachable). Bump it to the current release.
+- [ ] Website download section (now Scribe's build page on n8builds.dev, in `n8watkins/n8builds-web`; the `scribe-web` site was retired on 2026-12-02): add Linux/macOS downloads. Every release now has stable names for `releases/latest/download/<name>` links: `Scribe-macos-universal.dmg`, `Scribe-linux-x86_64.AppImage`, `Scribe-linux-amd64.deb`. Copy the Gatekeeper steps from `docs/install/macos.md`.
+- [x] Website fallback release in `scribe-web/lib/site.ts`: no longer applies, the `scribe-web` site and repository are gone (2026-12-03).
 - [x] `release.yml` calls `linux.yml` and `macos.yml`, which install, launch and test-transcribe the builds on fresh runners, and publishes them as betas on the same release (owner decision 2026-11-09, before 2.1/3.1).
 - [ ] Dependabot alert #86 (`glib` 0.18, Linux GTK stack, dismissed as tolerable): revisit when Tauri moves to gtk-rs 0.20.
 
