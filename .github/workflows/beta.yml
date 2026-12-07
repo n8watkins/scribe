@@ -161,9 +161,9 @@ jobs:
           # Not an old commit: it must carry the beta channel itself (a
           # candidate without it would never see the next candidate), and
           # when the latest stable tag is on main it must descend from it.
-          # A tag cut from a release branch (v0.17.0 from release/0.17) is
-          # not on main, so no commit of main descends from it; for such a
-          # tag the first check is the guard.
+          # A release branch's tag reaches main when the branch is merged
+          # back (v0.17.0 did, #212); until then no commit of main descends
+          # from it, and the first check is the guard.
           if ! gh api "repos/$GITHUB_REPOSITORY/contents/crates/scribe-core/src/updates.rs?ref=$sha" --jq .content \
             | base64 -d | grep -Fq 'releases/download/beta/latest-beta.json'; then
             echo "::error::$sha does not carry the beta channel (crates/scribe-core/src/updates.rs names no beta feed); a beta is built from a commit that does."

@@ -72,7 +72,7 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 
 - a version that is not `X.Y.Z-rc.N`, that is not newer than the stable release, that is older than the beta the feed names, or whose `X.Y.Z` is not newer than the commit's own version;
 - a commit that is not on main, or on which any check main's ruleset requires has not passed (cancelled, failed, still running or missing);
-- an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or, when the latest stable tag is on main, one that does not descend from that tag (a tag cut from a release branch, like `v0.17.0`, is not on main, so only the first rule applies to it);
+- an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or one that does not descend from the latest stable tag (`v0.17.0` and every release since are in main's history, so this applies to every beta; only a tag left on a release branch that was never merged back would be skipped, and the first rule still applies then);
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
