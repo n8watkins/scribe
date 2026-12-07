@@ -12,6 +12,9 @@ import { Pressable, LinkButton } from "buttons.slint";
 // by one (Traybay D37); give them as `words` (the shell splits the text
 // on spaces) and the link as `link`.
 export component FlowText {
+    // The same paragraph as one text (it sets the height: a
+    // `FlexboxLayout` cannot say how tall it is at a width), and as words.
+    in property <string> text;
     in property <[string]> words;
     in property <string> link;
     in property <length> font-size: Theme.text-small;
@@ -24,7 +27,42 @@ export component FlowText {
     // width up to a whole pixel, which added up along a line and wrapped
     // it earlier than Chromium does (Traybay D37).
     property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
+    property <length> lines-height: floor(whole.preferred-height / root.line + 0.01) * root.line;
+    min-height: root.lines-height;
+    preferred-height: root.lines-height;
+    max-height: root.lines-height;
     accessible-role: none;
+
+    // The paragraph and its link as one text, wrapped at this width: its
+    // height is the flow's.
+    whole := Text {
+        visible: false;
+        x: 0;
+        width: root.width;
+        height: 0px;
+        text: root.link == "" ? root.text : root.text + " " + root.link;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        wrap: word-wrap;
+        line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
+    }
+
+    // The paragraph alone, wrapped the same way.
+    alone := Text {
+        visible: false;
+        x: 0;
+        width: root.width;
+        height: 0px;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        wrap: word-wrap;
+        line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
+    }
+    property <int> text-lines: floor(alone.preferred-height / root.line + 0.01);
+    property <int> all-lines: floor(whole.preferred-height / root.line + 0.01);
+    // The link went to a line of its own: it sits at the start of it.
+    property <bool> link-alone: root.link != "" && root.all-lines > root.text-lines;
 
     spaced := Text {
         visible: false;
@@ -42,7 +80,43 @@ export component FlowText {
         font-family: Theme.font-family;
         font-size: root.font-size * 8;
     }
-    FlexboxLayout {
+
+    // One line with the link after it, or a paragraph with the link on a
+    // line of its own: the text in one piece and the link placed by hand.
+    if root.text-lines == 1 || root.link == "" || root.link-alone: Rectangle {
+        first := WrapLabel {
+            x: 0;
+            y: 0;
+            width: root.width;
+            text: root.text;
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+        }
+        if root.link != "": LinkButton {
+            x: root.link-alone ? 0px : first-line.preferred-width + root.space;
+            y: root.link-alone ? root.text-lines * root.line : 0px;
+            width: self.preferred-width;
+            text: root.link;
+            font-size: root.font-size;
+            line-height: root.line-height;
+            clicked => {
+                root.link-clicked();
+            }
+        }
+        // The one line's exact width, for the link after it.
+        first-line := Label {
+            visible: false;
+            width: 0px;
+            text: root.text;
+            font-size: root.font-size;
+        }
+    }
+    // A paragraph whose last line keeps the link: word by word.
+    if root.text-lines > 1 && root.link != "" && !root.link-alone: FlexboxLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
         // `Label` measures its words exactly (see there).
@@ -54,7 +128,8 @@ export component FlowText {
             color: root.color;
             overflow: clip;
         }
-        if root.link != "": LinkButton {
+        LinkButton {
+            min-width: self.preferred-width;
             text: root.link;
             font-size: root.font-size;
             line-height: root.line-height;
@@ -172,6 +247,7 @@ export component SettingRow {
                 color: Theme.p.text;
             }
             if root.description-words.length > 0: FlowText {
+                text: root.description;
                 words: root.description-words;
                 link: root.more;
                 line-height: 1.35;
@@ -239,6 +315,7 @@ export component SettingBlock {
                 color: Theme.p.text;
             }
             if root.description-words.length > 0: FlowText {
+                text: root.description;
                 words: root.description-words;
                 link: root.more;
                 line-height: 1.35;

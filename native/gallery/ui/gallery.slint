@@ -89,7 +89,7 @@ export component Cell inherits Window {
                 enabled: !root.disabled;
             }
             if control == "button-danger": Button {
-                kind: ButtonKind.danger;
+                kind: ButtonKind.danger-fill;
                 text: "Clear all";
                 icon: IconName.trash;
                 icon-size: 15px;
@@ -192,6 +192,7 @@ export component Cell inherits Window {
                 icon: IconName.gauge;
                 SettingRow {
                     label: "Content size (CSS px)";
+                    description: "What the page layout sees.";
                     description-words: ["What", "the", "page", "layout", "sees."];
                     more: "More";
                     Label {
@@ -202,6 +203,7 @@ export component Cell inherits Window {
                 }
                 SettingRow {
                     label: "Outer window (physical px)";
+                    description: "The whole window in physical pixels.";
                     description-words: ["The", "whole", "window", "in", "physical", "pixels."];
                     more: "More";
                     Label {

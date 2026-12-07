@@ -49,7 +49,9 @@ export component Pressable {
     }
 }
 
-export enum ButtonKind { primary, secondary, ghost, compact, danger, stop, update }
+// `danger-fill` is History's toolbar "Clear all" (`.toolbar-row .secondary-button.danger`,
+// history.css): a red fill instead of the faint red text and border.
+export enum ButtonKind { primary, secondary, ghost, compact, danger, danger-fill, stop, update }
 
 // A text button with an optional leading icon (14 px, 6 px before the text).
 export component Button {
@@ -85,10 +87,12 @@ export component Button {
     property <color> fill: root.kind == ButtonKind.primary ? Theme.p.accent
         : root.kind == ButtonKind.stop ? Theme.stop-bg
         : root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
+        : root.kind == ButtonKind.danger-fill ? rgba(220, 38, 38, root.lifted && root.enabled ? 0.28 : 0.16)
         : root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger ? Theme.p.surface-solid
         : root.kind == ButtonKind.compact ? rgba(15, 23, 42, 0.78)
         : transparent;
     property <color> edge: root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
+        : root.kind == ButtonKind.danger-fill ? rgba(248, 113, 113, root.lifted && root.enabled ? 0.85 : 0.5)
         : root.lifted ? (root.kind == ButtonKind.stop ? rgba(254, 202, 202, 0.8) : Theme.p.accent-soft)
         : root.kind == ButtonKind.primary ? Theme.p.accent
         : root.kind == ButtonKind.stop ? rgba(248, 113, 113, 0.72)
@@ -97,7 +101,7 @@ export component Button {
         : Theme.line(0.16);
     property <color> ink: root.kind == ButtonKind.primary || root.kind == ButtonKind.update ? Theme.p.accent-on
         : root.kind == ButtonKind.stop ? Theme.stop-text
-        : root.kind == ButtonKind.danger ? Theme.p.danger
+        : root.kind == ButtonKind.danger || root.kind == ButtonKind.danger-fill ? Theme.p.danger
         : root.kind == ButtonKind.ghost ? Theme.p.text-muted
         : Theme.p.text-secondary;
     property <color> glow: root.kind == ButtonKind.stop ? Theme.red(0.22) : root.kind == ButtonKind.primary ? Theme.p.accent-soft : transparent;
