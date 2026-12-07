@@ -405,7 +405,9 @@ export global Theme {
     out property <color> native-border-hover: p.light ? #4f4f4f : #acacac;
     out property <color> native-border-disabled: p.light ? #c5c5c5 : #626262;
     out property <color> native-check: p.light ? #ffffff : #3b3b3b;
-    out property <color> selection: p.light ? #b4d7ff : #2f5fa5;
+    // (Chromium on Linux; WebView2 on Windows may use the system highlight.)
+    out property <color> selection: p.light ? #2f63ce : #0237a4;
+    out property <color> selection-text: p.light ? #ffffff : p.text;
     // The focused part of a date field (measured in the dark scheme; the
     // light scheme's is Chromium's selection blue too).
     out property <color> date-highlight: p.light ? #3d84e6 : #99c8ff;
