@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/n8watkins/release-kit/main/schema/releases.v1.json",
+  "schemaVersion": 1,
+  "repository": "n8watkins/scribe",
+  "releases": [
+    {
+      "version": "0.17.0",
+      "tag": "v0.17.0",
+      "date": "2026-12-07",
+      "time": "2026-12-07T21:24:17Z",
+      "url": "https://github.com/n8watkins/scribe/releases/tag/v0.17.0",
+      "previous": "v0.16.3",
+      "summary": null,
+      "breaking": false,
+      "notes": [
+        {
+          "section": "new",
+          "type": "feat",
+          "scope": "dictation",
+          "text": "Scribe now plays an error sound and tells you why when your microphone is muted, blocked or missing, or sends no sound.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "095f5b200767a5ba052d9a2b8bf5ea89b481a966",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/095f5b200767a5ba052d9a2b8bf5ea89b481a966"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "engine",
+          "text": "Scribe no longer loads and unloads the Parakeet speech model over and over when no Whisper model is downloaded, and quitting stops the speech engine right away.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "50990ce593f874f4172ac4a29455f1e072846015",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/50990ce593f874f4172ac4a29455f1e072846015"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "dictation",
+          "text": "A failed paste or copy after dictating now shows one error instead of two.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "8587a698d8cb7195a8140d5f80ff812f6b866d14",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/8587a698d8cb7195a8140d5f80ff812f6b866d14"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Updates close Scribe cleanly before installing",
+          "breaking": false,
+          "pr": 179,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/179",
+          "commit": "1d43f2b96d03fc8bc3485db0a876e014ec703dbb",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/1d43f2b96d03fc8bc3485db0a876e014ec703dbb"
+        }
+      ],
+      "source": "release",
+      "unattributed": 0
+    }
+  ]
+}
