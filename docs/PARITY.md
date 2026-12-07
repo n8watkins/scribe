@@ -1,0 +1,100 @@
+# Feature inventory and parity
+
+There is one user interface today: the Tauri app (web frontend in `app/src`, shell in `app/src-tauri`), on Windows, macOS and Linux.
+`docs/NATIVE-PHASE2.md` (Phase 2, in progress) replaced the Tauri plugins with native code in `crates/scribe-desktop` (logging, single instance, autostart, hotkeys, notifications, opener, updates), but every window, the tray and the pill are still Tauri.
+Phase 3 will add a Slint shell for Windows (`docs/NATIVE-PHASE2.md` intro; `docs/CORE-SPLIT.md` for the engine and shell seams); today Slint exists only as the trial `spikes/slint-trial` (`RESULTS.md` there), and "Scribe Dev" is the Tauri app on its own update feed (`docs/DEV_BUILDS.md`), not a Slint build.
+This file is the inventory the Slint shell must match, one row per user-facing feature or surface as the Tauri app has it today, and the record of where Windows, macOS and Linux differ.
+Behavior in the shared core (`crates/scribe-core`, `crates/scribe-desktop`) reaches every shell automatically; a row whose "Where it lives" says "web UI only" must be rebuilt in Slint.
+Until the Slint shell lands, a change must keep Windows, macOS and Linux behaving alike or record the difference here; from the day it lands, every user-facing change is made in both shells or recorded here as a gap, in the same pull request, by editing the row (or adding one).
+Other documents cover parts of this and are not copied here: `docs/SETTINGS-MAP.md` (every setting and its effects), `docs/MICROPHONE-OFF.md` (microphone-off messages), `docs/install/*.md` (per-OS behavior), `README.md` "Where Scribe runs".
+
+Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or web UI only (`app/src`, `app/src-tauri`).
+**Windows, macOS, Linux today** says whether the three systems behave alike: Same, Differs (Notes says how), Missing (Notes says where), N/A (cannot apply, Notes says why), or Unverified (cannot tell from the code; Notes says what would settle it).
+**Slint shell** is Not started, Spike only (`spikes/slint-trial` covers it with fixture data, not the engine), or Not needed (Windows only, so macOS and Linux items have no Slint equivalent).
+
+| Feature | Where it lives | Windows, macOS, Linux today | Slint shell | Notes (files) |
+| --- | --- | --- | --- | --- |
+| Dictation pipeline (record, transcribe, filler, replacements, output, save) | shared core | Same | Not started | `scribe-core/src/dictation.rs`, `dictation_worker.rs`; flow in `SETTINGS-MAP.md`. |
+| Speech engines, model catalog, download, delete | shared core | Differs | Not started | `model_manager.rs`, `whisper_server.rs`, `parakeet.rs`. Whisper cannot stay loaded on macOS and Linux (runs once per dictation), so "Keep the speech model loaded" means something different there. |
+| GPU acceleration probe and card choice | shared core | Differs | Not started | `gpu.rs`: probe works on Windows only (bundled whisper binaries are Windows only); elsewhere "not probed". |
+| Live transcription, split on pause | shared core | Same | Not started | `incremental.rs`. |
+| Silence trim, auto-stop, minimum and hard-stop lengths | shared core | Same | Not started | `audio.rs`, `settings.rs`. |
+| Custom words (Whisper prompt, budget) | shared core, limit copy in web UI | Same | Not started | `prompt_budget.rs`; the web UI repeats the limit in `app/src/lib/promptBudget.ts`, which Slint must also show. |
+| Filler word removal | shared core | Same | Not started | `filler.rs`. |
+| Replacements file (hot reload, skipped-line report) | shared core | Same | Not started | `replacements_file.rs`, `text_replace.rs`. |
+| History database, retention, combine | shared core | Same | Not started | `db.rs`, `data_hygiene.rs`. |
+| Notes (hold toggle key, tap Q) and note retention | shared core | Differs | Not started | Chord is `cfg(windows)` in `scribe-core/src/hotkeys.rs`; install guides say macOS and Linux have no note chord. |
+| File transcription | shared core | Same | Not started | `file_transcribe.rs`. |
+| Export (Markdown, CSV, JSON) and import | shared core | Same | Not started | `export.rs`, `import.rs`. |
+| GitHub backup, sign-in, restore | shared core | Unverified | Not started | `github_backup.rs`, `github_oauth.rs`, `note_sync.rs`; same code, but the sign-in opens the browser through the per-OS opener. Hands-on run on macOS and Linux would settle it (README calls those builds betas with little hands-on use). |
+| Local AI: transform selection, note analysis | shared core | Differs | Not started | `selection_transform.rs`, `note_analysis.rs`; selection capture is per-OS (`can_capture_selection` in `platform/*`), so Wayland and macOS permission limits apply. |
+| Start and stop sounds, error sound | shared core | Unverified | Not started | `sounds.rs` (cpal, no webview). Only Windows was hand-tried (owner heard it in Scribe Dev); a listen on macOS and Linux would settle it. |
+| Microphone choice, fallback, record and play test | shared core, page in web UI | Same | Not started | `audio.rs`, `test_audio.rs`, `views/Audio.tsx`. |
+| Microphone-off detection, cue, notification | shared core | Differs | Not started | `mic_check.rs`, `docs/MICROPHONE-OFF.md`. Muted and privacy-switch reasons come from Windows code (`platform/windows/mic_state.rs`); only Missing and Silent can fire on macOS and Linux, and messages say "in Windows". |
+| Paste, type out, copy, clipboard restore | shared core | Differs | Not started | `output.rs`, `platform/{windows,macos,linux}.rs`. Windows: direct; macOS: needs Accessibility; Linux: XTEST on X11, RemoteDesktop portal on Wayland, else copy only. |
+| Paste permission prompts | web UI only | Differs | Not needed | macOS Accessibility and Wayland portal grant (`commands/output.rs`, `OutputSettings.tsx`); Windows needs none. |
+| Elevated-app paste block message | shared core | N/A | Not started | `output.rs`; Windows only concept. |
+| External state, status file, CLI and MCP clients | shared core | Same | Not started | `state_server.rs`, `status_file.rs`, `docs/integrations/dictation-state-contract.md`. |
+| Self-test and diagnostics text | shared core, button in web UI | Same | Not started | `self_test.rs`, `diagnostics.rs`, `components/CopyDiagnostics.tsx`. |
+| Global hotkeys (register, press or release, conflicts) | scribe-desktop, rules in core | Differs | Not started (the shell supplies a host) | `scribe-desktop/src/hotkeys*.rs`, `scribe-core/src/hotkeys.rs`. Defaults differ per OS (README, install guides); Linux Wayland uses the GlobalShortcuts portal (`platform/linux/shortcuts.rs`). |
+| Hold-to-talk Ctrl+Win, modifier-only hotkeys | shared core | N/A | Not started | `cfg(windows)` in `scribe-core/src/hotkeys.rs`; macOS and Linux guides say Windows only. |
+| Wayland shortcuts panel (bind again, configure) | web UI only | N/A | Not needed | `commands/hotkeys.rs`, `components/WaylandShortcuts.tsx`; Linux only. |
+| One running copy, `Scribe toggle`, remote commands | scribe-desktop, focus in web UI shell | Unverified | Not started | `scribe-desktop/src/instance/{windows,linux,socket}.rs`, `remote_command.rs`; focus on second launch is `process_second_launch` in `app/src-tauri/src/lib.rs`. macOS path (socket) has no hands-on record in the code; a second launch on a Mac would settle it. |
+| Start at sign-in | scribe-desktop, rules in core, toggle in web UI | Differs | Not started | `scribe-desktop/src/autostart.rs`, `scribe-core/src/autostart.rs`. Windows Run key plus the Startup apps switch sync (tray refresh is `cfg!(windows)` in `tray.rs`); per-OS entries elsewhere. |
+| Notifications (toasts) | scribe-desktop | Differs | Not started | `scribe-desktop/src/notify.rs`: Windows toast needs the installer's shortcut; macOS app sender; Linux D-Bus. |
+| Open files and links | scribe-desktop | Unverified | Not started | `scribe-desktop/src/open.rs`; hands-on check on macOS and Linux would settle it. |
+| Log file | scribe-desktop | Same | Not started | `scribe-desktop/src/logging.rs`. |
+| Start-failure guard and safe mode | scribe-desktop | Unverified | Not started | `start.rs`, `session.rs`; the session-end handling is described for Windows (`docs/NATIVE-PHASE2.md`); behavior on macOS and Linux is not stated. |
+| Update check, download, verify, install | shared core, panel in web UI | Differs | Not started | `scribe-core/src/updates.rs`: Windows installs in-app (plugin fallback in `update_fallback.rs`); MSI installs link to the release; macOS and Linux update by manual download. |
+| Update screens: About panel, overlay, "What's new" banner | web UI only | Differs | Not started | `UpdatesPanel.tsx`, `UpdateOverlay.tsx`, `ReleaseNotes.tsx`; macOS and Linux show the manual-download wording. |
+| Moving a Tauri install onto the Slint build | updater and installer | N/A | Not started | Windows only; proven only by a spike (`spikes/bundle-bridge/RESULTS.md`). |
+| Main window: custom title bar, sidebar of 14 pages | web UI only | Differs | Spike only (stock-widget test rig) | `app/src/App.tsx`, `lib/navigation.ts`; Windows adds native title bar styling (`style_native_titlebar`, `cfg(windows)` in `lib.rs`). |
+| Minimize to tray on close, saved window size | web UI only | Unverified | Not started | `lib.rs` (CloseRequested), `window_size.rs`; same code on all three, tray behavior on Linux desktops without a tray host is not checked. |
+| Home: status, setup strip, fix links | web UI only | Same | Not started | `views/Dashboard.tsx`, `components/SetupStrip.tsx`. |
+| First run | web UI only | Same | Not started | No wizard; Home prompts "Download a model" (`SETTINGS-MAP.md`). |
+| History page (search, date filter, sort, expand, combine, editor) | web UI only | Same | Spike only (2,000-row list, editor) | `views/History.tsx`; spike `ui/main.slint`. |
+| Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
+| Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
+| Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
+| Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
+| Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
+| Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
+| Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
+| GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
+| Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
+| Appearance (themes, custom colors) | web UI only | Same | Not started | `views/Themes.tsx`, `lib/customTheme.ts`. |
+| General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Not started | `views/Settings.tsx`. |
+| About, release history | web UI only | Same | Not started | `views/About.tsx`, `ReleaseNotes.tsx`. |
+| Developer page | web UI only | Same | Not started | `views/Developer.tsx`; opt-in. |
+| Floating pill (dot, bar, text; states; drag; colors; takes no focus) | web UI only | Differs | Spike only (13 states, near pixel copy, no engine) | `app/src/PillApp.tsx`, `pill.css`; spike `ui/pill.slint`. `docs/install/linux.md` says the see-through background may draw solid on Linux. Spike differences: `spikes/slint-trial/RESULTS.md`. |
+| Tray icon and menu (Start, Stop, Paste, Open Scribe, History, Settings, Launch at startup, Quit) | web UI only (Tauri shell) | Unverified | Spike only (icon, no real menu) | `app/src-tauri/src/tray.rs`; macOS and Linux tray appearance and menu behavior have no recorded check. |
+| Platform wording in copy | web UI only | Differs | Not needed | `app/src/lib/platform.ts` (`forPlatform`); Slint is Windows only. |
+| Error messages shown to the user | shared core text, web UI copy | Unverified | Not started | Core codes and messages (`error.rs`, `MicOff`) plus frontend strings (`components/feedback.tsx`, `lib/*`). Listing every frontend-written string would settle what Slint must copy. |
+| Accessibility: screen reader, input methods | web UI only | Unverified | Spike only (not hand-tested) | `RESULTS.md` lists these as not yet tried by a person in Slint; the browser engine's behavior on all three systems is also unchecked here. |
+
+## Known gaps
+
+These are the rows where Windows, macOS and Linux differ or are unchecked in today's app.
+No gap is fixed by the pull request that adds this file.
+
+Differs between systems:
+
+- Whisper cannot stay loaded on macOS and Linux, and GPU acceleration probing works only on Windows.
+- No note chord, hold-to-talk or modifier-only hotkeys on macOS and Linux; default hotkeys differ.
+- Paste: macOS needs Accessibility, Linux needs the Wayland portal grant or falls back to copy only.
+- Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows".
+- Updates install in-app on Windows only; macOS, Linux and MSI installs update by hand.
+- Start at sign-in differs per OS; the Startup apps switch sync is Windows only.
+- Notification sender rules differ per OS.
+- The pill may draw solid on Linux.
+- The selection transform's capture depends on per-OS permissions.
+
+Unverified (cannot tell from the code):
+
+- Start-failure guard and session end on macOS and Linux.
+- Opening links and the GitHub sign-in on macOS and Linux.
+- Sounds on macOS and Linux.
+- Second launch handling on macOS.
+- Tray icon and menu, and minimize to tray, on macOS and Linux.
+- Frontend-written error messages (what Slint must copy).
+- Accessibility and input methods, in the Tauri web view and in Slint.

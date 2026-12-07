@@ -1,0 +1,79 @@
+# The native shell is a workspace of its own, with its own Cargo.lock: Slint
+# and its dependencies never change the lock file or the features of the
+# shipping Tauri app (docs/NATIVE-PHASE2.md; Traybay's D33). Its path
+# dependencies, the engine and the desktop pieces, stay members of the root
+# workspace.
+[workspace]
+
+[package]
+name = "scribe-native"
+description = "Scribe's native Windows shell: a Slint window around the real engine (crates/scribe-core), with no Tauri and no web view. Not shipped."
+# Not released on its own: the version the shell reports is the engine
+# crate's, which release-kit keeps (build.rs).
+version = "0.0.0"
+edition = "2024"
+# Slint 1.19 needs 1.95.
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/n8watkins/scribe"
+publish = false
+
+# Slint's generated code allows unsafe code where it needs it, which `forbid`
+# at the crate level would refuse. The crate denies it; only `win.rs` (the
+# Windows calls) and the generated module allow it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lib]
+name = "scribe_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scribe-native"
+path = "src/main.rs"
+
+[dependencies]
+scribe-core = { path = "../crates/scribe-core" }
+scribe-desktop = { path = "../crates/scribe-desktop" }
+log = "0.4"
+# The folders an installed Scribe uses, which this shell refuses to run in
+# (src/data_folder.rs). The engine's major.
+dirs = "7"
+# Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
+# the winit backend with the software renderer only: no Skia (Traybay's D41).
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# Showing and hiding the window without taking the focus (src/win.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+# Key names for the host's hotkey tests (the engine's version).
+global-hotkey = "0.8"
+# The window test runs on Slint's headless platform.
+i-slint-backend-testing = "=1.19.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+# The shell stays resident all day.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

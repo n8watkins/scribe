@@ -1,0 +1,234 @@
+//! What the shell shows of the engine, kept up to date from the engine's
+//! events and tray calls. Plain data with no toolkit in it: the host writes
+//! it from any thread, and the window reads it on the UI thread when told
+//! that it changed.
+#![forbid(unsafe_code)]
+
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use scribe_core::{app_state::AppStatus, events::CoreEvent};
+
+/// The engine state on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    /// The dictation state's word, as the tray shows it ("Idle", "Recording").
+    pub status: String,
+    /// The current error's message, or empty.
+    pub error: String,
+    /// The speech model's name, or "No model".
+    pub model: String,
+    /// The speech engine's line, as the tray tooltip shows it.
+    pub engine: String,
+    /// The words heard so far in the dictation under way, or empty.
+    pub live_text: String,
+    /// The text of the last dictation, or empty.
+    pub last_transcript: String,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            status: status_label(&AppStatus::Idle).to_string(),
+            error: String::new(),
+            model: "No model".to_string(),
+            engine: String::new(),
+            live_text: String::new(),
+            last_transcript: String::new(),
+        }
+    }
+}
+
+/// The tray's word for a status (`app/src-tauri/src/tray.rs`).
+pub fn status_label(status: &AppStatus) -> &'static str {
+    match status {
+        AppStatus::Idle => "Idle",
+        AppStatus::Recording => "Recording",
+        AppStatus::Stopping => "Stopping",
+        AppStatus::Transcribing => "Transcribing",
+        AppStatus::Pasting => "Pasting",
+        AppStatus::Ready => "Ready",
+        AppStatus::Error => "Error",
+        AppStatus::Paused => "Paused",
+    }
+}
+
+type Changed = Box<dyn Fn() + Send + Sync>;
+
+/// The shared [`View`] and who to tell when it changes.
+#[derive(Default)]
+pub struct ShellState {
+    view: Mutex<View>,
+    changed: OnceLock<Changed>,
+}
+
+impl ShellState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The state right now.
+    pub fn view(&self) -> View {
+        self.lock().clone()
+    }
+
+    /// Calls `changed` after every change of the view, on the thread that
+    /// made it and with nothing locked. Set once; a second call is ignored.
+    pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(changed));
+    }
+
+    /// Takes in an engine event. Most events change nothing on screen (the
+    /// microphone level arrives 25 times a second) and tell nobody.
+    pub fn apply(&self, event: &CoreEvent) {
+        self.update(|view| match event {
+            CoreEvent::AppState(snapshot) => {
+                view.status = status_label(&snapshot.status).to_string();
+                view.error = snapshot
+                    .error
+                    .as_ref()
+                    .map(|error| error.message.clone())
+                    .unwrap_or_default();
+            }
+            CoreEvent::EngineStatus(status) => {
+                view.model = status
+                    .model_name
+                    .clone()
+                    .unwrap_or_else(|| "No model".to_string());
+                view.engine = status.summary();
+            }
+            CoreEvent::RecordingStarted(_) => view.live_text.clear(),
+            CoreEvent::PartialTranscript(partial) => view.live_text = partial.text.clone(),
+            CoreEvent::DictationTranscribed(result) => {
+                view.last_transcript = result.transcript.text.clone();
+                view.live_text.clear();
+            }
+            CoreEvent::DictationEmpty(_) => view.live_text.clear(),
+            _ => {}
+        });
+    }
+
+    /// The tray's status word (`Host::update_tray_status`).
+    pub fn set_status(&self, status: &AppStatus) {
+        self.update(|view| view.status = status_label(status).to_string());
+    }
+
+    /// The tray tooltip's speech-model line (`Host::update_engine_summary`).
+    pub fn set_engine_summary(&self, summary: String) {
+        self.update(|view| view.engine = summary);
+    }
+
+    /// The last dictation's text, read from the database at startup.
+    pub fn set_last_transcript(&self, text: String) {
+        self.update(|view| view.last_transcript = text);
+    }
+
+    fn update(&self, change: impl FnOnce(&mut View)) {
+        let changed = {
+            let mut view = self.lock();
+            let before = view.clone();
+            change(&mut view);
+            *view != before
+        };
+        if changed && let Some(tell) = self.changed.get() {
+            tell();
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, View> {
+        self.view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use scribe_core::app_state::{AppErrorCode, AppErrorInfo, AppStateSnapshot};
+
+    use super::*;
+
+    fn counted() -> (Arc<ShellState>, Arc<AtomicUsize>) {
+        let state = Arc::new(ShellState::new());
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        state.on_change(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        (state, count)
+    }
+
+    fn app_state(status: AppStatus, error: Option<&str>) -> CoreEvent {
+        CoreEvent::AppState(AppStateSnapshot {
+            status,
+            error: error.map(|message| AppErrorInfo {
+                code: AppErrorCode::RecordingFailed,
+                message: message.to_string(),
+            }),
+            updated_at: Default::default(),
+        })
+    }
+
+    #[test]
+    fn it_starts_idle_with_no_model() {
+        let view = ShellState::new().view();
+        assert_eq!(view.status, "Idle");
+        assert_eq!(view.model, "No model");
+        assert_eq!(view.last_transcript, "");
+    }
+
+    #[test]
+    fn a_state_event_sets_the_status_and_the_error() {
+        let (state, count) = counted();
+        state.apply(&app_state(AppStatus::Recording, None));
+        assert_eq!(state.view().status, "Recording");
+        assert_eq!(state.view().error, "");
+        state.apply(&app_state(AppStatus::Error, Some("No microphone.")));
+        assert_eq!(state.view().status, "Error");
+        assert_eq!(state.view().error, "No microphone.");
+        state.apply(&app_state(AppStatus::Idle, None));
+        assert_eq!(state.view().error, "");
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn nobody_is_told_when_nothing_on_screen_changed() {
+        let (state, count) = counted();
+        state.apply(&app_state(AppStatus::Idle, None));
+        state.set_status(&AppStatus::Idle);
+        state.apply(&CoreEvent::HotkeyAction("toggle_dictation".into()));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        state.set_status(&AppStatus::Transcribing);
+        state.set_status(&AppStatus::Transcribing);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_tray_calls_reach_the_view() {
+        let (state, count) = counted();
+        state.set_engine_summary("Whisper Small · not loaded".into());
+        state.set_last_transcript("Hello there.".into());
+        let view = state.view();
+        assert_eq!(view.engine, "Whisper Small · not loaded");
+        assert_eq!(view.last_transcript, "Hello there.");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn every_status_has_the_trays_word() {
+        for (status, word) in [
+            (AppStatus::Idle, "Idle"),
+            (AppStatus::Recording, "Recording"),
+            (AppStatus::Stopping, "Stopping"),
+            (AppStatus::Transcribing, "Transcribing"),
+            (AppStatus::Pasting, "Pasting"),
+            (AppStatus::Ready, "Ready"),
+            (AppStatus::Error, "Error"),
+            (AppStatus::Paused, "Paused"),
+        ] {
+            assert_eq!(status_label(&status), word);
+        }
+    }
+}
