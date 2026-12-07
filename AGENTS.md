@@ -12,7 +12,7 @@
 
 ## Beta versions and the stable gate
 
-- Release candidates go out through the beta channel before a stable release, and a stable tag publishes only while the repository variable `STABLE_GO` names its major.minor: see `docs/BETA.md`. `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live there, not in `RELEASING.md`.
+- Release candidates go out through the beta channel before a stable release, and a stable tag publishes only while the repository variable `STABLE_GO` names its major.minor: see `docs/BETA.md`. `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live in `docs/BETA.md`, not in `RELEASING.md`.
 
 ## Two user interfaces
 
