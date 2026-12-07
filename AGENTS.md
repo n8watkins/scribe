@@ -9,3 +9,11 @@
 - Don't bump versions, edit CHANGELOG.md or releases.json, or create tags by hand: `npm run release` does all of it.
 - Land changes through pull requests: a pre-push hook blocks pushing straight to main or a release branch, force pushes and moving release tags. Don't get around it with `--no-verify` or `RELEASE_KIT_ALLOW_DIRECT_PUSH=1` (that is for emergencies the owner asks for, and a Direct push alarm reports it either way).
 <!-- /release-kit -->
+
+## CI: macOS and Linux bundles
+
+- The macOS and Linux bundle builds and their install-and-launch smoke tests (`.github/workflows/macos.yml`, `linux.yml`) take about 17 minutes on macOS, so a pull request runs them only when it changes something that can affect them (owner decision, 2026-12-07).
+- The rule is the `pull_request.paths` list in those two workflows, which must stay identical: the shared engine and desktop crates, the Tauri app, lock files, toolchain and packaging inputs, and the workflow and smoke script files. Windows-only files (the `cfg(windows)` modules, `app/e2e/`) and Markdown are excluded. If unsure whether a path can affect them, leave it in.
+- Pushes to main and manual runs always run them, so main always has a build of record. They are not required checks, so a skipped run never blocks a merge.
+- If you change the Windows version of something, make the matching change in the Tauri version: that change touches the listed paths, so the bundles build and are smoke-tested before merge.
+- Run `node .github/scripts/check-bundle-paths.mjs` after editing the list: it checks both workflows agree and that example paths land on the right side.
