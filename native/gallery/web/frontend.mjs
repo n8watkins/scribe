@@ -39,7 +39,12 @@ export async function serve(port) {
 
 export async function launch() {
   const { chromium } = playwright();
-  return chromium.launch({ headless: true, args: ["--mute-audio", "--font-render-hinting=none", "--disable-lcd-text"] });
+  // Playwright hides scroll bars by default; today's are part of the look.
+  return chromium.launch({
+    headless: true,
+    args: ["--mute-audio", "--font-render-hinting=none", "--disable-lcd-text"],
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
 }
 
 /** A page of the app in `scenario` (mock-ipc.js), at 960 x 680. */

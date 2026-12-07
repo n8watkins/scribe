@@ -100,15 +100,20 @@ export component Tabs {
         root.changed-to(root.current);
     }
 
+    // The card face, then its border over it (a child drawn last would
+    // cover the border).
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+    }
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.card-gradient;
+    }
     Rectangle {
         border-width: 1px;
         border-radius: Theme.radius-card;
         border-color: Theme.p.border;
-        background: Theme.p.bg-elevated;
-        Rectangle {
-            border-radius: Theme.radius-card;
-            background: Theme.card-gradient;
-        }
     }
     HorizontalLayout {
         padding: 6px;
@@ -263,15 +268,16 @@ export component ThemeCard {
                 }
             }
             if root.active: Rectangle {
-                x: parent.width - 8px - 16px;
-                y: 26px;
+                x: parent.width - 1px - 8px - 16px;
+                // `top: 26px` from inside the 1 px border.
+                y: 27px;
                 width: 16px;
                 height: 16px;
                 border-radius: 8px;
                 background: Theme.p.accent;
                 Icon {
                     x: 1.5px;
-                    y: 1.5px;
+                    y: 2px;
                     name: IconName.check;
                     size: 13px;
                     colorize: Theme.p.accent-on;

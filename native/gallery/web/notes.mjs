@@ -50,21 +50,46 @@ export const TITLES = {
 };
 
 // `note`: shown under the title. `states` and `noWeb`: for a control or a
-// state with no counterpart on today's pages.
+// state with no counterpart on today's pages. Findings only: the page
+// says what is, not what to decide.
 export const NOTES = {
-  "button-primary": { note: "The button is drawn about 1 px wider: Slint rounds a text's width up to a whole pixel, Chromium keeps the fraction." },
+  "button-primary": { note: "Kit controls are often drawn up to 1 screen pixel wider: Slint lays text out a fraction of a pixel wider than Chromium does here, and its window size rounds up." },
   "icon-button": { note: "The tooltip is cut at the picture's edge on both sides: it is wider than the button and its padding." },
-  "text-field": { note: "Today a disabled field looks the same as an enabled one (only the mouse cursor changes), so the kit's does too. Focus is reached with the Tab key on both sides, which selects the text." },
-  editor: { note: "Today's text areas show no focus change at all (the focus border rule names only inputs and drop-downs), so the kit's editor does not either. This is a gap in today's window worth fixing in both." },
-  "drop-down": { note: "Open: the list Chromium draws is a separate pop-up that a headless capture cannot photograph, so there is nothing to compare; the kit's list uses the colors App.css gives the options (the chosen row in the strong accent)." },
-  "date-filter": { note: "Open: today's calendar is Chromium's own pop-up (not capturable headless); the kit's calendar is new, in the theme's colors (approved: the date filter is built in the kit)." },
-  "color-field": { note: "An approved change: today's color input becomes a swatch that opens a palette, plus the hex code to type (error: an invalid code turns the field's border red). Today's side shows the color input it replaces." },
-  slider: { note: "No page has a slider today. The kit's is drawn from the progress bar's track and the switch's knob, ready for a page that needs one.", noWeb: "No slider on today's pages" },
-  tabs: { note: "The kit's tabs are one Tab stop (the open tab; the arrow keys move between tabs). Today every tab is a stop of its own; the focus picture shows the open tab on both sides." },
-  dialog: { note: "The scrim behind the dialog is a flat color (approved: Slint has no backdrop blur), so the page behind it is not blurred. The red \"Clear history\" button copies today's exactly, square corners and outset border included: today's markup gives it the stop color without the button shape, which looks like a missing class worth fixing in both." },
-  scrollbar: { note: "Today's bar is drawn by Chromium from App.css's scrollbar rules; the capture makes History's list 160 px tall so it scrolls." },
+  "text-field": { note: "Today a disabled field looks the same as an enabled one (only the mouse cursor changes), and so does the Kit's. Both sides reach the focus with the Tab key, which selects the text." },
+  editor: { note: "Today's text areas show no focus change at all (the focus border rule names only inputs and drop-downs), and the Kit's editor matches it. This is a finding about today's window." },
+  "drop-down": { note: "Open: the list Chromium draws is a separate pop-up that a headless capture cannot photograph, so there is nothing to compare; the Kit's list uses the colors App.css gives the options (the chosen row in the strong accent)." },
+  "date-filter": { note: "Open: today's calendar is Chromium's own pop-up, which a headless capture cannot photograph; the Kit's calendar is a new design in the theme's colors." },
+  "color-field": { note: "A deliberate difference: today's color input becomes a swatch that opens a palette, plus the hex code to type (an invalid code turns the field's border red). Today's side shows the color input it replaces." },
+  slider: { note: "No page has a slider today. The Kit's is drawn from the progress bar's track and the switch's knob.", noWeb: "No slider on today's pages" },
+  tabs: { note: "The Kit's tabs are one Tab stop (the open tab; the arrow keys move between tabs). Today every tab is a stop of its own; the focus picture shows the open tab on both sides." },
+  dialog: { note: "Both pictures show the dialog alone; the scrim behind it is a flat color in the Kit (Slint has no backdrop blur). The red \"Clear history\" button copies today's exactly, square corners and outset border included: today's markup gives it the stop color without the button shape, which looks like a missing class in today's markup." },
+  scrollbar: { note: "History's list made 160 px tall so it scrolls, its rows hidden: the bar alone, as Chromium draws it from App.css's scrollbar rules." },
   kbd: { note: "Key caps use the browser's monospace font: Consolas on Windows; both sides here use DejaVu Sans Mono, which Chromium picks on Linux." },
-  "sidebar-group": { note: "The sidebar's 20 px backdrop blur is a flat color in the kit (approved)." },
+  "sidebar-group": { note: "The sidebar's 20 px backdrop blur is a flat color in the Kit." },
   "inline-error": { note: "Today's markup for this error (feedback.tsx) put in place on the Transcribe a file page, since no page shows it without a real failure." },
   progress: { note: "The download bar is today's markup (Models.tsx) put in the meter's place, at 45%." },
 };
+
+// The "Where the match is off" list at the top of the page, and what was
+// not checked. `{pct:control/state}` and `{worst:control}` take this run's
+// numbers.
+export const FINDINGS = [
+  "<b>Text.</b> Most of the remaining difference is the edges of letters: Slint and Chromium anti-alias the same Inter glyphs differently, which alone accounts for about 1 to 7% of a small picture.",
+  "<b>Width.</b> Many Kit pictures are 1 screen pixel wider or taller at twice the size (half a pixel at normal size): Slint lays a text out a fraction of a pixel wider than Chromium here and the picture's size rounds up. That extra row or column counts as differing pixels.",
+  "<b>\"More\" link.</b> {pct:link/rest} at rest and {pct:link/focused} focused. Today's link box is 16 px tall and the Kit's 16.875 px (one line of its 1.35 line height), so the Kit picture is a screen pixel taller; the letters and underline sit on the same rows, and the focus ring matches to about a pixel.",
+  "<b>Date filter width.</b> At twice the size (the main pictures) today's date field is 142 px wide and the Kit's matches it to half a pixel. At normal size (the theme thumbnails) Chromium draws today's field 136 px wide, so there the Kit's is 6 to 7 px wider and the thumbnails differ about 10 to 15%. Which width Windows draws is not known yet.",
+  "<b>Icon button tooltip.</b> {pct:icon-button/hover} hovered and {pct:icon-button/focused} focused: the tooltip's letters, cut at the picture's edge on both sides.",
+  "<b>Danger dialog.</b> The red \"Clear history\" button copies today's exactly, including square corners and an outset border. That is a finding about today's app: its markup gives the button the stop color without the button shape.",
+  "<b>Multi-line editor.</b> It shows no focus change on either side. That is a finding about today's app: its focus rule names only inputs and drop-downs.",
+  "<b>Tabs and segmented control.</b> They are one Tab stop in the Kit (the arrow keys move inside); today each tab is its own stop. The pictures look the same.",
+  "<b>Kit only, nothing to compare.</b> The drop-down's open list, the calendar and the color palette are new designs: today's versions are pop-ups drawn by Chromium that a headless capture cannot photograph. The slider has no counterpart on today's pages.",
+  "<b>Color field.</b> It differs on purpose: a swatch with a palette plus the hex code replaces the browser's color input ({worst:color-field} of pixels differ, and the Kit field is 36 px wider).",
+];
+
+export const NOT_CHECKED = [
+  "Nothing ran on Windows. Both sides were drawn on Linux; today's window on Windows is drawn by WebView2, whose focus ring, text selection and date field can differ from Linux Chromium's.",
+  "Both sides use the Inter font. Windows will draw the Kit in Segoe UI Variable, so text shapes and widths there will differ from these pictures. Key caps use DejaVu Sans Mono here and Consolas on Windows.",
+  "No keyboard or screen reader test was done on the Kit beyond reaching each control with Tab for its focus picture.",
+  "Pictures are still frames, so motion (hover fades, the switch sliding) is not shown.",
+  "A paragraph whose link stays on its last line after wrapping (the Kit lays those out word by word) does not occur on these pictures.",
+];

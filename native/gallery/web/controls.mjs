@@ -144,8 +144,10 @@ export const CONTROLS = {
       if (Math.abs(ratio - 4.22) > 0.05) console.warn(`The history list's content is ${ratio.toFixed(2)} times its height, not 4.22`);
     },
     sel: "main .history-scroll",
-    // The bar only: the list's right 14 px, its top 160 px.
-    clip: (box) => ({ x: box.x + box.width - 14, y: box.y, width: 14, height: 160 }),
+    // The bar only: the list's 10 px gutter, its top 160 px, with the rows
+    // in the list hidden.
+    clip: (box) => ({ x: box.x + box.width - 10, y: box.y, width: 10, height: 160 }),
+    hideInside: "> *",
     poke: null,
     states: ["rest", "hover"],
     hoverAt: (box) => ({ x: box.x + box.width - 5, y: box.y + 20 }),

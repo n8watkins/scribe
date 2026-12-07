@@ -89,8 +89,9 @@ export component Checkbox {
             y: -2px;
             width: root.width + 4px;
             height: root.height + 4px;
-            // The ring follows `input { border-radius: 6px }`, 2 px out.
-            border-radius: 8px;
+            // Chromium draws a check box's and a radio's box-shadow square,
+            // whatever their border radius (measured).
+            border-radius: 0px;
             background: Theme.p.accent-ring;
         }
         Rectangle {
@@ -143,7 +144,7 @@ export component Radio {
             y: -2px;
             width: root.width + 4px;
             height: root.height + 4px;
-            border-radius: 8px;
+            border-radius: 0px;
             background: Theme.p.accent-ring;
         }
         Rectangle {

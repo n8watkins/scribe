@@ -4,7 +4,7 @@
 // checks what is typed and says so with `invalid` (Slint cannot parse
 // hex).
 import { Theme } from "theme.slint";
-import { Label, FieldRing, FocusRing } from "base.slint";
+import { Label, FieldRing } from "base.slint";
 import { Pressable } from "buttons.slint";
 import { TextField } from "fields.slint";
 
@@ -50,11 +50,18 @@ export component ColorField {
             clicked => {
                 root.show-palette();
             }
+            // Like any input: the accent border and field ring on focus, and
+            // no fading when disabled (today's color input does not fade).
+            FieldRing {
+                width: 100%;
+                height: 100%;
+                shown: press.has-focus;
+            }
             Rectangle {
                 border-width: 1px;
                 border-radius: Theme.radius-control;
-                border-color: Theme.dim(Theme.p.border, root.enabled);
-                background: Theme.dim(Theme.p.bg-elevated, root.enabled);
+                border-color: press.has-focus ? Theme.p.accent : Theme.p.border;
+                background: Theme.p.bg-elevated;
                 Rectangle {
                     x: 5px;
                     y: 5px;
@@ -62,14 +69,9 @@ export component ColorField {
                     height: parent.height - 10px;
                     border-radius: 3px;
                     border-width: 1px;
-                    border-color: Theme.dim(Theme.line(0.28), root.enabled);
-                    background: Theme.dim(root.value, root.enabled);
+                    border-color: Theme.line(0.28);
+                    background: root.value;
                 }
-            }
-            FocusRing {
-                width: 100%;
-                height: 100%;
-                shown: press.focus-visible;
             }
         }
     }

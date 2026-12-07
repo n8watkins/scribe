@@ -25,19 +25,19 @@ export component Pressable {
         focus.focus();
     }
 
+    property <bool> clicking;
+
     @children
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : not-allowed;
-        clicked => {
-            root.clicked();
-        }
-    }
+    // The focus scope sits under the touch area: on top it took the press
+    // and the hover with it, so a pressed button lost its hover look (today
+    // a pressed button keeps it). A press focuses it from here instead.
     focus := FocusScope {
         enabled: root.enabled;
+        focus-on-click: false;
         focus-on-tab-navigation: root.tab-stop;
         focus-gained(reason) => {
-            root.keyboard = reason != FocusReason.pointer-click;
+            root.keyboard = reason != FocusReason.pointer-click && !root.clicking;
+            root.clicking = false;
         }
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
@@ -45,6 +45,19 @@ export component Pressable {
                 return accept;
             }
             return root.key(event);
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !focus.has-focus {
+                root.clicking = true;
+                focus.focus();
+            }
+        }
+        clicked => {
+            root.clicked();
         }
     }
 }
@@ -235,7 +248,10 @@ export component LinkButton {
     press := Pressable {
         width: 100%;
         height: 100%;
+        // Half a pixel higher than the line box puts it, as measured against
+        // today's (a `<button>` inside the text lays out on its own box).
         label := Label {
+            y: -0.5px;
             width: 100%;
             text: root.text;
             font-size: root.font-size;
@@ -245,16 +261,20 @@ export component LinkButton {
         // `text-decoration: underline; text-underline-offset: 2px`: from the
         // baseline down, the font's underline thickness (1 px at these sizes).
         Rectangle {
-            y: Theme.css-baseline(root.font-size, root.line) + 2px;
+            y: Theme.css-baseline(root.font-size, root.line) + 2px - 0.5px;
             width: 100%;
             height: max(1px, round(root.font-size / 14px) * 1px);
             background: Theme.p.accent-bright;
         }
+        // Chromium rings a link-like button a little outside its box, with
+        // rounded corners (measured on "More").
         FocusRing {
-            width: 100%;
-            height: 100%;
+            x: -1px;
+            y: -2px;
+            width: parent.width + 2px;
+            height: parent.height + 2px;
             shown: press.focus-visible;
-            radius: 0px;
+            radius: 4px;
         }
     }
 }

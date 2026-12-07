@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { launch } from "./frontend.mjs";
 import { CONTROLS } from "./controls.mjs";
-import { NOTES, TITLES, ORDER } from "./notes.mjs";
+import { NOTES, TITLES, ORDER, FINDINGS, NOT_CHECKED } from "./notes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -98,9 +98,9 @@ for (const control of ORDER) {
     for (const state of states) {
       const p = await pair(spec ? path.join(TWEB, control, `${state}-${theme}.png`) : null, path.join(TSLINT, control, `${state}-${theme}.png`));
       report[control][state][theme] = p.diff;
-      cells.push(`<div class="tpair"><small>${esc(state)}</small>${p.web ? `<img alt="" src="${p.web}">` : '<span class="none">-</span>'}${p.slint ? `<img alt="" src="${p.slint}">` : ""}</div>`);
+      cells.push(`<div class="tpair"><small>${esc(state)}</small><span class="lab">Today</span>${p.web ? `<img alt="${esc(control)} ${esc(state)}, today, ${THEME_NAMES[theme]}" src="${p.web}">` : `<span class="none">${esc(NOTES[control]?.noWeb ? "None today" : "Not captured")}</span>`}<span class="lab k">Kit</span>${p.slint ? `<img alt="${esc(control)} ${esc(state)}, kit, ${THEME_NAMES[theme]}" src="${p.slint}">` : ""}</div>`);
     }
-    thumbs.push(`<div class="theme"><h4>${THEME_NAMES[theme]} <span>today above, kit below</span></h4><div class="tgrid">${cells.join("")}</div></div>`);
+    thumbs.push(`<div class="theme"><h4>${THEME_NAMES[theme]} <span>Today above, Kit below</span></h4><div class="tgrid">${cells.join("")}</div></div>`);
   }
   const note = NOTES[control]?.note ? `<p class="note">${NOTES[control].note}</p>` : "";
   const where = spec ? `<p class="where">Today: ${esc(spec.page)} page, <code>${esc(spec.sel)}</code>${spec.text ? ` "${esc(spec.text)}"` : ""}</p>` : "";
@@ -109,49 +109,72 @@ for (const control of ORDER) {
 await browser.close();
 
 const toc = ORDER.map((c) => `<a href="#${c}">${esc(TITLES[c] ?? c)}</a>`).join("");
-const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scribe kit comparison</title>
+// The findings and the unchecked list are notes.mjs's, with this run's
+// numbers put in (`{pct:control/state}` and `{worst:control}`).
+const worstOf = (control) => Math.max(0, ...Object.values(report[control] ?? {}).map((t) => t.midnight?.share ?? 0));
+const fill = (text) =>
+  text
+    .replace(/\{pct:([^/}]+)\/([^}]+)\}/g, (_, c, s) => pct(report[c]?.[s]?.midnight))
+    .replace(/\{worst:([^}]+)\}/g, (_, c) => `${(worstOf(c) * 100).toFixed(1)}%`);
+const list = (items) => `<ul class="sum">${items.map((i) => `<li>${fill(i)}</li>`).join("")}</ul>`;
+
+// A page body for a hosted artifact: no document skeleton, sides that
+// reach the screen edges with safe gutters, and pictures at 1 picture pixel
+// to 1 screen pixel (they are 2x, so twice the size on a normal monitor).
+const html = `<title>Scribe Widget Kit Comparison</title>
+<meta name="claude:viewport-fit-sides" content="cover">
 <style>
-:root { --bg: #f6f7f9; --fg: #1b1f24; --muted: #5b6470; --line: #d9dde3; --card: #ffffff; --accent: #0b6bcb; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #111418; --fg: #e8ebef; --muted: #9aa3ad; --line: #2a3038; --card: #191d22; --accent: #6cb6ff; } }
-:root[data-theme="dark"] { --bg: #111418; --fg: #e8ebef; --muted: #9aa3ad; --line: #2a3038; --card: #191d22; --accent: #6cb6ff; }
+:root { --bg: #f6f7f9; --fg: #1b1f24; --muted: #5b6470; --line: #d9dde3; --card: #ffffff; --accent: #0b6bcb; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #111418; --fg: #e8ebef; --muted: #9aa3ad; --line: #2a3038; --card: #191d22; --accent: #6cb6ff; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #111418; --fg: #e8ebef; --muted: #9aa3ad; --line: #2a3038; --card: #191d22; --accent: #6cb6ff; color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 980px; margin: 0 auto; padding: 16px; }
+main { max-width: 1880px; margin: 0 auto; padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 h1 { font-size: 22px; margin: 8px 0 4px; }
 h2 { font-size: 18px; margin: 0 0 4px; }
+h3 { font-size: 16px; margin: 14px 0 4px; }
 h4 { font-size: 14px; margin: 10px 0 6px; }
 h4 span, .state span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
 p { margin: 6px 0; }
 .lead { color: var(--muted); }
 nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 16px; }
 nav a { color: var(--accent); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 13px; background: var(--card); }
+summary:focus-visible, nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 0 0 14px; }
+.sum { margin: 10px 0 0; padding-left: 20px; }
+.sum li { margin: 4px 0; }
 .where, .note { font-size: 13px; color: var(--muted); }
 .note { color: var(--fg); }
 code { font-size: 12px; overflow-wrap: anywhere; }
 .pair { border-top: 1px solid var(--line); padding: 8px 0; }
 .state { font-weight: 600; font-size: 14px; }
 .sides { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
-figure { margin: 0; min-width: 0; max-width: 100%; }
+figure { margin: 0; min-width: 0; max-width: 100%; overflow-x: auto; }
 figcaption { font-size: 12px; color: var(--muted); }
-figure img { display: block; max-width: 100%; height: auto; zoom: 0.5; image-rendering: auto; }
-@supports not (zoom: 0.5) { figure img { width: 50%; } }
+figure img { display: block; max-width: 100%; height: auto; }
 .none { color: var(--muted); font-size: 13px; font-style: italic; }
 details { margin-top: 8px; }
 summary { cursor: pointer; color: var(--accent); font-size: 14px; }
+.theme { margin-top: 6px; }
 .tgrid { display: flex; flex-wrap: wrap; gap: 8px; }
 .tpair { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 100%; }
 .tpair small { color: var(--muted); font-size: 11px; }
+.tpair .lab { color: var(--muted); font-size: 9px; letter-spacing: .04em; text-transform: uppercase; line-height: 1.2; }
+.tpair .lab.k { margin-top: 2px; }
 .tpair img { display: block; max-width: 100%; height: auto; }
-</style></head><body><main>
-<h1>Scribe kit beside today's controls</h1>
-<p class="lead">Stage 1b of the native Windows interface. Each control is shown as today's window draws it (the real frontend, headless Chromium) and as the new Slint kit draws it (software renderer, headless), in the same states, at twice the size. Both sides use the Inter font, so the comparison is about shapes, colors and spacing, not font choice. The percentage is the share of pixels that differ by more than 24 of 255 in a channel; text edges alone account for about 1 to 5%.</p>
-<p class="lead">Default theme (Midnight) at full size; open "The other themes" under each control for Ocean, Slate, Emerald, Violet, Pewter and a custom theme as thumbnails.</p>
+</style>
+<main>
+<h1>Scribe Widget Kit Comparison</h1>
+<p class="lead">Each control of Scribe's planned native Windows interface (built with Slint) is shown twice: <b>Today</b> is how the current window draws it (the real frontend in headless Chromium), and <b>Kit</b> is how the new Slint kit draws it (software renderer, headless). Both are drawn in the same states, each control alone over the color behind it on its page, and shown at twice the size, one picture pixel to one screen pixel on a normal monitor.</p>
+<p class="lead">The main pictures use the default theme (Midnight). Under each control, "The other themes" opens Ocean, Slate, Emerald, Violet, Pewter and a custom theme as small pictures, Today above and Kit below. The percentage next to each state is the share of pixels that differ by more than 24 of 255 in a channel; text edges alone account for about 1 to 5%.</p>
+<section id="findings"><h2>Where the match is off</h2>
+${list(FINDINGS)}
+<h3>What was not checked</h3>
+${list(NOT_CHECKED)}</section>
 <nav>${toc}</nav>
 ${sections.join("\n")}
-</main></body></html>`;
+</main>
+`;
 writeFileSync(OUT, html);
 if (REPORT) writeFileSync(REPORT, JSON.stringify(report, null, 1));
 console.log(`Wrote ${OUT} (${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB)`);

@@ -34,6 +34,19 @@ async function prepare(page, spec) {
   // Pin the element: a state can change what the selector matches.
   await loc.evaluate((el) => el.setAttribute("data-kit-capture", ""));
   loc = page.locator("[data-kit-capture]");
+  // The control alone over the page: every other element is hidden (its
+  // box stays, so nothing moves), so a picture holds no sliver of a
+  // neighbor and the kit's picture, drawn alone, shows the same thing.
+  // `hideInside` hides parts of the control too (the list behind a scroll
+  // bar).
+  await page.evaluate((inside) => {
+    const style = document.createElement("style");
+    style.id = "kit-capture-style";
+    style.textContent = `body * { visibility: hidden !important; }
+[data-kit-capture], [data-kit-capture] * { visibility: visible !important; }
+${inside ? `[data-kit-capture] ${inside} { visibility: hidden !important; }` : ""}`;
+    document.head.append(style);
+  }, spec.hideInside ?? null);
   await page.mouse.move(1, 679);
   await page.waitForTimeout(250);
   return loc;
@@ -99,6 +112,7 @@ async function captureControl(browser, name, spec, theme) {
       results[state] = file;
     }
     await loc.evaluate((el) => el.removeAttribute("data-kit-capture"));
+    await page.evaluate(() => document.getElementById("kit-capture-style")?.remove());
   } catch (e) {
     pages.delete(key);
     await page.context().close();

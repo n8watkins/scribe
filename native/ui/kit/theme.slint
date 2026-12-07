@@ -408,9 +408,9 @@ export global Theme {
     // (Chromium on Linux; WebView2 on Windows may use the system highlight.)
     out property <color> selection: p.light ? #2f63ce : #0237a4;
     out property <color> selection-text: p.light ? #ffffff : p.text;
-    // The focused part of a date field (measured in the dark scheme; the
-    // light scheme's is Chromium's selection blue too).
-    out property <color> date-highlight: p.light ? #3d84e6 : #99c8ff;
+    // The focused part of a date field, measured in both schemes (the light
+    // one is the selection blue).
+    out property <color> date-highlight: p.light ? #2f63ce : #99c8ff;
     out property <color> date-highlight-text: p.light ? #ffffff : #000000;
 
     // The modal scrim (`.modal-overlay`): its 2 px backdrop blur is a flat

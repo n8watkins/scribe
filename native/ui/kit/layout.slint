@@ -95,7 +95,10 @@ export component FlowText {
         }
         if root.link != "": LinkButton {
             x: root.link-alone ? 0px : first-line.preferred-width + root.space;
-            y: root.link-alone ? root.text-lines * root.line : 0px;
+            // LinkButton draws its text half a pixel up, as a lone link sits;
+            // in a paragraph today's link sits half a pixel below the line
+            // box instead (both measured), so it moves down a pixel here.
+            y: (root.link-alone ? root.text-lines * root.line : 0px) + 1px;
             width: self.preferred-width;
             text: root.link;
             font-size: root.font-size;
