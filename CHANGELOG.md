@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.0 - 2026-12-07
+
+### New
+
+- Scribe now plays an error sound and tells you why when your microphone is muted, blocked or missing, or sends no sound.
+
+### Fixed
+
+- Scribe no longer loads and unloads the Parakeet speech model over and over when no Whisper model is downloaded, and quitting stops the speech engine right away.
+- A failed paste or copy after dictating now shows one error instead of two.
+- Updates close Scribe cleanly before installing ([#179](https://github.com/n8watkins/scribe/pull/179))
+
 ## 0.16.3 - 2026-11-25
 
 ### Fixed
