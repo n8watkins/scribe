@@ -228,6 +228,16 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - The macOS and Linux betas don't install updates themselves.
 - UI label: "Off because Automatically check for updates is off" under Install updates automatically.
 
+### Get beta versions (`betaUpdates`)
+
+- Connects to: the beta channel's feed, `latest-beta.json` on the `beta` pre-release (see `docs/BETA.md`).
+- Off by default; settings saved before it existed read as off.
+- On: every update check reads the stable feed and the beta feed and takes the newer version, so a release candidate (`0.18.0-rc.1`) installs over this copy, and the final release (`0.18.0`) after it.
+- Off again: the copy keeps the version it runs and goes back to the stable feed alone; it updates at the next stable release that is newer, never to an older one.
+- Off or unavailable:
+  - Shown only where Scribe installs its own updates: Windows, installed with the setup (not the MSI). The beta release carries only that setup.
+  - With automatic checks off, beta versions are found only by "Check for updates".
+
 ### Theme, custom theme, window size (`windowWidth`, `windowHeight`, `windowSizeLogical`)
 
 - Connects to: the main window.
