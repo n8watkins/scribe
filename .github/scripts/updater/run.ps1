@@ -22,6 +22,11 @@
 #   plugin to native main's build (the plugin) updates to 0.98.0, which then
 #                    updates natively to 0.99.0: every real install's path;
 #   old folders      a start removes download folders older than a day;
+#   the beta channel a copy that never opted in never reads the beta feed;
+#                    one with "Get beta versions" on installs 0.99.0-rc.1
+#                    from it, then the final 0.99.0 from the stable feed;
+#                    one that turns it off keeps its beta and goes back to
+#                    the stable feed alone, never to an older version;
 #   Scribe Dev       reads only the Dev feed.
 #
 # A dictation in progress is the end-to-end job's scenario (it has the
@@ -31,6 +36,7 @@ param(
   [Parameter(Mandatory)] [string] $Setup98,     # Scribe 0.98.0, test-updates, signed for 0.98.0
   [Parameter(Mandatory)] [string] $Msi98,       # the same build's MSI
   [Parameter(Mandatory)] [string] $Setup99,     # Scribe 0.99.0, the update
+  [Parameter(Mandatory)] [string] $SetupRc,     # Scribe 0.99.0-rc.1, a beta version, signed for it
   [Parameter(Mandatory)] [string] $DevSetup98,  # Scribe Dev 0.98.0, test-updates
   [Parameter(Mandatory)] [string] $MainSetup97, # main's build (the plugin installs), 0.97.0
   [Parameter(Mandatory)] [string] $PubKey,      # the job key's public half (.pub file)
@@ -56,6 +62,7 @@ $sig98 = Signature $Setup98
 $sigOther = Signature $OtherSigned
 $sigUnbound = Signature $UnboundSigned
 $sigDevNamed = Signature $DevNamed
+$sigRc = Signature $SetupRc
 
 $stable = @{
   Name = "Scribe"
@@ -312,9 +319,16 @@ $tampered[[int]($tampered.Length / 2)] = $tampered[[int]($tampered.Length / 2)] 
 Copy-Item $OtherSigned (Join-Path $Work "files\other.exe")
 Copy-Item $UnboundSigned (Join-Path $Work "files\unbound.exe")
 Copy-Item $DevNamed (Join-Path $Work "files\devname.exe")
+Copy-Item $SetupRc (Join-Path $Work "files\rc.exe")
 
 $stablePath = "latest/download/latest.json"
 $devPath = "download/dev/latest-dev.json"
+$betaPath = "download/beta/latest-beta.json"
+# The beta channel: the stable feed names an older release, the beta feed
+# the candidate. The scenario rewrites the stable feed as the final release
+# comes out.
+Write-Json "beta/$stablePath" (Feed "0.97.0" "files/setup.exe" $sig)
+Write-Json "beta/$betaPath" (Feed "0.99.0-rc.1" "files/rc.exe" $sigRc)
 Write-Json "ok/$stablePath" (Feed "0.99.0" "files/setup.exe" $sig)
 Write-Json "tampered/$stablePath" (Feed "0.99.0" "files/tampered.exe" $sig)
 Write-Json "otherkey/$stablePath" (Feed "0.99.0" "files/other.exe" $sigOther)
@@ -569,6 +583,97 @@ try {
   Check "old folders: the removal was logged" ((Read-Log $stable.Log $offset) -match 'removed \d+ old download folder')
   Remove-Item $fresh -Recurse -Force -ErrorAction SilentlyContinue
   Stop-Scribe
+
+  # ---- The beta channel ------------------------------------------------------------
+  # The feed paths this run asked the server for under /beta/.
+  function Beta-Requests { @(Get-Content (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue | Where-Object { $_ -like "/beta/*" }) }
+  # status.json's version (the engine's own), once it says $version.
+  function Wait-StatusVersion([string] $version, [int] $seconds = 60) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    $found = $null
+    while ((Get-Date) -lt $deadline) {
+      try { $found = (Get-Content (Join-Path $stable.Cache "status.json") -Raw | ConvertFrom-Json).appVersion } catch { }
+      if ($found -eq $version) { break }
+      Start-Sleep -Seconds 1
+    }
+    return $found
+  }
+
+  Write-Host "Scenario: a copy that never opted in never reads the beta feed"
+  Reinstall-98
+  Set-Settings $stable @{ betaUpdates = $false; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true }
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/beta"
+  $line = Wait-Line $stable.Log $offset 'Update check \(native\): (\S+ available|up to date|check failed|skipped)'
+  $summary.Add("| beta: never opted in | ``$line`` |")
+  Check "beta, never opted in: up to date on the stable feed" ($line -match 'up to date \(0\.98\.0; the feed names 0\.97\.0\)') "(was '$line')"
+  $requests = Beta-Requests
+  Check "beta, never opted in: asked for the stable feed" ($requests -contains "/beta/$stablePath") "($($requests -join ', '))"
+  Check "beta, never opted in: never asked for the beta feed" (-not ($requests -contains "/beta/$betaPath")) "($($requests -join ', '))"
+  Check-Unchanged "beta, never opted in" $process $stable.Exe (Version-Of $stable.Exe)
+  Stop-Scribe
+
+  Write-Host "Scenario: opted in, 0.98.0 installs the beta 0.99.0-rc.1, then the final 0.99.0"
+  Set-Content $marker "kept across the update" -Encoding utf8
+  Set-Settings $stable @{ betaUpdates = $true }
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/beta"
+  $started = Wait-Line $stable.Log $offset 'Update install \(native\): starting the 0\.99\.0-rc\.1 setup'
+  Check "beta: the native path starts the beta's setup" ($null -ne $started)
+  $requests = Beta-Requests
+  Check "beta: the opted-in copy read the beta feed" ($requests -contains "/beta/$betaPath") "($($requests -join ', '))"
+  # The copy the setup starts is the beta: it logs the install.
+  $installed = Wait-Line $stable.Log $offset 'Update installed \(native\): 0\.98\.0 to 0\.99\.0-rc\.1' 300
+  $summary.Add("| beta: 0.98.0 to the beta | ``$installed`` |")
+  Check "beta: 0.99.0-rc.1 installed and started" ($null -ne $installed)
+  $statusVersion = Wait-StatusVersion "0.99.0-rc.1"
+  Check "beta: status.json reports 0.99.0-rc.1" ($statusVersion -eq "0.99.0-rc.1") "(was '$statusVersion')"
+  $entries = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
+  Check "beta: one Installed apps entry for Scribe" ($entries.Count -eq 1) "(found $($entries.Count))"
+  if ($entries.Count -ge 1) {
+    Check "beta: the entry is at 0.99.0-rc.1" ($entries[0].DisplayVersion -like "0.99.0-rc.1*") "(was $($entries[0].DisplayVersion))"
+  }
+  Check "beta: the user's data is untouched" ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq "kept across the update"))
+  # The beta, still opted in, is up to date: the beta feed names itself.
+  Check "beta: the beta is up to date" ($null -ne (Wait-Line $stable.Log $offset 'Update check \(native\): up to date \(0\.99\.0-rc\.1; the feed names' 120))
+  Stop-Scribe
+  # The final release is out: the stable feed names 0.99.0, the beta feed
+  # still the candidate.
+  Write-Json "beta/$stablePath" (Feed "0.99.0" "files/setup.exe" $sig)
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/beta"
+  $started = Wait-Line $stable.Log $offset 'Update install \(native\): starting the 0\.99\.0 setup'
+  Check "beta to final: the native path starts the 0.99.0 setup" ($null -ne $started)
+  # The copy the setup starts logs the install (the executable's own
+  # version field would read "0.99.0*" for the beta too, so the log decides).
+  $installed = Wait-Line $stable.Log $offset 'Update installed \(native\): 0\.99\.0-rc\.1 to 0\.99\.0$' 300
+  $summary.Add("| beta: the beta to the final release | ``$installed`` |")
+  Check "beta to final: the final release logs the install" ($null -ne $installed)
+  Check "beta to final: status.json reports 0.99.0" ((Wait-StatusVersion "0.99.0") -eq "0.99.0")
+  Stop-Scribe
+
+  Write-Host "Scenario: a beta copy opts out and keeps its version"
+  Uninstall-Nsis $stable
+  Install-Nsis $SetupRc "beta 0.99.0-rc.1"
+  Set-Settings $stable @{ betaUpdates = $false }
+  # The stable release is older than the beta: nothing to install, and
+  # never a downgrade.
+  Write-Json "beta/$stablePath" (Feed "0.98.0" "files/setup98.exe" $sig98)
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $versionBefore = Version-Of $stable.Exe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/beta"
+  $line = Wait-Line $stable.Log $offset 'Update check \(native\): (\S+ available|up to date|check failed|skipped)'
+  $summary.Add("| beta: opted out | ``$line`` |")
+  Check "beta, opted out: up to date, no downgrade" ($line -match 'up to date \(0\.99\.0-rc\.1; the feed names 0\.98\.0\)') "(was '$line')"
+  $requests = Beta-Requests
+  Check "beta, opted out: never asked for the beta feed" (-not ($requests -contains "/beta/$betaPath")) "($($requests -join ', '))"
+  Check-Unchanged "beta, opted out" $process $stable.Exe $versionBefore
+  Check "beta, opted out: still 0.99.0-rc.1" ((Wait-StatusVersion "0.99.0-rc.1") -eq "0.99.0-rc.1")
+  Stop-Scribe
+  Write-Json "beta/$stablePath" (Feed "0.97.0" "files/setup.exe" $sig)
 
   # ---- Scribe Dev ----------------------------------------------------------------
   Write-Host "Scenario: Scribe Dev reads only the Dev feed"

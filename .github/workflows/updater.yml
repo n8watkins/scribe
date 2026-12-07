@@ -8,12 +8,16 @@ name: Updater
 # scenarios in .github/scripts/updater/run.ps1: the native install, while a
 # speech model is loaded, from the plugin's build to the native one, the
 # plugin as the fallback, the start guard, every refusal, the MSI, Scribe
-# Dev's own feed. A dictation in progress is the end-to-end job's scenario.
+# Dev's own feed, and the beta channel (Scribe 0.99.0-rc.1: a copy that never
+# opted in never reads the beta feed; one that did takes the beta, then the
+# final release; one that opts out keeps its beta, never going back a
+# version). A dictation in progress is the end-to-end job's scenario.
 # It never publishes anything and never reads the real signing key.
 on:
   pull_request:
     paths:
       - "crates/scribe-core/src/updates.rs"
+      - "crates/scribe-core/src/settings.rs"
       - "crates/scribe-core/src/dictation_worker.rs"
       - "crates/scribe-core/Cargo.toml"
       - "crates/scribe-desktop/src/start.rs"
@@ -217,7 +221,7 @@ jobs:
 
       # The release build's command, with the test feature, the test updater
       # config and a version per copy. No updater artifacts, so no key.
-      - name: Build Scribe 0.98.0, Scribe 0.99.0 and Scribe Dev 0.98.0
+      - name: Build Scribe 0.98.0, 0.99.0 and 0.99.0-rc.1, and Scribe Dev 0.98.0
         working-directory: app
         shell: pwsh
         env:
@@ -228,6 +232,8 @@ jobs:
           $builds = @(
             @{ Name = "stable-0.98.0"; Version = "0.98.0"; Dev = $false; Bundles = "nsis,msi" },
             @{ Name = "stable-0.99.0"; Version = "0.99.0"; Dev = $false; Bundles = "nsis" },
+            # A beta version, as beta.yml builds it: stable Scribe, setup only.
+            @{ Name = "stable-0.99.0-rc.1"; Version = "0.99.0-rc.1"; Dev = $false; Bundles = "nsis" },
             @{ Name = "dev-0.98.0"; Version = "0.98.0"; Dev = $true; Bundles = "nsis" }
           )
           foreach ($build in $builds) {
@@ -328,6 +334,12 @@ jobs:
           $setup98 = @(Get-ChildItem "$setups\stable-0.98.0" -Filter "*-setup.exe")[0]
           npx --no-install tauri signer sign -f "$keys\test.key" --app-version 0.98.0 $setup98.FullName
           if ($LASTEXITCODE -ne 0) { throw "Signing the 0.98.0 setup failed" }
+          # The beta version, signed as beta.yml signs it, under the name the
+          # stable bundle gives it (so Scribe's file check takes it).
+          $setupRc = @(Get-ChildItem "$setups\stable-0.99.0-rc.1" -Filter "*-setup.exe")[0]
+          if ($setupRc.Name -ne "Scribe_0.99.0-rc.1_x64-setup.exe") { throw "Unexpected beta setup name $($setupRc.Name)" }
+          npx --no-install tauri signer sign -f "$keys\test.key" --app-version 0.99.0-rc.1 $setupRc.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Signing the beta setup failed" }
 
       - name: Run the native updater scenarios
         timeout-minutes: 60
@@ -340,6 +352,7 @@ jobs:
             -Setup98 (One "stable-0.98.0") `
             -Msi98 (One "stable-0.98.0-msi" "*.msi") `
             -Setup99 (One "stable-0.99.0") `
+            -SetupRc (One "stable-0.99.0-rc.1") `
             -DevSetup98 (One "dev-0.98.0") `
             -MainSetup97 (One "main-0.97.0") `
             -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
