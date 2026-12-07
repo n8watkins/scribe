@@ -1,0 +1,210 @@
+//! Starts the real engine under the native host, in the order the Tauri
+//! shell's setup starts it (`app/src-tauri/src/lib.rs`, pinned there by a
+//! test; `docs/CORE-SPLIT.md`, "Startup and shutdown"). No window and no
+//! toolkit here, so a test starts the same engine headless.
+//!
+//! What the Tauri setup does and this one leaves out before the switch, each
+//! because it would act on the installed Scribe or the user's system rather
+//! than on this copy's own folder:
+//!
+//! - the sign-in entry (`autostart::reconcile_at_launch`);
+//! - the updater (`updates::spawn`, the start counter and safe mode);
+//! - the pre-rebrand data migration, which reads the real data folder;
+//! - the global hotkeys, unless the shell was started with `--hotkeys`.
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use scribe_core::{
+    backend::BackendState,
+    child_guard,
+    core::{Core, CoreParts},
+    data_hygiene,
+    db::Database,
+    dictation_worker::DictationWorker,
+    events::CoreEvent,
+    host::Host,
+    hotkeys,
+    note_sync::NoteSyncWorker,
+    replacements_file::{self, ReplacementStore},
+    settings::HotkeySettings,
+    speech_engine, state_server, status_file,
+    whisper_server::WarmTranscriber,
+};
+
+use crate::host::NativeHost;
+
+/// Why the engine did not start.
+#[derive(Debug)]
+pub struct StartError(String);
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+fn failed(what: &str, error: impl std::fmt::Display) -> StartError {
+    StartError(format!("{what}: {error}"))
+}
+
+/// Builds the engine on `host` and returns it running: the database open,
+/// the workers started, the dictation-state server up when it can be, the
+/// status file saying Idle. The caller owns the exit: it must call
+/// `Core::shutdown` once on its way out.
+pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
+    let dyn_host: Arc<dyn Host> = host.clone();
+    let paths = host.paths().clone();
+    let data_dir = paths.data_dir().to_path_buf();
+    let cache_dir = paths.cache_dir().to_path_buf();
+    let audio_temp_dir = cache_dir.join("recordings");
+    std::fs::create_dir_all(&data_dir).map_err(|e| failed("The data folder", e))?;
+    std::fs::create_dir_all(&audio_temp_dir).map_err(|e| failed("The recordings folder", e))?;
+
+    let db = Database::open(data_dir.join("scribe.sqlite3"))
+        .map_err(|e| failed("The database", e.message))?;
+    let mut settings = db
+        .get_settings()
+        .map_err(|e| failed("The settings", e.message))?;
+    let mut settings_migrated = false;
+    if settings.hotkeys.migrate_legacy_defaults() {
+        log::info!("Migrated legacy default hotkeys to the current defaults");
+        settings_migrated = true;
+    }
+    if settings.migrate_defaults() {
+        log::info!(
+            "Migrated settings defaults to version {} (output mode now {:?})",
+            settings.defaults_version,
+            settings.output_mode
+        );
+        settings_migrated = true;
+    }
+    // As the Tauri shell seeds Scribe Dev: hotkeys that do not collide with
+    // stable Scribe's, and never started at sign-in by default.
+    if host.flavor().is_dev() && !settings.dev_hotkeys_seeded {
+        if settings.hotkeys == HotkeySettings::default() {
+            settings.hotkeys = HotkeySettings::dev_defaults();
+            log::info!("Seeded Scribe Dev hotkey defaults");
+        }
+        settings.launch_at_startup = false;
+        settings.dev_hotkeys_seeded = true;
+        settings_migrated = true;
+    }
+    if settings_migrated {
+        db.save_settings(&settings)
+            .map_err(|e| failed("Saving the settings", e.message))?;
+    }
+    log::info!(
+        "Settings loaded (defaults version {}, output mode {:?}, model {:?})",
+        settings.defaults_version,
+        settings.output_mode,
+        settings.selected_model_id
+    );
+    db.enforce_history_retention(settings.history_retention_days)
+        .map_err(|e| failed("History retention", e.message))?;
+    db.enforce_notes_retention(settings.notes_retention_days)
+        .map_err(|e| failed("Notes retention", e.message))?;
+
+    // The folders user data is written into and deleted from. In this shell
+    // they are the host's own `Paths`, so the two can never disagree.
+    let dirs = data_hygiene::DataDirs {
+        data_dir: data_dir.clone(),
+        cache_dir: cache_dir.clone(),
+    };
+    let backend = BackendState::new(db, audio_temp_dir, dirs);
+    {
+        let cleanup_backend = backend.clone();
+        std::thread::Builder::new()
+            .name("data-cleanup".into())
+            .spawn(move || {
+                // No pre-rebrand folder: that migration reads the installed
+                // app's data, which this copy never touches.
+                data_hygiene::run_startup_maintenance(&cleanup_backend, None, true)
+            })
+            .map_err(|e| failed("The clean-up thread", e))?;
+    }
+    let stale = child_guard::init(cache_dir.join("speech-processes.json"));
+    if stale > 0 {
+        log::warn!("Stopped {stale} speech engine process(es) left by an earlier run");
+    }
+    let warm_transcriber = WarmTranscriber::new(
+        dyn_host.clone(),
+        backend.clone(),
+        speech_engine::measurements_path(&data_dir),
+    );
+    // Best-effort, as in the Tauri shell: a bind failure never blocks the app.
+    let dictation_server = match state_server::start(dyn_host.clone()) {
+        Ok(server) => {
+            log::info!("Dictation-state interface on {}", server.base_url());
+            Some(server)
+        }
+        Err(error) => {
+            log::warn!("Could not start dictation-state server: {error}");
+            None
+        }
+    };
+    // The workers start before the Core exists and find it through the
+    // host's cell, filled right after `Core::new`.
+    let cell = host.cell().clone();
+    let note_sync = NoteSyncWorker::spawn(cell.clone());
+    let dictation_worker =
+        DictationWorker::spawn_on(cell.clone()).map_err(|e| failed("The dictation worker", e))?;
+    let replacements = Arc::new(ReplacementStore::open(
+        data_dir.join(replacements_file::FILE_NAME),
+        &settings.text_replacements,
+    ));
+    let hotkey_runtime = hotkeys::HotkeyRuntimeState::default();
+    let core = Core::new(
+        dyn_host.clone(),
+        CoreParts {
+            backend,
+            warm_transcriber,
+            dictation_server,
+            note_sync,
+            dictation_worker,
+            hotkey_runtime,
+            replacements,
+        },
+    );
+    cell.fill(&core);
+    {
+        // The watcher thread never ends, so it holds the host and the cell,
+        // never a Core or a worker handle.
+        let watch_host = dyn_host.clone();
+        let watch_cell = cell.clone();
+        core.replacements().watch(move |info| {
+            log::info!(
+                "Reloaded replacements.txt: {} replacements, {} lines skipped",
+                info.rows.len(),
+                info.skipped_lines.len()
+            );
+            watch_host.emit(CoreEvent::ReplacementsChanged(info.clone()));
+            if let Some(core) = watch_cell.get() {
+                replacements_file::notify_backup(&core);
+            }
+        });
+    }
+
+    if host.hotkeys_enabled() {
+        hotkeys::setup(&core, &settings.hotkeys, settings.notes_analysis_enabled)
+            .map_err(|e| failed("The hotkeys", e.message))?;
+    } else {
+        log::info!("Global hotkeys are off in this copy (start it with --hotkeys)");
+    }
+
+    // What the window shows before the first event: the last dictation.
+    match core.backend().last_transcript() {
+        Ok(Some(transcript)) => host.state().set_last_transcript(transcript.text),
+        Ok(None) => {}
+        Err(error) => log::warn!("Could not read the last transcript. {}", error.message),
+    }
+    status_file::publish_idle(dyn_host.as_ref());
+    // Loads the speech model now when "Keep the speech model loaded" is on,
+    // and publishes the engine's status either way.
+    core.warm_transcriber().sync_with_settings(&settings);
+
+    log::info!("Scribe setup complete (native shell)");
+    Ok(core)
+}
