@@ -575,7 +575,7 @@ jobs:
           # install it over itself mid-test. The self-test run saved the
           # default settings; turn automatic checks and installs off in them,
           # as a user can in General, so the launch below checks nothing.
-          $identifier = if ($entry.DisplayName -eq "Scribe Dev") { "com.natkins.scribe.dev" } else { "com.natkins.scribe" }
+          $identifier = "com.natkins.scribe"
           $database = Join-Path $env:APPDATA "$identifier\scribe.sqlite3"
           if (-not (Test-Path $database)) { throw "The self-test run saved no settings at $database" }
           python source/.github/scripts/updater/settings.py $database '{"autoUpdateCheckEnabled": false, "autoInstallUpdates": false}'
