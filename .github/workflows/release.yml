@@ -386,7 +386,7 @@ jobs:
           name: scribe-release-candidate
           path: ${{ runner.temp }}/scribe-release/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   smoke-install:
     name: Smoke install (${{ matrix.kind }})
@@ -648,7 +648,7 @@ jobs:
           name: scribe-release
           path: release/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # The only job that can read the updater key, and only in a release tag's
   # run. It names the environment `release`, so GitHub holds it, after every
@@ -705,7 +705,7 @@ jobs:
           name: scribe-signature
           path: release/*.sig
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # Every other stable run (a manual build from any branch) proves the signing
   # and the feed with a key made here, which no installed copy trusts. No
@@ -749,7 +749,7 @@ jobs:
             release/*.sig
             release/pubkey-conf.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # Whichever signing job ran (the other is skipped, which is not a failure):
   # checks the signature again, adds it and latest.json, the feed installed
@@ -805,7 +805,7 @@ jobs:
           name: scribe-release-signed
           path: release/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # Publishes what the owner approved: it needs the signed files, which exist
   # only after "Sign with the updater key" ran in this run.
@@ -854,11 +854,19 @@ jobs:
           tag="${{ github.ref_name }}"
           repo="${{ github.repository }}"
           assets=(release/*)
+          # "Latest" only for the highest stable version: the stable feed is
+          # releases/latest/download/latest.json, so a v0.17.x patch published
+          # after v0.18.0 must not take "latest" and offer every copy the
+          # older version.
+          gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 1000 \
+            --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/stable-tags.txt"
+          latest="$(node .github/scripts/beta/stable-latest.mjs "$tag" < "$RUNNER_TEMP/stable-tags.txt")"
+          echo "$tag becomes the latest release: $latest" | tee -a "$GITHUB_STEP_SUMMARY"
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber --repo "$repo"
-            gh release edit "$tag" --notes-file release-notes.md --repo "$repo"
+            gh release edit "$tag" --notes-file release-notes.md --latest="$latest" --repo "$repo"
           else
-            gh release create "$tag" "${assets[@]}" --notes-file release-notes.md --verify-tag --repo "$repo"
+            gh release create "$tag" "${assets[@]}" --notes-file release-notes.md --verify-tag --latest="$latest" --repo "$repo"
           fi
 
       - name: Verify published release assets

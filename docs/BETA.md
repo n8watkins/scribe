@@ -113,11 +113,17 @@ Every stable release and every published beta waits for the owner's click in Git
 
 1. A release tag (from `npm run release -- --push`) or a publishing beta run builds and tests as before.
 2. The run then pauses at "Sign with the updater key", shown as "Waiting", and GitHub emails the owner (and notifies the GitHub mobile app).
-3. He opens the run (the link in the email, or Actions, Release or Beta, that run), clicks **Review deployments**, ticks `release`, and clicks **Approve and deploy**.
+3. Before approving, he checks what he is approving, on the run's page: the tag (a release run's name is its tag, such as `v0.18.0`) or the beta version, and the commit, which must be the one he expects on main.
+   Any `v*` tag, on any commit, starts that commit's own `release.yml`, and after the click that workflow gets the key; so an approval is for this tag on this commit, not for "a release".
+4. He clicks **Review deployments**, ticks `release`, and clicks **Approve and deploy**.
    One approval covers the whole run: it signs, writes the feed and publishes.
    **Reject** stops the run with nothing signed or published.
-4. An approval that never comes leaves the run waiting for up to 30 days, then it fails; nothing is published, and "Re-run failed jobs" asks again.
+5. An approval that never comes leaves the run waiting for up to 30 days, then it fails; nothing is published, and "Re-run failed jobs" asks again.
+   The built and tested files the signing job uses are kept 30 days, so an approval within that window always finds them.
+   An approval later than that (after a re-run that asks again) finds them gone and fails without signing anything: start the release again (for a tag, "Re-run all jobs" builds everything again; for a beta, a new run with the next `rc.N`).
    "Re-run failed jobs" after a failed publish reuses the signed files and does not ask again; re-running the signing job asks again.
+
+A stable release becomes GitHub's "latest" release, which the stable feed (`releases/latest/download/latest.json`) follows, only when its version is the highest stable version published: a patch of an older minor (a `v0.17.1` after `v0.18.0`) is published without taking "latest", so the feed never offers an older version.
 
 A dry run (a beta with `dry_run=true`, or "Run workflow" on Release from any branch) signs with a throwaway key and waits for no one.
 
@@ -129,7 +135,8 @@ Trying a beta over his own copy before he approves a stable release stays the ru
 
 These steps need the owner's own hands: agents are not allowed to change environments or move the key.
 
-1. Create the environment with the owner as required reviewer, no admin bypass, and custom deployment rules (Settings, Environments, New environment `release`; or the API).
+1. Create the environment with the owner as its only required reviewer (no other user, no team), "Prevent self-review" off (he starts the runs he approves), no admin bypass, and custom deployment rules (Settings, Environments, New environment `release`; or the API).
+   `.github/scripts/release-environment.sh` refuses anything else.
 2. Add the deployment rules: the branch `main` and the tag pattern `v*`.
 3. Put the key and its password into the environment from `pass`, then check they are listed there.
 4. Only then delete the two repository secrets of the same names, so no other workflow can read the key.

@@ -275,7 +275,7 @@ jobs:
           name: beta-signature
           path: candidate/*.sig
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # Every other run (a dry run, or any run from another branch) proves the
   # signing and the feed with a key made here, which no installed copy
@@ -317,7 +317,7 @@ jobs:
             candidate/*.sig
             candidate/pubkey-conf.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   # Whichever signing job ran (the other is skipped, which is not a failure);
   # a failed or cancelled job stops the feed.
@@ -404,7 +404,7 @@ jobs:
           name: beta-release
           path: out
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30 # GitHub holds an approval up to 30 days
 
   publish:
     name: Add to the beta release
