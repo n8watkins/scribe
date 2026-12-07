@@ -37,7 +37,7 @@ Stage 2 measures it.
 
 ### The standing decisions that hold
 
-These are the owner's earlier decisions (`docs/NATIVE-PHASE2.md`, "What does not change"), and Phase 3 keeps every one: Windows first; "Minimize to tray" stays; the pill looks the same and never takes focus; Scribe keeps its custom title bar; existing installs update onto the Slint build with no manual step; the native build goes out on Scribe Dev first; the publisher is `n8builds.dev`.
+These are the owner's earlier decisions (`docs/NATIVE-PHASE2.md`, "What does not change"), and Phase 3 keeps every one: Windows first; "Minimize to tray" stays; the pill looks the same and never takes focus; Scribe keeps its custom title bar; existing installs update onto the Slint build with no manual step; the native build goes out on the beta channel first (Scribe Dev until the owner retired it on 2026-12-07; `docs/BETA.md`, `docs/DEV_BUILDS.md`); the publisher is `n8builds.dev`.
 There is no separate "Scribe Native" product name.
 The macOS and Linux decision (they keep the Tauri Scribe) is in `docs/NATIVE-PHASE2.md`, step 7.
 
@@ -46,7 +46,7 @@ The macOS and Linux decision (they keep the Tauri Scribe) is in `docs/NATIVE-PHA
 Track R runs beside everything else and starts now.
 It depends on nothing, and it is the longest chain before Phase 4, because Phase 4's gate counts releases.
 
-- The four stable releases A to D already planned in `docs/NATIVE-PHASE2.md` ("Which releases carry what"), each through Scribe Dev first.
+- The four stable releases A to D already planned in `docs/NATIVE-PHASE2.md` ("Which releases carry what"), each through the beta channel first.
 - Then two more ordinary stable releases, so the native updater (not the fallback) installs twice in a row on the owner's PC.
 - The owner decides each one by saying "release A", and so on, and then says "gate ok" when the log shows the two installs.
 
@@ -132,7 +132,7 @@ That ends Phase 3.
 
 **Phase 4, the switch, starts when both are true:**
 
-- Track R's gate: the native updater (not the fallback) has installed at least two consecutive stable releases on the owner's PC, which the log shows, and one Scribe Dev update (`docs/NATIVE-PHASE2.md`, "Which releases carry what").
+- Track R's gate: the native updater (not the fallback) has installed at least two consecutive stable releases on the owner's PC, which the log shows, and one beta version installed over his real copy (`docs/NATIVE-PHASE2.md`, "Which releases carry what"); the owner's decision of 2026-12-07 replaced "one Scribe Dev update" with it.
   The owner says "gate ok".
 - Stage 6 is finished and the owner has said "desktop ok".
 
@@ -142,7 +142,7 @@ Phase 4 then carries these jobs:
 - the bridge job on the real app;
 - deleting the leftover WebView data folder (N8 Tray D47);
 - a release pipeline that builds the native app for Windows and the Tauri app for macOS and Linux;
-- the order Scribe Dev first, then a candidate over the owner's own copy, then stable behind a per-version go variable (D47, D49).
+- the order: a beta version over the owner's own copy first, then stable behind the per-version go variable `STABLE_GO` (Traybay's D47, D49; `docs/BETA.md`).
 
 **Phase 5 retires only the Windows web view build.**
 It removes the Windows Tauri build and the updater plugin fallback after a stable stretch on the native build.
@@ -155,7 +155,7 @@ All of the following were decided on 2026-12-07, when the owner said "we can sta
 | Decision | Decided 2026-12-07 | Why |
 | --- | --- | --- |
 | Start now or later | Start Track R and Stages 0 and 1 now. | Stage 1 is the cheap go or no-go, and Track R gates the switch whatever else happens. |
-| Ship beside the Tauri app under its own name | No. | The native build goes out on Scribe Dev first (`docs/NATIVE-PHASE2.md`). |
+| Ship beside the Tauri app under its own name | No. | The native build goes out on the beta channel first (`docs/BETA.md`; Scribe Dev until it was retired the same day). |
 | How screens are approved | A hosted side-by-side page per batch: default theme at full size, the other five as thumbnails. | Six themes times every page is too many full pictures. |
 | Pages that may be simplified | None. The Developer page may use plain widgets. | He asked for an exact match. |
 | First-run flow | Nothing to decide yet. | The inventory says "No wizard; Home prompts Download a model". |
@@ -164,7 +164,7 @@ All of the following were decided on 2026-12-07, when the owner said "we can sta
 | Date filter and the 12 drop-downs | Built in the kit to match. | Chromium draws them today. |
 | Clip playback (History, Microphone test) | Through the engine's existing sound path. | Today it uses the browser's audio player. |
 | Chinese, Japanese and Korean typing | A known limit. | His note of 2026-11-25. |
-| Beta channel for Scribe | Add one before Phase 4. | Scribe Dev is a separate install, so it cannot rehearse an update over his real copy. |
+| Beta channel for Scribe | Add one before Phase 4 (built: `docs/BETA.md`). Later the same day: retire Scribe Dev and move to beta in the same release ("we're dropping dev, so we can drop dev and move to beta in the same release"). | Scribe Dev is a separate install, so it cannot rehearse an update over his real copy. |
 | A Windows runner for screen tests | No new runner. | Golden pictures render headless on Linux. |
 
 No decision is needed for rich text, an audio waveform or a markdown library, since none was found in the code.
@@ -172,7 +172,7 @@ No decision is needed for rich text, an audio waveform or a markdown library, si
 ## Risks, ranked
 
 1. **The upgrade strands installed copies.**
-   Contained by Track R's gate, the bridge job, Scribe Dev first, a candidate over his copy, safe mode, and keeping the Windows Tauri build publishable until Phase 5.
+   Contained by Track R's gate, the bridge job, a beta version over his copy first, safe mode, and keeping the Windows Tauri build publishable until Phase 5.
 2. **Keyboard and screen reader.**
    The trial's history list was unreachable by keyboard.
    Contained by proof 1c and Stage 6.
@@ -214,6 +214,4 @@ What keeping two interfaces costs afterwards:
   The build's commit settles it.
 - How many of the 84 commands the native shell needs.
 - Font weights 650 to 800, which the web view uses and Slint may not match.
-- Whether a beta channel exists in Scribe at all.
-  None was found in `updates.rs` or `settings.rs`, so the decision above adds one.
 - The owner's earlier plan page was not readable when this plan was drafted, so any Phase 3 wording there is unchecked against this file.

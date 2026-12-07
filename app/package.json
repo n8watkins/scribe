@@ -9,8 +9,7 @@
     "lint": "eslint . --max-warnings=0",
     "preview": "vite preview",
     "test": "vitest run",
-    "tauri": "tauri",
-    "tauri:dev-flavor": "tauri build --no-bundle --config src-tauri/tauri.dev-flavor.conf.json"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
