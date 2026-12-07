@@ -502,11 +502,14 @@ jobs:
           name: scribe-release-candidate
           path: candidate
 
-      # Only the short speech clip the self-test transcribes.
+      # Only the short speech clip the self-test transcribes, and the script
+      # that turns the test copy's update checks off.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
-          sparse-checkout: app/src-tauri/tests/fixtures
+          sparse-checkout: |
+            app/src-tauri/tests/fixtures
+            .github/scripts/updater
           persist-credentials: false
 
       # A hung msiexec, installer or app must fail the job (so the logs
@@ -571,18 +574,12 @@ jobs:
             }
           }
 
-          $app = Start-Process $exe.FullName -PassThru
-          Start-Sleep -Seconds 10
-          if ($app.HasExited) { throw "Scribe exited during launch smoke test with $($app.ExitCode)" }
-          Stop-Process -Id $app.Id -Force
-          # The single-instance guard would hand the next launch to this copy.
-          if (-not $app.WaitForExit(30000)) { throw "Scribe did not stop after the launch smoke test" }
-
-          # End to end through the installed app: it starts as usual on this
-          # fresh runner profile, downloads the default model through its
-          # verified download path, transcribes the clip with the bundled
-          # whisper.cpp, writes the result and exits. Paths are quoted
-          # because Start-Process joins ArgumentList without quoting.
+          # End to end through the installed app: it starts on this fresh
+          # runner profile (a self-test run never checks for updates),
+          # downloads the default model through its verified download path,
+          # transcribes the clip with the bundled whisper.cpp, writes the
+          # result and exits. Paths are quoted because Start-Process joins
+          # ArgumentList without quoting.
           $clip = (Resolve-Path "source/app/src-tauri/tests/fixtures/jfk.wav").Path
           $resultPath = Join-Path $env:RUNNER_TEMP "scribe-self-test.json"
           $selfTest = Start-Process $exe.FullName -ArgumentList @("--self-test-transcribe", "`"$clip`"", "`"$resultPath`"") -PassThru
@@ -601,6 +598,41 @@ jobs:
           if ($result.appVersion -ne "${{ needs.build-windows.outputs.version }}") {
             throw "The self-test ran version $($result.appVersion), not ${{ needs.build-windows.outputs.version }}"
           }
+
+          # The test copy must not update itself: a build older than the
+          # published release (a manual run before the version bump, a
+          # release branch) would otherwise find that release at launch and
+          # install it over itself mid-test. The self-test run saved the
+          # default settings; turn automatic checks and installs off in them,
+          # as a user can in General, so the launch below checks nothing.
+          $identifier = if ($entry.DisplayName -eq "Scribe Dev") { "com.natkins.scribe.dev" } else { "com.natkins.scribe" }
+          $database = Join-Path $env:APPDATA "$identifier\scribe.sqlite3"
+          if (-not (Test-Path $database)) { throw "The self-test run saved no settings at $database" }
+          python source/.github/scripts/updater/settings.py $database '{"autoUpdateCheckEnabled": false, "autoInstallUpdates": false}'
+          if ($LASTEXITCODE -ne 0) { throw "Turning update checks off for the smoke test failed" }
+
+          # A plain launch keeps running (any exit is a failure) and skips
+          # its update check.
+          $logFile = Join-Path $env:LOCALAPPDATA "$identifier\logs\$($entry.DisplayName).log"
+          $logStart = if (Test-Path $logFile) { (Get-Item $logFile).Length } else { 0 }
+          $readLaunchLog = {
+            if (-not (Test-Path $logFile)) { return "" }
+            $stream = [System.IO.File]::Open($logFile, "Open", "Read", "ReadWrite, Delete")
+            try { $null = $stream.Seek($logStart, "Begin"); (New-Object System.IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+          }
+          $app = Start-Process $exe.FullName -PassThru
+          $started = Get-Date
+          $skipped = $false
+          while (((Get-Date) - $started).TotalSeconds -lt 60) {
+            Start-Sleep -Seconds 1
+            if ($app.HasExited) { throw "Scribe exited during launch smoke test with $($app.ExitCode)" }
+            if (-not $skipped) { $skipped = (& $readLaunchLog) -match 'Update check \(native\): skipped: automatic update checks are off' }
+            if ($skipped -and ((Get-Date) - $started).TotalSeconds -ge 10) { break }
+          }
+          if (-not $skipped) { throw "The launch smoke test did not skip the update check:`n$(& $readLaunchLog)" }
+          Stop-Process -Id $app.Id -Force
+          # The single-instance guard would hand a later launch to this copy.
+          if (-not $app.WaitForExit(30000)) { throw "Scribe did not stop after the launch smoke test" }
 
           if ("${{ matrix.kind }}" -eq "msi") {
             $uninstall = Start-Process msiexec.exe -ArgumentList @("/x", $entry.PSChildName, "/qn", "/norestart", "/L*V", "`"$env:RUNNER_TEMP\scribe-msi-uninstall.log`"") -Wait -PassThru
