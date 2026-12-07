@@ -1748,10 +1748,7 @@ fn select_input_device(
 /// There is no input device at all. Its code is [`MicOff::Missing`]'s, so a
 /// dictation start announces it like a muted microphone.
 fn no_microphone() -> CommandError {
-    CommandError::new(
-        MicOff::Missing.code(),
-        "No microphone is available. Connect or enable a microphone, then try again.",
-    )
+    MicOff::Missing.error()
 }
 
 fn fallback_microphone_id(index: usize, name: &str) -> String {

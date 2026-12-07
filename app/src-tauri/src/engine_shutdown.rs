@@ -1,8 +1,9 @@
 //! Shuts the engine down however Scribe ends through Tauri, not only on the
 //! `RunEvent::Exit` a normal quit sends.
 //!
-//! An in-app update ends Scribe another way. On Windows, tauri-plugin-updater
-//! calls its `on_before_exit` hook, which is `AppHandle::cleanup_before_exit`,
+//! An in-app update ends Scribe another way. On Windows, the stable build's
+//! fallback updater (tauri-plugin-updater, used only when the native updater
+//! cannot start a setup) calls its `on_before_exit` hook, which is `AppHandle::cleanup_before_exit`,
 //! starts the installer and then calls `std::process::exit(0)`. No
 //! `RunEvent::Exit` is sent, so without this the status file was never set
 //! to Idle, `~/.scribe/control.json` stayed behind and the speech engine was
