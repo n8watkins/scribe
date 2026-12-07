@@ -172,7 +172,9 @@ jobs:
         run: npm run build
 
       # The scripts the Beta workflow runs before it publishes (the version
-      # order and the signature check), against the Tauri CLI just installed.
+      # order and the signature check), against the Tauri CLI just installed,
+      # and the check that only jobs in the environment `release` name the
+      # updater key (release-key.mjs).
       - name: Test the beta channel's scripts
         run: node --test .github/scripts/beta/*.test.mjs
 

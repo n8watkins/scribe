@@ -7,8 +7,8 @@
 # Run it by hand ("Run workflow", or
 #   gh workflow run beta.yml -R n8watkins/scribe --ref main \
 #     -f commit=<sha> -f version=0.18.0-rc.1 -f dry_run=false
-# ) with a commit of main and a version. Five jobs, so that only the build
-# job can hold the signing key and only the last can write:
+# ) with a commit of main and a version. Six jobs, so that only sign-real
+# can hold the signing key and only the last can write:
 #
 #   check    the inputs: a version like 0.18.0-rc.1, newer than the stable
 #            release and not older than the beta feed's; a commit on main
@@ -17,10 +17,12 @@
 #            stable tag is on main, descends from it; a real run only from
 #            main and not a dry run.
 #   build    release.yml's Windows build and install test (called), on that
-#            commit, stamped with the version, setup only. A real run passes
-#            it the updater key, which signs in its own step after the build
-#            (as for a stable release); any other run passes no key, and the
-#            setup is signed with a key made on the spot.
+#            commit, stamped with the version, setup only, with no key.
+#   sign-real       a real run only: signs the setup with the updater key, a
+#                   secret of the environment `release`, so GitHub holds this
+#                   job until the owner approves it (docs/BETA.md, "The
+#                   owner's approval"). The only job that can read the key.
+#   sign-throwaway  any other run signs with a key made on the spot.
 #   feed     read-only: checks the signature against the key the installed
 #            copies trust (tauri.conf.json at this workflow's ref; the
 #            throwaway key's public half in a dry run), the feed's version
@@ -75,6 +77,7 @@ jobs:
     permissions:
       contents: read
       checks: read # the commit's required check runs
+      actions: read # the release environment's rules
     outputs:
       sha: ${{ steps.inputs.outputs.sha }}
       real: ${{ steps.inputs.outputs.real }}
@@ -82,7 +85,7 @@ jobs:
       # The workflow's own ref (the version comparison is a script of this repo).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts/beta
+          sparse-checkout: .github/scripts
           persist-credentials: false
       # The inputs reach the shell only through the environment, and only
       # after they are known to be plain.
@@ -197,30 +200,131 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "real=$real" >> "$GITHUB_OUTPUT"
           echo "Building $sha as $VERSION (dry run: $DRY_RUN; updater key: $real)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # A real run's signing job waits for the owner in the environment
+      # `release`; refuse before building if that rule is not set up.
+      - name: The owner's approval is set up
+        if: steps.inputs.outputs.real == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: bash .github/scripts/release-environment.sh
 
   build:
     name: Build
     needs: check
     uses: ./.github/workflows/release.yml
-    # release.yml's stable publishing jobs ask for contents: write, and
-    # GitHub checks a called workflow's jobs against this grant even when
-    # they are skipped (as they are for a beta). The build itself runs with
-    # release.yml's contents: read.
+    # release.yml's stable jobs ask for contents: write (publish) and
+    # actions: read (its gate), and GitHub checks a called workflow's jobs
+    # against this grant even when they are skipped (as publishing is for a
+    # beta). The build itself runs with release.yml's contents: read. No
+    # secret goes to it: a beta is signed below.
     permissions:
       contents: write
+      actions: read
     with:
       flavor: beta
       ref: ${{ needs.check.outputs.sha }}
       version: ${{ inputs.version }}
-      real_key: ${{ needs.check.outputs.real == 'true' }}
-    # Only a real run (from main, not a dry run) hands over the key.
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ needs.check.outputs.real == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.check.outputs.real == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
 
+  # The only job that can read the updater key, and only in a real run (from
+  # main, not a dry run): it names the environment `release`, so GitHub holds
+  # it until the owner clicks "Approve and deploy" (docs/BETA.md, "The owner's
+  # approval"). The installer is only data here, and the code is this
+  # workflow's own (main's).
+  sign-real:
+    name: Sign with the updater key
+    needs: [check, build]
+    if: needs.check.outputs.real == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # The Tauri CLI at the version the lock file pins, without install
+      # scripts and without a cache: nothing restored here may reach the key.
+      - run: npm ci --prefix app --ignore-scripts --no-audit --no-fund
+      - run: node --test .github/scripts/beta/verify-updater-signature.test.mjs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release-candidate
+          path: candidate
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::The environment 'release' has no TAURI_SIGNING_PRIVATE_KEY secret (docs/BETA.md, \"The owner's approval\")."
+            exit 1
+          fi
+          # The key and its password reach the CLI through the environment
+          # only, never the command line; nothing here prints either.
+          app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "candidate/Scribe_${VERSION}_x64-setup.exe" > /dev/null
+      - name: The signature verifies against the app's key
+        run: |
+          setup="candidate/Scribe_${VERSION}_x64-setup.exe"
+          node .github/scripts/beta/verify-updater-signature.mjs --file "$setup" --sig "$setup.sig" \
+            --pubkey-conf app/src-tauri/tauri.conf.json --version "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: beta-signature
+          path: candidate/*.sig
+          if-no-files-found: error
+          retention-days: 14
+
+  # Every other run (a dry run, or any run from another branch) proves the
+  # signing and the feed with a key made here, which no installed copy
+  # trusts. No secret is named in this job.
+  sign-throwaway:
+    name: Sign with a throwaway key
+    needs: [check, build]
+    if: needs.check.outputs.real != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci --prefix app --ignore-scripts --no-audit --no-fund
+      - run: node --test .github/scripts/beta/verify-updater-signature.test.mjs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release-candidate
+          path: candidate
+      - name: Sign
+        run: |
+          app/node_modules/.bin/tauri signer generate --ci -w "$RUNNER_TEMP/throwaway.key" > /dev/null
+          jq -n --arg pubkey "$(cat "$RUNNER_TEMP/throwaway.key.pub")" '{plugins: {updater: {pubkey: $pubkey}}}' > candidate/pubkey-conf.json
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/throwaway.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+            app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "candidate/Scribe_${VERSION}_x64-setup.exe" > /dev/null
+      - name: The signature verifies against the throwaway public key
+        run: |
+          setup="candidate/Scribe_${VERSION}_x64-setup.exe"
+          node .github/scripts/beta/verify-updater-signature.mjs --file "$setup" --sig "$setup.sig" \
+            --pubkey-conf candidate/pubkey-conf.json --version "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: beta-signature
+          path: |
+            candidate/*.sig
+            candidate/pubkey-conf.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Whichever signing job ran (the other is skipped, which is not a failure);
+  # a failed or cancelled job stops the feed.
   feed:
     name: The signature and the feed
-    needs: [check, build]
+    needs: [check, build, sign-real, sign-throwaway]
+    if: always() && !failure() && !cancelled() && (needs.sign-real.result == 'success' || needs.sign-throwaway.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -233,6 +337,10 @@ jobs:
         with:
           name: scribe-release-candidate
           path: candidate
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: beta-signature
+          path: signature
       - name: Check the files and write the release's
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,25 +350,22 @@ jobs:
           set -euo pipefail
           setup="Scribe_${VERSION}_x64-setup.exe"
           test -s "candidate/$setup"
-          test -s "candidate/$setup.sig"
           (cd candidate && sha256sum --check --quiet SHA256SUMS.txt)
+          cp "signature/$setup.sig" "candidate/$setup.sig"
           # A real run checks against the key in this checkout's
           # tauri.conf.json, the key every installed copy trusts; any other
           # run against the throwaway key's public half.
-          conf=candidate/throwaway-pubkey.conf.json
+          conf=signature/pubkey-conf.json
           if [ "$REAL" = "true" ]; then conf=app/src-tauri/tauri.conf.json; fi
           node .github/scripts/beta/verify-updater-signature.mjs --file "candidate/$setup" --sig "candidate/$setup.sig" \
             --pubkey-conf "$conf" --version "$VERSION"
           # The feed names this version, this signature and this file on the
-          # beta release.
-          feed=candidate/latest-beta.json
-          test "$(jq -r .version "$feed")" = "$VERSION"
-          test "$(jq -r '.platforms | keys | join(",")' "$feed")" = "windows-x86_64"
-          test "$(jq -r '.platforms["windows-x86_64"].signature' "$feed")" = "$(tr -d '\r\n' < "candidate/$setup.sig")"
-          test "$(jq -r '.platforms["windows-x86_64"].url' "$feed")" = "https://github.com/$GITHUB_REPOSITORY/releases/download/beta/$setup"
-          # The notes the Updates panel shows for this candidate.
-          jq --arg notes "Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried." \
-            '.notes = $notes' "$feed" > feed.json
+          # beta release, with the notes the Updates panel shows for it.
+          jq -n --arg version "$VERSION" --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg signature "$(tr -d '\r\n' < "candidate/$setup.sig")" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/beta/$setup" \
+            --arg notes "Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried." \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' > feed.json
           mkdir -p out/files out/feed
           cp "candidate/$setup" "candidate/$setup.sig" "candidate/scribe-$VERSION.cdx.json" out/files/
           cp feed.json "out/files/feed-$VERSION.json"
@@ -303,8 +408,10 @@ jobs:
 
   publish:
     name: Add to the beta release
-    needs: [check, feed]
-    if: needs.check.outputs.real == 'true'
+    needs: [check, sign-real, feed]
+    # A real run always skips sign-throwaway, and a skipped job up the chain
+    # makes the default success() false, so name the results instead.
+    if: ${{ !cancelled() && needs.check.outputs.real == 'true' && needs.sign-real.result == 'success' && needs.feed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

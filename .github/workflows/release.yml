@@ -11,9 +11,8 @@ on:
   workflow_dispatch:
   # The Beta workflow (beta.yml) builds a beta version with this workflow's
   # Windows build and install test, from the commit and version it checked.
-  # It signs with the updater key only when beta.yml passes the key (a real
-  # run from main); otherwise with a key made on the spot. Nothing here
-  # publishes a beta: beta.yml does, after it checks the signature.
+  # Nothing here signs or publishes a beta: beta.yml does both, in its own
+  # jobs, after the build.
   workflow_call:
     inputs:
       flavor:
@@ -28,16 +27,13 @@ on:
         description: "The beta version, such as 0.18.0-rc.1"
         type: string
         required: true
-      real_key:
-        description: "Sign with the updater key (beta.yml's real runs only)"
-        type: boolean
-        default: false
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY:
-        required: false
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
-        required: false
 
+# The owner approves every stable release in GitHub (docs/BETA.md, "The
+# owner's approval"). The updater key is a secret of the environment
+# `release` and only the job "Sign with the updater key" names that
+# environment, so GitHub holds that job until the owner clicks "Approve and
+# deploy", and no other job, workflow or branch can read the key. Building
+# and testing run first without waiting; publishing needs the signed files.
 permissions:
   contents: read
 
@@ -50,22 +46,29 @@ env:
   WHISPER_CPP_COMMIT: f049fff95a089aa9969deb009cdd4892b3e74916
 
 jobs:
-  # The stable gate, per minor version (docs/BETA.md): a release tag builds
-  # and publishes only while the repository variable STABLE_GO is the tag's
-  # major.minor (0.18 for v0.18.0 and its patches). The owner sets it with
-  # his go word for that release, after he has tried a beta of it. A word
-  # for one minor never opens the next. Every other run (a manual build, the
-  # Beta workflow) publishes nothing to the stable channel and passes.
+  # A release tag goes on only while the environment `release` holds its
+  # signing job for the owner's approval (docs/BETA.md, "The owner's
+  # approval"): without it GitHub would make an environment with no rules the
+  # first time the signing job named it. Every other run (a manual build, the
+  # Beta workflow) signs with a throwaway key or not at all, and passes.
   gate:
-    name: Stable go word
+    name: The owner's approval is set up
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the release environment's rules
     steps:
-      - name: The tag's minor version is cleared for the stable channel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: A release tag waits for the owner
         env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
-          STABLE_GO: ${{ vars.STABLE_GO }}
         run: |
           if [ "$REF_TYPE" != "tag" ]; then
             echo "Not a release tag: this run publishes nothing to the stable channel."
@@ -75,12 +78,8 @@ jobs:
             echo "::error::'$TAG' is not a release tag like v0.18.0."
             exit 1
           fi
-          tag_minor="$(printf '%s' "${TAG#v}" | cut -d. -f1,2)"
-          if [ "$STABLE_GO" != "$tag_minor" ]; then
-            echo "::error::$TAG is not cleared for the stable channel: the repository variable STABLE_GO is '${STABLE_GO:-unset}', not '$tag_minor'. The owner sets it to the release's major.minor with his go word, after trying a beta of it (docs/BETA.md); then re-run this workflow. Nothing was built or published."
-            exit 1
-          fi
-          echo "$TAG is cleared for the stable channel (STABLE_GO=$STABLE_GO)." | tee -a "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/release-environment.sh
+          echo "$TAG builds now and waits for $OWNER's approval before it is signed and published." | tee -a "$GITHUB_STEP_SUMMARY"
 
   build-windows:
     name: Build release candidate
@@ -346,49 +345,11 @@ jobs:
         run: |
           ./.github/scripts/check-updater-config.ps1 -Exe "target/release/Scribe.exe" -Mode release
 
-      # Only tagged releases and the Beta workflow's real runs are signed, so
-      # other manual builds never touch the key. The signature is what
-      # latest.json (or latest-beta.json) carries and what installed copies
-      # verify against the pubkey in tauri.conf.json. --app-version puts the
-      # version in the signed (trusted) comment, so the native updater can
-      # refuse an older signed setup offered as a newer version; the updater
-      # plugin ignores the field.
-      - name: Sign updater artifact
-        if: github.ref_type == 'tag' || (inputs.flavor == 'beta' && inputs.real_key)
-        working-directory: app
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $setup = @(Get-ChildItem -Path "../target/release/bundle/nsis" -Filter "*-setup.exe")
-          if ($setup.Count -ne 1) { throw "Expected one NSIS installer to sign, found $($setup.Count)" }
-          npx --no-install tauri signer sign --app-version "${{ steps.metadata.outputs.version }}" $setup[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Signing the updater artifact failed" }
-          if (-not (Test-Path "$($setup[0].FullName).sig")) { throw "The signer did not write $($setup[0].Name).sig" }
-          $signed = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content "$($setup[0].FullName).sig" -Raw).Trim()))
-          if (-not $signed.Contains("`tversion:${{ steps.metadata.outputs.version }}")) { throw "The signature does not name version ${{ steps.metadata.outputs.version }}" }
-
-      # A beta dry run (and any beta run beta.yml does not pass the key to)
-      # proves the signing and the feed with a key made here, which no
-      # installed copy trusts. Its public half goes with the files, so
-      # beta.yml checks the signature against it.
-      - name: Sign with a throwaway key (beta dry run)
-        if: inputs.flavor == 'beta' && !inputs.real_key
-        working-directory: app
-        shell: pwsh
-        run: |
-          $setup = @(Get-ChildItem -Path "../target/release/bundle/nsis" -Filter "*-setup.exe")
-          if ($setup.Count -ne 1) { throw "Expected one NSIS installer to sign, found $($setup.Count)" }
-          $key = Join-Path $env:RUNNER_TEMP "throwaway.key"
-          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-          npx --no-install tauri signer generate --ci -w $key
-          if ($LASTEXITCODE -ne 0) { throw "Making the throwaway key failed" }
-          npx --no-install tauri signer sign -f $key --app-version "${{ steps.metadata.outputs.version }}" $setup[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Signing with the throwaway key failed" }
-          @{ plugins = @{ updater = @{ pubkey = (Get-Content "$key.pub" -Raw).Trim() } } } |
-            ConvertTo-Json -Depth 4 | Set-Content (Join-Path $env:RUNNER_TEMP "scribe-release\throwaway-pubkey.conf.json") -Encoding utf8
-
+      # Nothing is signed here: this job runs the whole build and never sees
+      # the updater key. The setup is signed after every platform is built
+      # and tested, by "Sign with the updater key" (a release tag, once the
+      # owner approves) or "Sign with a throwaway key" (any other run), and
+      # beta.yml signs a beta the same way.
       - name: Stage and validate release candidate
         shell: pwsh
         run: |
@@ -403,46 +364,17 @@ jobs:
           $msiExpected = if ($beta) { 0 } else { 1 }
           if ($msi.Count -ne $msiExpected) { throw "Expected $msiExpected MSI installer(s), found $($msi.Count)" }
           # GitHub turns spaces in asset names into dots, so stage the names
-          # it will publish and the manifest URLs match.
+          # it will publish and the feed's URLs match.
           $setupName = $setup[0].Name -replace ' ', '.'
+          if ($setupName -ne "Scribe_${{ steps.metadata.outputs.version }}_x64-setup.exe") {
+            throw "The setup is $setupName, not Scribe_${{ steps.metadata.outputs.version }}_x64-setup.exe, the name the signing jobs and the feed expect"
+          }
           Copy-Item $setup[0].FullName -Destination (Join-Path $stage $setupName)
           if (-not $beta) {
             Copy-Item $msi[0].FullName -Destination (Join-Path $stage ($msi[0].Name -replace ' ', '.'))
           }
 
-          $manifestPath = $null
-          if ($beta) {
-            # The beta channel's feed, on the `beta` pre-release (beta.yml
-            # publishes it); stable copies that did not opt in never read it.
-            $tag = "beta"
-            $manifestPath = Join-Path $stage "latest-beta.json"
-          } elseif ("${{ github.ref_type }}" -eq "tag") {
-            $tag = "${{ github.ref_name }}"
-            $manifestPath = Join-Path $stage "latest.json"
-          }
-          if ($manifestPath) {
-            $signature = "$($setup[0].FullName).sig"
-            if (-not (Test-Path $signature)) { throw "Missing Tauri updater signature for $($setup[0].Name)" }
-            Copy-Item $signature -Destination (Join-Path $stage "$setupName.sig")
-            $manifest = [ordered]@{
-              version = "${{ steps.metadata.outputs.version }}"
-              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-              platforms = @{
-                "windows-x86_64" = @{
-                  signature = (Get-Content $signature -Raw).Trim()
-                  url = "https://github.com/${{ github.repository }}/releases/download/$tag/$setupName"
-                }
-              }
-            }
-            $manifest | ConvertTo-Json -Depth 4 | Set-Content $manifestPath -Encoding utf8
-            $parsed = Get-Content $manifestPath -Raw | ConvertFrom-Json
-            if ($parsed.version -ne "${{ steps.metadata.outputs.version }}") { throw "Updater version mismatch" }
-            if (@($parsed.platforms.PSObject.Properties).Count -ne 1) { throw "Unexpected updater platforms" }
-            if ($parsed.platforms.'windows-x86_64'.signature -ne (Get-Content $signature -Raw).Trim()) { throw "Updater signature mismatch" }
-            if (-not $parsed.platforms.'windows-x86_64'.url.EndsWith("/$setupName")) { throw "Updater installer URL mismatch" }
-          }
-
-          $files = Get-ChildItem $stage -File | Where-Object Name -NotIn @("SHA256SUMS.txt", "version.txt", "flavor.txt", "throwaway-pubkey.conf.json") | Sort-Object Name
+          $files = Get-ChildItem $stage -File | Where-Object Name -NotIn @("SHA256SUMS.txt", "version.txt", "flavor.txt") | Sort-Object Name
           $lines = foreach ($file in $files) {
             "{0}  {1}" -f (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
           }
@@ -636,6 +568,8 @@ jobs:
     name: Assemble release files
     needs: [build-windows, smoke-install, linux, macos]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -668,11 +602,9 @@ jobs:
               cp "parts/$part/$name" "release/$name"
             done < "parts/$part/SHA256SUMS.txt"
           done
-          required=(Scribe-macos-universal.dmg Scribe-linux-x86_64.AppImage Scribe-linux-amd64.deb)
-          # Only tag builds are signed, so only they carry the updater manifest.
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            required+=(latest.json)
-          fi
+          # The setup's signature and latest.json come after this, from the
+          # signing jobs and "The update feed".
+          required=("Scribe_${VERSION}_x64-setup.exe" Scribe-macos-universal.dmg Scribe-linux-x86_64.AppImage Scribe-linux-amd64.deb)
           for name in "${required[@]}"; do
             test -s "release/$name" || { echo "Missing $name" >&2; exit 1; }
           done
@@ -686,10 +618,169 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The only job that can read the updater key, and only in a release tag's
+  # run. It names the environment `release`, so GitHub holds it, after every
+  # platform is built and tested, until the owner clicks "Approve and deploy"
+  # (or rejects it, or 30 days pass); the key is a secret of that environment,
+  # which only the branch main and tags v* may use. --app-version puts the
+  # version in the signed (trusted) comment, so the native updater can refuse
+  # an older signed setup offered as a newer version.
+  sign-real:
+    name: Sign with the updater key
+    needs: [build-windows, assemble]
+    if: github.ref_type == 'tag' && (inputs.flavor || 'stable') == 'stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # The Tauri CLI at the version the lock file pins, without install
+      # scripts and without a cache: nothing restored here may reach the key.
+      - run: npm ci --prefix app --ignore-scripts --no-audit --no-fund
+      - run: node --test .github/scripts/beta/verify-updater-signature.test.mjs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release
+          path: release
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::The environment 'release' has no TAURI_SIGNING_PRIVATE_KEY secret (docs/BETA.md, \"The owner's approval\")."
+            exit 1
+          fi
+          # The key and its password reach the CLI through the environment
+          # only, never the command line; nothing here prints either.
+          app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "release/Scribe_${VERSION}_x64-setup.exe" > /dev/null
+      # From here on the key is out of the picture: this is what the installed
+      # copies do, against the key built into them.
+      - name: The signature verifies against the app's key
+        run: |
+          setup="release/Scribe_${VERSION}_x64-setup.exe"
+          node .github/scripts/beta/verify-updater-signature.mjs --file "$setup" --sig "$setup.sig" \
+            --pubkey-conf app/src-tauri/tauri.conf.json --version "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: scribe-signature
+          path: release/*.sig
+          if-no-files-found: error
+          retention-days: 14
+
+  # Every other stable run (a manual build from any branch) proves the signing
+  # and the feed with a key made here, which no installed copy trusts. No
+  # secret is named in this job.
+  sign-throwaway:
+    name: Sign with a throwaway key
+    needs: [build-windows, assemble]
+    if: github.ref_type != 'tag' && (inputs.flavor || 'stable') == 'stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci --prefix app --ignore-scripts --no-audit --no-fund
+      - run: node --test .github/scripts/beta/verify-updater-signature.test.mjs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release
+          path: release
+      - name: Sign
+        run: |
+          app/node_modules/.bin/tauri signer generate --ci -w "$RUNNER_TEMP/throwaway.key" > /dev/null
+          jq -n --arg pubkey "$(cat "$RUNNER_TEMP/throwaway.key.pub")" '{plugins: {updater: {pubkey: $pubkey}}}' > release/pubkey-conf.json
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/throwaway.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+            app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "release/Scribe_${VERSION}_x64-setup.exe" > /dev/null
+      - name: The signature verifies against the throwaway public key
+        run: |
+          setup="release/Scribe_${VERSION}_x64-setup.exe"
+          node .github/scripts/beta/verify-updater-signature.mjs --file "$setup" --sig "$setup.sig" \
+            --pubkey-conf release/pubkey-conf.json --version "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: scribe-signature
+          path: |
+            release/*.sig
+            release/pubkey-conf.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Whichever signing job ran (the other is skipped, which is not a failure):
+  # checks the signature again, adds it and latest.json, the feed installed
+  # copies read, and writes SHA256SUMS.txt over every file. Read-only.
+  feed:
+    name: The update feed
+    needs: [build-windows, assemble, sign-real, sign-throwaway]
+    if: always() && !failure() && !cancelled() && (inputs.flavor || 'stable') == 'stable' && (needs.sign-real.result == 'success' || needs.sign-throwaway.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
+      REAL: ${{ needs.sign-real.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release
+          path: release
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-signature
+          path: signature
+      - name: The feed and the checksums
+        run: |
+          set -euo pipefail
+          setup="Scribe_${VERSION}_x64-setup.exe"
+          (cd release && sha256sum --check --quiet SHA256SUMS.txt)
+          # A release tag checks against the key in tauri.conf.json, the key
+          # every installed copy trusts; any other run against the throwaway
+          # key's public half.
+          conf=signature/pubkey-conf.json
+          if [ "$REAL" = "true" ]; then conf=app/src-tauri/tauri.conf.json; fi
+          node .github/scripts/beta/verify-updater-signature.mjs --file "release/$setup" --sig "signature/$setup.sig" \
+            --pubkey-conf "$conf" --version "$VERSION"
+          cp "signature/$setup.sig" "release/$setup.sig"
+          # The tag this run publishes, or the one a release of this version
+          # would have.
+          tag="v$VERSION"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
+          jq -n --arg version "$VERSION" --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg signature "$(tr -d '\r\n' < "release/$setup.sig")" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$setup" \
+            '{version: $version, pub_date: $pub_date, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' > release/latest.json
+          cat release/latest.json
+          rm release/SHA256SUMS.txt
+          (cd release && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt" && mv "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "Signed with the updater key: $REAL. Feed for $tag: $(jq -c . release/latest.json)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: scribe-release-signed
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Publishes what the owner approved: it needs the signed files, which exist
+  # only after "Sign with the updater key" ran in this run.
   publish:
     name: Publish verified release
-    needs: assemble
-    if: startsWith(github.ref, 'refs/tags/') && (inputs.flavor || 'stable') == 'stable'
+    needs: [sign-real, feed]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && (inputs.flavor || 'stable') == 'stable' && needs.sign-real.result == 'success' && needs.feed.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -720,7 +811,7 @@ jobs:
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: scribe-release
+          name: scribe-release-signed
           path: release
 
       - name: Attach verified files to release
