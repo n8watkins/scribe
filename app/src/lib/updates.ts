@@ -183,6 +183,12 @@ export function installStatusFrom(activity: UpdateActivity | undefined): string 
  * engine has answered: only the Windows build has a signed package (an MSI
  * install says otherwise once the engine answers).
  */
+/** A beta version (a release candidate such as 0.18.0-rc.1), as the engine
+ * tells one apart (`is_release_candidate` in updates.rs). */
+export function isBetaVersion(version: string): boolean {
+  return /^v?\d+\.\d+\.\d+-rc\.(0|[1-9]\d*)$/.test(version);
+}
+
 export function updatesInstallInApp(snapshot?: UpdateSnapshot | null): boolean {
   return snapshot ? snapshot.installInApp : currentPlatform() === "windows";
 }

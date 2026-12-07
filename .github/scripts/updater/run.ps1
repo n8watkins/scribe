@@ -26,7 +26,9 @@
 #                    one with "Get beta versions" on installs 0.99.0-rc.1
 #                    from it, then the final 0.99.0 from the stable feed;
 #                    one that turns it off keeps its beta and goes back to
-#                    the stable feed alone, never to an older version;
+#                    the stable feed alone, never to an older version; a
+#                    beta that cannot start gets the next beta from safe
+#                    mode, switch off or not;
 #   Scribe Dev       reads only the Dev feed.
 #
 # A dictation in progress is the end-to-end job's scenario (it has the
@@ -37,6 +39,7 @@ param(
   [Parameter(Mandatory)] [string] $Msi98,       # the same build's MSI
   [Parameter(Mandatory)] [string] $Setup99,     # Scribe 0.99.0, the update
   [Parameter(Mandatory)] [string] $SetupRc,     # Scribe 0.99.0-rc.1, a beta version, signed for it
+  [Parameter(Mandatory)] [string] $SetupRc2,    # Scribe 0.99.0-rc.2, the next beta, signed for it
   [Parameter(Mandatory)] [string] $DevSetup98,  # Scribe Dev 0.98.0, test-updates
   [Parameter(Mandatory)] [string] $MainSetup97, # main's build (the plugin installs), 0.97.0
   [Parameter(Mandatory)] [string] $PubKey,      # the job key's public half (.pub file)
@@ -63,6 +66,7 @@ $sigOther = Signature $OtherSigned
 $sigUnbound = Signature $UnboundSigned
 $sigDevNamed = Signature $DevNamed
 $sigRc = Signature $SetupRc
+$sigRc2 = Signature $SetupRc2
 
 $stable = @{
   Name = "Scribe"
@@ -320,6 +324,7 @@ Copy-Item $OtherSigned (Join-Path $Work "files\other.exe")
 Copy-Item $UnboundSigned (Join-Path $Work "files\unbound.exe")
 Copy-Item $DevNamed (Join-Path $Work "files\devname.exe")
 Copy-Item $SetupRc (Join-Path $Work "files\rc.exe")
+Copy-Item $SetupRc2 (Join-Path $Work "files\rc2.exe")
 
 $stablePath = "latest/download/latest.json"
 $devPath = "download/dev/latest-dev.json"
@@ -677,7 +682,31 @@ try {
   Check-Unchanged "beta, opted out" $process $stable.Exe $versionBefore
   Check "beta, opted out: still 0.99.0-rc.1" ((Wait-StatusVersion "0.99.0-rc.1") -eq "0.99.0-rc.1")
   Stop-Scribe
+
+  # The rescue: the beta that cannot start (two failed starts on record)
+  # finds the next beta through safe mode, even with the switch off, since a
+  # copy running a beta reads the beta feed in safe mode. The stable feed
+  # still names the older 0.98.0.
+  Write-Host "Scenario: a beta that cannot start is repaired by the next beta"
+  Write-Json "beta/$betaPath" (Feed "0.99.0-rc.2" "files/rc2.exe" $sigRc2)
+  Remove-Item (Join-Path $stable.Cache "safe-mode-tried.txt") -ErrorAction SilentlyContinue
+  Set-Content (Join-Path $stable.Cache "start-count") "2" -Encoding ascii
+  Remove-Item (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/beta" -KeepStartCount
+  $safe = Wait-Line $stable.Log $offset 'Safe mode: the last 2 starts of Scribe 0\.99\.0-rc\.1 failed'
+  Check "beta rescue: the start runs safe mode" ($null -ne $safe)
+  Check "beta rescue: safe mode installs 0.99.0-rc.2" ($null -ne (Wait-Line $stable.Log $offset 'Safe mode: installing 0\.99\.0-rc\.2' 120))
+  $requests = Beta-Requests
+  Check "beta rescue: safe mode read the beta feed" ($requests -contains "/beta/$betaPath") "($($requests -join ', '))"
+  $installed = Wait-Line $stable.Log $offset 'Update installed \(native\): 0\.99\.0-rc\.1 to 0\.99\.0-rc\.2, in safe mode' 300
+  $summary.Add("| beta: safe mode repairs a beta | ``$installed`` |")
+  Check "beta rescue: 0.99.0-rc.2 installed in safe mode" ($null -ne $installed)
+  Check "beta rescue: status.json reports 0.99.0-rc.2" ((Wait-StatusVersion "0.99.0-rc.2") -eq "0.99.0-rc.2")
+  Stop-Scribe
+  foreach ($folder in Update-Folders) { Remove-Item $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   Write-Json "beta/$stablePath" (Feed "0.97.0" "files/setup.exe" $sig)
+  Write-Json "beta/$betaPath" (Feed "0.99.0-rc.1" "files/rc.exe" $sigRc)
 
   # ---- Scribe Dev ----------------------------------------------------------------
   Write-Host "Scenario: Scribe Dev reads only the Dev feed"

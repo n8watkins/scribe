@@ -13,7 +13,9 @@
 #   check    the inputs: a version like 0.18.0-rc.1, newer than the stable
 #            release and not older than the beta feed's; a commit on main
 #            whose required checks (the ones main's ruleset requires) all
-#            passed; a real run only from main and not a dry run.
+#            passed, that carries the beta channel and, when the latest
+#            stable tag is on main, descends from it; a real run only from
+#            main and not a dry run.
 #   build    release.yml's Windows build and install test (called), on that
 #            commit, stamped with the version, setup only. A real run passes
 #            it the updater key, which signs in its own step after the build
@@ -155,6 +157,29 @@ jobs:
           if [ -n "$latest" ] && [ "$(node .github/scripts/beta/semver-compare.mjs "$VERSION" "${latest#v}")" != "1" ]; then
             echo "::error::$VERSION is not newer than the stable release $latest."
             exit 1
+          fi
+          # Not an old commit: it must carry the beta channel itself (a
+          # candidate without it would never see the next candidate), and
+          # when the latest stable tag is on main it must descend from it.
+          # A tag cut from a release branch (v0.17.0 from release/0.17) is
+          # not on main, so no commit of main descends from it; for such a
+          # tag the first check is the guard.
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/crates/scribe-core/src/updates.rs?ref=$sha" --jq .content \
+            | base64 -d | grep -Fq 'releases/download/beta/latest-beta.json'; then
+            echo "::error::$sha does not carry the beta channel (crates/scribe-core/src/updates.rs names no beta feed); a beta is built from a commit that does."
+            exit 1
+          fi
+          if [ -n "$latest" ]; then
+            tag_on_main="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$latest" --jq .status)" || tag_on_main=""
+            if [ "$tag_on_main" = "behind" ] || [ "$tag_on_main" = "identical" ]; then
+              from_tag="$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$sha" --jq .status)" || from_tag=""
+              if [ "$from_tag" != "ahead" ] && [ "$from_tag" != "identical" ]; then
+                echo "::error::$sha does not descend from the stable release $latest (compared: '$from_tag'); a beta is built from a newer commit."
+                exit 1
+              fi
+            else
+              echo "::notice::$latest is not on main ('$tag_on_main'), so only the beta channel check applies to $sha."
+            fi
           fi
           # Not older than the candidate the beta feed names (the same version
           # is a rerun of a publish that failed).

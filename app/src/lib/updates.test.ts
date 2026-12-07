@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   installStatusFrom,
+  isBetaVersion,
   overlayStateFrom,
   updateInfoFrom,
   updatesInstallInApp,
@@ -93,6 +94,16 @@ describe("installStatusFrom", () => {
       "Installing... the app will restart.",
     );
     expect(installStatusFrom({ kind: "idle" })).toBeNull();
+  });
+});
+
+describe("isBetaVersion", () => {
+  it("knows a release candidate as the engine does", () => {
+    expect(isBetaVersion("0.18.0-rc.1")).toBe(true);
+    expect(isBetaVersion("0.18.0-rc.12")).toBe(true);
+    expect(isBetaVersion("0.18.0")).toBe(false);
+    expect(isBetaVersion("0.16.4-75")).toBe(false);
+    expect(isBetaVersion("0.18.0-beta.1")).toBe(false);
   });
 });
 

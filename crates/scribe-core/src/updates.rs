@@ -309,6 +309,19 @@ struct Found {
 /// none before the first candidate) never stops a stable update.
 fn choose(stable: Feed, beta: Option<Result<Feed, n8_update::Error>>) -> Found {
     match beta {
+        // The beta channel publishes release candidates only; anything else
+        // on its feed (a plain or a differently named version) is not one,
+        // and is never installed from it.
+        Some(Ok(beta)) if !is_release_candidate(&beta.version.to_string()) => {
+            log::warn!(
+                "{CHECK_LOG}: the beta feed names {}, which is not a release candidate; ignored it and used the stable feed",
+                beta.version
+            );
+            Found {
+                feed: stable,
+                channel: Channel::Stable,
+            }
+        }
         Some(Ok(beta)) if n8_update::is_newer(&beta.version, &stable.version) => Found {
             feed: beta,
             channel: Channel::Beta,
@@ -1063,9 +1076,21 @@ fn refuse(ticket: Ticket, reason: String) {
         .clone()
         .unwrap_or_else(|| "The update".into());
     log::warn!("{NATIVE_LOG}: {version} refused: {reason}; not installing it");
+    let page = release_page_for(&version);
     ticket.fail(format!(
-        "Scribe {version} was not installed because it could not be verified ({reason}). Download it from the release page: {RELEASES_PAGE_URL}"
+        "Scribe {version} was not installed because it could not be verified ({reason}). Download it from the release page: {page}"
     ));
+}
+
+/// The page a user downloads `version` from by hand: the beta release for
+/// a release candidate (only the beta channel offers one), otherwise the
+/// latest release.
+fn release_page_for(version: &str) -> &'static str {
+    if is_release_candidate(version) {
+        BETA_RELEASE_URL
+    } else {
+        RELEASES_PAGE_URL
+    }
 }
 
 /// Checks, downloads and verifies natively.
@@ -1299,8 +1324,9 @@ fn fall_back(core: &Core, ticket: Ticket, reason: String) {
                 .clone()
                 .unwrap_or_else(|| "The update".into());
             log::warn!("{PLUGIN_LOG}: {version} refused: {why}; not installing it");
+            let page = release_page_for(&version);
             ticket.fail(format!(
-                "Scribe {version} was not installed because it could not be verified ({why}). Download it from the release page: {RELEASES_PAGE_URL}"
+                "Scribe {version} was not installed because it could not be verified ({why}). Download it from the release page: {page}"
             ));
         }
         Err(FallbackError::Failed(error)) => {
@@ -1912,7 +1938,7 @@ pub fn safe_mode(
     // that cannot start is repaired by the next candidate or by the final
     // release, whichever is newer. Every other copy reads the stable feed
     // alone, as before.
-    let beta = beta_channel_offered(flavor, None) && is_release_candidate(app_version);
+    let beta = safe_mode_reads_beta(flavor, app_version);
     let release = match safe_mode_release(&source, beta, app_version, &limits) {
         Ok(Some(release)) => release,
         Ok(None) => return SafeMode::UpToDate,
@@ -1945,6 +1971,14 @@ pub fn safe_mode(
         Ok(installer) => SafeMode::Install(Box::new(SafeModeInstall { installer, version })),
         Err(error) => SafeMode::Failed(error.to_string()),
     }
+}
+
+/// Whether safe mode reads the beta feed too: stable Scribe running a
+/// release candidate, whatever "Get beta versions" says (safe mode cannot
+/// read the settings, and a candidate that cannot start is repaired only by
+/// a newer candidate or the final release; `docs/BETA.md`).
+fn safe_mode_reads_beta(flavor: Flavor, app_version: &str) -> bool {
+    beta_channel_offered(flavor, None) && is_release_candidate(app_version)
 }
 
 /// Safe mode's release: what `n8_update::check` returns for the stable
@@ -2426,11 +2460,105 @@ mod tests {
             chosen("0.18.0", Some(Ok("0.18.0"))),
             ("0.18.0".into(), Channel::Stable)
         );
+        // A beta feed that names anything but a release candidate is
+        // ignored, however new: the channel publishes candidates only.
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.0"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.0-beta.1"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.1-75"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
         // No beta feed yet (404) or an unreadable one: the stable feed.
         assert_eq!(
             chosen("0.17.0", Some(Err(()))),
             ("0.17.0".into(), Channel::Stable)
         );
+    }
+
+    /// Safe mode reads the beta feed only for stable Scribe running a
+    /// candidate, opted in or not; every other copy reads the stable feed.
+    #[test]
+    fn safe_mode_reads_the_beta_feed_only_on_a_candidate() {
+        assert!(safe_mode_reads_beta(Flavor::Stable, "0.18.0-rc.1"));
+        assert!(!safe_mode_reads_beta(Flavor::Stable, "0.18.0"));
+        assert!(!safe_mode_reads_beta(Flavor::Stable, "0.17.3"));
+        assert!(!safe_mode_reads_beta(Flavor::Dev, "0.18.0-rc.1"));
+        assert!(!safe_mode_reads_beta(Flavor::Dev, "0.16.4-75"));
+    }
+
+    /// A refused candidate points at the beta release; anything else at the
+    /// latest release.
+    #[test]
+    fn a_refused_candidate_links_to_the_beta_release() {
+        assert_eq!(release_page_for("0.18.0-rc.2"), BETA_RELEASE_URL);
+        assert_eq!(release_page_for("0.18.0"), RELEASES_PAGE_URL);
+        assert_eq!(release_page_for("The update"), RELEASES_PAGE_URL);
+    }
+
+    /// The rescue: a candidate that cannot start finds the next candidate on
+    /// the beta feed (served from this computer, which only a test build may
+    /// read), and a stable copy's safe mode would not.
+    #[cfg(feature = "test-updates")]
+    #[test]
+    fn safe_mode_finds_a_newer_candidate_for_a_running_candidate() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let entry = |version: &str| {
+            format!(
+                r#"{{"version":"{version}","platforms":{{"windows-x86_64":{{"url":"http://127.0.0.1:{port}/files/Scribe_{version}_x64-setup.exe","signature":"c2ln"}}}}}}"#
+            )
+        };
+        let (stable, beta) = (entry("0.98.0"), entry("0.99.0-rc.2"));
+        let serving = std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let body = match request.url() {
+                    "/latest/download/latest.json" => stable.clone(),
+                    "/download/beta/latest-beta.json" => beta.clone(),
+                    "/stop" => {
+                        let _ = request.respond(tiny_http::Response::empty(200));
+                        return;
+                    }
+                    _ => {
+                        let _ = request.respond(tiny_http::Response::empty(404));
+                        continue;
+                    }
+                };
+                let _ = request.respond(tiny_http::Response::from_string(body));
+            }
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let source = Source {
+            feed: format!("{base}{STABLE_FEED_PATH}"),
+            beta_feed: Some(format!("{base}{BETA_FEED_PATH}")),
+            public_key: "unused".into(),
+            limits: Limits::default(),
+        };
+        let reads_beta = safe_mode_reads_beta(Flavor::Stable, "0.99.0-rc.1");
+        let release = safe_mode_release(&source, reads_beta, "0.99.0-rc.1", &source.limits)
+            .unwrap()
+            .expect("the next candidate");
+        assert_eq!(release.version.to_string(), "0.99.0-rc.2");
+        assert!(release.url.ends_with("/Scribe_0.99.0-rc.2_x64-setup.exe"));
+        // The stable feed alone has nothing newer for the candidate.
+        assert!(
+            safe_mode_release(&source, false, "0.99.0-rc.1", &source.limits)
+                .unwrap()
+                .is_none()
+        );
+        // A stable copy reads the stable feed alone in safe mode.
+        let reads_beta = safe_mode_reads_beta(Flavor::Stable, "0.97.0");
+        let release = safe_mode_release(&source, reads_beta, "0.97.0", &source.limits)
+            .unwrap()
+            .expect("the stable release");
+        assert_eq!(release.version.to_string(), "0.98.0");
+        let _ = Feed::fetch(&format!("{base}/stop"), &Limits::default());
+        serving.join().unwrap();
     }
 
     /// The scenario the owner runs: a stable copy opts in, takes a
