@@ -114,6 +114,44 @@ jobs:
         working-directory: cli
         run: cargo test --locked
 
+  native-gallery:
+    # The native Windows interface's widget kit (native/ui/kit): every
+    # control in every state and theme drawn headless with the software
+    # renderer and the bundled fonts, against the committed golden pictures.
+    # Linux only: the pictures need no window system.
+    name: Native kit golden pictures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          workspaces: native/gallery
+
+      - name: Check formatting
+        working-directory: native/gallery
+        run: cargo fmt --check
+
+      - name: Run clippy
+        working-directory: native/gallery
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Compare with the golden pictures
+        working-directory: native/gallery
+        run: cargo test --locked
+
+      - name: Upload the differing pictures
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-golden-diffs
+          path: native/gallery/target/golden-diffs
+          if-no-files-found: ignore
+
   mcp-server:
     name: MCP server
     runs-on: ubuntu-latest

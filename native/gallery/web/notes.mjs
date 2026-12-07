@@ -1,9 +1,14 @@
 // The comparison page's words: each control's title, in the page's order,
-// and what the owner should know about it (what differs and why). Kept
-// beside controls.mjs; the names are the gallery's (src/lib.rs).
+// and what the owner should know about it (what differs and why). The
+// names are the gallery's (src/lib.rs, `SPECIMENS`).
 
 export const ORDER = [
-  "button-primary", "button-secondary", "button-ghost", "button-danger", "button-stop", "icon-button", "link",
+  "button-primary", "button-secondary", "button-ghost", "button-danger", "button-stop", "icon-button", "icon-button-danger", "link",
+  "toggle", "checkbox", "radio", "segmented", "slider",
+  "text-field", "editor", "search-field", "settings-search", "drop-down", "date-filter", "color-field",
+  "setting-row", "card", "disclosure", "dialog", "scrollbar",
+  "sidebar-item", "sidebar-group", "tabs", "theme-card", "theme-card-active",
+  "badge", "status-dot", "kbd", "progress", "inline-error",
 ];
 
 export const TITLES = {
@@ -11,11 +16,55 @@ export const TITLES = {
   "button-secondary": "Button, secondary",
   "button-ghost": "Button, ghost",
   "button-danger": "Button, danger",
-  "button-stop": "Button, stop",
+  "button-stop": "Button, stop (while dictating)",
   "icon-button": "Icon button and its tooltip",
+  "icon-button-danger": "Icon button, delete",
   link: "Link in text (\"More\")",
+  toggle: "Switch",
+  checkbox: "Check box",
+  radio: "Radio",
+  segmented: "Segmented control",
+  slider: "Slider",
+  "text-field": "Text field",
+  editor: "Multi-line editor",
+  "search-field": "Search field (History)",
+  "settings-search": "Settings search (sidebar)",
+  "drop-down": "Drop-down",
+  "date-filter": "Date filter",
+  "color-field": "Color field",
+  "setting-row": "Setting row",
+  card: "Card with a heading",
+  disclosure: "Disclosure (\"Advanced\")",
+  dialog: "Dialog",
+  scrollbar: "Scroll bar",
+  "sidebar-item": "Sidebar entry",
+  "sidebar-group": "Sidebar group",
+  tabs: "Tabs",
+  "theme-card": "Theme card",
+  "theme-card-active": "Theme card, chosen",
+  badge: "Badges",
+  "status-dot": "Status dot",
+  kbd: "Key cap",
+  progress: "Level meter and progress bar",
+  "inline-error": "Inline error",
 };
 
-// `note`: shown under the title. `states` and `noWeb`: for a control that
-// has no counterpart on today's pages.
-export const NOTES = {};
+// `note`: shown under the title. `states` and `noWeb`: for a control or a
+// state with no counterpart on today's pages.
+export const NOTES = {
+  "button-primary": { note: "The button is drawn about 1 px wider: Slint rounds a text's width up to a whole pixel, Chromium keeps the fraction." },
+  "icon-button": { note: "The tooltip is cut at the picture's edge on both sides: it is wider than the button and its padding." },
+  "text-field": { note: "Today a disabled field looks the same as an enabled one (only the mouse cursor changes), so the kit's does too. Focus is reached with the Tab key on both sides, which selects the text." },
+  editor: { note: "Today's text areas show no focus change at all (the focus border rule names only inputs and drop-downs), so the kit's editor does not either. This is a gap in today's window worth fixing in both." },
+  "drop-down": { note: "Open: the list Chromium draws is a separate pop-up that a headless capture cannot photograph, so there is nothing to compare; the kit's list uses the colors App.css gives the options (the chosen row in the strong accent)." },
+  "date-filter": { note: "Open: today's calendar is Chromium's own pop-up (not capturable headless); the kit's calendar is new, in the theme's colors (approved: the date filter is built in the kit)." },
+  "color-field": { note: "An approved change: today's color input becomes a swatch that opens a palette, plus the hex code to type (error: an invalid code turns the field's border red). Today's side shows the color input it replaces." },
+  slider: { note: "No page has a slider today. The kit's is drawn from the progress bar's track and the switch's knob, ready for a page that needs one.", noWeb: "No slider on today's pages" },
+  tabs: { note: "The kit's tabs are one Tab stop (the open tab; the arrow keys move between tabs). Today every tab is a stop of its own; the focus picture shows the open tab on both sides." },
+  dialog: { note: "The scrim behind the dialog is a flat color (approved: Slint has no backdrop blur), so the page behind it is not blurred. The red \"Clear history\" button copies today's exactly, square corners and outset border included: today's markup gives it the stop color without the button shape, which looks like a missing class worth fixing in both." },
+  scrollbar: { note: "Today's bar is drawn by Chromium from App.css's scrollbar rules; the capture makes History's list 160 px tall so it scrolls." },
+  kbd: { note: "Key caps use the browser's monospace font: Consolas on Windows; both sides here use DejaVu Sans Mono, which Chromium picks on Linux." },
+  "sidebar-group": { note: "The sidebar's 20 px backdrop blur is a flat color in the kit (approved)." },
+  "inline-error": { note: "Today's markup for this error (feedback.tsx) put in place on the Transcribe a file page, since no page shows it without a real failure." },
+  progress: { note: "The download bar is today's markup (Models.tsx) put in the meter's place, at 45%." },
+};

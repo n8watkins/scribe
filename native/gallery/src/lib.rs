@@ -100,7 +100,12 @@ fn hex(text: &str) -> slint::Color {
 }
 
 fn custom_colors() -> CustomColors {
-    let get = |key: &str| hex(CUSTOM.iter().find(|(k, _)| *k == key).map_or("#000000", |(_, v)| v));
+    let get = |key: &str| {
+        hex(CUSTOM
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or("#000000", |(_, v)| v))
+    };
     CustomColors {
         background: get("background"),
         surface: get("surface"),
@@ -122,41 +127,154 @@ const BUTTON: &[&str] = &["rest", "hover", "pressed", "focused", "disabled"];
 
 /// Every control, in the order of the comparison page.
 pub const SPECIMENS: &[Specimen] = &[
-    Specimen { control: "button-primary", states: BUTTON },
-    Specimen { control: "button-secondary", states: BUTTON },
-    Specimen { control: "button-ghost", states: BUTTON },
-    Specimen { control: "button-danger", states: BUTTON },
-    Specimen { control: "button-stop", states: &["rest", "hover", "focused", "disabled"] },
-    Specimen { control: "icon-button", states: &["rest", "hover", "focused", "disabled"] },
-    Specimen { control: "icon-button-danger", states: &["rest", "hover"] },
-    Specimen { control: "link", states: &["rest", "focused"] },
-    Specimen { control: "toggle", states: &["off", "on", "focused", "disabled-off", "disabled-on"] },
-    Specimen { control: "text-field", states: &["rest", "placeholder", "focused", "disabled"] },
-    Specimen { control: "editor", states: &["rest", "focused", "disabled"] },
-    Specimen { control: "drop-down", states: &["rest", "hover", "focused", "disabled", "open"] },
-    Specimen { control: "checkbox", states: &["rest", "checked", "hover", "focused", "disabled"] },
-    Specimen { control: "radio", states: &["rest", "checked", "focused", "disabled"] },
-    Specimen { control: "segmented", states: &["rest", "focused", "disabled"] },
-    Specimen { control: "slider", states: &["rest", "hover", "focused", "disabled"] },
-    Specimen { control: "setting-row", states: &["rest"] },
-    Specimen { control: "card", states: &["rest"] },
-    Specimen { control: "sidebar-item", states: &["rest", "hover", "active", "focused"] },
-    Specimen { control: "sidebar-group", states: &["rest"] },
-    Specimen { control: "tabs", states: &["rest", "hover", "focused"] },
-    Specimen { control: "dialog", states: &["rest"] },
-    Specimen { control: "scrollbar", states: &["rest", "hover"] },
-    Specimen { control: "search-field", states: &["rest", "focused"] },
-    Specimen { control: "settings-search", states: &["rest", "focused"] },
-    Specimen { control: "color-field", states: &["rest", "focused", "disabled", "error", "open"] },
-    Specimen { control: "date-filter", states: &["rest", "filled", "focused", "disabled", "open"] },
-    Specimen { control: "progress", states: &["meter", "download"] },
-    Specimen { control: "badge", states: &["ready", "idle", "recording", "selected", "preserve", "pending", "error"] },
-    Specimen { control: "status-dot", states: &["neutral", "success", "warning"] },
-    Specimen { control: "kbd", states: &["rest"] },
-    Specimen { control: "inline-error", states: &["rest"] },
-    Specimen { control: "disclosure", states: &["closed", "open", "focused"] },
-    Specimen { control: "theme-card", states: &["rest", "hover", "focused"] },
-    Specimen { control: "theme-card-active", states: &["rest"] },
+    Specimen {
+        control: "button-primary",
+        states: BUTTON,
+    },
+    Specimen {
+        control: "button-secondary",
+        states: BUTTON,
+    },
+    Specimen {
+        control: "button-ghost",
+        states: BUTTON,
+    },
+    Specimen {
+        control: "button-danger",
+        states: BUTTON,
+    },
+    Specimen {
+        control: "button-stop",
+        states: &["rest", "hover", "focused", "disabled"],
+    },
+    Specimen {
+        control: "icon-button",
+        states: &["rest", "hover", "focused", "disabled"],
+    },
+    Specimen {
+        control: "icon-button-danger",
+        states: &["rest", "hover"],
+    },
+    Specimen {
+        control: "link",
+        states: &["rest", "focused"],
+    },
+    Specimen {
+        control: "toggle",
+        states: &["off", "on", "focused", "disabled-off", "disabled-on"],
+    },
+    Specimen {
+        control: "text-field",
+        states: &["rest", "placeholder", "focused", "disabled"],
+    },
+    Specimen {
+        control: "editor",
+        states: &["rest", "focused", "disabled"],
+    },
+    Specimen {
+        control: "drop-down",
+        states: &["rest", "hover", "focused", "disabled", "open"],
+    },
+    Specimen {
+        control: "checkbox",
+        states: &["rest", "checked", "hover", "focused", "disabled"],
+    },
+    Specimen {
+        control: "radio",
+        states: &["rest", "checked", "focused", "disabled"],
+    },
+    Specimen {
+        control: "segmented",
+        states: &["rest", "focused", "disabled"],
+    },
+    Specimen {
+        control: "slider",
+        states: &["rest", "hover", "focused", "disabled"],
+    },
+    Specimen {
+        control: "setting-row",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "card",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "sidebar-item",
+        states: &["rest", "hover", "active", "focused"],
+    },
+    Specimen {
+        control: "sidebar-group",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "tabs",
+        states: &["rest", "hover", "focused"],
+    },
+    Specimen {
+        control: "dialog",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "scrollbar",
+        states: &["rest", "hover"],
+    },
+    Specimen {
+        control: "search-field",
+        states: &["rest", "focused"],
+    },
+    Specimen {
+        control: "settings-search",
+        states: &["rest", "focused"],
+    },
+    Specimen {
+        control: "color-field",
+        states: &["rest", "focused", "disabled", "error", "open"],
+    },
+    Specimen {
+        control: "date-filter",
+        states: &["rest", "filled", "focused", "disabled", "open"],
+    },
+    Specimen {
+        control: "progress",
+        states: &["meter", "download"],
+    },
+    Specimen {
+        control: "badge",
+        states: &[
+            "ready",
+            "idle",
+            "recording",
+            "selected",
+            "preserve",
+            "pending",
+            "error",
+        ],
+    },
+    Specimen {
+        control: "status-dot",
+        states: &["neutral", "success", "warning"],
+    },
+    Specimen {
+        control: "kbd",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "inline-error",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "disclosure",
+        states: &["closed", "open", "focused"],
+    },
+    Specimen {
+        control: "theme-card",
+        states: &["rest", "hover", "focused"],
+    },
+    Specimen {
+        control: "theme-card-active",
+        states: &["rest"],
+    },
 ];
 
 pub fn specimen(control: &str) -> Option<&'static Specimen> {
@@ -180,7 +298,9 @@ impl Picture {
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&self.rgb).map_err(|e| e.to_string())
+        writer
+            .write_image_data(&self.rgb)
+            .map_err(|e| e.to_string())
     }
 
     pub fn read_png(path: &Path) -> Result<Picture, String> {
@@ -191,15 +311,24 @@ impl Picture {
         let mut buffer = vec![0; reader.output_buffer_size().ok_or("too large")?];
         let info = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
         if info.color_type != png::ColorType::Rgb {
-            return Err(format!("{} is {:?}, not RGB", path.display(), info.color_type));
+            return Err(format!(
+                "{} is {:?}, not RGB",
+                path.display(),
+                info.color_type
+            ));
         }
         buffer.truncate(info.buffer_size());
-        Ok(Picture { width: info.width, height: info.height, rgb: buffer })
+        Ok(Picture {
+            width: info.width,
+            height: info.height,
+            rgb: buffer,
+        })
     }
 
     /// Pictures side by side, top-aligned, `gap` apart, over `fill`.
     pub fn row(pictures: &[Picture], gap: u32, fill: [u8; 3]) -> Picture {
-        let width = pictures.iter().map(|p| p.width).sum::<u32>() + gap * pictures.len().saturating_sub(1) as u32;
+        let width = pictures.iter().map(|p| p.width).sum::<u32>()
+            + gap * pictures.len().saturating_sub(1) as u32;
         let height = pictures.iter().map(|p| p.height).max().unwrap_or(0);
         let mut rgb = fill.repeat((width * height) as usize);
         let mut left = 0;
@@ -207,7 +336,8 @@ impl Picture {
             for y in 0..p.height {
                 let from = (y * p.width * 3) as usize;
                 let to = ((y * width + left) * 3) as usize;
-                rgb[to..to + (p.width * 3) as usize].copy_from_slice(&p.rgb[from..from + (p.width * 3) as usize]);
+                rgb[to..to + (p.width * 3) as usize]
+                    .copy_from_slice(&p.rgb[from..from + (p.width * 3) as usize]);
             }
             left += p.width + gap;
         }
@@ -249,8 +379,11 @@ fn headless() -> Result<Windows, String> {
             return Ok(windows.clone());
         }
         let windows: Windows = Rc::new(RefCell::new(Vec::new()));
-        slint::platform::set_platform(Box::new(Headless { windows: windows.clone(), clock: CLOCK.with(Rc::clone) }))
-            .map_err(|e| format!("the headless platform could not be set: {e}"))?;
+        slint::platform::set_platform(Box::new(Headless {
+            windows: windows.clone(),
+            clock: CLOCK.with(Rc::clone),
+        }))
+        .map_err(|e| format!("the headless platform could not be set: {e}"))?;
         *cell.borrow_mut() = Some(windows.clone());
         Ok(windows)
     })
@@ -273,7 +406,13 @@ fn render(window: &MinimalSoftwareWindow, width: u32, height: u32) -> Vec<u8> {
 
 /// Draws one cell: `control` in `state`, in `look`, at a display `scale`,
 /// over `backdrop` (the theme's card base when `None`).
-pub fn render_cell(control: &str, state: &str, look: Look, scale: f32, backdrop: Option<[u8; 3]>) -> Result<Picture, String> {
+pub fn render_cell(
+    control: &str,
+    state: &str,
+    look: Look,
+    scale: f32,
+    backdrop: Option<[u8; 3]>,
+) -> Result<Picture, String> {
     let windows = headless()?;
     let ui = ui::Cell::new().map_err(|e| e.to_string())?;
     let window = windows.borrow_mut().pop().ok_or("the cell has no window")?;
@@ -301,7 +440,9 @@ pub fn render_cell(control: &str, state: &str, look: Look, scale: f32, backdrop:
         None => theme.get_p().bg_elevated,
     };
     theme.set_under(under);
-    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    window.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
     window.set_size(PhysicalSize::new(16, 16));
     ui.show().map_err(|e| e.to_string())?;
     render(&window, 16, 16);
@@ -318,11 +459,18 @@ pub fn render_cell(control: &str, state: &str, look: Look, scale: f32, backdrop:
         }
         "pressed" => {
             window.dispatch_event(WindowEvent::PointerMoved { position: poke });
-            window.dispatch_event(WindowEvent::PointerPressed { position: poke, button: PointerEventButton::Left });
+            window.dispatch_event(WindowEvent::PointerPressed {
+                position: poke,
+                button: PointerEventButton::Left,
+            });
         }
         s if s.starts_with("focused") => {
-            window.dispatch_event(WindowEvent::KeyPressed { text: Key::Tab.into() });
-            window.dispatch_event(WindowEvent::KeyReleased { text: Key::Tab.into() });
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Tab.into(),
+            });
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Tab.into(),
+            });
         }
         _ => {}
     }
@@ -330,6 +478,47 @@ pub fn render_cell(control: &str, state: &str, look: Look, scale: f32, backdrop:
     let rgb = render(&window, width, height);
     ui.hide().map_err(|e| e.to_string())?;
     Ok(Picture { width, height, rgb })
+}
+
+/// The opaque tokens of a theme as `#rrggbb`, by their CSS names; for the
+/// custom theme, derived from `custom` (background, surface, accent, text,
+/// muted text) by the kit's `Presets.custom`.
+pub fn palette_hex(
+    look: Look,
+    custom: Option<[&str; 5]>,
+) -> Result<Vec<(&'static str, String)>, String> {
+    headless()?;
+    let ui = ui::Cell::new().map_err(|e| e.to_string())?;
+    let theme = ui.global::<ui::Theme>();
+    theme.set_name(look.theme());
+    if let Some([background, surface, accent, text, muted]) = custom {
+        theme.set_custom(CustomColors {
+            background: hex(background),
+            surface: hex(surface),
+            accent: hex(accent),
+            text: hex(text),
+            text_muted: hex(muted),
+        });
+    }
+    let p = theme.get_p();
+    let h = |c: slint::Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+    Ok(vec![
+        ("bg", h(p.bg)),
+        ("bg-elevated", h(p.bg_elevated)),
+        ("surface-solid", h(p.surface_solid)),
+        ("surface-strong", h(p.surface_strong)),
+        ("surface-sunken", h(p.surface_sunken)),
+        ("surface-raised", h(p.surface_raised)),
+        ("surface-kbd", h(p.surface_kbd)),
+        ("accent", h(p.accent)),
+        ("accent-strong", h(p.accent_strong)),
+        ("accent-bright", h(p.accent_bright)),
+        ("accent-on", h(p.accent_on)),
+        ("text", h(p.text)),
+        ("text-secondary", h(p.text_secondary)),
+        ("text-muted", h(p.text_muted)),
+        ("text-faint", h(p.text_faint)),
+    ])
 }
 
 /// Every state of a control side by side, 8 px apart (at `scale`).

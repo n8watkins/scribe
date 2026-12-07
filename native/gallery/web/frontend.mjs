@@ -39,7 +39,7 @@ export async function serve(port) {
 
 export async function launch() {
   const { chromium } = playwright();
-  return chromium.launch({ headless: true, args: ["--mute-audio", "--font-render-hinting=none"] });
+  return chromium.launch({ headless: true, args: ["--mute-audio", "--font-render-hinting=none", "--disable-lcd-text"] });
 }
 
 /** A page of the app in `scenario` (mock-ipc.js), at 960 x 680. */

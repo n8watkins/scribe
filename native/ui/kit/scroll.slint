@@ -39,7 +39,8 @@ export component ScrollArea {
             border-radius: self.width / 2;
             border-width: 2px;
             border-color: Theme.inset(0.9);
-            background: touch.has-hover || touch.pressed ? Theme.p.scrollbar-thumb-hover : Theme.p.scrollbar-thumb;
+            // `::-webkit-scrollbar-thumb:hover`: the mouse on the thumb.
+            background: touch.pressed || (touch.has-hover && touch.mouse-y >= self.y && touch.mouse-y < self.y + self.height) ? Theme.p.scrollbar-thumb-hover : Theme.p.scrollbar-thumb;
         }
         touch := TouchArea {
             property <length> grab;

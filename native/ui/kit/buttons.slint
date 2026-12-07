@@ -55,6 +55,8 @@ export enum ButtonKind { primary, secondary, ghost, compact, danger, stop, updat
 export component Button {
     in property <string> text;
     in property <IconName> icon: IconName.none;
+    // The icon's size (Lucide's `size`: 14 on most buttons, 15 on some).
+    in property <length> icon-size: 14px;
     in property <ButtonKind> kind: ButtonKind.secondary;
     in property <bool> enabled <=> press.enabled;
     in property <bool> tab-stop <=> press.tab-stop;
@@ -66,9 +68,12 @@ export component Button {
     property <bool> lifted: press.hovered || press.pressed;
     property <length> pad: root.compact ? 7px : 10px;
     property <length> size: root.compact ? Theme.text-compact : Theme.text-button;
-    property <length> icon-room: root.icon == IconName.none ? 0px : 14px + 6px;
+    property <length> icon-room: root.icon == IconName.none ? 0px : root.icon-size + 6px;
     min-height: root.compact ? 23px : Theme.control-height;
     preferred-height: self.min-height;
+    // A button keeps its own width in a row, as an inline box does.
+    horizontal-stretch: root.stretch ? 1 : 0;
+    vertical-stretch: 0;
     min-width: 2 * root.pad + 2px + root.icon-room + label.min-width;
     preferred-width: 2 * root.pad + 2px + root.icon-room + label.preferred-width;
     accessible-role: button;
@@ -123,7 +128,7 @@ export component Button {
                 if root.icon != IconName.none: Icon {
                     y: (parent.height - self.height) / 2;
                     name: root.icon;
-                    size: 14px;
+                    size: root.icon-size;
                     colorize: label.color;
                 }
                 label := Label {

@@ -113,8 +113,10 @@ export const CONTROLS = {
   tabs: {
     page: "History",
     sel: "main .settings-tabs.page-tabs",
-    poke: '.settings-tab:not(.is-active)',
-    focus: '.settings-tab:not(.is-active)',
+    poke: ".settings-tab:not(.is-active)",
+    // The kit's tabs are one Tab stop, the open tab (the arrow keys move
+    // between them); today every tab is one. The open tab is compared.
+    focus: ".settings-tab.is-active",
     states: ["rest", "hover", "focused"],
   },
   dialog: {
@@ -128,6 +130,17 @@ export const CONTROLS = {
   },
   scrollbar: {
     page: "History",
+    // The list 160 px tall, so it scrolls at every window size; its
+    // content is 4.22 times that (the gallery's ScrollArea copies it).
+    before: async (page) => {
+      const ratio = await page.locator("main .history-scroll").first().evaluate((el) => {
+        el.style.flex = "none";
+        el.style.height = "160px";
+        el.style.minHeight = "0";
+        return el.scrollHeight / el.clientHeight;
+      });
+      if (Math.abs(ratio - 4.22) > 0.05) console.warn(`The history list's content is ${ratio.toFixed(2)} times its height, not 4.22`);
+    },
     sel: "main .history-scroll",
     // The bar only: the list's right 14 px, its top 160 px.
     clip: (box) => ({ x: box.x + box.width - 14, y: box.y, width: 14, height: 160 }),
@@ -183,6 +196,12 @@ export const CONTROLS = {
       error: pill("pill error", "Failed"),
     },
   },
+  "status-dot": {
+    page: "GitHub backup",
+    sel: "main .status-dot",
+    states: ["neutral", "success", "warning"],
+    set: { neutral: pill("status-dot", ""), success: pill("status-dot success", ""), warning: pill("status-dot warning", "") },
+  },
   kbd: { page: "Home", sel: "main kbd", states: ["rest"] },
   "inline-error": {
     page: "Transcribe a file",
@@ -199,6 +218,8 @@ export const CONTROLS = {
     page: "Words",
     sel: "main details.advanced-disclosure",
     focus: "summary",
+    // The line and the summary only: the open content is the page's.
+    clip: (box) => ({ ...box, height: 31 }),
     states: ["closed", "open", "focused"],
     set: { open: withProp("open", true) },
   },

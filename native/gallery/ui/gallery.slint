@@ -49,8 +49,12 @@ export component Cell inherits Window {
     out property <length> content-width: stage.preferred-width;
     out property <length> content-height: stage.preferred-height;
     // Where the pointer goes for hover and press: the control's middle.
-    out property <length> poke-x: stage.padding-left + (self.content-width - stage.padding-left - stage.padding-right) / 2;
-    out property <length> poke-y: stage.padding-top + (self.content-height - stage.padding-top - stage.padding-bottom) / 2;
+    // (The tabs' second tab, as the capture hovers the tab that is not
+    // open.)
+    out property <length> poke-x: control == "tabs" ? stage.padding-left + 150px
+        : control == "scrollbar" ? stage.padding-left + 9px
+        : stage.padding-left + (self.content-width - stage.padding-left - stage.padding-right) / 2;
+    out property <length> poke-y: control == "scrollbar" ? stage.padding-top + 20px : stage.padding-top + (self.content-height - stage.padding-top - stage.padding-bottom) / 2;
     property <bool> disabled: state == "disabled" || state == "disabled-off" || state == "disabled-on";
     background: backdrop-set ? backdrop : Theme.p.bg-elevated;
     title: "Scribe kit gallery";
@@ -80,11 +84,15 @@ export component Cell inherits Window {
             if control == "button-ghost": Button {
                 kind: ButtonKind.ghost;
                 text: "View releases";
+                // General gives its two update buttons one width.
+                width: 140px;
                 enabled: !root.disabled;
             }
             if control == "button-danger": Button {
                 kind: ButtonKind.danger;
                 text: "Clear all";
+                icon: IconName.trash;
+                icon-size: 15px;
                 enabled: !root.disabled;
             }
             if control == "button-stop": Button {
@@ -265,7 +273,7 @@ export component Cell inherits Window {
             if control == "scrollbar": ScrollArea {
                 width: 14px;
                 height: 160px;
-                content-height: 160px * 3.6;
+                content-height: 160px * 4.22;
             }
             if control == "search-field": SearchField {
                 width: 516px;
@@ -354,10 +362,17 @@ export component Cell inherits Window {
                     text: "Refresh";
                 }
             }
-            if control == "disclosure": Disclosure {
+            // The line and the summary only, as the capture clips it.
+            if control == "disclosure": Rectangle {
                 width: 372px;
-                summary: "Advanced";
-                open: root.state == "open";
+                height: 31px;
+                clip: true;
+                Disclosure {
+                    y: 0;
+                    width: 372px;
+                    summary: "Advanced";
+                    open: root.state == "open";
+                }
             }
             if control == "theme-card": ThemeCard {
                 width: 174px;

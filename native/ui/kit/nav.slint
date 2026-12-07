@@ -123,6 +123,8 @@ export component Tabs {
             accessible-checked: self.on;
             accessible-action-default => { press.clicked(); }
             press := Pressable {
+                width: 100%;
+                height: 100%;
                 tab-stop: tb.on;
                 clicked => {
                     root.current = i;

@@ -74,14 +74,31 @@ export component Label {
     in property <float> line-height: Theme.line-height;
     property <length> line: root.font-size * root.line-height;
     height: root.line;
-    min-width: t.min-width;
-    preferred-width: t.preferred-width;
+    min-width: min(t.min-width, root.preferred-width);
+    // Measured at 8 times the size: Slint rounds a text's width up to a
+    // whole pixel, so a row of labels and buttons came out up to a pixel
+    // wider per text than Chromium lays it out (Traybay D37).
+    preferred-width: measure.preferred-width / 8;
     accessible-role: none;
 
+    measure := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size * 8;
+        font-weight: root.font-weight;
+        font-italic: root.italic;
+        letter-spacing: root.letter-spacing * 8;
+        accessible-role: none;
+    }
     t := Text {
         x: 0;
         y: (root.height - root.line) / 2 + Theme.css-baseline(root.font-size, root.line) - root.font-size * Theme.ascent;
-        width: root.width;
+        // The drawn text keeps the pixel Slint rounds up to, so the exact
+        // width never elides it.
+        width: root.horizontal-alignment == TextHorizontalAlignment.left ? root.width + 1px : root.width;
         height: root.font-size * (Theme.ascent + Theme.descent);
         text: root.text;
         font-family: Theme.font-family;

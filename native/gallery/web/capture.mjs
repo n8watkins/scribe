@@ -48,9 +48,16 @@ async function shoot(page, box, spec, file) {
   });
 }
 
+// One open app per scenario, shared by the controls that leave the page as
+// they found it; a control with a `before` (which changes the page) gets
+// its page closed after it.
+const pages = new Map();
+
 async function captureControl(browser, name, spec, theme) {
   const scenario = { developer: true, theme, customTheme: CUSTOM, ...(spec.scenario ?? {}) };
-  const page = await openApp(browser, PORT, scenario, SCALE);
+  const key = JSON.stringify(scenario);
+  if (!pages.has(key)) pages.set(key, await openApp(browser, PORT, scenario, SCALE));
+  const page = pages.get(key);
   const results = {};
   try {
     const loc = await prepare(page, spec);
@@ -75,8 +82,12 @@ async function captureControl(browser, name, spec, theme) {
         await target.hover();
         await page.mouse.down();
       } else if (state.startsWith("focused")) {
-        await page.keyboard.press("Shift");
+        // Focus it, then leave and come back with the keyboard, so it is
+        // reached as by Tab (a text field then selects its text, as a
+        // real Tab does) and shows `:focus-visible`.
         await (spec.focus ? loc.locator(spec.focus).first() : loc).focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
       }
       await shoot(page, box, spec, file);
       // Put everything back for the next state.
@@ -87,20 +98,28 @@ async function captureControl(browser, name, spec, theme) {
       await page.waitForTimeout(200);
       results[state] = file;
     }
-  } finally {
+    await loc.evaluate((el) => el.removeAttribute("data-kit-capture"));
+  } catch (e) {
+    pages.delete(key);
+    await page.context().close();
+    throw e;
+  }
+  if (spec.before) {
+    pages.delete(key);
     await page.context().close();
   }
   return results;
 }
 
-// The color behind a control: the rest picture's top-left pixel, read in
-// the page with a canvas.
+// The color behind a control: in its first state's picture, the pixel 3 px
+// left of its top-left corner and 3 px down (inside the padding, clear of
+// neighbors further than that), read in the page with a canvas.
 async function backdrops(browser, files) {
   const page = await browser.newPage();
   const out = {};
-  for (const [key, file] of Object.entries(files)) {
+  for (const [key, { file, top }] of Object.entries(files)) {
     const data = readFileSync(file).toString("base64");
-    out[key] = await page.evaluate(async (src) => {
+    out[key] = await page.evaluate(async ([src, x, y]) => {
       const img = new Image();
       img.src = src;
       await img.decode();
@@ -109,9 +128,9 @@ async function backdrops(browser, files) {
       c.height = img.height;
       const g = c.getContext("2d");
       g.drawImage(img, 0, 0);
-      const [r, gr, b] = g.getImageData(2, 2, 1, 1).data;
+      const [r, gr, b] = g.getImageData(x, y, 1, 1).data;
       return [r, gr, b];
-    }, `data:image/png;base64,${data}`);
+    }, [`data:image/png;base64,${data}`, Math.round((PAD - 3) * SCALE), Math.round((PAD + top + 3) * SCALE)]);
   }
   await page.close();
   return out;
@@ -127,7 +146,7 @@ try {
     for (const [name, spec] of Object.entries(CONTROLS)) {
       if (only && !only.includes(name)) continue;
       const shots = await captureControl(browser, name, spec, theme);
-      for (const state of spec.states) rests[`${name}/${state}-${theme}`] = shots[spec.states[0]];
+      for (const state of spec.states) rests[`${name}/${state}-${theme}`] = { file: shots[spec.states[0]], top: spec.top ?? 0 };
       console.log(`${theme} ${name}: ${Object.keys(shots).length} states`);
     }
   }

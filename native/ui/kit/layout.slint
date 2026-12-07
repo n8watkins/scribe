@@ -20,24 +20,32 @@ export component FlowText {
     callback link-clicked;
     property <length> line: root.font-size * root.line-height;
     // A space's width: "x x" less "xx" (a lone space measures nothing).
-    property <length> space: spaced.preferred-width - unspaced.preferred-width;
+    // Texts are measured at 8 times their size: Slint rounds a text's
+    // width up to a whole pixel, which added up along a line and wrapped
+    // it earlier than Chromium does (Traybay D37).
+    property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
     accessible-role: none;
 
     spaced := Text {
         visible: false;
+        width: 0px;
+        height: 0px;
         text: "x x";
         font-family: Theme.font-family;
-        font-size: root.font-size;
+        font-size: root.font-size * 8;
     }
     unspaced := Text {
         visible: false;
+        width: 0px;
+        height: 0px;
         text: "xx";
         font-family: Theme.font-family;
-        font-size: root.font-size;
+        font-size: root.font-size * 8;
     }
     FlexboxLayout {
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
+        // `Label` measures its words exactly (see there).
         for word in root.words: Label {
             min-width: self.preferred-width;
             text: word;
@@ -299,6 +307,8 @@ export component Disclosure {
                 accessible-expanded: root.open;
                 accessible-action-default => { root.open = !root.open; }
                 press := Pressable {
+                    width: 100%;
+                    height: 100%;
                     clicked => {
                         root.open = !root.open;
                     }
@@ -307,15 +317,15 @@ export component Disclosure {
                         padding-right: 2px;
                         padding-top: 4px;
                         padding-bottom: 4px;
-                        spacing: 4px;
+                        spacing: 6.5px;
                         // Chromium's disclosure triangle, pointing right or down.
                         Path {
-                            y: (parent.height - 8px) / 2 + 1px;
-                            width: 8px;
+                            y: (parent.height - 8px) / 2 + 0.5px;
+                            width: 7px;
                             height: 8px;
-                            viewbox-width: 8;
+                            viewbox-width: 7;
                             viewbox-height: 8;
-                            commands: root.open ? "M 0 1.5 L 8 1.5 L 4 7.5 Z" : "M 1.5 0 L 7.5 4 L 1.5 8 Z";
+                            commands: root.open ? "M 0 0.5 L 7 0.5 L 3.5 6.5 Z" : "M 0 0 L 7 4 L 0 8 Z";
                             fill: Theme.p.text-secondary;
                             accessible-role: none;
                         }
