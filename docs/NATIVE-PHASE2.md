@@ -4,6 +4,8 @@ Scribe is moving from a Tauri app to a native Slint app.
 Phase 1 split the engine (`crates/scribe-core`) from the shell; `docs/CORE-SPLIT.md` is its record.
 Phase 2 replaces each piece that Tauri still provides outside the windows with Scribe's own code, and ships every replacement in ordinary releases of today's Tauri app, so each one is proven on real installs before the Slint app depends on it.
 Phase 3 builds the Slint app (never shipped), and Phase 4 is the switch, Windows first, which waits until the update bridge has worked once for real.
+Phase 5 retires only the Windows web view build; macOS and Linux keep the Tauri app for good.
+`docs/NATIVE-PHASE3.md` is the Phase 3 plan.
 
 The pieces are the ones the owner's plan names: logging, the single-copy guard, start at sign-in, hotkeys, notifications and the self-updater.
 The audit below adds two small ones the plan did not name, opening files and links and the relaunch after an update, and folds them into the notifications and updater steps.
@@ -45,7 +47,7 @@ The rule for each piece: policy in the engine, mechanism in `scribe-desktop` or 
 ## The audit
 
 Everything Scribe still takes from Tauri on main at b8fec33, and what happens to it.
-"Stays" means it belongs to a window or to the build, and goes in Phase 3 or Phase 4 with the Tauri shell.
+"Stays" means it belongs to a window or to the build, and goes in Phase 3 or Phase 4 with the Windows Tauri build (macOS and Linux keep the Tauri shell for good).
 
 ### Rust plugins (`app/src-tauri/Cargo.toml`, registered in `lib.rs:268`-`:342`)
 
@@ -481,7 +483,7 @@ What CI cannot prove, and the owner's tries cover: the real signing key, the pub
 
 **Risk for today's users:** the highest of Phase 2.
 An updater that breaks after it has replaced the plugin can strand users on that release.
-That is why the plugin stays as a fallback in the Tauri shell until Phase 5, why Release C proves the download and check first, why Scribe Dev runs without the fallback, and why "How a broken updater is recovered" below exists.
+That is why the plugin stays as a fallback in the Windows Tauri build until Phase 5 retires that build, why Release C proves the download and check first, why Scribe Dev runs without the fallback, and why "How a broken updater is recovered" below exists.
 
 **Done when:** the native path installs in every `updater.yml` scenario, the fallback and the start guard work in theirs, the webview no longer imports an updater or process package, and "Definition of done for every step" holds.
 
@@ -530,7 +532,7 @@ The last two rows are not decisions but things that happen as the releases land.
 | Installs on the owner's stable copy | Let his own Scribe update through Releases C, D and E as any user's would, and send Diagnostics after each, which shows the path that installed it. | when each lands |
 | Phase 4's gate | The native updater, not the fallback, has installed two consecutive stable releases on his PC and one Scribe Dev update. | `gate ok` |
 
-Defaults taken (decided 2026-11-30 with the rest): the Windows sign-in entry is written quoted from step 3 on; releases are signed with their version from step 6 on; MSI copies get a download link, never an automatic install; the updater plugin stays as a fallback in the Tauri shell until Phase 5 deletes the shell.
+Defaults taken (decided 2026-11-30 with the rest): the Windows sign-in entry is written quoted from step 3 on; releases are signed with their version from step 6 on; MSI copies get a download link, never an automatic install; the updater plugin stays as a fallback in the Windows Tauri build until Phase 5 retires that build (the Tauri shell itself stays for macOS and Linux for good).
 
 ## Risks
 
