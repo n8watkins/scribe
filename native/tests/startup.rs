@@ -160,3 +160,63 @@ fn a_second_start_in_the_same_folder_finds_what_the_first_left() {
     assert_eq!(settings.minimize_to_tray, !before);
     core.shutdown();
 }
+
+/// A start that fails once the engine runs stops the engine itself: the
+/// caller gets no `Core` to shut down. Here the stored hotkeys are invalid
+/// (two actions on one key), which `hotkeys::setup` refuses before it
+/// registers anything, so no key is taken on the computer running the test.
+/// The only test of this file with hotkeys on: the hotkey service is one per
+/// process.
+#[test]
+fn a_start_that_fails_after_the_engine_runs_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let control = root.join("home/.scribe/control.json");
+    let had_server = {
+        let host = host_in(root, Flavor::Stable);
+        let core = engine::start(host).expect("the engine starts");
+        let had_server = core.dictation_server().is_some();
+        assert_eq!(had_server, control.exists());
+        let mut settings = core.backend().db().unwrap().get_settings().unwrap();
+        settings.hotkeys.toggle_dictation = settings.hotkeys.hold_to_talk.clone();
+        core.backend()
+            .db()
+            .unwrap()
+            .save_settings(&settings)
+            .unwrap();
+        core.shutdown();
+        had_server
+    };
+    assert!(!control.exists());
+
+    let host = Arc::new(
+        NativeHost::new(
+            Folders::under(root).paths(),
+            Flavor::Stable,
+            Arc::new(ShellState::new()),
+            Box::new(NoWindow),
+            true,
+        )
+        .expect("the host starts with hotkeys"),
+    );
+    let error = match engine::start(host.clone()) {
+        Ok(core) => {
+            core.shutdown();
+            panic!("the engine started with two actions on one hotkey");
+        }
+        Err(error) => error.to_string(),
+    };
+    assert!(error.starts_with("The hotkeys: "), "{error}");
+    // The engine was stopped on the way out: its discovery file is gone
+    // (it was written, wherever the server could start), the status file
+    // says Idle, and nothing holds the engine any more.
+    assert!(
+        !control.exists(),
+        "the discovery file outlived the failed start (server started before: {had_server})"
+    );
+    let status: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("cache/status.json")).unwrap())
+            .unwrap();
+    assert_eq!(status["status"], "Idle");
+    wait_for("the engine to be dropped", || host.cell().get().is_none());
+}

@@ -36,7 +36,11 @@ There it would open the user's real database, clips and models beside the shippi
 
 - It needs `--data-dir <folder>` (or `SCRIBE_NATIVE_DATA_DIR`).
   Without one it exits with code 3 and the reason on stderr.
-- It refuses a folder that is, is inside, or holds any folder of an installed Scribe or Scribe Dev: the data, cache and log folders, the install folder, and `~/.scribe`.
+  A release build has no console on Windows, so the reason is also shown in a message box, unless nobody is there to close it: `--no-dialog`, `--exit-after-ms`, `SCRIBE_NATIVE_NO_DIALOG` or `CI` in the environment.
+- It refuses a folder that is, is inside, or holds any folder of an installed Scribe or Scribe Dev: the data, cache and log folders, the install folder, the pre-rebrand folders (`com.natkins.localdictate` and `.dev`), and `~/.scribe`.
+- On Windows it refuses anything but a plain path on a drive letter: a network share (also when a link or a mapped drive leads to one), a device path, a `\\?\` path that is not a disk, and a `:` after the drive letter (a file stream).
+  Each of those can name an installed Scribe's folder in a spelling the comparison does not see through.
+- `.` and `..` are applied to the path first, and links are resolved as far as the path exists, so another spelling of a refused folder is refused too.
 - The check runs before anything is written, the log included.
 - Everything goes under the one folder: `data/`, `cache/`, `logs/` and `home/`.
   The home folder is redirected too, so the dictation-state discovery file (`~/.scribe/control.json`) of an installed Scribe is never touched.
@@ -81,7 +85,7 @@ Stub means a clearly named function that does nothing or refuses.
 | 11 | `exit` | Real | Asks the event loop to end; the exit path then runs `Core::shutdown`. Callable from any thread. |
 | 12 | `open_path` | Real | `scribe_desktop::open::path`. |
 | 13 | `open_url` | Real | `scribe_desktop::open::link` (`https` only). |
-| 14 | `notify` | Real | `scribe_desktop::notify::show`, sent as the flavor's identifier. |
+| 14 | `notify` | Real | `scribe_desktop::notify::show`, under this shell's own name (`<identifier>.native`), never an installed Scribe's. |
 | 15 | `register_shortcut` | Real with `--hotkeys` | `scribe_desktop::hotkeys`. Without `--hotkeys` it refuses with the reason. |
 | 16 | `unregister_shortcut` | Real with `--hotkeys` | As 15. |
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
@@ -92,8 +96,18 @@ Twelve are real (three of them only with `--hotkeys`), four are partial and thre
 
 ## Known gaps
 
+- **A data folder the user chose in an installed Scribe is not refused.**
+  Settings can move future data to a custom folder (`settings.data_dir`, `data_hygiene::effective_data_dir`).
+  That folder is known only from the installed app's database, and the shell does not open that database, not even to read it: opening a live SQLite file can create files beside it, and the installed app's data is exactly what this copy must not touch.
+  So do not pass such a folder as `--data-dir`.
+- **The GitHub credential is shared with the installed app.**
+  The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
+  This must be solved before any stage that lets the user sign in to GitHub or set a repository.
+- **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
 - A second launch that arrives while the first copy is still starting is dropped with a log line.
-  The Tauri shell holds such launches until setup is done.
+  The Tauri shell queues such launches until setup is done.
+- Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
+  That is on purpose until the switch.
 - Closing the window quits the shell, because there is no tray to go to yet.
 - The exe has no icon, version details or manifest of its own yet.
 - An update's setup is never started.
@@ -115,6 +129,8 @@ Remake it the same way when the root lock moves; a fresh resolve would drift (it
 
 A release bumps the engine crate's version, which `native/Cargo.lock` records.
 Run `cargo fetch --manifest-path native/Cargo.toml` first when `--locked` refuses for that reason; it updates only that entry.
+CI does the same, then fails if the lock differs from the committed one in anything but the version lines of `scribe-core` and `scribe-desktop`.
+Having release-kit bump `native/Cargo.lock` with the other version files (`.release.json`) would make that step unnecessary.
 
 The tests run headless: the data folder rule, the built program's refusal, the host, the window on Slint's testing platform, and a start-up of the real engine in a temporary folder (`tests/startup.rs`), with no microphone and no model download.
 
@@ -135,7 +151,8 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 |---|---|
 | `--data-dir <folder>` | The folder this copy keeps everything in. Required. |
 | `--hotkeys` | Registers the global hotkeys. |
-| `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. |
+| `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
+| `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 
 Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATIVE_VERSION` (a Dev build's own version).

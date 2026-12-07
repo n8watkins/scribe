@@ -8,9 +8,28 @@
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow,
+    GetForegroundWindow, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow,
 };
+
+/// Says `text` in a message box and waits for the user to close it. A
+/// release build has no console, so this is the only way a refusal to start
+/// reaches the person who started the exe. It writes nothing to disk. Never
+/// call it when nobody is at the keyboard (`Args::may_show_dialog`).
+pub fn warn_box(title: &str, text: &str) {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call,
+    // and a null owner window is allowed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
+    }
+}
 
 /// A top-level window of this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

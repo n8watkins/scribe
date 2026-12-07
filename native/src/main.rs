@@ -45,6 +45,17 @@ fn main() {
             Ok(folders) => folders,
             Err(refusal) => {
                 eprintln!("scribe-native: {refusal}");
+                // A release build has no console on Windows, so somebody who
+                // started the exe by hand is told in a message box (which
+                // writes nothing). Never when nobody is there to close it.
+                #[cfg(windows)]
+                if args.may_show_dialog(|name| std::env::var_os(name)) {
+                    let mut text = refusal.to_string();
+                    if let Some(first) = text.get_mut(0..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    scribe_native::win::warn_box("Scribe (native shell)", &format!("{text}."));
+                }
                 std::process::exit(EXIT_REFUSED);
             }
         };

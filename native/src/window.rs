@@ -68,9 +68,11 @@ impl MainWindow {
         let window = self.ui.as_weak();
         let shown = state.clone();
         state.on_change(move || {
-            let view = shown.view();
-            // Fails only once the event loop is gone: nothing left to draw.
-            let _ = window.upgrade_in_event_loop(move |ui| apply_view(&ui, &view));
+            // The state is read on the UI thread, when the window is
+            // written: a view read here and posted could be drawn after a
+            // newer one. Fails only once the event loop is gone.
+            let shown = shown.clone();
+            let _ = window.upgrade_in_event_loop(move |ui| apply_view(&ui, &shown.view()));
         });
     }
 

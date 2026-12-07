@@ -165,6 +165,15 @@ impl NativeHost {
         self.exit_asked.store(false, Ordering::SeqCst);
     }
 
+    /// Who this copy's notifications are from. Until the switch, never the
+    /// installed Scribe: the sender has a name of its own and is not an
+    /// installed copy, so on Windows the toast carries no AppUserModelID of
+    /// Scribe's (it shows as PowerShell's, as a build run from its target
+    /// folder does), wherever this exe was copied to.
+    pub fn notification_sender(&self) -> Sender {
+        Sender::new(&format!("{}.native", self.flavor.identifier()), false)
+    }
+
     /// Stub: whether the system starts this app at sign-in. Always "no"
     /// before the switch: the entry named after this flavor belongs to the
     /// installed Scribe, and reporting it as this copy's would be wrong.
@@ -245,8 +254,7 @@ impl Host for NativeHost {
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        let sender = Sender::for_this_app(self.flavor.identifier());
-        scribe_desktop::notify::show(&sender, title, body)
+        scribe_desktop::notify::show(&self.notification_sender(), title, body)
     }
 
     fn register_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
@@ -313,6 +321,28 @@ mod tests {
         );
         // This shell's own package version is a placeholder, never reported.
         assert_ne!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn notifications_never_carry_the_installed_scribes_identity() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let host = NativeHost::new(
+                Folders::under("/tmp/scribe-native-host-test").paths(),
+                flavor,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap();
+            let sender = host.notification_sender();
+            // No AppUserModelID at all on Windows, wherever the exe is.
+            assert_eq!(sender.app_user_model_id(), None);
+            assert!(!sender.installed());
+            // And where the identifier is the sender (macOS), not Scribe's.
+            for installed in [Flavor::Stable, Flavor::Dev] {
+                assert_ne!(sender.identifier(), installed.identifier());
+            }
+        }
     }
 
     #[test]

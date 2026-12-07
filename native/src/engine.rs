@@ -149,8 +149,19 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     // host's cell, filled right after `Core::new`.
     let cell = host.cell().clone();
     let note_sync = NoteSyncWorker::spawn(cell.clone());
-    let dictation_worker =
-        DictationWorker::spawn_on(cell.clone()).map_err(|e| failed("The dictation worker", e))?;
+    let dictation_worker = match DictationWorker::spawn_on(cell.clone()) {
+        Ok(worker) => worker,
+        Err(error) => {
+            // No Core will exist to shut these down: stop what already
+            // runs, so no discovery file and no speech process outlive the
+            // failed start.
+            if let Some(server) = &dictation_server {
+                server.shutdown();
+            }
+            warm_transcriber.shutdown();
+            return Err(failed("The dictation worker", error));
+        }
+    };
     let replacements = Arc::new(ReplacementStore::open(
         data_dir.join(replacements_file::FILE_NAME),
         &settings.text_replacements,
@@ -187,9 +198,17 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
         });
     }
 
+    // From here the engine runs: every failure below stops it before it is
+    // reported (`Core::shutdown`: the status file, the dictation-state
+    // server and its discovery file, the speech engine), because the caller
+    // gets no Core to stop.
     if host.hotkeys_enabled() {
-        hotkeys::setup(&core, &settings.hotkeys, settings.notes_analysis_enabled)
-            .map_err(|e| failed("The hotkeys", e.message))?;
+        if let Err(error) =
+            hotkeys::setup(&core, &settings.hotkeys, settings.notes_analysis_enabled)
+        {
+            core.shutdown();
+            return Err(failed("The hotkeys", error.message));
+        }
     } else {
         log::info!("Global hotkeys are off in this copy (start it with --hotkeys)");
     }

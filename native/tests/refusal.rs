@@ -5,11 +5,17 @@
 
 use std::process::Command;
 
-use scribe_native::{args::DATA_DIR_ENV, data_folder::EXIT_REFUSED};
+use scribe_native::{
+    args::{DATA_DIR_ENV, NO_DIALOG_ENV},
+    data_folder::EXIT_REFUSED,
+};
 
 fn shell() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_scribe-native"));
     command.env_remove(DATA_DIR_ENV);
+    // A refusal is also shown in a message box on Windows; a test has
+    // nobody to close it.
+    command.env(NO_DIALOG_ENV, "1");
     command
 }
 
