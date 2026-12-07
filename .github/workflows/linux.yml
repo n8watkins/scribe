@@ -1,3 +1,12 @@
+# Path rule (owner, 2026-12-07): this macOS/Linux bundle build and its
+# install-and-launch smoke test are slow (about 17 minutes on macOS), so a pull
+# request runs them only when it changes something that can affect them: the
+# shared engine (crates/), the Tauri app (app/), the lock files, toolchain and
+# packaging inputs, or these workflows. Changes that touch only Windows-native
+# files or docs skip them. If in doubt, a path counts as affecting them.
+# Pushes to main and manual runs always run them. These jobs are not required
+# checks, so a skipped run never blocks a merge.
+
 name: Linux (beta)
 
 # The Linux build: an AppImage and a .deb, installed and launched on a fresh
@@ -14,14 +23,34 @@ on:
         description: "Called from the release workflow: build and smoke-test only"
         type: boolean
         default: false
+  # Bundle build and smoke test run on every push to main and every manual
+  # run (main always has a build of record), and on a pull request only when
+  # it changes something that can reach this bundle. Keep this list identical
+  # in linux.yml and macos.yml; .github/scripts/check-bundle-paths.mjs checks it.
+  push:
+    branches: [main]
   pull_request:
     paths:
       - ".github/workflows/linux.yml"
+      - ".github/workflows/macos.yml"
+      - ".github/workflows/release.yml"
       - ".github/scripts/smoke-linux.sh"
+      - ".github/scripts/smoke-macos.sh"
+      - ".cargo/**"
+      - "rust-toolchain*"
+      - ".npmrc"
       - "app/**"
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      # Windows-only: not compiled or packaged on macOS or Linux, and no test
+      # on those systems reads them. Negated patterns must come last.
+      - "!app/e2e/**"
+      - "!**/*.md"
+      - "!crates/scribe-core/src/platform/windows.rs"
+      - "!crates/scribe-core/src/platform/windows/**"
+      - "!crates/scribe-desktop/src/hotkeys/windows.rs"
+      - "!crates/scribe-desktop/src/instance/windows.rs"
 
 permissions:
   contents: read
