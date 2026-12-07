@@ -110,6 +110,9 @@ cargo test --manifest-path native/Cargo.toml --locked
 cargo build --manifest-path native/Cargo.toml --locked --release
 ```
 
+`native/Cargo.lock` was made from the root `Cargo.lock` (copy it over, then let Cargo drop what the shell does not use and add Slint), so the engine runs on the same dependency versions here as in the shipping app.
+Remake it the same way when the root lock moves; a fresh resolve would drift (it pulled a newer `rustls` with `aws-lc-sys`, which the shipping app does not use).
+
 A release bumps the engine crate's version, which `native/Cargo.lock` records.
 Run `cargo fetch --manifest-path native/Cargo.toml` first when `--locked` refuses for that reason; it updates only that entry.
 
