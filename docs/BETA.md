@@ -21,6 +21,7 @@ That switch is off for every new and existing copy.
 - **Turning it off.**
   Scribe goes back to reading the stable feed alone.
   It keeps the version it runs (it never installs an older one) and updates at the next stable release that is newer: a copy on `0.18.0-rc.2` stays there until `0.18.0` is out.
+  One exception, on purpose: while the copy still runs a beta, safe mode (after two starts in a row that failed) reads the beta feed too, switch off or not, so a beta that cannot start can still be repaired by the next beta (see "What repairs a broken beta").
 - **Where it is offered.**
   Only on Windows, in a copy installed with the setup (`Scribe_<version>_x64-setup.exe`).
   The beta release carries only that setup: an MSI copy would get a second copy from it, and macOS and Linux do not install their own updates.
@@ -42,10 +43,11 @@ That switch is off for every new and existing copy.
 - On the beta channel the stable feed still decides whether a check failed.
   The beta feed only adds a candidate: when it cannot be read (there is none before the first beta, or it is being replaced), the check uses the stable feed alone.
 - The beta feed wins only with a version strictly newer than the stable feed's, so a beta feed left behind by a final release is ignored.
+  It must also name a release candidate (`X.Y.Z-rc.N`): any other version on it is ignored and logged, however new.
 - A beta setup is checked like a stable one: signed by the updater key, for the version the feed announces, under a file name starting `Scribe_`.
 - If the native download fails, the backup updater (the plugin) reads the stable feed its config names, never the beta feed, so it can only install a stable release.
 - Safe mode (after two failed starts) runs before the settings are read.
-  A copy running a beta reads the beta feed as well, so a beta that cannot start is repaired by the next beta or the final release; every other copy reads the stable feed alone.
+  A copy running a beta reads the beta feed as well, whether "Get beta versions" is on or off, so a beta that cannot start is repaired by the next beta or the final release; every other copy reads the stable feed alone.
 - `.github/workflows/updater.yml` proves it on real Windows installs: a copy that never opted in never asks for the beta feed; one that opted in installs `0.99.0-rc.1`, then the final `0.99.0`; one that turns the switch off on a beta stays on it rather than going back to an older stable release.
 
 ## Publishing a beta
@@ -70,6 +72,7 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 
 - a version that is not `X.Y.Z-rc.N`, that is not newer than the stable release, that is older than the beta the feed names, or whose `X.Y.Z` is not newer than the commit's own version;
 - a commit that is not on main, or on which any check main's ruleset requires has not passed (cancelled, failed, still running or missing);
+- an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or, when the latest stable tag is on main, one that does not descend from that tag (a tag cut from a release branch, like `v0.17.0`, is not on main, so only the first rule applies to it);
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
@@ -81,12 +84,24 @@ Then it replaces `latest-beta.json`, the only file that is ever replaced.
 To take a beta back, publish the next one (`rc.N+1`) or the final release.
 Never delete a beta's files while copies may be downloading them.
 
+A publish that fails partway is finished only with "Re-run failed jobs" on the same run: that run's files are reused, so they match what was already uploaded.
+A new run with the same version builds and signs again, gets different bytes, and is refused as soon as any of its files is already on the release; give it the next number instead.
+
+## What repairs a broken beta
+
+- **A beta that starts but has a problem:** publish the next beta or the final release; copies with "Get beta versions" on take it at their next check, and copies that turned it off take the final release.
+- **A beta that cannot start:** after two failed starts, safe mode checks before Scribe opens and installs the newest of the stable release and the beta feed's candidate, even with "Get beta versions" or automatic installs off.
+  So publishing a fixed beta (`rc.N+1`) or the final release repairs it; `.github/workflows/updater.yml` proves this on a real install (a `0.99.0-rc.1` with two failed starts installs `0.99.0-rc.2`).
+- **What does not repair it:** if neither feed names anything newer than the broken beta, safe mode finds nothing and Scribe starts as before; safe mode also tries each version once.
+  Then the way out is to publish a newer version, or for the user to install one from the releases page by hand.
+
 ## The stable gate
 
 A stable release reaches every copy, so it waits for the owner's go word, given after he has run a beta of that version over his own copy.
-The Release workflow publishes a tag only while the repository variable `STABLE_GO` is the tag's major.minor: `0.18` for `v0.18.0` and its patches `v0.18.1` and so on.
-A tag for any other version fails its first job ("Stable go word") with the reason, and nothing is built or published.
+The Release workflow on main and on any branch cut from it after this change publishes a tag only while the repository variable `STABLE_GO` is the tag's major.minor: `0.18` for `v0.18.0` and its patches `v0.18.1` and so on.
+There, a tag for any other version fails its first job ("Stable go word") with the reason, and nothing is built or published.
 A go word for one minor version never opens the next.
+The gate lives in the workflow file of the tagged commit, so it binds only tags on commits that carry it: a tag cut from an older branch, such as `release/0.17`, runs that branch's own `release.yml`, which has no gate and publishes without looking at `STABLE_GO`.
 
 The owner sets it once per minor version, in the repository's Settings (Secrets and variables, Actions, Variables) or with:
 
@@ -95,7 +110,6 @@ gh variable set STABLE_GO -R n8watkins/scribe --body 0.18
 ```
 
 If a tag was pushed before the word, set the variable and re-run the failed Release run.
-A release cut from an older branch runs that branch's own `release.yml`, which has no gate.
 
 ## macOS and Linux
 

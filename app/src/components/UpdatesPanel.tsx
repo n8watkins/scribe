@@ -10,6 +10,7 @@ import {
   checkForUpdates,
   installStatusFrom,
   installUpdate,
+  isBetaVersion,
   updatesInstallInApp,
   useUpdateSnapshot,
   type UpdateActivity,
@@ -20,7 +21,6 @@ import { ReleaseNotesBody } from "./ReleaseNotes";
 import "../views/about.css";
 
 const RELEASES_URL = "https://github.com/n8watkins/scribe/releases";
-
 /** General > Updates: whether Scribe is current, the install or download
  * button when it isn't, and the automatic check and install switches. */
 export function UpdatesPanel({
@@ -105,7 +105,16 @@ export function UpdatesPanel({
   // Prefer a manual check result if the user just ran one, otherwise fall back
   // to the app's background-poll result so an available update always shows here
   // (even after dismissing the topbar chip).
-  const effectiveUpdate = updateResult ?? autoUpdateInfo ?? null;
+  // A beta version found while "Get beta versions" was on is not offered
+  // once it is off: it goes at once, not at the next check (which then
+  // reads the stable feed alone).
+  const found = updateResult ?? autoUpdateInfo ?? null;
+  const effectiveUpdate =
+    found?.updateAvailable &&
+    betaEnabled !== true &&
+    isBetaVersion(found.latestVersion)
+      ? null
+      : found;
   const inAppInstall = updatesInstallInApp(snapshot);
   const msiInstall = snapshot?.manualReason === "msi";
   // Only the engine knows whether this copy may take beta versions; until
@@ -242,9 +251,9 @@ export function UpdatesPanel({
                     ? "This copy was installed with the MSI package, so Scribe doesn't install updates itself. Download the new MSI from the release and run it."
                     : "",
                   macos:
-                    "The macOS beta doesn't install updates itself yet. Download the new version and drag it into Applications to replace this one.",
+                    "The macOS build is still in testing and doesn't install updates itself yet. Download the new version and drag it into Applications to replace this one.",
                   linux:
-                    "The Linux beta doesn't install updates itself yet. Download the new .deb or AppImage and install it over this one.",
+                    "The Linux build is still in testing and doesn't install updates itself yet. Download the new .deb or AppImage and install it over this one.",
                 })}
               </small>
             )}

@@ -145,6 +145,20 @@ describe("UpdatesPanel", () => {
     expect(onToggleBeta).toHaveBeenLastCalledWith(false);
   });
 
+  it("drops a found beta version as soon as beta versions are turned off", async () => {
+    const candidate = { ...available, latestVersion: "0.99.0-rc.1" };
+    const { rerender } = render(<UpdatesPanel autoUpdateInfo={candidate} betaEnabled />);
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Install v0.99.0-rc.1" })).toBeInTheDocument();
+
+    rerender(<UpdatesPanel autoUpdateInfo={candidate} betaEnabled={false} />);
+    expect(screen.queryByRole("button", { name: "Install v0.99.0-rc.1" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/v0\.99\.0-rc\.1 is available/)).not.toBeInTheDocument();
+    // A regular release found by the same check is still offered.
+    rerender(<UpdatesPanel autoUpdateInfo={available} betaEnabled={false} />);
+    expect(screen.getByRole("button", { name: "Install v0.99.0" })).toBeInTheDocument();
+  });
+
   it("hides beta versions where the engine does not offer them", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       command === "update_state"
