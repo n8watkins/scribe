@@ -41,6 +41,13 @@ The macOS and Linux betas only tell you about a new version for now; install it 
 - **Don't want it?** The top-right chip has **"View"** (opens the release notes) and a **dismiss "✕"**; dismissing hides it (you can still update later from About) and it stays dismissed for that version until a newer one ships.
 - **If the in-app install ever fails:** grab the installer from the [latest release](https://github.com/n8watkins/scribe/releases/latest) and run it.
 
+## Can I try the next version early?
+
+Yes, on Windows: turn on **Get beta versions** in General, Updates.
+Scribe then also installs beta versions (release candidates such as 0.18.0-rc.1) when they are newer than the latest release, and the final release replaces them.
+Turn it off to go back to regular releases: Scribe keeps the version it has and updates at the next regular release that is newer, never to an older one.
+How the beta channel works: [docs/BETA.md](docs/BETA.md).
+
 ## Can I install other / custom Whisper models?
 
 **Not from the UI today.** The **Models** view offers a fixed, curated catalog of 11 Whisper models you can download and switch between:

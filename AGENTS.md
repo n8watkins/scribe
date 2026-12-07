@@ -10,6 +10,10 @@
 - Land changes through pull requests: a pre-push hook blocks pushing straight to main or a release branch, force pushes and moving release tags. Don't get around it with `--no-verify` or `RELEASE_KIT_ALLOW_DIRECT_PUSH=1` (that is for emergencies the owner asks for, and a Direct push alarm reports it either way).
 <!-- /release-kit -->
 
+## Beta versions and the stable gate
+
+- Release candidates go out through the beta channel before a stable release, and a stable tag publishes only while the repository variable `STABLE_GO` names its major.minor: see `docs/BETA.md`. `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live there, not in `RELEASING.md`.
+
 ## Two user interfaces
 
 - Scribe has one UI today (Tauri, on Windows, macOS and Linux) and a Slint shell for Windows is planned (Phase 3); see `docs/PARITY.md`. A user-facing change behaves the same on all three systems and, once the Slint shell exists, is made in both shells; otherwise record the difference or gap in `docs/PARITY.md` in the same pull request.

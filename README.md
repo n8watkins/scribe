@@ -48,6 +48,7 @@ Scribe is free and open source under the MIT license.
 - **Keep the speech model loaded:** on by default, so dictation starts instantly. Turn it off to give the model's memory back between dictations; the Models page shows how much that saves and how much longer the first dictation after a pause takes, measured on your machine. Home, the Models page and the tray show which model is active and whether it is loaded. Only one model is ever in memory, and a loaded model never outlives Scribe, even if Scribe crashes.
 - **Auto-updates (Windows):** Scribe checks GitHub for new releases shortly after launch, on refocus, and every six hours, fires an OS notification when one is found, and installs it in-app. The updater artifact is cryptographically signed. Automatic checks can be turned off.
   The macOS and Linux betas don't update themselves yet: install the new version from the latest release.
+- **Beta versions (Windows, opt-in):** turn on "Get beta versions" in General, Updates to get release candidates of the next version before they are final; turn it off to go back to regular releases at the next one that is newer. See [docs/BETA.md](docs/BETA.md).
 - **Tray app:** closing the window minimizes to the tray; dictation hotkeys keep working. Quit from the tray icon.
 
 Scribe is built for Windows 10/11 x64 first.

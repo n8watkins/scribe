@@ -512,6 +512,11 @@ From the least to the most work for a user:
 4. **A broken release is still the latest.**
    Publish a fixed release at once; never move or delete the broken tag (release-kit forbids it), because `latest.json` follows the newest release.
 
+5. **A broken beta version.**
+   Only copies with "Get beta versions" on take it (`docs/BETA.md`).
+   Publish the next beta (`rc.N+1`) or the final release, which every such copy takes as its next update; safe mode on a copy running a beta also reads the beta feed, so a beta that cannot start is repaired the same way.
+   A stable release waits for the owner's go word (the `STABLE_GO` gate), so a beta's problem is found before it reaches every copy.
+
 What is not recoverable without the user: an updater that installs a wrong or damaged setup.
 The signature check (with the signed version), the version comparison that refuses an older feed, and the refusal scenarios are the guard against that.
 The installer's `allowDowngrades: false` may add a second refusal; step 6's "feed older than the running version" scenario also runs the older setup by hand with `/S /UPDATE` and records whether the installer refuses it.
