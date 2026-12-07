@@ -92,6 +92,7 @@ export const NOT_CHECKED = [
   "No keyboard or screen reader test was done on the Kit beyond reaching each control with Tab for its focus picture.",
   "Pictures are still frames, so motion (hover fades, the switch sliding) is not shown.",
   "A paragraph whose link stays on its last line after wrapping (the Kit lays those out word by word) does not occur on these pictures.",
+  "The position check finds edges by color: it cannot tell a gradient fill from text (the level meter and progress bar report false \"text\" edges), and a text line's first and last rows depend on how strongly each side anti-aliases them, so a single top or bottom difference of 1 can be anti-aliasing alone; a top and bottom that move together is a real shift.",
 ];
 
 export const PAGE_TITLE = "Scribe Widget Kit Comparison Round 3";
@@ -105,4 +106,6 @@ export const VISIBLE = [
   "<b>Date filter at normal size (thumbnails).</b> The Kit's field is 6 to 7 px wider than today's (136 px at normal size, 142 px at twice the size, where the main pictures match).",
   "<b>Radio, checked, at normal size (thumbnails).</b> The colors now match in every theme (a white gap between ring and dot on Violet and Pewter, dark on the others); Chromium's ring edge is a little softer than the Kit's, {pct:radio/checked} in the main picture and up to about 9% in the thumbnails.",
   "<b>\"More\" link, focused, at normal size (thumbnails).</b> The ring sits within about a pixel of today's; in a 50 by 36 pixel picture that is a large share.",
+  "<b>Text one device pixel off.</b> In many pairs a line of text sits one picture pixel (half a screen pixel at normal size) higher or lower in the Kit: lower in the badges, the inline error's \"Refresh\", the setting row and the card; higher in the text field, the segmented control, the sidebar and the disclosure. The Position check under each control lists them. The cause is not found yet: moving the Kit's baselines onto whole device pixels (rounding up, down or to the nearest) did not reduce the count, so it is not one rounding rule.",
+  "<b>Inline error in Pewter, a finding about today's app.</b> The \"Refresh\" button's text is unreadable on both sides: `.compact-action` keeps a fixed dark face (rgba(15, 23, 42, 0.78)) while its text takes Pewter's dark text color. The Kit copies it.",
 ];

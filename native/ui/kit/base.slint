@@ -80,6 +80,8 @@ export component Label {
     // wider per text than Chromium lays it out (Traybay D37).
     preferred-width: measure.preferred-width / 8;
     accessible-role: none;
+    // The baseline in the line box (Chromium's rule).
+    property <length> baseline: (root.height - root.line) / 2 + Theme.css-baseline(root.font-size, root.line);
 
     measure := Text {
         visible: false;
@@ -95,7 +97,7 @@ export component Label {
     }
     t := Text {
         x: 0;
-        y: (root.height - root.line) / 2 + Theme.css-baseline(root.font-size, root.line) - root.font-size * Theme.ascent;
+        y: root.baseline - root.font-size * Theme.ascent;
         // The drawn text keeps the pixel Slint rounds up to, so the exact
         // width never elides it.
         width: root.horizontal-alignment == TextHorizontalAlignment.left ? root.width + 1px : root.width;

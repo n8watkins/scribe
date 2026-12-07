@@ -37,12 +37,15 @@ async function prepare(page, spec) {
   // The control alone over the page: every other element is hidden (its
   // box stays, so nothing moves), so a picture holds no sliver of a
   // neighbor and the kit's picture, drawn alone, shows the same thing.
-  // `hideInside` hides parts of the control too (the list behind a scroll
+  // The page itself is its theme color, flat: its two glows would make the
+  // surround differ with the control's place on the page, which the kit
+  // cannot copy. `hideInside` hides parts of the control too (the list behind a scroll
   // bar).
   await page.evaluate((inside) => {
     const style = document.createElement("style");
     style.id = "kit-capture-style";
-    style.textContent = `body * { visibility: hidden !important; }
+    style.textContent = `html, body { background: var(--scribe-bg) !important; }
+body * { visibility: hidden !important; }
 [data-kit-capture], [data-kit-capture] * { visibility: visible !important; }
 ${inside ? `[data-kit-capture] ${inside} { visibility: hidden !important; }` : ""}`;
     document.head.append(style);

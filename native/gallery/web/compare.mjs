@@ -27,6 +27,7 @@ const THEME_NAMES = { midnight: "Midnight", ocean: "Ocean", slate: "Slate", emer
 
 const browser = await launch();
 const page = await browser.newPage();
+await page.addScriptTag({ path: new URL("./geometry.js", import.meta.url).pathname });
 
 // Re-encodes a PNG as lossless WebP (smaller in the page) and, for a pair,
 // measures the difference.
@@ -66,7 +67,7 @@ async function pair(webFile, slintFile) {
       }
       // Pixels outside the shared area count as different.
       const total = Math.max(wa.w, sb.w) * Math.max(wa.h, sb.h);
-      diff = { share: (n + total - w * h) / total, web: [wa.w, wa.h], slint: [sb.w, sb.h] };
+      diff = { share: (n + total - w * h) / total, web: [wa.w, wa.h], slint: [sb.w, sb.h], position: window.kitGeometry.compare(window.kitGeometry.measure(wa), window.kitGeometry.measure(sb)) };
     }
     return { web: webp(wa), slint: webp(sb), diff };
   }, [a, b]);
@@ -76,15 +77,28 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const pct = (d) => (d ? `${(d.share * 100).toFixed(1)}%` : "n/a");
 const report = {};
 const sections = [];
+// The position check (geometry.js): per state, the box edges, the edges
+// across and down its middle, and its text lines, today against the kit.
+const positionsOff = [];
+function positionTable(control, positions) {
+  if (!positions.length) return "";
+  const rows = positions.map(([state, off]) => {
+    if (off.length) positionsOff.push(`${control} ${state}: ${off.join("; ")}`);
+    return `<tr><td>${esc(state)}</td><td>${off.length ? esc(off.join("; ")) : "All edges match"}</td></tr>`;
+  });
+  return `<table class="pos"><caption>Position check (picture pixels, Kit minus Today)</caption><tbody>${rows.join("")}</tbody></table>`;
+}
 
 for (const control of ORDER) {
   const spec = CONTROLS[control];
   const states = spec?.states ?? NOTES[control]?.states ?? [];
   const rows = [];
+  const positions = [];
   report[control] = {};
   for (const state of states) {
     const p = await pair(spec ? path.join(WEB, control, `${state}-midnight.png`) : null, path.join(SLINT, control, `${state}-midnight.png`));
     report[control][state] = { midnight: p.diff };
+    if (p.diff) positions.push([state, p.diff.position]);
     const sizeNote = p.diff && (p.diff.web[0] !== p.diff.slint[0] || p.diff.web[1] !== p.diff.slint[1])
       ? ` · sizes ${p.diff.web[0] / 2}x${p.diff.web[1] / 2} and ${p.diff.slint[0] / 2}x${p.diff.slint[1] / 2}`
       : "";
@@ -104,7 +118,7 @@ for (const control of ORDER) {
   }
   const note = NOTES[control]?.note ? `<p class="note">${NOTES[control].note}</p>` : "";
   const where = spec ? `<p class="where">Today: ${esc(spec.page)} page, <code>${esc(spec.sel)}</code>${spec.text ? ` "${esc(spec.text)}"` : ""}</p>` : "";
-  sections.push(`<section id="${control}"><h2>${esc(TITLES[control] ?? control)}</h2>${where}${note}${rows.join("")}<details><summary>The other themes</summary>${thumbs.join("")}</details></section>`);
+  sections.push(`<section id="${control}"><h2>${esc(TITLES[control] ?? control)}</h2>${where}${note}${positionTable(control, positions)}${rows.join("")}<details><summary>The other themes</summary>${thumbs.join("")}</details></section>`);
 }
 await browser.close();
 
@@ -212,10 +226,13 @@ summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 .glance .big { font-size: 28px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .glance p { margin: 4px 0; font-size: 13px; }
 .glance .names { color: var(--muted); }
+table.pos { border-collapse: collapse; font-size: 13px; margin: 6px 0 4px; max-width: 100%; }
+table.pos caption { text-align: left; color: var(--muted); font-size: 12px; padding-bottom: 2px; }
+table.pos td { border-top: 1px solid var(--line); padding: 3px 10px 3px 0; vertical-align: top; overflow-wrap: anywhere; }
 </style>
 <main>
 <h1>${PAGE_TITLE}</h1>
-<p class="lead">Each control of Scribe's planned native Windows interface (built with Slint) is shown twice: <b>Today</b> is how the current window draws it (the real frontend in headless Chromium), and <b>Kit</b> is how the new Slint kit draws it (software renderer, headless). Both are drawn in the same states, each control alone over the color behind it on its page, and shown at twice the size, one picture pixel to one screen pixel on a normal monitor.</p>
+<p class="lead">Each control of Scribe's planned native Windows interface (built with Slint) is shown twice: <b>Today</b> is how the current window draws it (the real frontend in headless Chromium), and <b>Kit</b> is how the new Slint kit draws it (software renderer, headless). Both are drawn in the same states, each control alone over its theme's page color (flat on both sides: today's page adds two faint glows, which would make the surround differ by position), and shown at twice the size, one picture pixel to one screen pixel on a normal monitor.</p>
 <p class="lead">The main pictures use the default theme (Midnight). Under each control, "The other themes" opens Ocean, Slate, Emerald, Violet, Pewter and a custom theme as small pictures, Today above and Kit below. The percentage next to each state is the share of pixels that differ by more than 24 of 255 in a channel; text edges alone account for about 1 to 7% of a small picture.</p>
 ${glanceSection}
 <section id="findings"><h2>Where the match is off</h2>
@@ -227,4 +244,5 @@ ${sections.join("\n")}
 `;
 writeFileSync(OUT, html);
 if (REPORT) writeFileSync(REPORT, JSON.stringify(report, null, 1));
+if (REPORT) writeFileSync(REPORT.replace(/\.json$/, "-positions.txt"), positionsOff.join("\n") + "\n");
 console.log(`Wrote ${OUT} (${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB)`);
