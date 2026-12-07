@@ -50,7 +50,7 @@ Keep the AppImage in one place, for example `~/Applications`.
 
 ## Update
 
-The Linux beta doesn't install updates itself yet.
+The Linux build is still in testing and doesn't install updates itself yet.
 **About → Check for updates** tells you when a new version is out, and **View releases** opens the download.
 
 - **.deb:** download the new `.deb` and run `sudo apt install ./Scribe-linux-amd64.deb` again.

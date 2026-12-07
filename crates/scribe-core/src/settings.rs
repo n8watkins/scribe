@@ -64,6 +64,14 @@ pub struct AppSettings {
     /// the app.
     #[serde(default = "default_auto_install_updates")]
     pub auto_install_updates: bool,
+    /// "Get beta versions": update checks also read the beta channel's feed
+    /// and take a release candidate when it is newer than the stable
+    /// release (`docs/BETA.md`). Off by default, and absent from settings
+    /// saved before the beta channel, so every existing copy stays on the
+    /// stable feed. Turning it off never goes back a version: the copy
+    /// keeps its candidate until a stable release is newer.
+    #[serde(default)]
+    pub beta_updates: bool,
     /// True once the Scribe Dev flavor has seeded its non-conflicting hotkey
     /// defaults (or the user loaded production defaults), so the one-shot dev
     /// seeding never overrides the binds again.
@@ -813,6 +821,7 @@ impl Default for AppSettings {
             theme: default_theme(),
             custom_theme: CustomTheme::default(),
             auto_install_updates: true,
+            beta_updates: false,
             dev_hotkeys_seeded: false,
             recording_mode: RecordingMode::Both,
             min_recording_ms: 300,
@@ -1122,6 +1131,8 @@ mod tests {
         assert_eq!(settings.notes_analysis_endpoint, "http://127.0.0.1:1234/v1");
         assert_eq!(settings.notes_analysis_model, "");
         assert!(!settings.developer_settings_enabled);
+        // A new copy is on the stable channel until the user opts in.
+        assert!(!settings.beta_updates);
         assert!(!settings.dev_hotkeys_seeded);
         // The default theme equals the historical look so installs are unchanged.
         assert_eq!(settings.theme, "midnight");
@@ -1849,6 +1860,8 @@ mod tests {
         // The new field is absent from this legacy JSON, so #[serde(default)]
         // must fill it in as false rather than failing to deserialize.
         assert!(!settings.developer_settings_enabled);
+        // Settings saved before the beta channel stay on the stable feed.
+        assert!(!settings.beta_updates);
         // `theme` is absent from this legacy JSON; the serde default fills it
         // with "midnight" so existing installs keep the historical look.
         assert_eq!(settings.theme, "midnight");

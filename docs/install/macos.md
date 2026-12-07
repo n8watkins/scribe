@@ -49,7 +49,7 @@ If paste stops working after an update, turn **Scribe** off and on again in the 
 
 ## Update
 
-The macOS beta doesn't install updates itself yet.
+The macOS build is still in testing and doesn't install updates itself yet.
 **About → Check for updates** tells you when a new version is out, and **View releases** opens the download.
 To update, quit Scribe from its menu bar icon, download the new `.dmg`, drag Scribe into Applications again and choose **Replace**.
 Your settings, history and models stay.

@@ -39,6 +39,7 @@ function snapshot(patch: Partial<UpdateSnapshot> = {}): UpdateSnapshot {
     currentVersion: "0.98.0",
     installInApp: true,
     manualReason: null,
+    betaChannel: true,
     lastChecked: null,
     available: null,
     activity: { kind: "idle" },

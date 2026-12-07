@@ -171,6 +171,11 @@ jobs:
         working-directory: app
         run: npm run build
 
+      # The scripts the Beta workflow runs before it publishes (the version
+      # order and the signature check), against the Tauri CLI just installed.
+      - name: Test the beta channel's scripts
+        run: node --test .github/scripts/beta/*.test.mjs
+
   cli:
     name: CLI
     runs-on: ubuntu-latest

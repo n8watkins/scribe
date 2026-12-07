@@ -46,6 +46,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Log file | scribe-desktop | Same | Not started | `scribe-desktop/src/logging.rs`. |
 | Start-failure guard and safe mode | scribe-desktop | Unverified | Not started | `start.rs`, `session.rs`; the session-end handling is described for Windows (`docs/NATIVE-PHASE2.md`); behavior on macOS and Linux is not stated. |
 | Update check, download, verify, install | shared core, panel in web UI | Differs | Not started | `scribe-core/src/updates.rs`: Windows installs in-app (plugin fallback in `update_fallback.rs`); MSI installs link to the release; macOS and Linux update by manual download. |
+| Beta versions ("Get beta versions" in General, Updates; the beta feed) | shared core, switch in web UI | Differs | Not started | `scribe-core/src/updates.rs` (`beta_channel_offered`, `choose`), `components/UpdatesPanel.tsx`, `docs/BETA.md`. Windows setup installs only: the beta release carries only the Windows setup, so MSI, macOS and Linux copies hide the switch and never read the beta feed. |
 | Update screens: About panel, overlay, "What's new" banner | web UI only | Differs | Not started | `UpdatesPanel.tsx`, `UpdateOverlay.tsx`, `ReleaseNotes.tsx`; macOS and Linux show the manual-download wording. |
 | Moving a Tauri install onto the Slint build | updater and installer | N/A | Not started | Windows only; proven only by a spike (`spikes/bundle-bridge/RESULTS.md`). |
 | Main window: custom title bar, sidebar of 14 pages | web UI only | Differs | Spike only (stock-widget test rig) | `app/src/App.tsx`, `lib/navigation.ts`; Windows adds native title bar styling (`style_native_titlebar`, `cfg(windows)` in `lib.rs`). |
@@ -84,6 +85,7 @@ Differs between systems:
 - Paste: macOS needs Accessibility, Linux needs the Wayland portal grant or falls back to copy only.
 - Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows".
 - Updates install in-app on Windows only; macOS, Linux and MSI installs update by hand.
+- Beta versions are offered only to Windows copies installed with the setup.
 - Start at sign-in differs per OS; the Startup apps switch sync is Windows only.
 - Notification sender rules differ per OS.
 - The pill may draw solid on Linux.

@@ -21,6 +21,15 @@
 //!
 //! On macOS and Linux the feed carries no package for them, so the engine
 //! only checks and tells the interface a new version is out.
+//!
+//! The beta channel (`docs/BETA.md`): a stable Windows copy that installs
+//! updates itself and has "Get beta versions" on also reads the beta feed,
+//! the `beta` pre-release's `latest-beta.json`, and takes whichever of the
+//! two feeds names the newer version ([`choose`]). Release candidates are
+//! versioned `0.18.0-rc.1`, which SemVer orders before `0.18.0`, so a copy
+//! that turns the setting off keeps its candidate until a stable release is
+//! newer, and is never offered an older version. A copy with the setting
+//! off reads exactly what it read before: the stable feed alone.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -50,6 +59,17 @@ const RELEASES_BASE: &str = "https://github.com/n8watkins/scribe/releases";
 const STABLE_FEED_PATH: &str = "/latest/download/latest.json";
 #[cfg(any(test, feature = "test-updates"))]
 const DEV_FEED_PATH: &str = "/download/dev/latest-dev.json";
+#[cfg(any(test, feature = "test-updates"))]
+const BETA_FEED_PATH: &str = "/download/beta/latest-beta.json";
+
+/// The beta channel's feed, on the `beta` pre-release that `beta.yml`
+/// publishes. A pre-release never becomes GitHub's latest release, so the
+/// stable feed (`releases/latest/download/latest.json`) never names it.
+pub const BETA_FEED: &str =
+    "https://github.com/n8watkins/scribe/releases/download/beta/latest-beta.json";
+
+/// Where a release candidate's notes and setup are.
+pub const BETA_RELEASE_URL: &str = "https://github.com/n8watkins/scribe/releases/tag/beta";
 
 /// The minisign public key installed copies trust, the same as
 /// `plugins.updater.pubkey` in `app/src-tauri/tauri.conf.json` (a test keeps
@@ -162,6 +182,9 @@ mod test_input {
 /// not check at all.
 struct Source {
     feed: String,
+    /// The beta channel's feed: stable Scribe only. Read only for a copy on
+    /// the beta channel ([`reads_beta`]).
+    beta_feed: Option<String>,
     public_key: String,
     limits: Limits,
 }
@@ -192,8 +215,10 @@ fn source(flavor: Flavor, app_version: &str) -> Result<Source, &'static str> {
         if let Some(bytes) = test_input::var(test_input::MAX_BYTES).and_then(|s| s.parse().ok()) {
             limits.max_bytes = bytes;
         }
+        let base = base.trim_end_matches('/');
         Ok(Source {
-            feed: format!("{}{}", base.trim_end_matches('/'), feed_path(flavor)),
+            feed: format!("{base}{}", feed_path(flavor)),
+            beta_feed: (flavor == Flavor::Stable).then(|| format!("{base}{BETA_FEED_PATH}")),
             public_key,
             limits,
         })
@@ -201,9 +226,133 @@ fn source(flavor: Flavor, app_version: &str) -> Result<Source, &'static str> {
     #[cfg(not(feature = "test-updates"))]
     Ok(Source {
         feed: flavor.update_feed().to_string(),
+        beta_feed: (flavor == Flavor::Stable).then(|| BETA_FEED.to_string()),
         public_key: PUBLIC_KEY.to_string(),
         limits,
     })
+}
+
+// ---- the beta channel --------------------------------------------------------
+
+/// Which feed named the version a check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Channel {
+    Stable,
+    Beta,
+}
+
+impl Channel {
+    fn release_url(self) -> &'static str {
+        match self {
+            Self::Stable => RELEASES_PAGE_URL,
+            Self::Beta => BETA_RELEASE_URL,
+        }
+    }
+}
+
+/// Whether this copy may be on the beta channel at all, so the interface
+/// shows the setting: stable Scribe that installs its updates itself
+/// (Windows, the NSIS setup). The beta release carries only that setup, so
+/// an MSI copy (whose update would be a second copy) and macOS and Linux
+/// (which have no package on it) never read the beta feed.
+pub fn beta_channel_offered(flavor: Flavor, manual: Option<ManualReason>) -> bool {
+    flavor == Flavor::Stable && manual.is_none()
+}
+
+/// Whether a check reads the beta feed as well as the stable one: the copy
+/// is offered the channel and its "Get beta versions" setting is on.
+fn reads_beta(flavor: Flavor, manual: Option<ManualReason>, opted_in: bool) -> bool {
+    opted_in && beta_channel_offered(flavor, manual)
+}
+
+/// Whether `version` is a release candidate (`0.18.0-rc.1`), the versions
+/// the beta channel publishes. Scribe Dev's numbered pre-releases
+/// (`0.16.4-57`) are not.
+fn is_release_candidate(version: &str) -> bool {
+    n8_update::parse_version(version).is_ok_and(|version| {
+        let pre = version.pre.as_str();
+        pre.strip_prefix("rc.")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Whether the copy's own "Get beta versions" setting is on. Unreadable
+/// settings count as off: the stable feed alone is what every copy read
+/// before the beta channel existed.
+fn beta_opted_in(core: &Core) -> bool {
+    core.backend()
+        .db()
+        .ok()
+        .and_then(|db| db.get_settings().ok())
+        .is_some_and(|settings| settings.beta_updates)
+}
+
+/// Whether this copy's checks read the beta feed.
+fn core_reads_beta(core: &Core) -> bool {
+    reads_beta(
+        core.flavor(),
+        manual_reason(core.flavor()),
+        beta_opted_in(core),
+    )
+}
+
+/// A feed a check read, and which channel it came from.
+struct Found {
+    feed: Feed,
+    channel: Channel,
+}
+
+/// The feed whose version is newer: the beta feed only when it could be
+/// read and names a version strictly newer than the stable feed's (so the
+/// final `0.18.0` wins over `0.18.0-rc.2`, and a beta feed left behind by
+/// a stable release is ignored). A beta feed that cannot be read (there is
+/// none before the first candidate) never stops a stable update.
+fn choose(stable: Feed, beta: Option<Result<Feed, n8_update::Error>>) -> Found {
+    match beta {
+        // The beta channel publishes release candidates only; anything else
+        // on its feed (a plain or a differently named version) is not one,
+        // and is never installed from it.
+        Some(Ok(beta)) if !is_release_candidate(&beta.version.to_string()) => {
+            log::warn!(
+                "{CHECK_LOG}: the beta feed names {}, which is not a release candidate; ignored it and used the stable feed",
+                beta.version
+            );
+            Found {
+                feed: stable,
+                channel: Channel::Stable,
+            }
+        }
+        Some(Ok(beta)) if n8_update::is_newer(&beta.version, &stable.version) => Found {
+            feed: beta,
+            channel: Channel::Beta,
+        },
+        Some(Err(error)) => {
+            log::info!(
+                "{CHECK_LOG}: the beta feed could not be read ({error}); using the stable feed"
+            );
+            Found {
+                feed: stable,
+                channel: Channel::Stable,
+            }
+        }
+        _ => Found {
+            feed: stable,
+            channel: Channel::Stable,
+        },
+    }
+}
+
+/// Reads the stable feed, and the beta feed too when `beta` is set, and
+/// keeps the newer ([`choose`]). The stable feed decides whether the check
+/// failed, exactly as before the beta channel: a failure to read it is the
+/// error (and the stable build's fallback reads it another way).
+fn read_feeds(source: &Source, beta: bool, limits: &Limits) -> Result<Found, n8_update::Error> {
+    let stable = Feed::fetch(&source.feed, limits)?;
+    let beta = match (&source.beta_feed, beta) {
+        (Some(url), true) => Some(Feed::fetch(url, limits)),
+        _ => None,
+    };
+    Ok(choose(stable, beta))
 }
 
 /// Test builds only: whether the native download is made to fail.
@@ -258,14 +407,18 @@ fn failure(message: impl Into<String>) -> CommandError {
     CommandError::new("update_check_failed", message)
 }
 
-fn result_from_feed(feed: &Feed, current: &str) -> Result<UpdateCheckResult, CommandError> {
+fn result_from_feed(
+    feed: &Feed,
+    channel: Channel,
+    current: &str,
+) -> Result<UpdateCheckResult, CommandError> {
     let current_version = n8_update::parse_version(current)
         .map_err(|error| failure(format!("This copy's version is not readable. {error}")))?;
     Ok(UpdateCheckResult {
         current_version: current.to_string(),
         latest_version: feed.version.to_string(),
         update_available: n8_update::is_newer(&feed.version, &current_version),
-        release_url: RELEASES_PAGE_URL.to_string(),
+        release_url: channel.release_url().to_string(),
         release_notes: clean_notes(feed.notes.as_deref()),
     })
 }
@@ -409,6 +562,9 @@ pub struct UpdateSnapshot {
     pub install_in_app: bool,
     /// Why not, when it does not.
     pub manual_reason: Option<ManualReason>,
+    /// Whether this copy may take beta versions, so the interface shows
+    /// "Get beta versions" ([`beta_channel_offered`]).
+    pub beta_channel: bool,
     /// When the last check answered, in milliseconds since 1970.
     pub last_checked: Option<i64>,
     /// The newest release, when it is newer than this copy.
@@ -590,6 +746,7 @@ impl Updater {
             current_version,
             install_in_app: reason.is_none(),
             manual_reason: reason,
+            beta_channel: beta_channel_offered(host.flavor(), reason),
             last_checked: state.last_checked,
             available: state.available.clone(),
             activity: state.activity.clone(),
@@ -919,9 +1076,21 @@ fn refuse(ticket: Ticket, reason: String) {
         .clone()
         .unwrap_or_else(|| "The update".into());
     log::warn!("{NATIVE_LOG}: {version} refused: {reason}; not installing it");
+    let page = release_page_for(&version);
     ticket.fail(format!(
-        "Scribe {version} was not installed because it could not be verified ({reason}). Download it from the release page: {RELEASES_PAGE_URL}"
+        "Scribe {version} was not installed because it could not be verified ({reason}). Download it from the release page: {page}"
     ));
+}
+
+/// The page a user downloads `version` from by hand: the beta release for
+/// a release candidate (only the beta channel offers one), otherwise the
+/// latest release.
+fn release_page_for(version: &str) -> &'static str {
+    if is_release_candidate(version) {
+        BETA_RELEASE_URL
+    } else {
+        RELEASES_PAGE_URL
+    }
 }
 
 /// Checks, downloads and verifies natively.
@@ -933,9 +1102,10 @@ fn prepare_native(ticket: &mut Ticket) -> Result<Prepared, NativeFailure> {
     let source =
         source(host.flavor(), &current).map_err(|reason| NativeFailure::Refused(reason.into()))?;
     let current_version = n8_update::parse_version(&current).map_err(NativeFailure::from_error)?;
-    let feed = Feed::fetch(&source.feed, &source.limits).map_err(NativeFailure::from_error)?;
+    let Found { feed, channel } = read_feeds(&source, core_reads_beta(&core), &source.limits)
+        .map_err(NativeFailure::from_error)?;
     let newer = n8_update::is_newer(&feed.version, &current_version);
-    remember_check(&core, &feed, newer, false);
+    remember_check(&core, &feed, channel, newer, false);
     if !newer {
         log::info!(
             "{NATIVE_LOG}: up to date ({current}; the feed names {})",
@@ -1154,8 +1324,9 @@ fn fall_back(core: &Core, ticket: Ticket, reason: String) {
                 .clone()
                 .unwrap_or_else(|| "The update".into());
             log::warn!("{PLUGIN_LOG}: {version} refused: {why}; not installing it");
+            let page = release_page_for(&version);
             ticket.fail(format!(
-                "Scribe {version} was not installed because it could not be verified ({why}). Download it from the release page: {RELEASES_PAGE_URL}"
+                "Scribe {version} was not installed because it could not be verified ({why}). Download it from the release page: {page}"
             ));
         }
         Err(FallbackError::Failed(error)) => {
@@ -1302,21 +1473,27 @@ impl FallbackSteps for Steps<'_> {
 
 /// Keeps what a check found for the interface, and returns the version to
 /// announce when it is new to this session and `announce` is set.
-fn remember_check(core: &Core, feed: &Feed, newer: bool, announce: bool) -> Option<String> {
+fn remember_check(
+    core: &Core,
+    feed: &Feed,
+    channel: Channel,
+    newer: bool,
+    announce: bool,
+) -> Option<String> {
     let version = feed.version.to_string();
     let notes = clean_notes(feed.notes.as_deref());
-    remember(core, newer.then_some((version, notes)), announce)
+    remember(core, newer.then_some((version, notes, channel)), announce)
 }
 
 fn remember(
     core: &Core,
-    newer: Option<(String, Option<String>)>,
+    newer: Option<(String, Option<String>, Channel)>,
     announce: bool,
 ) -> Option<String> {
     let mut to_announce = None;
     core.updates().change(core.host().as_ref(), |state| {
         state.last_checked = Some(Utc::now().timestamp_millis());
-        state.available = newer.map(|(version, notes)| {
+        state.available = newer.map(|(version, notes, channel)| {
             let first = state.announced.as_deref() != Some(version.as_str());
             if announce && first {
                 state.announced = Some(version.clone());
@@ -1326,7 +1503,7 @@ fn remember(
                 announced: state.announced.as_deref() == Some(version.as_str()),
                 version,
                 notes,
-                release_url: RELEASES_PAGE_URL.to_string(),
+                release_url: channel.release_url().to_string(),
             }
         });
     });
@@ -1371,11 +1548,13 @@ pub fn check_now(core: &Core, background: bool) -> Result<UpdateCheckResult, Com
     // test feed) says so; it is not a failure for the plugin to cover.
     let source =
         source(host.flavor(), &current).map_err(|reason| CommandError::new(CHECKS_OFF, reason))?;
-    let native = Feed::fetch(&source.feed, &source.limits).map_err(|e| e.to_string());
+    let native =
+        read_feeds(&source, core_reads_beta(core), &source.limits).map_err(|e| e.to_string());
     match native {
-        Ok(feed) => {
-            let result = result_from_feed(&feed, &current)?;
-            if let Some(version) = remember_check(core, &feed, result.update_available, background)
+        Ok(Found { feed, channel }) => {
+            let result = result_from_feed(&feed, channel, &current)?;
+            if let Some(version) =
+                remember_check(core, &feed, channel, result.update_available, background)
             {
                 announce(core, &version);
             }
@@ -1406,7 +1585,9 @@ pub fn check_now(core: &Core, background: bool) -> Result<UpdateCheckResult, Com
                     .as_ref()
                     .and_then(|(_, notes)| clean_notes(notes.as_deref())),
             };
-            let newer = found.map(|(version, notes)| (version, clean_notes(notes.as_deref())));
+            // The plugin reads the stable feed its config names.
+            let newer = found
+                .map(|(version, notes)| (version, clean_notes(notes.as_deref()), Channel::Stable));
             if let Some(version) = remember(core, newer, background) {
                 announce(core, &version);
             }
@@ -1751,7 +1932,14 @@ pub fn safe_mode(
         total: SAFE_MODE_TOTAL,
         ..source.limits.clone()
     };
-    let release = match n8_update::check(&source.feed, app_version, WINDOWS_TARGET, &limits) {
+    // Safe mode runs before the settings are read, so it cannot ask for
+    // "Get beta versions": a copy that runs a release candidate (which only
+    // the beta channel installs) also reads the beta feed, so a candidate
+    // that cannot start is repaired by the next candidate or by the final
+    // release, whichever is newer. Every other copy reads the stable feed
+    // alone, as before.
+    let beta = safe_mode_reads_beta(flavor, app_version);
+    let release = match safe_mode_release(&source, beta, app_version, &limits) {
         Ok(Some(release)) => release,
         Ok(None) => return SafeMode::UpToDate,
         Err(error) => return SafeMode::Failed(error.to_string()),
@@ -1783,6 +1971,32 @@ pub fn safe_mode(
         Ok(installer) => SafeMode::Install(Box::new(SafeModeInstall { installer, version })),
         Err(error) => SafeMode::Failed(error.to_string()),
     }
+}
+
+/// Whether safe mode reads the beta feed too: stable Scribe running a
+/// release candidate, whatever "Get beta versions" says (safe mode cannot
+/// read the settings, and a candidate that cannot start is repaired only by
+/// a newer candidate or the final release; `docs/BETA.md`).
+fn safe_mode_reads_beta(flavor: Flavor, app_version: &str) -> bool {
+    beta_channel_offered(flavor, None) && is_release_candidate(app_version)
+}
+
+/// Safe mode's release: what `n8_update::check` returns for the stable
+/// feed (the NSIS entry first), read from the newer of the feeds
+/// ([`read_feeds`]).
+fn safe_mode_release(
+    source: &Source,
+    beta: bool,
+    current: &str,
+    limits: &Limits,
+) -> Result<Option<Release>, n8_update::Error> {
+    let current = n8_update::parse_version(current)?;
+    let Found { feed, .. } = read_feeds(source, beta, limits)?;
+    if !n8_update::is_newer(&feed.version, &current) {
+        return Ok(None);
+    }
+    let nsis = format!("{WINDOWS_TARGET}-nsis");
+    feed.release_for(&[nsis.as_str(), WINDOWS_TARGET]).map(Some)
 }
 
 /// Runs safe mode for a start that came after `failed_before` failed ones,
@@ -1952,6 +2166,7 @@ mod tests {
     fn a_newer_feed_is_an_update_with_its_notes() {
         let result = result_from_feed(
             &feed(r#"{"version":"0.17.0","notes":" Fixes. ","platforms":{}}"#),
+            Channel::Stable,
             "0.16.3",
         )
         .unwrap();
@@ -1971,12 +2186,12 @@ mod tests {
     fn the_same_or_an_older_feed_is_not_an_update() {
         let latest = feed(r#"{"version":"0.16.3","platforms":{}}"#);
         assert!(
-            !result_from_feed(&latest, "0.16.3")
+            !result_from_feed(&latest, Channel::Stable, "0.16.3")
                 .unwrap()
                 .update_available
         );
         assert!(
-            !result_from_feed(&latest, "0.17.0")
+            !result_from_feed(&latest, Channel::Stable, "0.17.0")
                 .unwrap()
                 .update_available
         );
@@ -1988,23 +2203,31 @@ mod tests {
     fn dev_versions_compare_as_semver() {
         let dev = feed(r#"{"version":"0.16.4-70","platforms":{}}"#);
         assert!(
-            result_from_feed(&dev, "0.16.4-57")
+            result_from_feed(&dev, Channel::Stable, "0.16.4-57")
                 .unwrap()
                 .update_available
         );
         assert!(
-            !result_from_feed(&dev, "0.16.4-70")
+            !result_from_feed(&dev, Channel::Stable, "0.16.4-70")
                 .unwrap()
                 .update_available
         );
-        assert!(!result_from_feed(&dev, "0.16.4").unwrap().update_available);
-        assert!(result_from_feed(&dev, "0.16.3").unwrap().update_available);
+        assert!(
+            !result_from_feed(&dev, Channel::Stable, "0.16.4")
+                .unwrap()
+                .update_available
+        );
+        assert!(
+            result_from_feed(&dev, Channel::Stable, "0.16.3")
+                .unwrap()
+                .update_available
+        );
     }
 
     #[test]
     fn an_unreadable_running_version_is_an_error() {
         let latest = feed(r#"{"version":"0.16.3","platforms":{}}"#);
-        assert!(result_from_feed(&latest, "dev").is_err());
+        assert!(result_from_feed(&latest, Channel::Stable, "dev").is_err());
     }
 
     #[test]
@@ -2035,6 +2258,7 @@ mod tests {
             current_version: "0.98.0".into(),
             install_in_app: false,
             manual_reason: Some(ManualReason::Msi),
+            beta_channel: false,
             last_checked: Some(5),
             available: Some(AvailableUpdate {
                 version: "0.99.0".into(),
@@ -2055,6 +2279,7 @@ mod tests {
                 "currentVersion": "0.98.0",
                 "installInApp": false,
                 "manualReason": "msi",
+                "betaChannel": false,
                 "lastChecked": 5,
                 "available": {
                     "version": "0.99.0",
@@ -2114,6 +2339,273 @@ mod tests {
             assert_eq!(source.limits.stall, STALL);
             assert_eq!(source.limits.user_agent, "Scribe/0.16.3");
         }
+        // The stable feed is the address every copy read before the beta
+        // channel; the beta feed is stable Scribe's only.
+        let stable = source(Flavor::Stable, "0.16.3").unwrap();
+        assert_eq!(
+            stable.feed,
+            "https://github.com/n8watkins/scribe/releases/latest/download/latest.json"
+        );
+        assert_eq!(stable.beta_feed.as_deref(), Some(BETA_FEED));
+        assert_eq!(source(Flavor::Dev, "0.16.3").unwrap().beta_feed, None);
+    }
+
+    /// The beta feed lives on the `beta` pre-release, apart from the stable
+    /// feed, and the test build reads it at the same path under its base.
+    #[test]
+    fn the_beta_feed_is_its_own_file_on_the_beta_release() {
+        assert_eq!(format!("{RELEASES_BASE}{BETA_FEED_PATH}"), BETA_FEED);
+        assert_ne!(BETA_FEED, Flavor::Stable.update_feed());
+        assert_ne!(BETA_FEED, Flavor::Dev.update_feed());
+        assert!(BETA_FEED.starts_with(&format!("{RELEASES_BASE}/download/beta/")));
+        assert!(BETA_RELEASE_URL.ends_with("/releases/tag/beta"));
+    }
+
+    // ---- the beta channel ----
+
+    /// A final release is newer than each of its candidates, a later
+    /// candidate is newer than an earlier one (rc.10 after rc.2), and a
+    /// candidate is newer than the release before it.
+    #[test]
+    fn a_release_is_newer_than_its_candidates() {
+        let newer = |a: &str, b: &str| {
+            n8_update::is_newer(
+                &n8_update::parse_version(a).unwrap(),
+                &n8_update::parse_version(b).unwrap(),
+            )
+        };
+        assert!(newer("0.18.0", "0.18.0-rc.1"));
+        assert!(newer("0.18.0", "0.18.0-rc.12"));
+        assert!(newer("0.18.0-rc.2", "0.18.0-rc.1"));
+        assert!(newer("0.18.0-rc.10", "0.18.0-rc.2"));
+        assert!(newer("0.18.0-rc.1", "0.17.3"));
+        assert!(newer("0.18.1", "0.18.0"));
+        assert!(!newer("0.18.0-rc.1", "0.18.0"));
+        assert!(!newer("0.18.0-rc.1", "0.18.0-rc.1"));
+        assert!(!newer("0.17.3", "0.18.0-rc.1"));
+    }
+
+    #[test]
+    fn release_candidates_are_rc_versions_only() {
+        assert!(is_release_candidate("0.18.0-rc.1"));
+        assert!(is_release_candidate("1.0.0-rc.12"));
+        assert!(!is_release_candidate("0.18.0"));
+        // Scribe Dev's numbered pre-releases are not candidates.
+        assert!(!is_release_candidate("0.16.4-75"));
+        assert!(!is_release_candidate("0.18.0-rc"));
+        assert!(!is_release_candidate("0.18.0-rc.x"));
+        assert!(!is_release_candidate("0.18.0-beta.1"));
+        assert!(!is_release_candidate("not a version"));
+    }
+
+    /// Only a stable copy that installs its own updates is offered the
+    /// channel, and only one that opted in reads the beta feed.
+    #[test]
+    fn only_an_opted_in_stable_setup_copy_reads_the_beta_feed() {
+        assert!(beta_channel_offered(Flavor::Stable, None));
+        assert!(!beta_channel_offered(
+            Flavor::Stable,
+            Some(ManualReason::Msi)
+        ));
+        assert!(!beta_channel_offered(
+            Flavor::Stable,
+            Some(ManualReason::Platform)
+        ));
+        assert!(!beta_channel_offered(Flavor::Dev, None));
+        assert!(reads_beta(Flavor::Stable, None, true));
+        // Never opted in, or opted out: the stable feed alone, as before.
+        assert!(!reads_beta(Flavor::Stable, None, false));
+        assert!(!reads_beta(Flavor::Stable, Some(ManualReason::Msi), true));
+        assert!(!reads_beta(
+            Flavor::Stable,
+            Some(ManualReason::Platform),
+            true
+        ));
+        assert!(!reads_beta(Flavor::Dev, None, true));
+    }
+
+    fn chosen(stable: &str, beta: Option<Result<&str, ()>>) -> (String, Channel) {
+        let beta = beta.map(|beta| {
+            beta.map(|v| feed(&format!(r#"{{"version":"{v}","platforms":{{}}}}"#)))
+                .map_err(|()| n8_update::Error::Http("404 Not Found".into()))
+        });
+        let found = choose(
+            feed(&format!(r#"{{"version":"{stable}","platforms":{{}}}}"#)),
+            beta,
+        );
+        (found.feed.version.to_string(), found.channel)
+    }
+
+    #[test]
+    fn the_newer_feed_wins_and_a_tie_stays_stable() {
+        // Not on the beta channel: the stable feed alone.
+        assert_eq!(chosen("0.17.0", None), ("0.17.0".into(), Channel::Stable));
+        // A candidate newer than the stable release.
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.0-rc.1"))),
+            ("0.18.0-rc.1".into(), Channel::Beta)
+        );
+        // The final release is out; the beta feed still names a candidate.
+        assert_eq!(
+            chosen("0.18.0", Some(Ok("0.18.0-rc.2"))),
+            ("0.18.0".into(), Channel::Stable)
+        );
+        // A stable patch after the last candidate of an older line.
+        assert_eq!(
+            chosen("0.17.1", Some(Ok("0.17.1-rc.1"))),
+            ("0.17.1".into(), Channel::Stable)
+        );
+        // The same version on both: the stable release.
+        assert_eq!(
+            chosen("0.18.0", Some(Ok("0.18.0"))),
+            ("0.18.0".into(), Channel::Stable)
+        );
+        // A beta feed that names anything but a release candidate is
+        // ignored, however new: the channel publishes candidates only.
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.0"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.0-beta.1"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+        assert_eq!(
+            chosen("0.17.0", Some(Ok("0.18.1-75"))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+        // No beta feed yet (404) or an unreadable one: the stable feed.
+        assert_eq!(
+            chosen("0.17.0", Some(Err(()))),
+            ("0.17.0".into(), Channel::Stable)
+        );
+    }
+
+    /// Safe mode reads the beta feed only for stable Scribe running a
+    /// candidate, opted in or not; every other copy reads the stable feed.
+    #[test]
+    fn safe_mode_reads_the_beta_feed_only_on_a_candidate() {
+        assert!(safe_mode_reads_beta(Flavor::Stable, "0.18.0-rc.1"));
+        assert!(!safe_mode_reads_beta(Flavor::Stable, "0.18.0"));
+        assert!(!safe_mode_reads_beta(Flavor::Stable, "0.17.3"));
+        assert!(!safe_mode_reads_beta(Flavor::Dev, "0.18.0-rc.1"));
+        assert!(!safe_mode_reads_beta(Flavor::Dev, "0.16.4-75"));
+    }
+
+    /// A refused candidate points at the beta release; anything else at the
+    /// latest release.
+    #[test]
+    fn a_refused_candidate_links_to_the_beta_release() {
+        assert_eq!(release_page_for("0.18.0-rc.2"), BETA_RELEASE_URL);
+        assert_eq!(release_page_for("0.18.0"), RELEASES_PAGE_URL);
+        assert_eq!(release_page_for("The update"), RELEASES_PAGE_URL);
+    }
+
+    /// The rescue: a candidate that cannot start finds the next candidate on
+    /// the beta feed (served from this computer, which only a test build may
+    /// read), and a stable copy's safe mode would not.
+    #[cfg(feature = "test-updates")]
+    #[test]
+    fn safe_mode_finds_a_newer_candidate_for_a_running_candidate() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let entry = |version: &str| {
+            format!(
+                r#"{{"version":"{version}","platforms":{{"windows-x86_64":{{"url":"http://127.0.0.1:{port}/files/Scribe_{version}_x64-setup.exe","signature":"c2ln"}}}}}}"#
+            )
+        };
+        let (stable, beta) = (entry("0.98.0"), entry("0.99.0-rc.2"));
+        let serving = std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let body = match request.url() {
+                    "/latest/download/latest.json" => stable.clone(),
+                    "/download/beta/latest-beta.json" => beta.clone(),
+                    "/stop" => {
+                        let _ = request.respond(tiny_http::Response::empty(200));
+                        return;
+                    }
+                    _ => {
+                        let _ = request.respond(tiny_http::Response::empty(404));
+                        continue;
+                    }
+                };
+                let _ = request.respond(tiny_http::Response::from_string(body));
+            }
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let source = Source {
+            feed: format!("{base}{STABLE_FEED_PATH}"),
+            beta_feed: Some(format!("{base}{BETA_FEED_PATH}")),
+            public_key: "unused".into(),
+            limits: Limits::default(),
+        };
+        let reads_beta = safe_mode_reads_beta(Flavor::Stable, "0.99.0-rc.1");
+        let release = safe_mode_release(&source, reads_beta, "0.99.0-rc.1", &source.limits)
+            .unwrap()
+            .expect("the next candidate");
+        assert_eq!(release.version.to_string(), "0.99.0-rc.2");
+        assert!(release.url.ends_with("/Scribe_0.99.0-rc.2_x64-setup.exe"));
+        // The stable feed alone has nothing newer for the candidate.
+        assert!(
+            safe_mode_release(&source, false, "0.99.0-rc.1", &source.limits)
+                .unwrap()
+                .is_none()
+        );
+        // A stable copy reads the stable feed alone in safe mode.
+        let reads_beta = safe_mode_reads_beta(Flavor::Stable, "0.97.0");
+        let release = safe_mode_release(&source, reads_beta, "0.97.0", &source.limits)
+            .unwrap()
+            .expect("the stable release");
+        assert_eq!(release.version.to_string(), "0.98.0");
+        let _ = Feed::fetch(&format!("{base}/stop"), &Limits::default());
+        serving.join().unwrap();
+    }
+
+    /// The scenario the owner runs: a stable copy opts in, takes a
+    /// candidate, then the final release. And one that opts out again keeps
+    /// its candidate until a stable release is newer: never a downgrade.
+    #[test]
+    fn opting_in_then_out_never_goes_back_a_version() {
+        let update = |running: &str, opted_in: bool, stable: &str, beta: &str| {
+            let beta = reads_beta(Flavor::Stable, None, opted_in).then_some(Ok(beta));
+            let (offered, _) = chosen(stable, beta);
+            let result = result_from_feed(
+                &feed(&format!(r#"{{"version":"{offered}","platforms":{{}}}}"#)),
+                Channel::Stable,
+                running,
+            )
+            .unwrap();
+            result.update_available.then_some(offered)
+        };
+        // Opted in on 0.17.0: the candidate, then the next candidate, then
+        // the final release.
+        assert_eq!(
+            update("0.17.0", true, "0.17.0", "0.18.0-rc.1").as_deref(),
+            Some("0.18.0-rc.1")
+        );
+        assert_eq!(
+            update("0.18.0-rc.1", true, "0.17.0", "0.18.0-rc.2").as_deref(),
+            Some("0.18.0-rc.2")
+        );
+        assert_eq!(
+            update("0.18.0-rc.2", true, "0.18.0", "0.18.0-rc.2").as_deref(),
+            Some("0.18.0")
+        );
+        assert_eq!(update("0.18.0", true, "0.18.0", "0.18.0-rc.2"), None);
+        // Opted out on a candidate: nothing while the stable release is
+        // older (no downgrade to 0.17.0), and no newer candidate either.
+        assert_eq!(update("0.18.0-rc.1", false, "0.17.0", "0.18.0-rc.2"), None);
+        // Then the next stable release that is newer.
+        assert_eq!(
+            update("0.18.0-rc.1", false, "0.18.0", "0.19.0-rc.1").as_deref(),
+            Some("0.18.0")
+        );
+        // Never opted in: the candidates are never offered.
+        assert_eq!(update("0.17.0", false, "0.17.0", "0.18.0-rc.1"), None);
+        assert_eq!(
+            update("0.17.0", false, "0.18.0", "0.19.0-rc.1").as_deref(),
+            Some("0.18.0")
+        );
     }
 
     /// The published feeds are HTTPS, and a release build refuses plain
@@ -2171,11 +2663,16 @@ mod tests {
         assert_eq!(stable.public_key, "dGVzdA==");
         assert_eq!(stable.limits.stall, Duration::from_secs(5));
         assert_eq!(stable.limits.max_bytes, 1024);
+        assert_eq!(
+            stable.beta_feed.as_deref(),
+            Some("http://127.0.0.1:47961/download/beta/latest-beta.json")
+        );
         let dev = source(Flavor::Dev, "0.98.0").unwrap();
         assert_eq!(
             dev.feed,
             "http://127.0.0.1:47961/download/dev/latest-dev.json"
         );
+        assert_eq!(dev.beta_feed, None);
         assert!(!test_fail_native());
         std::env::set_var(test_input::FAIL_NATIVE, "1");
         assert!(test_fail_native());
@@ -2868,12 +3365,25 @@ mod tests {
     fn a_background_check_announces_a_version_once() {
         let test = crate::core::test_core::TestCore::new();
         let core = test.core.clone();
-        let newer = || Some(("0.99.0".to_string(), None));
+        let newer = || Some(("0.99.0".to_string(), None, Channel::Stable));
         assert_eq!(remember(&core, newer(), true).as_deref(), Some("0.99.0"));
         assert_eq!(remember(&core, newer(), true), None);
         let snapshot = core.updates().snapshot(core.host().as_ref());
-        assert!(snapshot.available.unwrap().announced);
+        let available = snapshot.available.unwrap();
+        assert!(available.announced);
+        assert_eq!(available.release_url, RELEASES_PAGE_URL);
         assert!(snapshot.last_checked.is_some());
+        // A release candidate links to the beta release.
+        let candidate = Some(("1.0.0-rc.1".to_string(), None, Channel::Beta));
+        assert_eq!(remember(&core, candidate, false), None);
+        assert_eq!(
+            core.updates()
+                .snapshot(core.host().as_ref())
+                .available
+                .unwrap()
+                .release_url,
+            BETA_RELEASE_URL
+        );
         // Up to date clears it.
         assert_eq!(remember(&core, None, true), None);
         assert!(core
