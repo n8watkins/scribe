@@ -12,15 +12,14 @@
 
 pub mod logging;
 
-// Filled by the later Phase 2 steps (docs/NATIVE-PHASE2.md, "The steps").
-// Declared here, empty, so those lanes never edit the same lines of this file.
+// One module per piece of desktop work (docs/NATIVE-PHASE2.md, "The steps").
 pub mod autostart;
 pub mod hotkeys;
 pub mod instance;
 pub mod notify;
 pub mod open;
 
-// Step 7 (the native updater): the start guard behind safe mode, and the
+// For the native updater (step 7): the start guard behind safe mode, and the
 // end of the Windows session, which must not count as a failed start.
 pub mod session;
 pub mod start;

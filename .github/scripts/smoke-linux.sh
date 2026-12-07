@@ -48,6 +48,46 @@ second_launch_check() {
   grep -q "Second instance launch detected" "$app_log" || fail "The running copy ($label) never logged the second launch"
 }
 
+# The global hotkeys must register. On the X11 display xvfb gives the job the
+# app logs "Registered N of M hotkey bindings" (crates/scribe-core/src/hotkeys.rs)
+# and anything short of all of them fails. Two outcomes are skipped, loudly and
+# with the reason, because the session cannot offer global hotkeys at all: the
+# app says "Global hotkeys are unavailable: ..." (no key grab on this display)
+# or hands them to the desktop's GlobalShortcuts portal. A launch that never
+# reports either way fails, so the check can never pass by saying nothing.
+# $2 is how many lines the log had before this launch (the deb and the
+# AppImage share one log file).
+hotkey_check() {
+  local label="$1" skip="$2"
+  local app_log="$data/logs/Scribe.log"
+  local text="" second
+  for second in $(seq 1 20); do
+    text="$(tail -n +"$((skip + 1))" "$app_log" 2> /dev/null || true)"
+    if grep -qE "Registered [0-9]+ of [0-9]+ hotkey bindings|Global hotkeys are unavailable|delivered by the desktop's GlobalShortcuts portal" <<< "$text"; then
+      break
+    fi
+    sleep 1
+  done
+  local unavailable
+  unavailable="$(grep -m1 "Global hotkeys are unavailable" <<< "$text" || true)"
+  if [ -n "$unavailable" ]; then
+    echo "::warning::Hotkey check skipped ($label): this session cannot offer global hotkeys: $unavailable"
+    return 0
+  fi
+  if grep -q "delivered by the desktop's GlobalShortcuts portal" <<< "$text"; then
+    echo "::warning::Hotkey check skipped ($label): the desktop's GlobalShortcuts portal owns the hotkeys here"
+    return 0
+  fi
+  local line registered total
+  line="$(grep -m1 -oE "Registered [0-9]+ of [0-9]+ hotkey bindings" <<< "$text" || true)"
+  [ -n "$line" ] || fail "Scribe ($label) never logged that it registered its hotkeys"
+  registered="$(awk '{print $2}' <<< "$line")"
+  total="$(awk '{print $4}' <<< "$line")"
+  [ "$total" -gt 0 ] || fail "Scribe ($label) has no hotkey bindings: '$line'"
+  [ "$registered" -eq "$total" ] || fail "Only $registered of $total hotkeys registered ($label): $(grep -iE 'hotkey' <<< "$text" | head -n 10)"
+  echo "Hotkeys ($label): $line"
+}
+
 # Starts the app in its own process group, checks it is still running after
 # 15 seconds, then stops the whole group (the AppImage runtime and the app it
 # mounted) so the single-instance guard does not hand the next launch to it.
@@ -55,6 +95,8 @@ launch_check() {
   local label="$1"
   shift
   local log="$out/launch-$label.log"
+  local logged_before
+  logged_before="$(wc -l < "$data/logs/Scribe.log" 2> /dev/null || echo 0)"
   setsid "$@" > "$log" 2>&1 &
   local pid=$!
   local second
@@ -68,6 +110,7 @@ launch_check() {
     fi
   done
   echo "Scribe ($label) is still running after 15 s"
+  hotkey_check "$label" "$logged_before"
   second_launch_check "$label" "$@"
   kill -TERM -- "-$pid" 2> /dev/null || true
   for second in $(seq 1 15); do

@@ -40,19 +40,34 @@ pub const DIGITAL_SILENCE_PEAK: f32 = 1e-6;
 const SLOW_CHECK: Duration = Duration::from_millis(50);
 
 /// Why the microphone can't be heard.
+///
+/// Every variant has an error code ([`MicOff::code`]), a user message
+/// (`MicOff::message`) and a notification title (`MicOff::notification_title`),
+/// all in the `impl` below, and one log line, written by [`announce`] as
+/// `Microphone off (<code>): <message>` ([`MIC_OFF_LOG`]).
+/// `docs/MICROPHONE-OFF.md` lists them all, and the frontend's
+/// `MICROPHONE_OFF_CODES` (`app/src/backend.ts`) mirrors the codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MicOff {
     /// The capture endpoint is muted in Windows.
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
     Muted,
     /// Windows' device-wide "Microphone access" privacy switch is off.
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
     AccessOff,
     /// Windows' "Let desktop apps access your microphone" switch is off.
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
     DesktopAppsBlocked,
     /// There is no microphone to record from.
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
+    /// The start path also gets it from the device lookup
+    /// (`audio::no_microphone`).
     Missing,
     /// The microphone sent nothing but digital silence (a hardware mute
-    /// switch Windows doesn't know about).
+    /// switch Windows doesn't know about). Found when a recording ends
+    /// (`dictation.rs`), not at the key press.
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
     Silent,
 }
 
@@ -91,7 +106,9 @@ impl MicOff {
                 "Microphone access is turned off for this device in Windows privacy settings."
             }
             MicOff::DesktopAppsBlocked => "Windows is blocking microphone access for desktop apps.",
-            MicOff::Missing => "No microphone found.",
+            MicOff::Missing => {
+                "No microphone is available. Connect or enable a microphone, then try again."
+            }
             MicOff::Silent => "Your microphone is sending no sound. Check its mute switch.",
         }
     }
@@ -327,6 +344,36 @@ mod tests {
             assert_eq!(off.error().code, off.code());
             assert!(off.message().ends_with('.'));
         }
+    }
+
+    /// Adding a variant fails to compile here until it is given a message,
+    /// and fails the test until it is listed in `ALL` and in the docs page.
+    #[test]
+    fn every_reason_has_a_code_a_message_a_title_and_a_docs_entry() {
+        let docs = include_str!("../../../docs/MICROPHONE-OFF.md");
+        let mut seen = 0;
+        for off in MicOff::ALL {
+            let (message, title) = match off {
+                MicOff::Muted
+                | MicOff::AccessOff
+                | MicOff::DesktopAppsBlocked
+                | MicOff::Missing
+                | MicOff::Silent => (off.message(), off.notification_title()),
+            };
+            assert!(!message.is_empty() && !title.is_empty(), "{off:?}");
+            assert!(!message.contains(" mic ") && !message.contains('\u{2014}'));
+            assert!(
+                docs.contains(&format!("`{}`", off.code())),
+                "docs/MICROPHONE-OFF.md does not list {}",
+                off.code()
+            );
+            assert!(
+                docs.contains(message),
+                "docs/MICROPHONE-OFF.md lacks: {message}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 5, "a new reason must be added to ALL");
     }
 
     #[test]
