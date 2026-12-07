@@ -380,7 +380,7 @@ export component Disclosure {
         HorizontalLayout {
             alignment: start;
             Rectangle {
-                width: summary-row.preferred-width + 4px;
+                width: summary-row.preferred-width;
                 height: Theme.text-small * Theme.line-height + 8px;
                 accessible-role: button;
                 accessible-label: root.summary;
@@ -416,11 +416,15 @@ export component Disclosure {
                             color: Theme.p.text-secondary;
                         }
                     }
+                    // Chromium rings a summary a pixel outside its box, with
+                    // rounded corners (measured on "Advanced").
                     FocusRing {
-                        width: 100%;
-                        height: 100%;
+                        x: -1px;
+                        y: -1px;
+                        width: parent.width + 2px;
+                        height: parent.height + 2px;
                         shown: press.focus-visible;
-                        radius: 2px;
+                        radius: 4px;
                     }
                 }
             }

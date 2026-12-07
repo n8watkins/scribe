@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { launch } from "./frontend.mjs";
 import { CONTROLS } from "./controls.mjs";
-import { NOTES, TITLES, ORDER, FINDINGS, NOT_CHECKED } from "./notes.mjs";
+import { NOTES, TITLES, ORDER, FINDINGS, NOT_CHECKED, VISIBLE, PAGE_TITLE } from "./notes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -121,7 +121,51 @@ const list = (items) => `<ul class="sum">${items.map((i) => `<li>${fill(i)}</li>
 // A page body for a hosted artifact: no document skeleton, sides that
 // reach the screen edges with safe gutters, and pictures at 1 picture pixel
 // to 1 screen pixel (they are 2x, so twice the size on a normal monitor).
-const html = `<title>Scribe Widget Kit Comparison</title>
+// "At a glance": every control with a Today picture counted by its worst
+// Midnight state, the differences seen by eye (notes.mjs), the thumbnails
+// counted the same way, and what nobody checked.
+const compared = ORDER.filter((c) => CONTROLS[c]);
+const kitOnly = ORDER.filter((c) => !CONTROLS[c]);
+// Bucketed by the percentage as printed (one decimal).
+const r1 = (s) => Math.round(s * 1000) / 10;
+const buckets = [
+  ["Under 3%", (s) => r1(s) < 3],
+  ["3 to 8%", (s) => r1(s) >= 3 && r1(s) <= 8],
+  ["Above 8%", (s) => r1(s) > 8],
+];
+const named = (c) => `${esc(TITLES[c] ?? c)} ${(worstOf(c) * 100).toFixed(1)}`;
+const glanceCards = buckets
+  .map(([title, test]) => {
+    const hits = compared.filter((c) => test(worstOf(c)));
+    return `<div><h3>${title}</h3><div class="big">${hits.length} control${hits.length === 1 ? "" : "s"}</div><p class="names">${hits.map(named).join(", ")}</p></div>`;
+  })
+  .join("");
+const thumbShares = [];
+for (const c of compared) {
+  for (const t of Object.values(report[c] ?? {})) {
+    for (const [theme, d] of Object.entries(t)) {
+      if (theme !== "midnight" && d) thumbShares.push({ c, share: d.share });
+    }
+  }
+}
+const over = thumbShares.filter((t) => r1(t.share) > 8);
+const overBy = {};
+for (const t of over) overBy[t.c] = (overBy[t.c] ?? 0) + 1;
+const overText = Object.entries(overBy)
+  .sort((a, b) => b[1] - a[1])
+  .map(([c, n]) => `${n} ${esc(TITLES[c] ?? c)}`)
+  .join(", ");
+const glanceSection = `<section id="glance"><h2>At a glance</h2>
+<p class="note">${compared.length} controls have a Today picture to compare${kitOnly.length ? `, and the ${kitOnly.map((c) => esc(TITLES[c] ?? c).toLowerCase()).join(", ")} ${kitOnly.length === 1 ? "has" : "have"} none (no page uses ${kitOnly.length === 1 ? "one" : "them"} today)` : ""}. Each control is counted by its worst state in the main pictures, using the percentage printed beside each state. The percentage counts every pixel that differs, including the edges of letters, so a high number does not always mean a visible difference.</p>
+<div class="glance">${glanceCards}</div>
+<h3>Visibly different to the eye (default theme unless noted)</h3>
+${list(VISIBLE)}
+<h3>Other themes (${thumbShares.length} small pairs)</h3>
+<p class="note">${thumbShares.filter((t) => r1(t.share) < 3).length} pairs under 3%, ${thumbShares.filter((t) => r1(t.share) >= 3 && r1(t.share) <= 8).length} from 3 to 8%, and ${over.length} above 8%${over.length ? `: ${overText}` : ""}. Small pictures weigh letter edges more, so their percentages run higher than the main pictures'.</p>
+<h3>What nobody checked</h3>
+${list(NOT_CHECKED)}</section>`;
+
+const html = `<title>${PAGE_TITLE}</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 :root { --bg: #f6f7f9; --fg: #1b1f24; --muted: #5b6470; --line: #d9dde3; --card: #ffffff; --accent: #0b6bcb; color-scheme: light; }
@@ -162,15 +206,21 @@ summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 .tpair .lab { color: var(--muted); font-size: 9px; letter-spacing: .04em; text-transform: uppercase; line-height: 1.2; }
 .tpair .lab.k { margin-top: 2px; }
 .tpair img { display: block; max-width: 100%; height: auto; }
+.glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; margin: 10px 0 0; }
+.glance > div { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.glance h3 { margin: 0 0 4px; font-size: 15px; }
+.glance .big { font-size: 28px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.glance p { margin: 4px 0; font-size: 13px; }
+.glance .names { color: var(--muted); }
 </style>
 <main>
-<h1>Scribe Widget Kit Comparison</h1>
+<h1>${PAGE_TITLE}</h1>
 <p class="lead">Each control of Scribe's planned native Windows interface (built with Slint) is shown twice: <b>Today</b> is how the current window draws it (the real frontend in headless Chromium), and <b>Kit</b> is how the new Slint kit draws it (software renderer, headless). Both are drawn in the same states, each control alone over the color behind it on its page, and shown at twice the size, one picture pixel to one screen pixel on a normal monitor.</p>
-<p class="lead">The main pictures use the default theme (Midnight). Under each control, "The other themes" opens Ocean, Slate, Emerald, Violet, Pewter and a custom theme as small pictures, Today above and Kit below. The percentage next to each state is the share of pixels that differ by more than 24 of 255 in a channel; text edges alone account for about 1 to 5%.</p>
+<p class="lead">The main pictures use the default theme (Midnight). Under each control, "The other themes" opens Ocean, Slate, Emerald, Violet, Pewter and a custom theme as small pictures, Today above and Kit below. The percentage next to each state is the share of pixels that differ by more than 24 of 255 in a channel; text edges alone account for about 1 to 7% of a small picture.</p>
+${glanceSection}
 <section id="findings"><h2>Where the match is off</h2>
 ${list(FINDINGS)}
-<h3>What was not checked</h3>
-${list(NOT_CHECKED)}</section>
+</section>
 <nav>${toc}</nav>
 ${sections.join("\n")}
 </main>

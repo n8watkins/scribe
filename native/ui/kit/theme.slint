@@ -404,7 +404,12 @@ export global Theme {
     out property <color> native-border: p.light ? #767676 : #858585;
     out property <color> native-border-hover: p.light ? #4f4f4f : #acacac;
     out property <color> native-border-disabled: p.light ? #c5c5c5 : #626262;
-    out property <color> native-check: p.light ? #ffffff : #3b3b3b;
+    // The check mark in a checked box, and the gap between a checked
+    // radio's ring and dot: Chromium picks white or dark, whichever
+    // contrasts more with the accent (measured: white on Violet's and
+    // Pewter's accents, dark on the others; the two contrasts are equal at
+    // a luminance of 0.264 against #3b3b3b).
+    out property <color> native-check: Presets.luminance(p.accent) < 0.264 ? #ffffff : p.light ? #101010 : #3b3b3b;
     // (Chromium on Linux; WebView2 on Windows may use the system highlight.)
     out property <color> selection: p.light ? #2f63ce : #0237a4;
     out property <color> selection-text: p.light ? #ffffff : p.text;

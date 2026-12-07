@@ -329,7 +329,11 @@ export component OutsetStopButton {
     in property <bool> enabled <=> press.enabled;
     callback clicked <=> press.clicked;
     property <length> line: Theme.text-body * Theme.line-height;
-    height: root.line + 2px + 4px;
+    // Its own height, or taller when its row stretches it (the dialog's
+    // actions are a flex row, so it takes the Cancel button's 28 px), with
+    // the text centered as a browser button centers it.
+    min-height: root.line + 2px + 4px;
+    preferred-height: self.min-height;
     preferred-width: label.preferred-width + 12px + 4px;
     min-width: self.preferred-width;
     accessible-role: button;
@@ -374,7 +378,7 @@ export component OutsetStopButton {
         }
         label := Label {
             x: 8px;
-            y: 3px;
+            y: (parent.height - self.height) / 2;
             text: root.text;
             color: Theme.dim-on(Theme.stop-text, Theme.stop-bg, root.enabled);
         }

@@ -366,11 +366,11 @@ export component Cell inherits Window {
                     text: "Refresh";
                 }
             }
-            // The line and the summary only, as the capture clips it.
+            // The line and the summary only, as the capture frames it (the
+            // focus ring may reach past them, as today's does).
             if control == "disclosure": Rectangle {
                 width: 372px;
                 height: 31px;
-                clip: true;
                 Disclosure {
                     y: 0;
                     width: 372px;
@@ -380,9 +380,10 @@ export component Cell inherits Window {
             }
             if control == "theme-card": ThemeCard {
                 width: 174px;
-                name: "Ocean";
-                description: "Deep teal, sky-blue accent";
-                swatches: [#04141c, #0a2230, #2dd4bf, #38bdf8, #ecfeff];
+                // Ocean, or Midnight in the Ocean theme, where Ocean is chosen.
+                name: Theme.name == ThemeName.ocean ? "Midnight" : "Ocean";
+                description: Theme.name == ThemeName.ocean ? "Deep navy, cyan accent" : "Deep teal, sky-blue accent";
+                swatches: Theme.name == ThemeName.ocean ? [#070b14, #0d1320, #22d3ee, #38bdf8, #f8fafc] : [#04141c, #0a2230, #2dd4bf, #38bdf8, #ecfeff];
             }
             if control == "theme-card-active": ThemeCard {
                 width: 174px;

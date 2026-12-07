@@ -227,6 +227,8 @@ export const CONTROLS = {
     states: ["closed", "open", "focused"],
     set: { open: withProp("open", true) },
   },
-  "theme-card": { page: "Appearance", sel: "main .theme-card", text: "Ocean", states: ["rest", "hover", "focused"] },
+  // The first card that is not the chosen theme: Ocean, or Midnight when the
+  // theme is Ocean (the gallery draws the same).
+  "theme-card": { page: "Appearance", sel: "main .theme-card:not(.is-active)", states: ["rest", "hover", "focused"] },
   "theme-card-active": { page: "Appearance", sel: "main .theme-card.is-active", states: ["rest"] },
 };

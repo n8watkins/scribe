@@ -153,7 +153,7 @@ export component Radio {
             border-color: root.checked ? Theme.fade(Theme.p.accent, root.enabled ? 1 : 0.5)
                 : !root.enabled ? Theme.native-border-disabled
                 : press.hovered ? Theme.native-border-hover : Theme.native-border;
-            background: Theme.native-fill;
+            background: root.checked ? Theme.native-check : Theme.native-fill;
         }
         if root.checked: Rectangle {
             x: 3px;

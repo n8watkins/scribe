@@ -93,3 +93,16 @@ export const NOT_CHECKED = [
   "Pictures are still frames, so motion (hover fades, the switch sliding) is not shown.",
   "A paragraph whose link stays on its last line after wrapping (the Kit lays those out word by word) does not occur on these pictures.",
 ];
+
+export const PAGE_TITLE = "Scribe Widget Kit Comparison Round 3";
+
+// What still looks different by eye, filled in after looking at this
+// run's pictures (the counts above cannot tell letter edges from a real
+// difference).
+export const VISIBLE = [
+  "<b>Color field.</b> A different design on purpose: a swatch and palette plus the hex field instead of the browser's color input.",
+  "<b>Kit-only designs.</b> The drop-down's open list, the calendar and the color palette have no Today picture, and the slider has no page today.",
+  "<b>Date filter at normal size (thumbnails).</b> The Kit's field is 6 to 7 px wider than today's (136 px at normal size, 142 px at twice the size, where the main pictures match).",
+  "<b>Radio, checked, at normal size (thumbnails).</b> The colors now match in every theme (a white gap between ring and dot on Violet and Pewter, dark on the others); Chromium's ring edge is a little softer than the Kit's, {pct:radio/checked} in the main picture and up to about 9% in the thumbnails.",
+  "<b>\"More\" link, focused, at normal size (thumbnails).</b> The ring sits within about a pixel of today's; in a 50 by 36 pixel picture that is a large share.",
+];
