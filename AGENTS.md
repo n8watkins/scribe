@@ -9,3 +9,7 @@
 - Don't bump versions, edit CHANGELOG.md or releases.json, or create tags by hand: `npm run release` does all of it.
 - Land changes through pull requests: a pre-push hook blocks pushing straight to main or a release branch, force pushes and moving release tags. Don't get around it with `--no-verify` or `RELEASE_KIT_ALLOW_DIRECT_PUSH=1` (that is for emergencies the owner asks for, and a Direct push alarm reports it either way).
 <!-- /release-kit -->
+
+## Two user interfaces
+
+- Scribe has a Windows native UI (Slint, planned) and the Tauri UI over one engine; see `docs/PARITY.md`. A user-facing change is made in both UIs, or recorded as a gap in `docs/PARITY.md` in the same pull request.
