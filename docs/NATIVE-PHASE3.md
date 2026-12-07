@@ -50,7 +50,9 @@ It depends on nothing, and it is the longest chain before Phase 4, because Phase
 - Then two more ordinary stable releases, so the native updater (not the fallback) installs twice in a row on the owner's PC.
 - The owner decides each one by saying "release A", and so on, and then says "gate ok" when the log shows the two installs.
 
-Today the newest stable release is v0.16.3 from 2026-11-25, and none of Phase 2 has reached a stable release; only Scribe Dev carries it.
+v0.17.0, published on 2026-12-07 from the `release/0.17` branch, carries steps 0 to 6 of Phase 2, so releases A, B and C went out together: logging, the single-copy guard, start at sign-in, notifications and links, hotkeys, and the native updater in verify-only mode (it checks, downloads and verifies beside the plugin, which still installs).
+v0.18.0, cut from main, is release D: the native updater installs (step 7), with the plugin as the fallback, and it brings the beta channel and the end of Scribe Dev.
+So the native updater's first install in the wild is the update after v0.18.0, and the gate's two consecutive stable installs come from the releases after that.
 
 ## The stages, in order
 

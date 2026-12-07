@@ -212,6 +212,8 @@ Stable releases go out only on the owner's word, and the grouping, decided 2026-
 4. **Release D:** step 7, the native updater installs, with the plugin as a fallback.
    The D to E update is the first native install in the wild; from then on every update is one more.
 
+As shipped: releases A, B and C went out together as v0.17.0 on 2026-12-07 (from `release/0.17`, steps 0 to 6, the native updater verifying only), and release D is v0.18.0 from main.
+
 Phase 4 waits until the native updater (not the fallback) has installed at least two consecutive stable releases on the owner's PC, which the log shows (step 7), and one beta version installed over his real copy.
 The gate named one Scribe Dev update until 2026-12-07, when the owner retired Scribe Dev for the beta channel.
 
