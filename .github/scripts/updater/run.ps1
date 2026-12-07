@@ -653,6 +653,10 @@ try {
   Check "beta to final: the final release logs the install" ($null -ne $installed)
   Check "beta to final: status.json reports 0.99.0" ((Wait-StatusVersion "0.99.0") -eq "0.99.0")
   Stop-Scribe
+  # Each setup ran from its download folder, which stays until it is a day
+  # old ("old folders" proves that removal); the scenarios below check that
+  # their own attempts leave none, so these two go now.
+  foreach ($folder in Update-Folders) { Remove-Item $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 
   Write-Host "Scenario: a beta copy opts out and keeps its version"
   Uninstall-Nsis $stable
