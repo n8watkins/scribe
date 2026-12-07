@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # main's commit too, for the build the plugin installs from.
+          # the full history too, for the pinned plugin-era commit the plugin installs from.
           fetch-depth: 0
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -258,18 +258,20 @@ jobs:
             if (-not $text.Contains("n8-update: loopback-http test feature compiled in")) { throw "$($build.Name) lacks n8-update's loopback marker, so release.yml's check is blind" }
           }
 
-      # main's build, which still installs through the plugin in its webview,
+      # The last build that still installs through the plugin in its webview,
       # as 0.97.0: the release before step 7, which every real install
-      # updates from.
-      - name: Build main's Scribe as 0.97.0
+      # updates from. It is pinned to the commit before the native updater
+      # landed (#195), because main itself now updates natively and no longer
+      # plays the plugin's part.
+      - name: Build the plugin-era Scribe as 0.97.0
         shell: pwsh
         env:
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
           CARGO_TARGET_DIR: ${{ github.workspace }}\target
         run: |
           $main = "$env:RUNNER_TEMP\scribe-main"
-          git worktree add --detach $main origin/main
-          if ($LASTEXITCODE -ne 0) { throw "Checking out main failed" }
+          git worktree add --detach $main 599c545b719d5169b571a5b60137021229f4137d
+          if ($LASTEXITCODE -ne 0) { throw "Checking out the plugin-era commit failed" }
           New-Item -ItemType Directory -Force -Path "$main\app\src-tauri\resources\bin\windows" | Out-Null
           Copy-Item "$env:RUNNER_TEMP\whisper-cpu\*.exe" "$main\app\src-tauri\resources\bin\windows"
           Push-Location "$main\app"
