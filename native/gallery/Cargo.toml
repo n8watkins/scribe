@@ -1,0 +1,37 @@
+# The widget gallery of Scribe's native Windows interface: every control of
+# the kit (native/ui/kit) in every state, drawn headless by Slint's software
+# renderer, and the golden-picture test that guards them.
+#
+# A workspace of its own with its own Cargo.lock for now, so it depends on
+# neither the root workspace nor the shell's (native/); it joins the shell's
+# workspace once both have merged.
+[workspace]
+
+[package]
+name = "scribe-native-gallery"
+version = "0.0.0"
+edition = "2024"
+# Slint 1.19 needs 1.95.
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+png = "0.18.1"
+serde_json = "1.0.154"
+# The version the slint trial, Traybay and Pulse use; software renderer only
+# (Traybay D41), and no window system: the gallery draws on its own
+# headless platform.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+# The kit's icons are SVG. The shell's winit backend turns on Slint's SVG
+# decoder; the gallery has no backend, so it asks for the decoder itself.
+i-slint-core = { version = "=1.19.1", default-features = false, features = ["svg", "image-decoders"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"

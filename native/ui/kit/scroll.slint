@@ -1,0 +1,60 @@
+// A scroll area with today's scroll bar (`::-webkit-scrollbar`): a 10 px
+// gutter with no track and a round accent thumb, brighter under the
+// mouse. The gutter is always reserved (`scrollbar-gutter:
+// stable`), so content does not move when the bar appears.
+import { Theme } from "theme.slint";
+
+export component ScrollArea {
+    // The content's height; the content goes in as children.
+    in property <length> content-height;
+    in-out property <length> scroll-y <=> flick.content-y;
+    out property <length> visible-height: flick.height;
+    property <bool> scrolls: root.content-height > flick.height + 0.5px;
+    property <length> thumb-height: max(20px, flick.height * flick.height / max(1px, root.content-height));
+    property <length> travel: flick.height - root.thumb-height;
+    property <float> share: root.scrolls ? -flick.content-y / (root.content-height - flick.height) : 0;
+    accessible-role: none;
+
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: root.width - Theme.scrollbar;
+        height: root.height;
+        content-width: self.width;
+        content-height: max(root.content-height, self.height);
+        @children
+    }
+    if root.scrolls: Rectangle {
+        x: root.width - Theme.scrollbar;
+        width: Theme.scrollbar;
+        height: root.height;
+        // `border: 2px solid rgba(var(--scribe-surface-rgb), 0.9);
+        // background-clip: padding-box`: the accent inside a ring of the
+        // surface color.
+        thumb := Rectangle {
+            x: 0;
+            y: root.travel * root.share;
+            width: parent.width;
+            height: root.thumb-height;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.inset(0.9);
+            background: touch.has-hover || touch.pressed ? Theme.p.scrollbar-thumb-hover : Theme.p.scrollbar-thumb;
+        }
+        touch := TouchArea {
+            property <length> grab;
+            property <length> start;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.grab = self.mouse-y;
+                    self.start = -flick.content-y;
+                }
+            }
+            moved => {
+                if self.pressed && root.travel > 0 {
+                    flick.content-y = -clamp(self.start + (self.mouse-y - self.grab) * (root.content-height - flick.height) / root.travel, 0px, root.content-height - flick.height);
+                }
+            }
+        }
+    }
+}

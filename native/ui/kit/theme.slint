@@ -1,0 +1,513 @@
+// Scribe's look as tokens: the six color themes and the custom theme of
+// today's window (app/src/App.css, `:root` and the `[data-theme]` blocks;
+// app/src/lib/customTheme.ts for the custom one), its type and its sizes.
+// Every kit widget reads its colors here and never names one of its own;
+// the few colors App.css keeps fixed in every theme (the slate lines, the
+// status reds and greens) are here too, by the CSS value they copy.
+//
+// The shell sets `Theme.name` (and `Theme.custom` for the custom theme)
+// from the user's setting; everything else follows.
+
+export enum ThemeName { midnight, ocean, slate, emerald, violet, daylight, custom }
+
+// The custom theme's five core colors (`settings.customTheme`).
+export struct CustomColors {
+    background: color,
+    surface: color,
+    accent: color,
+    text: color,
+    text-muted: color,
+}
+
+// The `--scribe-*` variables of one theme, by their CSS names without the
+// prefix. `surface` is `--scribe-surface-rgb` as a color: CSS gives it an
+// alpha at each use, `Theme.inset(alpha)` here. `light` is the theme's
+// `color-scheme` (Pewter only), which picks the light variants of the
+// controls Chromium draws itself (check boxes, the date field's icon).
+export struct Palette {
+    bg: color,
+    bg-elevated: color,
+    sidebar-bg: color,
+    card-gradient-top: color,
+    card-gradient-bottom: color,
+    glow-1: color,
+    glow-2: color,
+    border: color,
+    surface: color,
+    surface-solid: color,
+    surface-strong: color,
+    surface-sunken: color,
+    surface-raised: color,
+    surface-kbd: color,
+    accent: color,
+    accent-strong: color,
+    accent-bright: color,
+    accent-on: color,
+    accent-soft: color,
+    accent-glow: color,
+    accent-ring: color,
+    scrollbar-thumb: color,
+    scrollbar-thumb-hover: color,
+    text: color,
+    text-secondary: color,
+    text-muted: color,
+    text-faint: color,
+    danger: color,
+    success: color,
+    warning: color,
+    info: color,
+    light: bool,
+}
+
+// The preset palettes, value for value from App.css.
+export global Presets {
+    // `:root` and `[data-theme="midnight"]` (the default).
+    out property <Palette> midnight: {
+        bg: #070b14,
+        bg-elevated: #0d1320,
+        sidebar-bg: rgba(13, 19, 32, 0.86),
+        card-gradient-top: rgba(23, 32, 51, 0.82),
+        card-gradient-bottom: rgba(13, 19, 32, 0.92),
+        glow-1: rgba(34, 211, 238, 0.11),
+        glow-2: rgba(139, 92, 246, 0.1),
+        border: rgba(148, 163, 184, 0.18),
+        surface: #070b14,
+        surface-solid: #111827,
+        surface-strong: #1e293b,
+        surface-sunken: #0b1220,
+        surface-raised: #0b1322,
+        surface-kbd: #070b14,
+        accent: #22d3ee,
+        accent-strong: #38bdf8,
+        accent-bright: #67e8f9,
+        accent-on: #06111f,
+        accent-soft: rgba(34, 211, 238, 0.24),
+        accent-glow: rgba(34, 211, 238, 0.08),
+        accent-ring: rgba(34, 211, 238, 0.12),
+        scrollbar-thumb: rgba(34, 211, 238, 0.28),
+        scrollbar-thumb-hover: rgba(34, 211, 238, 0.5),
+        text: #f8fafc,
+        text-secondary: #cbd5e1,
+        text-muted: #94a3b8,
+        text-faint: #7e8ea4,
+        danger: #fca5a5,
+        success: #86efac,
+        warning: #fcd34d,
+        info: #bfdbfe,
+        light: false,
+    };
+    out property <Palette> ocean: {
+        bg: #04141c,
+        bg-elevated: #0a2230,
+        sidebar-bg: rgba(10, 34, 48, 0.88),
+        card-gradient-top: rgba(15, 48, 66, 0.82),
+        card-gradient-bottom: rgba(8, 28, 40, 0.92),
+        glow-1: rgba(45, 212, 191, 0.14),
+        glow-2: rgba(56, 189, 248, 0.12),
+        border: rgba(125, 211, 252, 0.2),
+        surface: #070b14,
+        surface-solid: #111827,
+        surface-strong: #1e293b,
+        surface-sunken: #0b1220,
+        surface-raised: #0b1322,
+        surface-kbd: #070b14,
+        accent: #2dd4bf,
+        accent-strong: #38bdf8,
+        accent-bright: #5eead4,
+        accent-on: #042029,
+        accent-soft: rgba(45, 212, 191, 0.26),
+        accent-glow: rgba(45, 212, 191, 0.1),
+        accent-ring: rgba(45, 212, 191, 0.14),
+        scrollbar-thumb: rgba(34, 211, 238, 0.28),
+        scrollbar-thumb-hover: rgba(34, 211, 238, 0.5),
+        text: #ecfeff,
+        text-secondary: #bae6fd,
+        text-muted: #7dd3fc,
+        text-faint: #67a4c2,
+        danger: #fca5a5,
+        success: #86efac,
+        warning: #fcd34d,
+        info: #bfdbfe,
+        light: false,
+    };
+    out property <Palette> slate: {
+        bg: #0b0e14,
+        bg-elevated: #151a23,
+        sidebar-bg: rgba(21, 26, 35, 0.9),
+        card-gradient-top: rgba(33, 40, 54, 0.82),
+        card-gradient-bottom: rgba(18, 23, 31, 0.92),
+        glow-1: rgba(129, 140, 248, 0.1),
+        glow-2: rgba(148, 163, 184, 0.08),
+        border: rgba(148, 163, 184, 0.2),
+        surface: #070b14,
+        surface-solid: #111827,
+        surface-strong: #1e293b,
+        surface-sunken: #0b1220,
+        surface-raised: #0b1322,
+        surface-kbd: #070b14,
+        accent: #818cf8,
+        accent-strong: #a5b4fc,
+        accent-bright: #c7d2fe,
+        accent-on: #0d1020,
+        accent-soft: rgba(129, 140, 248, 0.26),
+        accent-glow: rgba(129, 140, 248, 0.1),
+        accent-ring: rgba(129, 140, 248, 0.14),
+        scrollbar-thumb: rgba(34, 211, 238, 0.28),
+        scrollbar-thumb-hover: rgba(34, 211, 238, 0.5),
+        text: #f1f5f9,
+        text-secondary: #cbd5e1,
+        text-muted: #94a3b8,
+        text-faint: #8695aa,
+        danger: #fca5a5,
+        success: #86efac,
+        warning: #fcd34d,
+        info: #bfdbfe,
+        light: false,
+    };
+    out property <Palette> emerald: {
+        bg: #05140d,
+        bg-elevated: #0a2117,
+        sidebar-bg: rgba(8, 32, 22, 0.88),
+        card-gradient-top: rgba(13, 48, 33, 0.82),
+        card-gradient-bottom: rgba(7, 28, 19, 0.92),
+        glow-1: rgba(52, 211, 153, 0.14),
+        glow-2: rgba(16, 185, 129, 0.1),
+        border: rgba(110, 231, 183, 0.2),
+        surface: #070b14,
+        surface-solid: #111827,
+        surface-strong: #1e293b,
+        surface-sunken: #0b1220,
+        surface-raised: #0b1322,
+        surface-kbd: #070b14,
+        accent: #10b981,
+        accent-strong: #34d399,
+        accent-bright: #6ee7b7,
+        accent-on: #03130c,
+        accent-soft: rgba(16, 185, 129, 0.26),
+        accent-glow: rgba(16, 185, 129, 0.1),
+        accent-ring: rgba(16, 185, 129, 0.14),
+        scrollbar-thumb: rgba(34, 211, 238, 0.28),
+        scrollbar-thumb-hover: rgba(34, 211, 238, 0.5),
+        text: #ecfdf5,
+        text-secondary: #bbf7d0,
+        text-muted: #86c5a3,
+        text-faint: #6fa087,
+        danger: #fca5a5,
+        success: #86efac,
+        warning: #fcd34d,
+        info: #bfdbfe,
+        light: false,
+    };
+    out property <Palette> violet: {
+        bg: #0c0a1a,
+        bg-elevated: #181233,
+        sidebar-bg: rgba(24, 18, 51, 0.9),
+        card-gradient-top: rgba(40, 30, 74, 0.82),
+        card-gradient-bottom: rgba(20, 15, 40, 0.92),
+        glow-1: rgba(167, 139, 250, 0.14),
+        glow-2: rgba(217, 70, 239, 0.1),
+        border: rgba(196, 181, 253, 0.2),
+        surface: #070b14,
+        surface-solid: #111827,
+        surface-strong: #1e293b,
+        surface-sunken: #0b1220,
+        surface-raised: #0b1322,
+        surface-kbd: #070b14,
+        accent: #8b5cf6,
+        accent-strong: #a78bfa,
+        accent-bright: #c4b5fd,
+        accent-on: #100b20,
+        accent-soft: rgba(167, 139, 250, 0.26),
+        accent-glow: rgba(167, 139, 250, 0.1),
+        accent-ring: rgba(167, 139, 250, 0.14),
+        scrollbar-thumb: rgba(34, 211, 238, 0.28),
+        scrollbar-thumb-hover: rgba(34, 211, 238, 0.5),
+        text: #f5f3ff,
+        text-secondary: #ddd6fe,
+        text-muted: #a99fce,
+        text-faint: #968bbd,
+        danger: #fca5a5,
+        success: #86efac,
+        warning: #fcd34d,
+        info: #bfdbfe,
+        light: false,
+    };
+    // Pewter, stored as "daylight" for older settings.
+    out property <Palette> daylight: {
+        bg: #d6dadf,
+        bg-elevated: #e8ebef,
+        sidebar-bg: rgba(232, 235, 239, 0.92),
+        card-gradient-top: rgba(255, 255, 255, 0.7),
+        card-gradient-bottom: rgba(232, 235, 239, 0.9),
+        glow-1: rgba(7, 89, 133, 0.06),
+        glow-2: rgba(71, 85, 105, 0.05),
+        border: rgba(31, 41, 55, 0.14),
+        surface: #d6dadf,
+        surface-solid: #cdd2d8,
+        surface-strong: #9aa3ad,
+        surface-sunken: #ccd1d7,
+        surface-raised: #eef1f4,
+        surface-kbd: #e2e6ea,
+        accent: #075985,
+        accent-strong: #0c4a6e,
+        accent-bright: #0369a1,
+        accent-on: #f8fafc,
+        accent-soft: rgba(7, 89, 133, 0.18),
+        accent-glow: rgba(7, 89, 133, 0.08),
+        accent-ring: rgba(7, 89, 133, 0.16),
+        scrollbar-thumb: rgba(7, 89, 133, 0.32),
+        scrollbar-thumb-hover: rgba(7, 89, 133, 0.55),
+        text: #1f2937,
+        text-secondary: #374151,
+        text-muted: #4b5563,
+        text-faint: #525c6a,
+        danger: #991b1b,
+        success: #166534,
+        warning: #92400e,
+        info: #1e40af,
+        light: true,
+    };
+
+    // customTheme.ts, function for function. JavaScript's `Math.round`
+    // and Slint's `round` agree on the non-negative numbers used here.
+    public pure function lighten(c: color, amt: float) -> color {
+        return rgb(round(c.red + (255 - c.red) * amt), round(c.green + (255 - c.green) * amt), round(c.blue + (255 - c.blue) * amt));
+    }
+    public pure function darken(c: color, amt: float) -> color {
+        return rgb(round(c.red * (1 - amt)), round(c.green * (1 - amt)), round(c.blue * (1 - amt)));
+    }
+    public pure function mix(a: color, b: color, t: float) -> color {
+        return rgb(round(a.red + (b.red - a.red) * t), round(a.green + (b.green - a.green) * t), round(a.blue + (b.blue - a.blue) * t));
+    }
+    pure function linear(channel: int) -> float {
+        let s = channel / 255;
+        return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
+    }
+    public pure function luminance(c: color) -> float {
+        return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue);
+    }
+
+    // `deriveCustomThemeVars`: the five core colors used directly, the rest
+    // stepped off them. The semantic colors are `:root`'s, as the custom
+    // theme inherits them, and its color-scheme stays dark.
+    public pure function custom(c: CustomColors) -> Palette {
+        return {
+            bg: c.background,
+            bg-elevated: c.surface,
+            sidebar-bg: c.surface.with-alpha(0.9),
+            card-gradient-top: lighten(c.surface, 0.06).with-alpha(0.82),
+            card-gradient-bottom: c.background.with-alpha(0.92),
+            glow-1: c.accent.with-alpha(0.12),
+            glow-2: c.accent.with-alpha(0.08),
+            border: c.text.with-alpha(0.18),
+            surface: c.background,
+            surface-solid: lighten(c.surface, 0.02),
+            surface-strong: lighten(c.surface, 0.08),
+            surface-sunken: darken(c.surface, 0.04),
+            surface-raised: darken(c.surface, 0.02),
+            surface-kbd: darken(c.background, 0.02),
+            accent: c.accent,
+            accent-strong: lighten(c.accent, 0.1),
+            accent-bright: lighten(c.accent, 0.2),
+            accent-on: luminance(c.accent) > 0.5 ? darken(c.background, 0.05) : #f8fafc,
+            accent-soft: c.accent.with-alpha(0.26),
+            accent-glow: c.accent.with-alpha(0.1),
+            accent-ring: c.accent.with-alpha(0.14),
+            scrollbar-thumb: c.accent.with-alpha(0.3),
+            scrollbar-thumb-hover: c.accent.with-alpha(0.55),
+            text: c.text,
+            text-secondary: mix(c.text, c.text-muted, 0.5),
+            text-muted: c.text-muted,
+            text-faint: mix(c.text-muted, c.background, 0.2),
+            danger: midnight.danger,
+            success: midnight.success,
+            warning: midnight.warning,
+            info: midnight.info,
+            light: false,
+        };
+    }
+}
+
+export global Theme {
+    in-out property <ThemeName> name: ThemeName.midnight;
+    // Today's default custom colors (the backend's `CustomTheme::default`).
+    in-out property <CustomColors> custom: {
+        background: #0b0e14,
+        surface: #151a23,
+        accent: #818cf8,
+        text: #f1f5f9,
+        text-muted: #94a3b8,
+    };
+    // The font. Today's stack is `Inter, "Segoe UI Variable", "Segoe UI",
+    // system-ui`; Windows has no Inter unless the user installed it, so the
+    // shell draws Segoe UI Variable, and the golden pictures draw the Inter
+    // the gallery bundles (`gallery::set_test_font`).
+    in-out property <string> font-family: "Segoe UI Variable Text";
+    // The font's ascent and descent (`hhea`) as fractions of its size:
+    // Segoe UI Variable's 2210 and 514 of 2048 units by default; the gallery
+    // sets Inter's for the pictures.
+    in-out property <float> ascent: 2210 / 2048;
+    in-out property <float> descent: 514 / 2048;
+    // The browser's monospace font (`kbd`, `code`): Consolas on Windows,
+    // with its Windows ascent and descent (1884 and 514 of 2048; not yet
+    // checked against Edge); the gallery sets DejaVu Sans Mono, which
+    // Chromium uses on Linux.
+    in-out property <string> mono-family: "Consolas";
+    in-out property <float> mono-ascent: 1884 / 2048;
+    in-out property <float> mono-descent: 514 / 2048;
+
+    // The active palette: every widget reads `Theme.p.<name>`.
+    out property <Palette> p: name == ThemeName.ocean ? Presets.ocean
+        : name == ThemeName.slate ? Presets.slate
+        : name == ThemeName.emerald ? Presets.emerald
+        : name == ThemeName.violet ? Presets.violet
+        : name == ThemeName.daylight ? Presets.daylight
+        : name == ThemeName.custom ? Presets.custom(custom)
+        : Presets.midnight;
+
+    // `rgba(var(--scribe-surface-rgb), alpha)`: the translucent inset of
+    // rows, fields and panels.
+    public pure function inset(alpha: float) -> color {
+        return p.surface.with-alpha(alpha);
+    }
+    // `rgba(148, 163, 184, alpha)`: the slate lines and borders App.css
+    // keeps the same in every theme.
+    public pure function line(alpha: float) -> color {
+        return rgba(148, 163, 184, alpha);
+    }
+    // Fixed status colors App.css keeps the same in every theme.
+    public pure function red(alpha: float) -> color {
+        return rgba(239, 68, 68, alpha);
+    }
+    public pure function deep-red(alpha: float) -> color {
+        return rgba(127, 29, 29, alpha);
+    }
+    public pure function green(alpha: float) -> color {
+        return rgba(34, 197, 94, alpha);
+    }
+    public pure function amber(alpha: float) -> color {
+        return rgba(245, 158, 11, alpha);
+    }
+    public pure function blue(alpha: float) -> color {
+        return rgba(59, 130, 246, alpha);
+    }
+    // `.stop-button` and the title bar's close button.
+    out property <color> stop-bg: #dc2626;
+    out property <color> stop-text: #fff5f5;
+    out property <color> close-hover: #e11d48;
+    // What Chromium draws itself in today's window: the placeholder text,
+    // the native check box and radio (with `accent-color`), the text
+    // selection and the date field's highlighted part, measured from the
+    // captures (native/gallery/web).
+    out property <color> placeholder: #757575;
+    out property <color> native-fill: p.light ? #ffffff : #3b3b3b;
+    out property <color> native-border: p.light ? #767676 : #858585;
+    out property <color> native-border-hover: p.light ? #4f4f4f : #acacac;
+    out property <color> native-border-disabled: p.light ? #c5c5c5 : #626262;
+    out property <color> native-check: p.light ? #ffffff : #3b3b3b;
+    out property <color> selection: p.light ? #b4d7ff : #2f5fa5;
+    // The focused part of a date field (measured in the dark scheme; the
+    // light scheme's is Chromium's selection blue too).
+    out property <color> date-highlight: p.light ? #3d84e6 : #99c8ff;
+    out property <color> date-highlight-text: p.light ? #ffffff : #000000;
+
+    // The modal scrim (`.modal-overlay`): its 2 px backdrop blur is a flat
+    // color here (approved, PHASE3-PLAN section 4).
+    out property <color> scrim: rgba(2, 6, 14, 0.66);
+    // The toast keeps a dark face in every theme (`.toast-notice`).
+    out property <color> toast-bg: rgba(7, 11, 20, 0.94);
+
+    // The card face (`.panel-card` and the others): the gradient over the
+    // elevated base. Widgets draw it as two layers, as CSS does.
+    out property <brush> card-gradient: @linear-gradient(180deg, p.card-gradient-top 0%, p.card-gradient-bottom 100%);
+    // The card face halfway down, as one opaque color.
+    out property <color> card-face: over(over(Presets.mix(p.card-gradient-top, p.card-gradient-bottom, 0.5).with-alpha((p.card-gradient-top.alpha + p.card-gradient-bottom.alpha) / 2 / 255), p.bg-elevated), p.bg);
+
+    // What a disabled control is drawn over. CSS fades a disabled control
+    // as one layer (`opacity: 0.52`); Slint's software renderer fades each
+    // shape on its own, so a faded text over a faded face would show the
+    // face through it. The kit draws a disabled control in opaque colors
+    // instead, each already faded toward this color: the card face unless
+    // the shell (or the gallery) says what is behind.
+    in-out property <color> under: card-face;
+
+    // `c` drawn over the opaque `below`.
+    public pure function over(c: color, below: color) -> color {
+        let a = c.alpha / 255;
+        return rgb(round(c.red * a + below.red * (1 - a)), round(c.green * a + below.green * (1 - a)), round(c.blue * a + below.blue * (1 - a)));
+    }
+    // A color of a disabled control (`button:disabled { opacity: 0.52 }`),
+    // or the color itself when the control is enabled.
+    public pure function dim(c: color, enabled: bool) -> color {
+        return fade(c, enabled ? 1 : 0.52);
+    }
+    // The same with another opacity (Chromium's `select:disabled` is 0.7).
+    public pure function fade(c: color, keep: float) -> color {
+        return keep >= 1 || c.alpha == 0 ? c : Presets.mix(under, over(c, under), keep);
+    }
+    // A color drawn on a control's own `face` (its text, its border), when
+    // the control is disabled: over the face, then faded, so it lands on
+    // the faded face as CSS's one layer would.
+    public pure function dim-on(c: color, face: color, enabled: bool) -> color {
+        return enabled ? c : dim(over(c, over(face, under)), false);
+    }
+    // The same for a shadow, which CSS fades with its control.
+    public pure function dim-shadow(c: color, enabled: bool) -> color {
+        return enabled ? c : c.with-alpha(c.alpha / 255 * 0.52);
+    }
+
+    // Type: `:root { font-size: 13px; line-height: 1.45 }` and the sizes
+    // and weights the window uses.
+    out property <length> text-body: 13px;
+    out property <float> line-height: 1.45;
+    out property <length> text-button: 12px;
+    out property <length> text-compact: 11px;
+    out property <length> text-nav: 12.5px;
+    out property <length> text-group: 10px;
+    out property <length> text-small: 12.5px;
+    out property <length> text-pill: 10.5px;
+    out property <length> text-kbd: 11px;
+    out property <int> weight-button: 760;
+    out property <int> weight-segment: 780;
+    out property <int> weight-heavy: 800;
+    out property <int> weight-pill: 750;
+    out property <int> weight-bold: 700;
+    // `<strong>` and `<h2>`: Chromium's `font-weight: bold` is 700.
+    out property <int> weight-strong: 700;
+
+    // Chromium's own focus ring (`outline: auto`), which today's buttons,
+    // switches and tabs show for keyboard focus: a ring inside the border
+    // box and a halo outside it, in colors that follow the color-scheme.
+    out property <color> focus-ring: p.light ? #101010 : #ffffff;
+    out property <color> focus-halo: p.light ? #ffffff : #101010;
+    out property <length> focus-ring-width: 2px;
+    out property <length> focus-halo-width: 1px;
+
+    // Radii and sizes.
+    out property <length> radius-control: 6px;
+    out property <length> radius-compact: 5px;
+    out property <length> radius-card: 7px;
+    out property <length> radius-dialog: 9px;
+    out property <length> control-height: 28px;
+    out property <length> scrollbar: 10px;
+    // How long a control's colors take to change (`transition: 140ms ease`).
+    out property <duration> quick: 140ms;
+    // The pause before a tooltip shows.
+    out property <duration> tooltip-delay: 500ms;
+
+    // Where a line's baseline sits below the top of its line box (`line`
+    // tall) in Chromium: it rounds the font's ascent and descent to whole
+    // pixels and floors half the leading (Traybay D37, measured in Edge).
+    public pure function css-baseline(size: length, line: length) -> length {
+        let a = round(size * ascent / 1px) * 1px;
+        let d = round(size * descent / 1px) * 1px;
+        return floor((line - a - d) / 2px) * 1px + a;
+    }
+    // Where Slint puts the same baseline: half the leading, unrounded.
+    public pure function slint-baseline(size: length, line: length) -> length {
+        return (line - size * (ascent + descent)) / 2 + size * ascent;
+    }
+    public pure function baseline-shift(size: length, line: length) -> length {
+        return css-baseline(size, line) - slint-baseline(size, line);
+    }
+}

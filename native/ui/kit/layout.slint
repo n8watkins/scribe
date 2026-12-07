@@ -1,0 +1,349 @@
+// What pages are built from: the card (`.panel-card` with its
+// `.section-heading`), the setting row (`.settings-row`), the plain list
+// row (`.history-row`, `.device-row`), the disclosure (`details`) and the
+// text that flows with a link in it.
+import { Theme } from "theme.slint";
+import { Label, WrapLabel, Icon, IconName, FocusRing } from "base.slint";
+import { Pressable, LinkButton } from "buttons.slint";
+
+// Words that wrap as one paragraph with an optional link after the last
+// one (`description <button class="setting-more">More</button>`). Slint's
+// text cannot say where its last line ends, so the words are laid out one
+// by one (Traybay D37); give them as `words` (the shell splits the text
+// on spaces) and the link as `link`.
+export component FlowText {
+    in property <[string]> words;
+    in property <string> link;
+    in property <length> font-size: Theme.text-small;
+    in property <float> line-height: Theme.line-height;
+    in property <brush> color: Theme.p.text-muted;
+    callback link-clicked;
+    property <length> line: root.font-size * root.line-height;
+    // A space's width: "x x" less "xx" (a lone space measures nothing).
+    property <length> space: spaced.preferred-width - unspaced.preferred-width;
+    accessible-role: none;
+
+    spaced := Text {
+        visible: false;
+        text: "x x";
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+    }
+    unspaced := Text {
+        visible: false;
+        text: "xx";
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+    }
+    FlexboxLayout {
+        spacing-horizontal: root.space;
+        spacing-vertical: 0px;
+        for word in root.words: Label {
+            min-width: self.preferred-width;
+            text: word;
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        if root.link != "": LinkButton {
+            text: root.link;
+            font-size: root.font-size;
+            line-height: root.line-height;
+            clicked => {
+                root.link-clicked();
+            }
+        }
+    }
+}
+
+// `.section-heading.compact`: a 13 px bold title with its 16 px icon.
+export component SectionHeading {
+    in property <string> title;
+    in property <IconName> icon: IconName.none;
+    in property <length> font-size: 13px;
+    height: root.font-size * 1.25;
+    preferred-width: (root.icon == IconName.none ? 0px : 22px) + label.preferred-width;
+    accessible-role: none;
+    HorizontalLayout {
+        spacing: 6px;
+        if root.icon != IconName.none: Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: 16px;
+            colorize: Theme.p.text;
+        }
+        label := Label {
+            text: root.title;
+            font-size: root.font-size;
+            font-weight: Theme.weight-strong;
+            line-height: 1.25;
+            color: Theme.p.text;
+        }
+    }
+}
+
+// `.panel-card`: the card face (gradient over the elevated base, 7 px
+// corners, a soft shadow), 10 px of padding, an optional heading and the
+// rows under it 6 px apart.
+export component Card {
+    in property <string> title;
+    in property <IconName> icon: IconName.none;
+    in property <length> inset: 10px;
+    in property <length> spacing: 6px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: rgba(0, 0, 0, 0.2);
+    }
+    Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.p.border;
+        background: Theme.card-gradient;
+    }
+    VerticalLayout {
+        padding: root.inset + 1px;
+        spacing: 0px;
+        if root.title != "": VerticalLayout {
+            padding-bottom: 8px;
+            SectionHeading {
+                title: root.title;
+                icon: root.icon;
+            }
+        }
+        VerticalLayout {
+            spacing: root.spacing;
+            @children
+        }
+    }
+}
+
+// `.settings-row`: the setting's name (13 px bold), one line about it
+// (12.5 px, muted, with an optional "More" link after it), an optional
+// note on what turns it off (`.setting-blocked`, amber), and its control
+// at the right (`SettingBlock` puts a wide control under the words).
+export component SettingRow {
+    in property <string> label;
+    // The description as words (see `FlowText`), or as one text when no
+    // link follows it.
+    in property <string> description;
+    in property <[string]> description-words;
+    in property <string> more;
+    in property <string> blocked;
+    callback more-clicked;
+    min-height: 36px;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+    HorizontalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        words := VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Label {
+                text: root.label;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.text;
+            }
+            if root.description-words.length > 0: FlowText {
+                words: root.description-words;
+                link: root.more;
+                line-height: 1.35;
+                link-clicked => {
+                    root.more-clicked();
+                }
+            }
+            if root.description-words.length == 0 && root.description != "": WrapLabel {
+                text: root.description;
+                font-size: Theme.text-small;
+                line-height: 1.35;
+                color: Theme.p.text-muted;
+            }
+            if root.blocked != "": VerticalLayout {
+                padding-top: 3px;
+                WrapLabel {
+                    text: root.blocked;
+                    font-size: Theme.text-button;
+                    line-height: 1.35;
+                    color: Theme.p.warning;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            min-width: 96px;
+            horizontal-stretch: 0;
+            VerticalLayout {
+                alignment: center;
+                @children
+            }
+        }
+    }
+}
+
+// `.settings-row.stacked`: the same row with its control (a text field,
+// an editor) under the words at the full width.
+export component SettingBlock {
+    in property <string> label;
+    in property <string> description;
+    in property <[string]> description-words;
+    in property <string> more;
+    callback more-clicked;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+    VerticalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            spacing: 1px;
+            Label {
+                text: root.label;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.text;
+            }
+            if root.description-words.length > 0: FlowText {
+                words: root.description-words;
+                link: root.more;
+                line-height: 1.35;
+                link-clicked => {
+                    root.more-clicked();
+                }
+            }
+            if root.description-words.length == 0 && root.description != "": WrapLabel {
+                text: root.description;
+                font-size: Theme.text-small;
+                line-height: 1.35;
+                color: Theme.p.text-muted;
+            }
+        }
+        @children
+    }
+}
+
+// `.history-row` and its kin: a bordered inset row, its content 8 x 9 px
+// in; `selected` gives it the accent border and glow.
+export component ListRow {
+    in property <bool> selected;
+    in property <length> padding-x: 9px;
+    in property <length> padding-y: 8px;
+    accessible-role: list-item;
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: root.selected ? Theme.p.accent-soft : Theme.line(0.13);
+        background: root.selected ? Theme.p.accent-glow : Theme.inset(0.32);
+    }
+    HorizontalLayout {
+        padding-left: root.padding-x + 1px;
+        padding-right: root.padding-x + 1px;
+        padding-top: root.padding-y + 1px;
+        padding-bottom: root.padding-y + 1px;
+        spacing: 8px;
+        @children
+    }
+}
+
+// `details.advanced-disclosure`: a line above, a 12.5 px summary at 650
+// with Chromium's triangle, and the content 6 px under it when open.
+export component Disclosure {
+    in property <string> summary;
+    in-out property <bool> open;
+    accessible-role: groupbox;
+    accessible-label: root.summary;
+    accessible-expanded: root.open;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.p.border;
+    }
+    VerticalLayout {
+        padding-top: 5px;
+        spacing: root.open ? 6px : 0px;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: summary-row.preferred-width + 4px;
+                height: Theme.text-small * Theme.line-height + 8px;
+                accessible-role: button;
+                accessible-label: root.summary;
+                accessible-expanded: root.open;
+                accessible-action-default => { root.open = !root.open; }
+                press := Pressable {
+                    clicked => {
+                        root.open = !root.open;
+                    }
+                    summary-row := HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 2px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 4px;
+                        // Chromium's disclosure triangle, pointing right or down.
+                        Path {
+                            y: (parent.height - 8px) / 2 + 1px;
+                            width: 8px;
+                            height: 8px;
+                            viewbox-width: 8;
+                            viewbox-height: 8;
+                            commands: root.open ? "M 0 1.5 L 8 1.5 L 4 7.5 Z" : "M 1.5 0 L 7.5 4 L 1.5 8 Z";
+                            fill: Theme.p.text-secondary;
+                            accessible-role: none;
+                        }
+                        Label {
+                            text: root.summary;
+                            font-size: Theme.text-small;
+                            font-weight: 650;
+                            color: Theme.p.text-secondary;
+                        }
+                    }
+                    FocusRing {
+                        width: 100%;
+                        height: 100%;
+                        shown: press.focus-visible;
+                        radius: 2px;
+                    }
+                }
+            }
+        }
+        // The content stays in the tree and takes no room while closed
+        // (Slint cannot put a component's children under a condition).
+        Rectangle {
+            visible: root.open;
+            max-height: root.open ? 100000px : 0px;
+            clip: true;
+            VerticalLayout {
+                @children
+            }
+        }
+    }
+}

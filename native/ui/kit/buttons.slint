@@ -1,0 +1,359 @@
+// Buttons: `.primary-button`, `.secondary-button`, `.ghost-button`,
+// `.compact-action` and their danger, stop and update variants, the icon
+// button with its tooltip, and the two link-like buttons.
+import { Theme } from "theme.slint";
+import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
+
+// What every control does with the pointer and the keyboard: hover, press,
+// Tab focus with Chromium's `:focus-visible` rule (a ring for the keyboard,
+// none for a click), Enter and Space to activate.
+export component Pressable {
+    in property <bool> enabled: true;
+    // False for every option of a group but its chosen one, so Tab lands on
+    // the group once and the arrow keys move inside it.
+    in property <bool> tab-stop: true;
+    callback clicked;
+    callback key(event: KeyEvent) -> EventResult;
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> has-focus: focus.has-focus;
+    out property <bool> focus-visible: focus.has-focus && root.keyboard;
+    property <bool> keyboard;
+    forward-focus: focus;
+
+    public function focus-now() {
+        focus.focus();
+    }
+
+    @children
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        clicked => {
+            root.clicked();
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-gained(reason) => {
+            root.keyboard = reason != FocusReason.pointer-click;
+        }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return root.key(event);
+        }
+    }
+}
+
+export enum ButtonKind { primary, secondary, ghost, compact, danger, stop, update }
+
+// A text button with an optional leading icon (14 px, 6 px before the text).
+export component Button {
+    in property <string> text;
+    in property <IconName> icon: IconName.none;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <bool> enabled <=> press.enabled;
+    in property <bool> tab-stop <=> press.tab-stop;
+    // Fill the width it is given, centered (`width: 100%` in a column).
+    in property <bool> stretch;
+    callback clicked <=> press.clicked;
+    out property <bool> has-focus: press.has-focus;
+    property <bool> compact: root.kind == ButtonKind.compact;
+    property <bool> lifted: press.hovered || press.pressed;
+    property <length> pad: root.compact ? 7px : 10px;
+    property <length> size: root.compact ? Theme.text-compact : Theme.text-button;
+    property <length> icon-room: root.icon == IconName.none ? 0px : 14px + 6px;
+    min-height: root.compact ? 23px : Theme.control-height;
+    preferred-height: self.min-height;
+    min-width: 2 * root.pad + 2px + root.icon-room + label.min-width;
+    preferred-width: 2 * root.pad + 2px + root.icon-room + label.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    property <color> fill: root.kind == ButtonKind.primary ? Theme.p.accent
+        : root.kind == ButtonKind.stop ? Theme.stop-bg
+        : root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
+        : root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger ? Theme.p.surface-solid
+        : root.kind == ButtonKind.compact ? rgba(15, 23, 42, 0.78)
+        : transparent;
+    property <color> edge: root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
+        : root.lifted ? (root.kind == ButtonKind.stop ? rgba(254, 202, 202, 0.8) : Theme.p.accent-soft)
+        : root.kind == ButtonKind.primary ? Theme.p.accent
+        : root.kind == ButtonKind.stop ? rgba(248, 113, 113, 0.72)
+        : root.kind == ButtonKind.danger ? Theme.red(0.24)
+        : root.kind == ButtonKind.secondary ? Theme.line(0.2)
+        : Theme.line(0.16);
+    property <color> ink: root.kind == ButtonKind.primary || root.kind == ButtonKind.update ? Theme.p.accent-on
+        : root.kind == ButtonKind.stop ? Theme.stop-text
+        : root.kind == ButtonKind.danger ? Theme.p.danger
+        : root.kind == ButtonKind.ghost ? Theme.p.text-muted
+        : Theme.p.text-secondary;
+    property <color> glow: root.kind == ButtonKind.stop ? Theme.red(0.22) : root.kind == ButtonKind.primary ? Theme.p.accent-soft : transparent;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        face := Rectangle {
+            y: root.lifted ? -1px : 0px;
+            width: 100%;
+            height: 100%;
+            border-width: 1px;
+            border-radius: root.compact ? Theme.radius-compact : Theme.radius-control;
+            background: Theme.dim(root.fill, root.enabled);
+            // A disabled face is opaque (`Theme.dim`), so its border is
+            // drawn over the face's own color, as CSS composites it.
+            border-color: Theme.dim-on(root.edge, root.fill, root.enabled);
+            drop-shadow-offset-y: root.kind == ButtonKind.primary || root.kind == ButtonKind.stop ? 8px : 0px;
+            drop-shadow-blur: root.kind == ButtonKind.primary || root.kind == ButtonKind.stop ? 20px : 0px;
+            drop-shadow-color: Theme.dim-shadow(root.glow, root.enabled);
+            animate y, background, border-color { duration: Theme.quick; easing: ease; }
+
+            HorizontalLayout {
+                padding-left: root.pad + 1px;
+                padding-right: root.pad + 1px;
+                spacing: 6px;
+                alignment: center;
+                if root.icon != IconName.none: Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    size: 14px;
+                    colorize: label.color;
+                }
+                label := Label {
+                    y: (parent.height - self.height) / 2;
+                    text: root.text;
+                    font-size: root.size;
+                    font-weight: Theme.weight-button;
+                    color: Theme.dim-on(root.ink, root.fill, root.enabled);
+                }
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+                radius: face.border-radius;
+            }
+        }
+    }
+}
+
+// `.icon-button`: a 28 px square with a 15 px icon and its label as a
+// tooltip above it while hovered or keyboard-focused. `danger` turns red
+// under the mouse; `tip-leftward` opens the tooltip leftward, for the last
+// button of a row.
+export component IconButton {
+    in property <IconName> icon;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> enabled <=> press.enabled;
+    in property <bool> tip-leftward;
+    callback clicked <=> press.clicked;
+    property <bool> lifted: press.hovered || press.pressed;
+    property <bool> tip: root.enabled && (press.hovered || press.focus-visible);
+    width: 28px;
+    height: 28px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    changed tip => {
+        if root.tip {
+            Tip.text = root.label;
+            Tip.center-x = root.absolute-position.x + root.width / 2;
+            Tip.right = root.absolute-position.x + root.width;
+            Tip.top = root.absolute-position.y;
+            Tip.leftward = root.tip-leftward;
+            Tip.shown = true;
+        } else if Tip.text == root.label {
+            Tip.shown = false;
+        }
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        face := Rectangle {
+            y: root.lifted ? -1px : 0px;
+            width: 100%;
+            height: 100%;
+            border-width: 1px;
+            border-radius: Theme.radius-control;
+            border-color: Theme.dim(root.lifted ? (root.danger ? Theme.red(0.55) : Theme.p.accent-soft) : Theme.line(0.16), root.enabled);
+            background: root.lifted && root.danger ? Theme.deep-red(0.22) : transparent;
+            animate y, border-color { duration: Theme.quick; easing: ease; }
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: root.icon;
+                size: 15px;
+                colorize: Theme.dim(root.lifted ? (root.danger ? Theme.p.danger : Theme.p.text) : Theme.p.text-muted, root.enabled);
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+            }
+        }
+    }
+}
+
+// `.setting-more`: an underlined accent link in the text it sits in
+// ("More", "Open General"), at that text's size.
+export component LinkButton {
+    in property <string> text;
+    in property <length> font-size: Theme.text-small;
+    in property <float> line-height: Theme.line-height;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    property <length> line: root.font-size * root.line-height;
+    height: root.line;
+    min-width: label.min-width;
+    preferred-width: label.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        label := Label {
+            width: 100%;
+            text: root.text;
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: Theme.p.accent-bright;
+        }
+        // `text-decoration: underline; text-underline-offset: 2px`: from the
+        // baseline down, the font's underline thickness (1 px at these sizes).
+        Rectangle {
+            y: Theme.css-baseline(root.font-size, root.line) + 2px;
+            width: 100%;
+            height: max(1px, round(root.font-size / 14px) * 1px);
+            background: Theme.p.accent-bright;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: 0px;
+        }
+    }
+}
+
+// `.text-button`: 11 px at 700 in the bright accent, underlined only under
+// the mouse ("See more").
+export component TextButton {
+    in property <string> text;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    property <length> line: Theme.text-compact * Theme.line-height;
+    height: root.line;
+    preferred-width: label.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        label := Label {
+            width: 100%;
+            text: root.text;
+            font-size: Theme.text-compact;
+            font-weight: Theme.weight-bold;
+            color: Theme.p.accent-bright;
+        }
+        Rectangle {
+            visible: press.hovered;
+            y: Theme.css-baseline(Theme.text-compact, root.line) + 1px;
+            width: 100%;
+            height: 1px;
+            background: Theme.p.accent-bright;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: 0px;
+        }
+    }
+}
+
+// The confirm button of a danger dialog as today's window draws it: its
+// markup has `.stop-button` without `.primary-button`, so it keeps the
+// browser's own button shape (13 px text at 400, 1 x 6 px padding, square
+// corners and a 2 px outset border) in the stop button's colors. Kept
+// apart from `Button` so the shape is fixed in one place if today's window
+// gains the missing class.
+export component OutsetStopButton {
+    in property <string> text;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    property <length> line: Theme.text-body * Theme.line-height;
+    height: root.line + 2px + 4px;
+    preferred-width: label.preferred-width + 12px + 4px;
+    min-width: self.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: Theme.dim-shadow(Theme.red(0.22), root.enabled);
+            background: Theme.dim(Theme.stop-bg, root.enabled);
+        }
+        // The outset border: light on top and left, dark on bottom and right.
+        Rectangle {
+            height: 2px;
+            y: 0;
+            background: Theme.dim(Theme.over(rgba(248, 113, 113, 0.72), Theme.stop-bg), root.enabled);
+        }
+        Rectangle {
+            width: 2px;
+            x: 0;
+            background: Theme.dim(Theme.over(rgba(248, 113, 113, 0.72), Theme.stop-bg), root.enabled);
+        }
+        Rectangle {
+            height: 2px;
+            y: parent.height - 2px;
+            x: 2px;
+            width: parent.width - 2px;
+            background: Theme.dim(#b34040, root.enabled);
+        }
+        Rectangle {
+            width: 2px;
+            x: parent.width - 2px;
+            y: 2px;
+            height: parent.height - 2px;
+            background: Theme.dim(#b34040, root.enabled);
+        }
+        label := Label {
+            x: 8px;
+            y: 3px;
+            text: root.text;
+            color: Theme.dim-on(Theme.stop-text, Theme.stop-bg, root.enabled);
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: 0px;
+        }
+    }
+}

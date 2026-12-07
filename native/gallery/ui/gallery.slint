@@ -1,0 +1,378 @@
+// One gallery cell: a kit control in one state, alone over a backdrop,
+// with room around it for its shadow, its focus ring, its tooltip or its
+// pop-up. The texts and widths are those of the same control on today's
+// pages, so the comparison page sets like beside like
+// (native/gallery/web/controls.mjs names the page and element each one
+// copies).
+import "../fonts/Inter-VariableFont.ttf";
+import "../fonts/DejaVuSansMono-Bold.ttf";
+import {
+    Theme, ThemeName, CustomColors, TooltipLayer, IconName,
+    Button, ButtonKind, IconButton, LinkButton, OutsetStopButton,
+    Toggle, Checkbox, Radio, Segmented, Slider,
+    TextField, Editor, SearchField, SettingsSearch, DropDown, DateFilter, ColorField,
+    Badge, BadgeKind, StatusDot, DotKind, Kbd, ProgressBar, Meter, InlineNotice, NoticeKind,
+    Card, SettingRow, Disclosure, Label, WrapLabel,
+    SidebarItem, SidebarGroupLabel, Tabs, ThemeCard, Dialog, ScrollArea,
+} from "../../ui/kit/kit.slint";
+
+export { Theme, ThemeName, CustomColors }
+
+// Calls `fire` once `go` turns true (a pop-up can only open in a window
+// that is showing).
+component Opener {
+    in property <bool> go;
+    callback fire;
+    width: 0px;
+    height: 0px;
+    changed go => {
+        if self.go {
+            root.fire();
+        }
+    }
+}
+
+export component Cell inherits Window {
+    in property <string> control;
+    in property <string> state;
+    in property <color> backdrop;
+    in property <bool> backdrop-set;
+    // Room around the control: the web capture clips its element with the
+    // same.
+    out property <length> pad: 10px;
+    // Room above for a tooltip, below for a pop-up.
+    out property <length> top-room: control == "icon-button" || control == "icon-button-danger" ? 30px : 0px;
+    out property <length> bottom-room: state != "open" ? 0px
+        : control == "drop-down" ? 140px
+        : control == "date-filter" ? 250px
+        : control == "color-field" ? 110px : 0px;
+    out property <length> content-width: stage.preferred-width;
+    out property <length> content-height: stage.preferred-height;
+    // Where the pointer goes for hover and press: the control's middle.
+    out property <length> poke-x: stage.padding-left + (self.content-width - stage.padding-left - stage.padding-right) / 2;
+    out property <length> poke-y: stage.padding-top + (self.content-height - stage.padding-top - stage.padding-bottom) / 2;
+    property <bool> disabled: state == "disabled" || state == "disabled-off" || state == "disabled-on";
+    background: backdrop-set ? backdrop : Theme.p.bg-elevated;
+    title: "Scribe kit gallery";
+
+    // Set after the first frame: opens what a state shows open.
+    in property <bool> opened;
+    property <bool> open-now: root.opened && root.state == "open";
+
+    stage := HorizontalLayout {
+        padding: root.pad;
+        padding-top: root.pad + root.top-room;
+        padding-bottom: root.pad + root.bottom-room;
+        alignment: start;
+        VerticalLayout {
+            alignment: start;
+            if control == "button-primary": Button {
+                kind: ButtonKind.primary;
+                icon: IconName.mic;
+                text: "Start";
+                enabled: !root.disabled;
+            }
+            if control == "button-secondary": Button {
+                kind: ButtonKind.secondary;
+                text: "Test connection";
+                enabled: !root.disabled;
+            }
+            if control == "button-ghost": Button {
+                kind: ButtonKind.ghost;
+                text: "View releases";
+                enabled: !root.disabled;
+            }
+            if control == "button-danger": Button {
+                kind: ButtonKind.danger;
+                text: "Clear all";
+                enabled: !root.disabled;
+            }
+            if control == "button-stop": Button {
+                kind: ButtonKind.stop;
+                icon: IconName.square;
+                text: "Stop";
+                enabled: !root.disabled;
+            }
+            if control == "icon-button": IconButton {
+                icon: IconName.copy;
+                label: "Copy to clipboard";
+                enabled: !root.disabled;
+            }
+            if control == "icon-button-danger": IconButton {
+                icon: IconName.trash;
+                label: "Delete transcript";
+                danger: true;
+                tip-leftward: true;
+            }
+            if control == "link": LinkButton {
+                text: "More";
+                font-size: 12.5px;
+                line-height: 1.35;
+            }
+            if control == "toggle": Toggle {
+                label: "Launch at startup";
+                checked: root.state == "on" || root.state == "disabled-on";
+                enabled: !root.disabled;
+            }
+            if control == "text-field": TextField {
+                width: 352px;
+                label: "Server address";
+                text: root.state == "placeholder" ? "" : "http://127.0.0.1:1234/v1";
+                placeholder: "http://127.0.0.1:1234/v1";
+                enabled: !root.disabled;
+            }
+            if control == "editor": Editor {
+                width: 352px;
+                height: 72px;
+                label: "Note prompt";
+                text: "Summarize this dictated note in one or two sentences, then list any action items as bullet points. If there are none, say \"No action items.\"";
+                enabled: !root.disabled;
+            }
+            if control == "drop-down": HorizontalLayout {
+                alignment: start;
+                dropdown := DropDown {
+                    label: "Keep dictations for";
+                    options: ["7 days", "30 days", "90 days", "365 days", "Forever"];
+                    current: 1;
+                    enabled: !root.disabled;
+                }
+                Opener {
+                    go: root.open-now;
+                    fire => {
+                        dropdown.show-list();
+                    }
+                }
+            }
+            if control == "checkbox": Checkbox {
+                label: "Select transcript for combine";
+                checked: root.state == "checked";
+                enabled: !root.disabled;
+            }
+            if control == "radio": Radio {
+                label: "Use Tiny English";
+                checked: root.state == "checked";
+                enabled: !root.disabled;
+            }
+            if control == "segmented": Segmented {
+                fit: true;
+                options: [
+                    { label: "Insert at cursor", value: "insert" },
+                    { label: "Copy only", value: "copy" },
+                    { label: "Save only", value: "save" },
+                ];
+                current: 0;
+                enabled: !root.disabled;
+            }
+            if control == "slider": Slider {
+                width: 200px;
+                label: "Cue volume";
+                value: 70;
+                enabled: !root.disabled;
+            }
+            if control == "setting-row": SettingRow {
+                width: 343px;
+                label: "Keep history";
+                description: "Save each dictation so you can search it in History.";
+                Toggle {
+                    label: "Keep history";
+                    checked: true;
+                }
+            }
+            if control == "card": Card {
+                width: 365px;
+                title: "Window resolution";
+                icon: IconName.gauge;
+                SettingRow {
+                    label: "Content size (CSS px)";
+                    description-words: ["What", "the", "page", "layout", "sees."];
+                    more: "More";
+                    Label {
+                        text: "960 x 680";
+                        font-size: 12px;
+                        font-weight: Theme.weight-strong;
+                    }
+                }
+                SettingRow {
+                    label: "Outer window (physical px)";
+                    description-words: ["The", "whole", "window", "in", "physical", "pixels."];
+                    more: "More";
+                    Label {
+                        text: "Unavailable";
+                        font-size: 12px;
+                        font-weight: Theme.weight-strong;
+                    }
+                }
+                WrapLabel {
+                    text: "Resize the window to watch these update live. More developer diagnostics will land in this panel.";
+                    color: Theme.p.text-muted;
+                }
+            }
+            if control == "sidebar-item": SidebarItem {
+                width: 169px;
+                text: "Words";
+                icon: IconName.book-open;
+                active: root.state == "active";
+            }
+            if control == "sidebar-group": VerticalLayout {
+                width: 169px;
+                SidebarGroupLabel {
+                    text: "DICTATION SETUP";
+                }
+                SidebarItem {
+                    text: "Dictation";
+                    icon: IconName.mic;
+                }
+                SidebarItem {
+                    text: "Words";
+                    icon: IconName.book-open;
+                }
+                SidebarItem {
+                    text: "Microphone";
+                    icon: IconName.radio;
+                }
+                SidebarItem {
+                    text: "Models & language";
+                    icon: IconName.database;
+                }
+                SidebarItem {
+                    text: "Hotkeys";
+                    icon: IconName.keyboard;
+                }
+            }
+            if control == "tabs": HorizontalLayout {
+                alignment: start;
+                Tabs {
+                    tabs: [
+                        { id: "dictations", title: "Dictations", icon: IconName.repeat },
+                        { id: "notes", title: "Notes", icon: IconName.notebook-pen },
+                    ];
+                    current: 0;
+                }
+            }
+            if control == "dialog": Dialog {
+                width: 420px;
+                danger: true;
+                title: "Clear transcript history?";
+                message: "This permanently deletes every saved dictation on this device, with its audio, plus the Last Transcript Buffer, failed recordings and copies opened in an editor. Your notes are kept. This can't be undone.";
+                Button {
+                    kind: ButtonKind.ghost;
+                    text: "Cancel";
+                }
+                OutsetStopButton {
+                    text: "Clear history";
+                }
+            }
+            if control == "scrollbar": ScrollArea {
+                width: 14px;
+                height: 160px;
+                content-height: 160px * 3.6;
+            }
+            if control == "search-field": SearchField {
+                width: 516px;
+                placeholder: "Search transcripts";
+            }
+            if control == "settings-search": SettingsSearch {
+                width: 169px;
+            }
+            if control == "color-field": HorizontalLayout {
+                alignment: start;
+                color := ColorField {
+                    label: "Pill color";
+                    value: #fbbf24;
+                    hex: root.state == "error" ? "#fbbf2" : "#fbbf24";
+                    invalid: root.state == "error";
+                    enabled: !root.disabled;
+                }
+                Opener {
+                    go: root.open-now;
+                    fire => {
+                        color.show-palette();
+                    }
+                }
+            }
+            if control == "date-filter": HorizontalLayout {
+                alignment: start;
+                date := DateFilter {
+                    label: "FROM";
+                    value: root.state == "filled" || root.state == "open" ? { year: 2026, month: 12, day: 1 } : { year: 0, month: 0, day: 0 };
+                    enabled: !root.disabled;
+                }
+                Opener {
+                    go: root.open-now;
+                    fire => {
+                        date.show-calendar();
+                    }
+                }
+            }
+            if control == "progress": VerticalLayout {
+                width: 372px;
+                if root.state == "meter": Meter {
+                    level: 0.62;
+                }
+                if root.state == "download": ProgressBar {
+                    label: "Downloading Tiny English";
+                    progress: 0.45;
+                }
+            }
+            if control == "badge": HorizontalLayout {
+                alignment: start;
+                Badge {
+                    kind: root.state == "ready" ? BadgeKind.ready
+                        : root.state == "recording" ? BadgeKind.recording
+                        : root.state == "selected" ? BadgeKind.selected
+                        : root.state == "preserve" ? BadgeKind.preserve
+                        : root.state == "pending" ? BadgeKind.pending
+                        : root.state == "error" ? BadgeKind.error
+                        : BadgeKind.idle;
+                    text: root.state == "ready" ? "Ready"
+                        : root.state == "recording" ? "Recording"
+                        : root.state == "selected" ? "Active"
+                        : root.state == "preserve" ? "Clipboard restored"
+                        : root.state == "pending" ? "Downloading"
+                        : root.state == "error" ? "Failed"
+                        : "Idle";
+                }
+            }
+            if control == "status-dot": HorizontalLayout {
+                alignment: start;
+                StatusDot {
+                    kind: root.state == "success" ? DotKind.success : root.state == "warning" ? DotKind.warning : DotKind.neutral;
+                }
+            }
+            if control == "kbd": HorizontalLayout {
+                alignment: start;
+                Kbd {
+                    text: "Ctrl + Win";
+                }
+            }
+            if control == "inline-error": InlineNotice {
+                width: 716px;
+                kind: NoticeKind.error;
+                text: "The microphone list could not be read.";
+                Button {
+                    kind: ButtonKind.compact;
+                    text: "Refresh";
+                }
+            }
+            if control == "disclosure": Disclosure {
+                width: 372px;
+                summary: "Advanced";
+                open: root.state == "open";
+            }
+            if control == "theme-card": ThemeCard {
+                width: 174px;
+                name: "Ocean";
+                description: "Deep teal, sky-blue accent";
+                swatches: [#04141c, #0a2230, #2dd4bf, #38bdf8, #ecfeff];
+            }
+            if control == "theme-card-active": ThemeCard {
+                width: 174px;
+                name: "Midnight";
+                description: "Deep navy, cyan accent";
+                swatches: [#070b14, #0d1320, #22d3ee, #38bdf8, #f8fafc];
+                active: true;
+            }
+        }
+    }
+    TooltipLayer { }
+}

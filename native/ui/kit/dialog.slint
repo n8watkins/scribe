@@ -1,0 +1,100 @@
+// The confirmation dialog (`.modal-panel`) and the scrim behind it
+// (`.modal-overlay`, whose 2 px backdrop blur is a flat color here: Slint
+// has no backdrop blur, approved in PHASE3-PLAN).
+import { Theme } from "theme.slint";
+import { Label, WrapLabel, Icon, IconName } from "base.slint";
+
+// The scrim over the whole window, with the dialog in its middle (24 px
+// from the edges at least). Put a `Dialog` in it.
+export component ModalScrim {
+    callback dismissed;
+    accessible-role: none;
+    Rectangle {
+        background: Theme.scrim;
+    }
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
+    VerticalLayout {
+        padding: 24px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+// `.modal-panel`: 420 px at most, 16 px of padding, the card face, a
+// heading with its icon tile, the message (12.5 px, 1.55 lines) and the
+// actions at the end (put the buttons as children). `danger` turns the
+// outline and the tile red.
+export component Dialog {
+    in property <string> title;
+    in property <string> message;
+    in property <bool> danger;
+    in property <IconName> icon: IconName.alert;
+    preferred-width: 420px;
+    max-width: 420px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.message;
+
+    Rectangle {
+        border-radius: Theme.radius-dialog;
+        background: Theme.p.bg-elevated;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 60px;
+        drop-shadow-color: rgba(0, 0, 0, 0.5);
+    }
+    Rectangle {
+        border-radius: Theme.radius-dialog;
+        border-width: 1px;
+        border-color: root.danger ? rgba(248, 113, 113, 0.38) : Theme.p.accent-soft;
+        background: Theme.card-gradient;
+    }
+    VerticalLayout {
+        padding: 17px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 9px;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: root.danger ? Theme.red(0.26) : Theme.p.accent-soft;
+                background: root.danger ? Theme.red(0.12) : Theme.p.accent-ring;
+                Icon {
+                    x: 6px;
+                    y: 6px;
+                    name: root.icon;
+                    size: 16px;
+                    colorize: root.danger ? Theme.p.danger : Theme.p.accent-bright;
+                }
+            }
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                text: root.title;
+                font-size: 14px;
+                font-weight: Theme.weight-strong;
+                line-height: 1.25;
+                color: Theme.p.text;
+            }
+        }
+        if root.message != "": WrapLabel {
+            text: root.message;
+            font-size: Theme.text-small;
+            line-height: 1.55;
+            color: Theme.p.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            @children
+        }
+    }
+}
