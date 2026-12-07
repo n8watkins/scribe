@@ -30,6 +30,8 @@ export function UpdatesPanel({
   onToggleAutoCheck,
   autoInstallEnabled,
   onToggleAutoInstall,
+  betaEnabled,
+  onToggleBeta,
 }: {
   /** Timestamp (ms) of the last successful background update poll, so the
    * polling is observable here. */
@@ -41,6 +43,9 @@ export function UpdatesPanel({
   onToggleAutoCheck?: (enabled: boolean) => void;
   autoInstallEnabled?: boolean;
   onToggleAutoInstall?: (enabled: boolean) => void;
+  /** "Get beta versions" (`betaUpdates`). */
+  betaEnabled?: boolean;
+  onToggleBeta?: (enabled: boolean) => void;
 }) {
   const [checking, setChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
@@ -103,6 +108,9 @@ export function UpdatesPanel({
   const effectiveUpdate = updateResult ?? autoUpdateInfo ?? null;
   const inAppInstall = updatesInstallInApp(snapshot);
   const msiInstall = snapshot?.manualReason === "msi";
+  // Only the engine knows whether this copy may take beta versions; until
+  // it answers, the switch stays hidden.
+  const betaOffered = snapshot?.betaChannel === true;
 
   const updateStatus =
     updateError ??
@@ -209,6 +217,23 @@ export function UpdatesPanel({
                     no Windows installer popups.
                   </small>
                 )}
+                {betaOffered ? (
+                  <>
+                    <div className="about-autocheck">
+                      <span>Get beta versions</span>
+                      <Toggle
+                        checked={betaEnabled ?? false}
+                        label="Get beta versions"
+                        onChange={(enabled) => onToggleBeta?.(enabled)}
+                      />
+                    </div>
+                    <small className="about-autoinstall-hint">
+                      {betaEnabled
+                        ? "You get the next version early, before it is final. Turn this off to go back to regular releases: Scribe keeps this version until a regular release is newer."
+                        : "Try the next version early, before it is final. Beta versions update like regular ones, and the final release replaces them."}
+                    </small>
+                  </>
+                ) : null}
               </>
             ) : (
               <small className="about-autoinstall-hint">

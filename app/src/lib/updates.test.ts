@@ -15,6 +15,7 @@ const snapshot = (patch: Partial<UpdateSnapshot> = {}): UpdateSnapshot => ({
   currentVersion: "0.98.0",
   installInApp: true,
   manualReason: null,
+  betaChannel: true,
   lastChecked: 1_700_000_000_000,
   available: {
     version: "0.99.0",

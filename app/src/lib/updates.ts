@@ -49,6 +49,9 @@ export type UpdateSnapshot = {
   installInApp: boolean;
   /** Why this copy links to the release instead. */
   manualReason: "msi" | "platform" | null;
+  /** This copy may take beta versions (stable Scribe that installs its own
+   * updates), so General > Updates shows "Get beta versions". */
+  betaChannel: boolean;
   /** When the last check answered (ms since 1970). */
   lastChecked: number | null;
   available: AvailableUpdate | null;
