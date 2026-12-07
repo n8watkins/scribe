@@ -384,9 +384,10 @@ export component Cell inherits Window {
             }
             if control == "theme-card-active": ThemeCard {
                 width: 174px;
-                name: "Midnight";
-                description: "Deep navy, cyan accent";
-                swatches: [#070b14, #0d1320, #22d3ee, #38bdf8, #f8fafc];
+                // The chosen card is the theme the picture is drawn in.
+                name: Theme.name == ThemeName.ocean ? "Ocean" : Theme.name == ThemeName.slate ? "Slate" : Theme.name == ThemeName.emerald ? "Emerald" : Theme.name == ThemeName.violet ? "Violet" : Theme.name == ThemeName.daylight ? "Pewter" : Theme.name == ThemeName.custom ? "Custom" : "Midnight";
+                description: Theme.name == ThemeName.ocean ? "Deep teal, sky-blue accent" : Theme.name == ThemeName.slate ? "Graphite, indigo accent" : Theme.name == ThemeName.emerald ? "Forest, green accent" : Theme.name == ThemeName.violet ? "Plum, purple accent" : Theme.name == ThemeName.daylight ? "Light, soft gray" : Theme.name == ThemeName.custom ? "Your own colors" : "Deep navy, cyan accent";
+                swatches: Theme.name == ThemeName.ocean ? [#04141c, #0a2230, #2dd4bf, #38bdf8, #ecfeff] : Theme.name == ThemeName.slate ? [#0b0e14, #151a23, #818cf8, #a5b4fc, #f1f5f9] : Theme.name == ThemeName.emerald ? [#05140d, #0a2117, #10b981, #34d399, #ecfdf5] : Theme.name == ThemeName.violet ? [#0c0a1a, #181233, #a78bfa, #c084fc, #f5f3ff] : Theme.name == ThemeName.daylight ? [#d6dadf, #e8ebef, #075985, #0c4a6e, #1f2937] : Theme.name == ThemeName.custom ? [Theme.custom.background, Theme.custom.surface, Theme.custom.accent, Theme.custom.text, Theme.custom.text-muted] : [#070b14, #0d1320, #22d3ee, #38bdf8, #f8fafc];
                 active: true;
             }
         }

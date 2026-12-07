@@ -63,8 +63,10 @@ export const CONTROLS = {
   "button-ghost": { page: "General", sel: "main .ghost-button", text: "View releases", states: BUTTON, set: { disabled: disable() } },
   "button-danger": { page: "History", sel: "main .secondary-button.danger", text: "Clear all", states: BUTTON, set: { disabled: disable() } },
   "button-stop": { page: "Home", sel: ".topbar .stop-button", scenario: { status: "Recording" }, states: ["rest", "hover", "focused", "disabled"], set: { disabled: disable() } },
-  "icon-button": { page: "History", sel: 'main .icon-button[aria-label="Copy to clipboard"]', top: 30, states: ["rest", "hover", "focused", "disabled"], set: { disabled: disable() } },
-  "icon-button-danger": { page: "History", sel: 'main .icon-button.danger[aria-label="Delete transcript"]', top: 30, states: ["rest", "hover"] },
+  // The second row's buttons: the first row's tooltip opens above the top
+  // of History's scrolling list, which cuts it off.
+  "icon-button": { page: "History", sel: 'main .history-row:nth-child(2) .icon-button[aria-label="Copy to clipboard"]', top: 30, states: ["rest", "hover", "focused", "disabled"], set: { disabled: disable() } },
+  "icon-button-danger": { page: "History", sel: 'main .history-row:nth-child(2) .icon-button.danger[aria-label="Delete transcript"]', top: 30, states: ["rest", "hover"] },
   link: { page: "Words", sel: "main .setting-more", states: ["rest", "focused"] },
   toggle: {
     page: "General",

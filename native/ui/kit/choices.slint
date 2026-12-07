@@ -89,7 +89,8 @@ export component Checkbox {
             y: -2px;
             width: root.width + 4px;
             height: root.height + 4px;
-            border-radius: 4px;
+            // The ring follows `input { border-radius: 6px }`, 2 px out.
+            border-radius: 8px;
             background: Theme.p.accent-ring;
         }
         Rectangle {
@@ -142,7 +143,7 @@ export component Radio {
             y: -2px;
             width: root.width + 4px;
             height: root.height + 4px;
-            border-radius: self.width / 2;
+            border-radius: 8px;
             background: Theme.p.accent-ring;
         }
         Rectangle {
