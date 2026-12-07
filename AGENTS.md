@@ -17,3 +17,7 @@
 - Pushes to main and manual runs always run them, so main always has a build of record. They are not required checks, so a skipped run never blocks a merge.
 - If you change the Windows version of something, make the matching change in the Tauri version: that change touches the listed paths, so the bundles build and are smoke-tested before merge.
 - Run `node .github/scripts/check-bundle-paths.mjs` after editing the list: it checks both workflows agree and that example paths land on the right side.
+
+## Two user interfaces
+
+- Scribe has one UI today (Tauri, on Windows, macOS and Linux) and a Slint shell for Windows is planned (Phase 3); see `docs/PARITY.md`. A user-facing change behaves the same on all three systems and, once the Slint shell exists, is made in both shells; otherwise record the difference or gap in `docs/PARITY.md` in the same pull request.
