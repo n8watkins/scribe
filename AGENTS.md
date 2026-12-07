@@ -12,4 +12,4 @@
 
 ## Two user interfaces
 
-- Scribe has a Windows native UI (Slint, planned) and the Tauri UI over one engine; see `docs/PARITY.md`. A user-facing change is made in both UIs, or recorded as a gap in `docs/PARITY.md` in the same pull request.
+- Scribe has one UI today (Tauri, on Windows, macOS and Linux) and a Slint shell for Windows is planned (Phase 3); see `docs/PARITY.md`. A user-facing change behaves the same on all three systems and, once the Slint shell exists, is made in both shells; otherwise record the difference or gap in `docs/PARITY.md` in the same pull request.
