@@ -1,0 +1,335 @@
+# A beta version of Scribe (a release candidate such as 0.18.0-rc.1), handed
+# out through the beta channel: a copy with "Get beta versions" on reads the
+# beta feed as well as the stable one and installs whichever is newer
+# (docs/BETA.md). Nothing here is a stable release: no tag, no latest.json,
+# no change to any stable release.
+#
+# Run it by hand ("Run workflow", or
+#   gh workflow run beta.yml -R n8watkins/scribe --ref main \
+#     -f commit=<sha> -f version=0.18.0-rc.1 -f dry_run=false
+# ) with a commit of main and a version. Five jobs, so that only the build
+# job can hold the signing key and only the last can write:
+#
+#   check    the inputs: a version like 0.18.0-rc.1, newer than the stable
+#            release and not older than the beta feed's; a commit on main
+#            whose required checks (the ones main's ruleset requires) all
+#            passed; a real run only from main and not a dry run.
+#   build    release.yml's Windows build and install test (called), on that
+#            commit, stamped with the version, setup only. A real run passes
+#            it the updater key, which signs in its own step after the build
+#            (as for a stable release); any other run passes no key, and the
+#            setup is signed with a key made on the spot.
+#   feed     read-only: checks the signature against the key the installed
+#            copies trust (tauri.conf.json at this workflow's ref; the
+#            throwaway key's public half in a dry run), the feed's version
+#            and address, and that a file already on the beta release has
+#            the same bytes (a published candidate is never replaced).
+#   publish  a real run only: creates the `beta` pre-release if needed,
+#            uploads the candidate's files, then replaces latest-beta.json,
+#            the one file that is ever replaced, and reads it back.
+#
+# What lands on the beta release: Scribe_<version>_x64-setup.exe and its
+# .sig, scribe-<version>.cdx.json (the SBOM), Scribe_<version>_SHA256SUMS.txt
+# and feed-<version>.json (the lasting copy of this candidate's feed), all
+# named for the version, and latest-beta.json, the feed installed copies
+# read. While it is being replaced a copy may find no beta feed for a moment;
+# it then reads the stable feed alone, as before it opted in.
+name: Beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The commit of main to build (a full or short SHA)"
+        type: string
+        required: true
+      version:
+        description: "The beta version, such as 0.18.0-rc.1"
+        type: string
+        required: true
+      dry_run:
+        description: "Build, install-test, sign with a throwaway key and write the feed, but publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Every publishing run shares one group, so two never touch the beta release
+# at once; a dry run has a group of its own.
+concurrency:
+  group: ${{ inputs.dry_run && format('beta-dry-{0}', github.run_id) || 'beta-publish' }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  DRY_RUN: ${{ inputs.dry_run }}
+
+jobs:
+  check:
+    name: The inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read # the commit's required check runs
+    outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
+      real: ${{ steps.inputs.outputs.real }}
+    steps:
+      # The workflow's own ref (the version comparison is a script of this repo).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/beta
+          persist-credentials: false
+      # The inputs reach the shell only through the environment, and only
+      # after they are known to be plain.
+      - name: The version, the commit and where this runs from
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          WORKFLOW_REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*'; then
+            echo "::error::'$VERSION' is not a beta version like 0.18.0-rc.1."
+            exit 1
+          fi
+          if ! printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{7,40}'; then
+            echo "::error::The commit must be a SHA of main (7 to 40 lowercase hex digits)."
+            exit 1
+          fi
+          # A run from a tag would look like a stable release to release.yml.
+          if [ "$REF_TYPE" != "branch" ]; then
+            echo "::error::Run this workflow from a branch (main to publish), not from $WORKFLOW_REF."
+            exit 1
+          fi
+          real=false
+          if [ "$DRY_RUN" != "true" ]; then
+            if [ "$WORKFLOW_REF" != "refs/heads/main" ]; then
+              echo "::error::Only a dry run may run from $WORKFLOW_REF: publishing signs with the updater key, so it runs from main."
+              exit 1
+            fi
+            real=true
+          fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)" || sha=""
+          if ! printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "::error::'$COMMIT' is not a commit of $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          # On main, a dry run too: a beta is always code that was reviewed.
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq .status)" || status=""
+          if [ "$status" != "behind" ] && [ "$status" != "identical" ]; then
+            echo "::error::$sha is not on main (compared with main: '$status'); a beta is built from a commit that is."
+            exit 1
+          fi
+          # Every check main's ruleset requires must have passed on this
+          # commit: each check suite's latest run of it ended in success, and
+          # at least one exists (a commit whose CI was skipped, cancelled or
+          # is still running is refused).
+          required="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | unique | .[]')" || required=""
+          if [ -z "$required" ]; then
+            echo "::error::Could not read the checks main requires; a beta needs them green."
+            exit 1
+          fi
+          while IFS= read -r name; do
+            runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" \
+              -f check_name="$name" -f filter=latest -f per_page=100 \
+              --jq '[.check_runs[] | "\(.status)/\(.conclusion // "none")"] | join(" ")')" || runs="unreadable"
+            echo "$name on $sha: ${runs:-none}"
+            if [ -z "$runs" ] || [ "$runs" = "unreadable" ]; then
+              echo "::error::$sha has no '$name' check run ($runs); a beta needs every required check green."
+              exit 1
+            fi
+            for run in $runs; do
+              if [ "$run" != "completed/success" ]; then
+                echo "::error::'$name' on $sha is $run, not completed/success."
+                exit 1
+              fi
+            done
+          done <<< "$required"
+          # Newer than the stable release, or no copy would ever take it.
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" || latest=""
+          if [ -n "$latest" ] && [ "$(node .github/scripts/beta/semver-compare.mjs "$VERSION" "${latest#v}")" != "1" ]; then
+            echo "::error::$VERSION is not newer than the stable release $latest."
+            exit 1
+          fi
+          # Not older than the candidate the beta feed names (the same version
+          # is a rerun of a publish that failed).
+          out="$(gh release download beta --repo "$GITHUB_REPOSITORY" --pattern latest-beta.json --output - 2>&1)" && rc=0 || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            current="$(printf '%s' "$out" | jq -r .version)"
+            if [ "$(node .github/scripts/beta/semver-compare.mjs "$VERSION" "$current")" = "-1" ]; then
+              echo "::error::The beta feed names $current; $VERSION is older."
+              exit 1
+            fi
+          elif ! printf '%s' "$out" | grep -Eqi 'release not found|no assets match'; then
+            echo "::error::Could not read the beta feed: $out"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "real=$real" >> "$GITHUB_OUTPUT"
+          echo "Building $sha as $VERSION (dry run: $DRY_RUN; updater key: $real)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/release.yml
+    # release.yml's stable publishing jobs ask for contents: write, and
+    # GitHub checks a called workflow's jobs against this grant even when
+    # they are skipped (as they are for a beta). The build itself runs with
+    # release.yml's contents: read.
+    permissions:
+      contents: write
+    with:
+      flavor: beta
+      ref: ${{ needs.check.outputs.sha }}
+      version: ${{ inputs.version }}
+      real_key: ${{ needs.check.outputs.real == 'true' }}
+    # Only a real run (from main, not a dry run) hands over the key.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ needs.check.outputs.real == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.check.outputs.real == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+
+  feed:
+    name: The signature and the feed
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The workflow's own ref: its tauri.conf.json names the key installed
+      # copies trust, and its scripts check the files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release-candidate
+          path: candidate
+      - name: Check the files and write the release's
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+          REAL: ${{ needs.check.outputs.real }}
+        run: |
+          set -euo pipefail
+          setup="Scribe_${VERSION}_x64-setup.exe"
+          test -s "candidate/$setup"
+          test -s "candidate/$setup.sig"
+          (cd candidate && sha256sum --check --quiet SHA256SUMS.txt)
+          # A real run checks against the key in this checkout's
+          # tauri.conf.json, the key every installed copy trusts; any other
+          # run against the throwaway key's public half.
+          conf=candidate/throwaway-pubkey.conf.json
+          if [ "$REAL" = "true" ]; then conf=app/src-tauri/tauri.conf.json; fi
+          node .github/scripts/beta/verify-updater-signature.mjs --file "candidate/$setup" --sig "candidate/$setup.sig" \
+            --pubkey-conf "$conf" --version "$VERSION"
+          # The feed names this version, this signature and this file on the
+          # beta release.
+          feed=candidate/latest-beta.json
+          test "$(jq -r .version "$feed")" = "$VERSION"
+          test "$(jq -r '.platforms | keys | join(",")' "$feed")" = "windows-x86_64"
+          test "$(jq -r '.platforms["windows-x86_64"].signature' "$feed")" = "$(tr -d '\r\n' < "candidate/$setup.sig")"
+          test "$(jq -r '.platforms["windows-x86_64"].url' "$feed")" = "https://github.com/$GITHUB_REPOSITORY/releases/download/beta/$setup"
+          # The notes the Updates panel shows for this candidate.
+          jq --arg notes "Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried." \
+            '.notes = $notes' "$feed" > feed.json
+          mkdir -p out/files out/feed
+          cp "candidate/$setup" "candidate/$setup.sig" "candidate/scribe-$VERSION.cdx.json" out/files/
+          cp feed.json "out/files/feed-$VERSION.json"
+          cp feed.json out/feed/latest-beta.json
+          (cd out/files && sha256sum -- "$setup" "$setup.sig" "scribe-$VERSION.cdx.json" "feed-$VERSION.json" > "Scribe_${VERSION}_SHA256SUMS.txt")
+          cat "out/files/Scribe_${VERSION}_SHA256SUMS.txt"
+          # A published candidate is never replaced: a file already on the
+          # beta release must have the same bytes (a rerun of a failed
+          # publish), otherwise the run stops, a dry run too.
+          if out="$(gh release view beta --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>&1)"; then
+            printf '%s\n' "$out" > existing.txt
+            for file in out/files/*; do
+              name="$(basename "$file")"
+              if grep -Fxq "$name" existing.txt; then
+                gh release download beta --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "remote-$name"
+                if [ "$(sha256sum < "remote-$name")" != "$(sha256sum < "$file")" ]; then
+                  echo "::error::The beta release already has a different $name; a new candidate needs a new version."
+                  exit 1
+                fi
+                echo "$name is already published with the same bytes."
+              fi
+            done
+          elif printf '%s' "$out" | grep -qi 'release not found'; then
+            echo "::notice::There is no beta release yet; a real run creates it."
+          else
+            echo "::error::Could not read the beta release: $out"
+            exit 1
+          fi
+          {
+            echo "### Beta $VERSION"
+            echo "Dry run: $DRY_RUN. Updater key: $REAL. Commit: $SHA. Files for the beta release:"
+            ls -l out/files out/feed | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: beta-release
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Add to the beta release
+    needs: [check, feed]
+    if: needs.check.outputs.real == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: beta-release
+          path: out
+      - name: Upload the files, then replace the feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          if out="$(gh release view beta --repo "$repo" 2>&1 > /dev/null)"; then
+            :
+          elif printf '%s' "$out" | grep -qi 'release not found'; then
+            # A pre-release never becomes GitHub's latest release, so the
+            # stable feed (releases/latest/download/latest.json) never moves.
+            gh release create beta --repo "$repo" --target "$SHA" --prerelease --latest=false \
+              --title "Beta versions" \
+              --notes "Beta versions of Scribe for Windows: release candidates that copies with \"Get beta versions\" on (General, Updates) install before the final release. The tag beta does not mark the commit each was built from: each candidate's feed-<version>.json names it."
+          else
+            echo "::error::Could not read the beta release: $out"
+            exit 1
+          fi
+          names="$(gh release view beta --repo "$repo" --json assets --jq '.assets[].name')"
+          # Never --clobber these: the feed job checked that a file already
+          # there has the same bytes.
+          for file in out/files/*; do
+            if printf '%s\n' "$names" | grep -Fxq "$(basename "$file")"; then
+              echo "$(basename "$file") is already on the release."
+            else
+              gh release upload beta "$file" --repo "$repo"
+            fi
+          done
+          # The feed goes last, so it never names a file that is not there.
+          gh release upload beta out/feed/latest-beta.json --repo "$repo" --clobber
+          # The feed must say this version and name a file that is really
+          # there (GitHub's download address can lag behind an upload).
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsSL "https://github.com/$repo/releases/download/beta/latest-beta.json" -o check.json \
+              && [ "$(jq -r .version check.json)" = "$VERSION" ] \
+              && curl -fsSL -r 0-0 -o /dev/null "$(jq -r '.platforms["windows-x86_64"].url' check.json)"; then
+              echo "Published $(jq -r '.platforms["windows-x86_64"].url' check.json) from $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::the published feed is not readable yet (attempt $attempt of 6)"; sleep 5
+          done
+          echo "::error::The published latest-beta.json does not name $VERSION or its file."
+          exit 1
