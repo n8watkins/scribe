@@ -9,7 +9,7 @@ This file gives order and scope only, with no time or effort estimates, by the o
 
 ## What Phase 3 is and is not
 
-Phase 3 builds every Windows window, the tray and the pill in Slint, running on the real engine (`crates/scribe-core`) and the system pieces (`crates/scribe-desktop`), until every row of the inventory in `docs/PARITY.md` (on the `docs/parity` branch, open as PR #205, until it merges) is done or recorded there as an accepted gap.
+Phase 3 builds every Windows window, the tray and the pill in Slint, running on the real engine (`crates/scribe-core`) and the system pieces (`crates/scribe-desktop`), until every row of the inventory in `docs/PARITY.md` is done or recorded there as an accepted gap.
 Nothing ships to users in Phase 3.
 
 It is not the switch.

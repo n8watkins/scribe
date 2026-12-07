@@ -13,7 +13,8 @@ Use current source, tests, workflows, and release metadata as the final authorit
 - [`STATUS_AND_NEXT_STEPS.md`](STATUS_AND_NEXT_STEPS.md) records the current release state and remaining opportunities.
 - [`ASSESSMENT_PLAN_2026-10.md`](ASSESSMENT_PLAN_2026-10.md) is the plan for the full code, security and UX assessment.
 - [`CORE-SPLIT.md`](CORE-SPLIT.md) explains the seams between the engine and the shell (`Paths`, `CoreEvent`, `Host`, `Core`), the per-domain command files, and how each domain is converted.
-- [`NATIVE-PHASE3.md`](NATIVE-PHASE3.md) is the approved plan for building the Windows interface in Slint (Phase 3): the stages, the gates for Phase 4 and Phase 5, the owner's decisions and the upkeep rule; the feature inventory it works through is `PARITY.md` on the `docs/parity` branch (PR #205) until that merges.
+- [`PARITY.md`](PARITY.md) lists every feature and surface of Scribe, how Windows, macOS and Linux differ today, and how far the Slint shell has got on each.
+- [`NATIVE-PHASE3.md`](NATIVE-PHASE3.md) is the approved plan for building the Windows interface in Slint (Phase 3): the stages, the gates for Phase 4 and Phase 5, the owner's decisions and the upkeep rule; the feature inventory it works through is [`PARITY.md`](PARITY.md).
 - [`V1_WINDOWS_QA_CHECKLIST.md`](V1_WINDOWS_QA_CHECKLIST.md) is the active Windows acceptance checklist: what CI checks, what an end-to-end job can check next (#93), and what a person checks before a release.
 - [`integrations/dictation-state-contract.md`](integrations/dictation-state-contract.md) is the frozen v1 external state contract.
 - [`../cli/README.md`](../cli/README.md) and [`../integrations/mcp-server/README.md`](../integrations/mcp-server/README.md) document the current integration clients.
