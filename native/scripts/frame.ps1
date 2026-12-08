@@ -48,7 +48,11 @@ param(
   [int]$Width = 1120,
   [int]$Height = 760,
   [switch]$ReportOnly,
-  [int]$LimitSeconds = 1800
+  [int]$LimitSeconds = 1800,
+  # With -Look: the themes to draw, comma-separated (all seven by default;
+  # a pull request that changes no theme, kit or frame file draws Midnight
+  # and Daylight).
+  [string]$Themes = "midnight,ocean,slate,emerald,violet,daylight,custom"
 )
 $ErrorActionPreference = "Stop"
 if ($env:GITHUB_ACTIONS -ne "true") { throw "frame.ps1 takes the keyboard, the mouse and the screen: it runs on a GitHub-hosted runner only" }
@@ -348,7 +352,7 @@ function Run-Look {
   Log "the native window's client area is $($c.w)x$($c.h) (want $($wantW)x$($wantH))"
   $pct = [int]($factor * 100)
   $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $themes = @("midnight", "ocean", "slate", "emerald", "violet", "daylight", "custom")
+  $themes = @($Themes -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
   $pairs = New-Object System.Collections.ArrayList
   foreach ($theme in $themes) {
     if ($theme -eq "custom") { Request "custom #1a1410 #2a2018 #f59e0b #fef3c7 #d6b98c" }
@@ -465,7 +469,7 @@ function Run-Look {
   }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { if ($_.missing) { "$($_.theme): $($_.missing)" } else { "$($_.theme): $($_.differing.whole.percent)% of pixels differ (title bar $($_.differing.titleBar.percent)%, sidebar $($_.differing.sidebar.percent)%, top bar $($_.differing.topBar.percent)%, page $($_.differing.page.percent)%)" } }) -join "; "
-  Check "L" "look-$pct" "The frame in every theme beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 7)) "$($pairs.Count) themes drawn, by more than 24 of 255 in a channel; $said"
+  Check "L" "look-$pct" "The frame in every theme asked for beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq $themes.Count -and $themes.Count -gt 0)) "$($pairs.Count) of $($themes.Count) themes asked for drawn ($($themes -join ', ')), by more than 24 of 255 in a channel; $said"
   Stop-Shell
 }
 

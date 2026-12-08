@@ -316,9 +316,13 @@ jobs:
           workspaces: native
           save-if: ${{ env.SAVE_CACHE == 'true' }}
 
-      # Slint's font loader links fontconfig on Linux.
+      # Slint's font loader links fontconfig on Linux. apt's mirrors stall now
+      # and then: retries, a short timeout, and nothing when the image has it.
       - name: Install fontconfig
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: |
+          if dpkg-query -W -f='${Status}' libfontconfig1-dev 2>/dev/null | grep -q "install ok installed"; then exit 0; fi
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libfontconfig1-dev
 
       # As the native shell's job: a release bumps the engine crate's
       # version, which the shared lock records, and `--locked` would refuse.
@@ -369,11 +373,31 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proofs.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-window
 
+      # Stage 5: the update screens in real windows of the real backend, in
+      # the fonts Windows has, from the fixtures (no engine, no network): one
+      # picture per state (it had a job of its own for 39 seconds of work).
+      - name: Draw every update screen in a real window
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          foreach ($theme in @("midnight", "daylight")) {
+            native/target/release/scribe-update-proof.exe --out "proofs-update-windows/$theme" --theme $theme
+            if ($LASTEXITCODE -ne 0) { throw "Drawing the update screens failed ($theme)" }
+          }
+
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-proofs-window
           path: proofs-window/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-update-windows
+          path: proofs-update-windows/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -806,13 +830,16 @@ jobs:
       # (Standard, 1120 x 760 at 100%; Compact, 960 x 660 at 150%, so that
       # 1.5 times it fits the runner's display), and how far they differ; and
       # the update screens in the frame beside today's in the same states
-      # (frame.ps1 -Look), in every theme.
+      # (frame.ps1 -Look). Every theme on main, on a manual run and when a
+      # theme, kit or frame file changed; Midnight and Daylight otherwise.
       - name: The frame beside today's window
         shell: pwsh
+        env:
+          THEMES: ${{ needs.changes.outputs.all_themes == 'true' && 'midnight,ocean,slate,emerald,violet,daylight,custom' || 'midnight,daylight' }}
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-100" -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Themes $env:THEMES -Today "$env:LOOK\frame\today-100" -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (100%)" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-150" -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Themes $env:THEMES -Today "$env:LOOK\frame\today-150" -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (150%)" }
 
       - name: Measure every pair
@@ -832,22 +859,31 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  # Stage 5: the update screens drawn by the native shell's own components
-  # (golden-picture fonts, no window system; the shell job's tests draw them)
-  # beside today's screens from the real frontend in headless Chromium, fed
-  # the same engine state (native/gallery/web/update-compare.mjs). A
-  # comparison with its measured differences, not a gate: the gate is the
-  # golden pictures (native/tests/update_pictures.rs, in the native shell's
-  # job).
-  update-compare:
-    name: Native proofs, update screens beside today's (Linux)
-    needs: [changes, shell]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+  # Today's frontend in headless Chromium beside the native shell's own
+  # pictures, fed the same state: comparisons with their measured
+  # differences, not gates (the gates are the golden pictures, in the shell
+  # job's tests). One Linux job with one setup (npm, Playwright and its
+  # browser, cached) for all of them:
+  #   update   Stage 5's update screens, drawn by the shell job's tests in
+  #            the bundled fonts (native/gallery/web/update-compare.mjs),
+  #            when anything shared changed;
+  #   <page>   each page that runs, when it has a
+  #            native/gallery/web/<page>-compare.mjs: today's page beside the
+  #            page's golden pictures, fed the page's fixtures
+  #            (`--fixtures <page>-fixtures.json`, from the build job; the
+  #            fixtures are invented and fixed, so the Windows build's copy
+  #            is the one a Linux build would write).
+  compare:
+    name: Native proofs, beside today's in Chromium (Linux)
+    needs: [changes, build, shell]
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.pages != '[]' }}
     # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       PLAYWRIGHT_VERSION: "1.60.0"
+      SHARED: ${{ needs.changes.outputs.shared }}
+      PAGES: ${{ needs.changes.outputs.pages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -864,27 +900,81 @@ jobs:
           name: native-test-outputs
           path: ${{ runner.temp }}/native-test-outputs
 
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-release
+          path: ${{ runner.temp }}/native-release
+
       - name: Install application dependencies
         working-directory: app
         run: |
           npm ci --ignore-scripts
           npm rebuild esbuild
 
+      # Playwright's Chromium, kept between runs (saved from main).
+      - name: Restore Playwright's browser
+        id: browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ env.PLAYWRIGHT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      # The browser, then the system packages it needs (what `playwright
+      # install --with-deps chromium` installs), from apt only for those the
+      # runner image lacks: apt's mirrors sometimes take many minutes.
       - name: Install Playwright and its browser
         run: |
           mkdir -p "$RUNNER_TEMP/playwright"
           npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          pw="$RUNNER_TEMP/playwright/node_modules/.bin/playwright"
           # The browser's download host times out now and then.
           for attempt in 1 2 3; do
-            "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium && break
+            "$pw" install chromium && break
             if [ "$attempt" = 3 ]; then exit 1; fi
             sleep 20
           done
+          wanted=$("$pw" install-deps --dry-run chromium | grep -o 'no-install-recommends [^"]*' | head -1 | cut -d' ' -f2-)
+          if [ -z "$wanted" ]; then
+            echo "Could not read Playwright's package list; installing it all"
+            "$pw" install-deps chromium
+          else
+            missing=""
+            for p in $wanted; do
+              dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"
+            done
+            echo "Packages Playwright's browser needs that the image lacks:${missing:- none}"
+            if [ -n "$missing" ]; then
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+              # shellcheck disable=SC2086
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends $missing
+            fi
+          fi
           echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
 
-      - name: Draw today's screens and compare
+      - name: Keep Playwright's browser
+        if: steps.browser.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.cache-primary-key }}
+
+      - name: The update screens beside today's
+        if: env.SHARED == 'true'
         run: |
           node native/gallery/web/update-compare.mjs --scenes "$RUNNER_TEMP/native-test-outputs/update/scenes.json" --native "$RUNNER_TEMP/native-test-outputs/update/native" --out "$GITHUB_WORKSPACE/proofs-update-compare"
+
+      - name: Each page beside today's
+        if: ${{ !cancelled() && env.PAGES != '[]' }}
+        run: |
+          status=0
+          for page in $(node -p 'JSON.parse(process.env.PAGES).join(" ")'); do
+            script="native/gallery/web/$page-compare.mjs"
+            [ -f "$script" ] || { echo "$page: no $script"; continue; }
+            echo "::group::$page"
+            node "$script" --fixtures "$RUNNER_TEMP/native-release/fixtures/$page-fixtures.json" --out "$GITHUB_WORKSPACE/proofs-page-compare/$page" || { echo "::error::$page's comparison failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -894,95 +984,11 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  # Stage 4: the History page's golden pictures (bundled Inter, Linux) beside
-  # today's frontend in headless Chromium in Inter, fed the same invented
-  # transcripts, state by state (native/gallery/web/history-compare.mjs). A
-  # comparison with its measured differences, not a gate: the gate is the
-  # golden pictures (native/tests/history_pictures.rs).
-  history-compare:
-    name: Native proofs, History beside today's (Linux)
-    needs: [changes, build]
-    if: ${{ contains(fromJSON(needs.changes.outputs.pages), 'history') }}
-    # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      PLAYWRIGHT_VERSION: "1.60.0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Install application dependencies
-        working-directory: app
-        run: |
-          npm ci --ignore-scripts
-          npm rebuild esbuild
-
-      - name: Install Playwright and its browser
-        run: |
-          mkdir -p "$RUNNER_TEMP/playwright"
-          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
-          for attempt in 1 2 3; do
-            "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium && break
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep 20
-          done
-          echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
-
-      # The fixtures are invented and fixed (a set date, no machine state),
-      # so the Windows build's copy is the one a Linux build would write.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: native-release
-          path: ${{ runner.temp }}/native-release
-
-      - name: Draw today's page and compare with the golden pictures
-        run: |
-          node native/gallery/web/history-compare.mjs --fixtures "$RUNNER_TEMP/native-release/fixtures/history-fixtures.json" --out "$GITHUB_WORKSPACE/proofs-history-compare"
-
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-proofs-history-compare
-          path: proofs-history-compare/
-          retention-days: 30
-          if-no-files-found: ignore
-
-  # Stage 5: the update screens in real windows of the real backend on the
-  # hosted Windows runner, in the fonts Windows has, from the fixtures (no
-  # engine, no network): one picture per state.
-  update-windows:
-    name: Native proofs, update screens (Windows)
-    needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: native-release
-          path: native/target/release
-
-      - name: Draw every state in a real window
-        shell: pwsh
-        run: |
-          foreach ($theme in @("midnight", "daylight")) {
-            native/target/release/scribe-update-proof.exe --out "proofs-update-windows/$theme" --theme $theme
-            if ($LASTEXITCODE -ne 0) { throw "Drawing the update screens failed ($theme)" }
-          }
-
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-proofs-update-windows
-          path: proofs-update-windows/
+          name: native-proofs-page-compare
+          path: proofs-page-compare/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -993,7 +999,7 @@ jobs:
   # is the single native check to look at.
   result:
     name: Native checks
-    needs: [changes, shell, build, gallery, window, frame, page, dictation, baseline, look, update-compare, history-compare, update-windows]
+    needs: [changes, shell, build, gallery, window, frame, page, dictation, baseline, look, compare]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
