@@ -203,13 +203,13 @@ function Run-Proofs {
   }
 
   Try-Check "A" "keep" "Keep the current size saves the window's own size; off at a preset" {
-    $off = (Describe (Btn $h "Keep the current size")).focusable -eq $false
+    $off = -not (Btn $h "Keep the current size").Current.IsEnabled
     Request "size 1000 700"; Start-Sleep -Milliseconds 600
     $hint = Size-Hint $h
     Press "Tab"; Press "Tab"; $f = Focused; Press "Enter"
     $heard = Heard "window-size 1000x700"
     Request "size 1120 760"
-    Check "A" "keep" "Keep the current size saves the window's own size; off at a preset" (Verdict ($heard -and $hint -eq "The size Scribe opens at. Now 1000 x 700." -and $f.name -eq "Keep the current size")) "off at Standard: $off; '$hint'; Tab, Tab reached $(Short $f); Enter saved: $heard"
+    Check "A" "keep" "Keep the current size saves the window's own size; off at a preset" (Verdict ($heard -and $hint -eq "The size Scribe opens at. Now 1000 x 700." -and $f.name -eq "Keep the current size")) "off at Standard (UI Automation's IsEnabled, said only; the headless test checks it): $off; Tab from Standard skipped it (K tab-order); '$hint'; Tab, Tab reached $(Short $f); Enter saved: $heard"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -318,9 +318,13 @@ function Run-Look {
         # Custom: today's code chip wraps the hex code onto three lines
         # (docs/PARITY.md), so every edge under the custom fields' tops
         # moves by those lines; only the edges above them are measured.
+        # A field on a later row (a narrow window wraps them) moves too, so
+        # only its left and right are measured.
         $edges = @(0, 1, 2, 3)
         if ($scene -eq "custom" -and $k -notlike "theme *") {
-          $edges = if ($k -like "custom field *" -or $k -eq "themesCard") { @(0, 1, 2) } else { @() }
+          $edges = if ($k -eq "themesCard") { @(0, 1, 2) }
+          elseif ($k -like "custom field *") { if ([math]::Abs($t[1] - $g.customFields[0][1]) -lt 0.5) { @(0, 1, 2) } else { @(0, 2) } }
+          else { @() }
           if ($edges.Count -lt 4) { $excused += $k }
         }
         foreach ($i in $edges) { $eworst = [math]::Max($eworst, [math]::Abs($apart[$i])) }
