@@ -23,6 +23,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 // The files that steer the native checks themselves: a change here runs all
@@ -171,7 +172,7 @@ function baselineKey(jsonFiles) {
   const lines = listing.split("\n").filter((l) => l && !NOT_CAPTURE.test(l.split("\t")[1]));
   const h = createHash("sha256");
   h.update(lines.join("\n"));
-  for (const file of jsonFiles) h.update(`\n${file}\n`).update(readFileSync(file));
+  for (const file of [...jsonFiles].sort()) h.update(`\n${path.basename(file)}\n`).update(readFileSync(file));
   for (const name of ["ImageOS", "ImageVersion", "PLAYWRIGHT_VERSION"]) h.update(`\n${name}=${process.env[name] ?? ""}`);
   h.update(`\nnode=${process.version}`);
   const key = `today-baseline-${process.env.ImageOS ?? "local"}-${process.env.ImageVersion ?? "0"}-${h.digest("hex").slice(0, 24)}`;

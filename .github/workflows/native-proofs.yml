@@ -517,16 +517,23 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  look:
-    name: Native proofs, look (Windows)
-    needs: [build, shell]
+  # Today's app's pictures, the baseline every look compares with
+  # (native/scripts/today-baseline.ps1): they depend only on today's app, the
+  # capture scripts, the fixtures the build job wrote and the runner image, so
+  # they are kept in a cache under a key hashed from exactly those
+  # (.github/scripts/native-ci.mjs baseline-key). On a hit this job only
+  # looks the key up; on a miss it builds today's app three times and
+  # captures it, then saves the pictures. The look jobs restore them by key.
+  baseline:
+    name: Native proofs, today's app's pictures (Windows)
+    needs: build
     runs-on: windows-latest
-    timeout-minutes: 100
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
     env:
-      LOOK: ${{ github.workspace }}\proofs-look
-      WEBVIEW2_DEBUG_PORT: "9222"
-      # The Playwright the capture scripts drive WebView2 and Edge with: the
-      # library only, with the browsers the runner already has.
+      # The Playwright the capture scripts drive WebView2 with: the library
+      # only, with the browsers the runner already has.
       PLAYWRIGHT_VERSION: "1.60.0"
       PLAYWRIGHT_CHANNEL: msedge
     steps:
@@ -537,18 +544,92 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-release
+          path: native/target/release
+
+      - name: The pictures' key
+        id: key
+        shell: pwsh
+        run: |
+          $fixtures = @(Get-ChildItem native/target/release/fixtures -Filter *.json | ForEach-Object { $_.FullName })
+          node .github/scripts/native-ci.mjs baseline-key @fixtures
+          if ($LASTEXITCODE -ne 0) { throw "Working out the key failed" }
+
+      - name: Look the pictures up
+        id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: today-baseline
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
       # Today's app (the root workspace) in its release profile: a cache of
       # its own, saved from main.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: today-app
           workspaces: ". -> target"
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+
+      # Same install as the release build: scripts off, esbuild's run on its own.
+      - name: Install application dependencies
+        if: steps.lookup.outputs.cache-hit != 'true'
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm rebuild esbuild
+          if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
+
+      - name: Install Playwright's library
+        if: steps.lookup.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\playwright"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          npm install --prefix $dir --ignore-scripts --no-audit --no-fund "playwright-core@$env:PLAYWRIGHT_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
+          "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build today's app and take its pictures
+        if: steps.lookup.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          ./native/scripts/today-baseline.ps1 -Out today-baseline `
+            -UpdateStates native/target/release/fixtures/update-states.json `
+            -HistoryFixtures native/target/release/fixtures/history-fixtures.json
+
+      - name: Keep the pictures
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: today-baseline
+          key: ${{ steps.key.outputs.key }}
+
+  look:
+    name: Native proofs, look (Windows)
+    needs: [build, shell, baseline]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      LOOK: ${{ github.workspace }}\proofs-look
+      PLAYWRIGHT_VERSION: "1.60.0"
+      PLAYWRIGHT_CHANNEL: msedge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -560,35 +641,23 @@ jobs:
           name: native-test-outputs
           path: ${{ runner.temp }}/native-test-outputs
 
-      # Same install as the release build: scripts off, esbuild's run on its own.
-      - name: Install application dependencies
-        working-directory: app
-        run: |
-          npm ci --ignore-scripts
-          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
-          npm rebuild esbuild
-          if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
+      - name: Restore today's app's pictures
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: today-baseline
+          key: ${{ needs.baseline.outputs.key }}
+          fail-on-cache-miss: true
 
-      # Today's app: a release build of the Dev flavor (its own data
-      # folders) with WebView2's debugging port open, as the end-to-end job
-      # builds it (e2e-windows.yml), without the test audio input. Its
-      # updater points at a local address nothing answers on, so this copy
-      # never looks for a real update.
-      - name: Build today's app with its debugging port
-        working-directory: app
+      # The look's folder as the comparison page reads it: today's pictures
+      # (web\, frame\today-*) beside the native ones drawn below; the native
+      # History page's boxes, which the shell job wrote from its tests.
+      - name: Lay out the look's folder
         shell: pwsh
         run: |
-          $debugConfig = "$env:RUNNER_TEMP\tauri.webview-debug.conf.json"
-          python e2e/windows/webview_debug_config.py --conf src-tauri/tauri.conf.json --cargo-lock ../Cargo.lock --port $env:WEBVIEW2_DEBUG_PORT --out $debugConfig
-          if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" }
-          npm run tauri -- build --no-bundle `
-            --config src-tauri/tauri.dev-flavor.conf.json `
-            --config src-tauri/tauri.e2e.conf.json `
-            --config $debugConfig
-          if ($LASTEXITCODE -ne 0) { throw "The build of today's app failed" }
-          $exe = Get-Item "../target/release/Scribe Dev.exe"
-          "SCRIBE_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "DEBUG_CONFIG=$debugConfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force "$env:LOOK\frame", "$env:LOOK\history\native-geometry" | Out-Null
+          Copy-Item -Recurse today-baseline\web "$env:LOOK\web"
+          Get-ChildItem today-baseline\frame -Directory | ForEach-Object { Copy-Item -Recurse $_.FullName "$env:LOOK\frame\$($_.Name)" }
+          Copy-Item "$env:RUNNER_TEMP\native-test-outputs\geometry\history\*" "$env:LOOK\history\native-geometry"
 
       - name: Install Playwright's library
         shell: pwsh
@@ -599,151 +668,45 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
           "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # The engine states the native window's update screens are shown in
-      # (the fixture engine of a proof run), and the History page's
-      # invented transcripts, for today's frontend: the build job wrote
-      # both.
-      - name: Point at the update states and the History fixtures
+      # Every control and state from the kit, over the backdrops today's app
+      # was captured on and in the fonts WebView2 drew, in the default theme
+      # and Pewter, at 100% and 150%.
+      - name: Draw the kit
         shell: pwsh
         run: |
-          "UPDATE_STATES=$env:GITHUB_WORKSPACE\native\target\release\fixtures\update-states.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "HISTORY_FIXTURES=$env:GITHUB_WORKSPACE\native\target\release\fixtures\history-fixtures.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      # The native History page's boxes as Slint lays them out, in Segoe UI,
-      # at the scales and sizes of its look (history.ps1 -NativeGeometry):
-      # the shell job wrote them from its tests.
-      - name: The native History page's boxes
-        shell: pwsh
-        run: |
-          $dir = "$env:LOOK\history\native-geometry"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\native-test-outputs\geometry\history\*" $dir
-          "NATIVE_GEOMETRY=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      # Stage 3: today's whole window and the native frame, in every theme,
-      # at the same size (Standard, 1120 x 760), and how far they differ;
-      # today's with its page hidden too, since the native pages are empty
-      # until Stage 4 (frame-capture.mjs, frame.ps1 -Look). And the update
-      # screens in the frame, beside today's in the same states.
-      - name: The frame beside today's window at 100%
-        shell: pwsh
-        run: |
-          $today = "$env:LOOK\frame\today-100"
-          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
-          try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1 --update-states $env:UPDATE_STATES --history $env:HISTORY_FIXTURES
-            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
-          }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
-            Start-Sleep -Seconds 3
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
-          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
-          # Stage 4: the History page in each pictured state beside today's.
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
-          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
-
-      # Every control and state from today's app, then the same from the
-      # kit over the same backdrops and in the fonts WebView2 drew, in the
-      # default theme and Pewter: at 100%, the runner's own display scale,
-      # and at 150%. A real window's WebView2 draws at its display's scale
-      # whatever a debugger asks, so for 150% the app is built again with
-      # WebView2 told to draw at 1.5 (`--force-device-scale-factor`), which
-      # is what it does on a display set to 150%.
-      - name: Capture today's app and the kit
-        shell: pwsh
-        run: |
-          $gallery = "native\target\release\scribe-native-gallery.exe"
-          function Capture([string]$percent, [string]$scale) {
-            $web = "$env:LOOK\web\$percent"; $kit = "$env:LOOK\kit\$percent"
-            $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
-            try {
-              foreach ($theme in @("midnight", "daylight")) {
-                node native/gallery/web/capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $web --scale $scale --theme $theme
-                if ($LASTEXITCODE -ne 0) { throw "Capturing today's app failed ($percent%, $theme)" }
-              }
-            }
-            finally {
-              if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-              Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
-              Start-Sleep -Seconds 3
-            }
+          foreach ($percent in @("100", "150")) {
+            $scale = if ($percent -eq "150") { "1.5" } else { "1" }
+            $web = "$env:LOOK\web\$percent"
             foreach ($theme in @("midnight", "daylight")) {
-              & $gallery --out $kit --scale $scale --theme $theme --backdrops "$web\backdrops.json" --fonts "$web\fonts.json"
+              native\target\release\scribe-native-gallery.exe --out "$env:LOOK\kit\$percent" --scale $scale --theme $theme --backdrops "$web\backdrops.json" --fonts "$web\fonts.json"
               if ($LASTEXITCODE -ne 0) { throw "Drawing the kit failed ($percent%, $theme)" }
             }
           }
-          Capture "100" "1"
 
-          $overlay = Get-Content $env:DEBUG_CONFIG -Raw | ConvertFrom-Json
-          foreach ($window in $overlay.app.windows) { $window.additionalBrowserArgs += " --force-device-scale-factor=1.5" }
-          $scaledConfig = "$env:RUNNER_TEMP\tauri.webview-debug-150.conf.json"
-          $overlay | ConvertTo-Json -Depth 20 | Set-Content $scaledConfig -Encoding utf8
-          Push-Location app
-          try {
-            npm run tauri -- build --no-bundle `
-              --config src-tauri/tauri.dev-flavor.conf.json `
-              --config src-tauri/tauri.e2e.conf.json `
-              --config $scaledConfig
-            if ($LASTEXITCODE -ne 0) { throw "The build of today's app at 150% failed" }
-          }
-          finally { Pop-Location }
-          Capture "150" "1.5"
-
-      # The app built above draws at 150%: the frame again at that scale, at
-      # Compact's 960 x 660 so that 1.5 times it fits the runner's display.
-      - name: The frame beside today's window at 150%
+      # Stage 3: the native frame in every theme beside today's window at
+      # the same size (Standard, 1120 x 760 at 100%; Compact, 960 x 660 at
+      # 150%, so that 1.5 times it fits the runner's display), and how far
+      # they differ; and the update screens in the frame beside today's in
+      # the same states (frame.ps1 -Look).
+      - name: The frame beside today's window
         shell: pwsh
         run: |
-          $today = "$env:LOOK\frame\today-150"
-          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
-          try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5 --update-states $env:UPDATE_STATES --history $env:HISTORY_FIXTURES
-            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
-          }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
-            Start-Sleep -Seconds 3
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
-          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
-          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-100" -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (100%)" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-150" -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (150%)" }
 
-      # Stage 4: the History page at 125 percent too (today's app built once
-      # more with WebView2 told to draw at 1.25), at Standard's 1120 x 760.
-      - name: The History page beside today's at 125%
+      # Stage 4: the History page in each pictured state beside today's, at
+      # 100, 150 and 125 percent (history.ps1 -Look, report-only so every
+      # scale is drawn; its checks gate below).
+      - name: The History page beside today's
         shell: pwsh
         run: |
-          $overlay = Get-Content $env:DEBUG_CONFIG -Raw | ConvertFrom-Json
-          foreach ($window in $overlay.app.windows) { $window.additionalBrowserArgs += " --force-device-scale-factor=1.25" }
-          $scaledConfig = "$env:RUNNER_TEMP\tauri.webview-debug-125.conf.json"
-          $overlay | ConvertTo-Json -Depth 20 | Set-Content $scaledConfig -Encoding utf8
-          Push-Location app
-          try {
-            npm run tauri -- build --no-bundle `
-              --config src-tauri/tauri.dev-flavor.conf.json `
-              --config src-tauri/tauri.e2e.conf.json `
-              --config $scaledConfig
-            if ($LASTEXITCODE -ne 0) { throw "The build of today's app at 125% failed" }
+          foreach ($look in @(@("100", "1", 1120, 760), @("150", "1.5", 960, 660), @("125", "1.25", 1120, 760))) {
+            $pct = $look[0]
+            powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-$pct" -Scale $look[1] -Width $look[2] -Height $look[3] -Out "$env:LOOK\history\$pct" -NativeGeometry "$env:LOOK\history\native-geometry" -ReportOnly
+            if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed ($pct%)" }
           }
-          finally { Pop-Location }
-          $today = "$env:LOOK\frame\today-125"
-          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
-          try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1.25 --history $env:HISTORY_FIXTURES --only-history
-            if ($LASTEXITCODE -ne 0) { throw "Capturing today's History page failed" }
-          }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
-            Start-Sleep -Seconds 3
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.25 -Width 1120 -Height 760 -Out "$env:LOOK\history\125" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
-          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       - name: Measure every pair
         shell: pwsh
