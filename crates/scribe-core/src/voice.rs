@@ -22,6 +22,11 @@
 //! - they disagree, or the detector can't run: transcribe, then type the
 //!   text unless it is only the speech model's known words for silence
 //!   ([`is_silence_phrase`]); if it is, "Nothing heard" and the audio kept.
+//!   When the detector heard a voice the gate missed (quiet speech), only
+//!   the classic silence phrases ("you", "Thank you.", "Thanks for
+//!   watching!") are held back; when the gate passed and the detector heard
+//!   no voice (a click, noise), hesitation sounds the model writes for noise
+//!   ("Oh.", "Uh.", "Okay.") are held back too.
 //!
 //! So nothing the old gate let through is skipped untranscribed, quiet
 //! speech the old gate missed is now transcribed, and a key click alone
@@ -45,9 +50,13 @@ pub enum Verdict {
     /// Neither does: don't transcribe; keep the audio for "Transcribe
     /// anyway".
     NoSpeech,
-    /// They disagree, or the detector couldn't run: transcribe, but don't
-    /// type text that is only the model's words for silence.
-    Unsure,
+    /// The detector heard a voice the loudness gate missed (quiet speech):
+    /// transcribe, but don't type the classic silence phrases.
+    QuietVoice,
+    /// The gate passed but the detector heard no voice, or couldn't run (a
+    /// click, noise): transcribe, but don't type the model's words for
+    /// silence or noise.
+    NoVoiceHeard,
 }
 
 impl Verdict {
@@ -60,7 +69,18 @@ impl Verdict {
             // Without the detector, the old gate alone decides what to skip,
             // as before; what it passes is checked for silence words.
             (None, false) => Verdict::NoSpeech,
-            _ => Verdict::Unsure,
+            (Some(true), false) => Verdict::QuietVoice,
+            (Some(false) | None, true) => Verdict::NoVoiceHeard,
+        }
+    }
+
+    /// Whether `text` from the model is held back (not typed or saved) for
+    /// this verdict: only the model's words for silence, when unsure.
+    pub fn holds_back(self, text: &str) -> bool {
+        match self {
+            Verdict::Speech | Verdict::NoSpeech => false,
+            Verdict::QuietVoice => is_silence_phrase(text, false),
+            Verdict::NoVoiceHeard => is_silence_phrase(text, true),
         }
     }
 }
@@ -209,34 +229,33 @@ pub fn parse_segments(output: &str) -> Result<Duration, String> {
     Ok(Duration::from_millis((total * 10.0).round() as u64))
 }
 
-/// The phrases speech models write for silence, room noise or a click,
-/// measured on Scribe's noise set with whisper base.en and small.en
-/// (`docs/VOICE-CHECK.md`), lowercased, without punctuation. Text made only
-/// of these is not typed when the recording is [`Verdict::Unsure`].
+/// The classic phrases speech models write for silence, lowercased, without
+/// punctuation (music notes and other symbols count as nothing). Measured on
+/// Scribe's noise set with whisper base.en and small.en
+/// (`docs/VOICE-CHECK.md`) and the well-known training-data outros.
 const SILENCE_PHRASES: &[&str] = &[
     "you",
     "thank you",
     "thank you so much",
     "thank you very much",
-    "thanks",
     "thanks for watching",
     "thank you for watching",
     "thank you for watching and ill see you next time",
     "please subscribe",
-    "bye",
-    "bye bye",
-    "okay",
-    "oh",
-    "uh",
-    "um",
-    "hmm",
-    "the end",
-    "so",
+    "subtitles by the amaraorg community",
+];
+
+/// What the models write for a click or noise, measured the same way. Held
+/// back only when the detector heard no voice ([`Verdict::NoVoiceHeard`]):
+/// for quiet speech they are often the model's guess at a real short word.
+const NOISE_PHRASES: &[&str] = &[
+    "oh", "uh", "um", "ugh", "hmm", "okay", "so", "bye", "bye bye", "the end", "thanks",
 ];
 
 /// Whether `text` is only the model's words for silence: empty, or every
-/// sentence one of [`SILENCE_PHRASES`].
-pub fn is_silence_phrase(text: &str) -> bool {
+/// sentence one of [`SILENCE_PHRASES`] (or, with `with_noise_words`, of
+/// [`NOISE_PHRASES`]).
+pub fn is_silence_phrase(text: &str, with_noise_words: bool) -> bool {
     let normalized: String = text
         .chars()
         .map(|c| {
@@ -251,7 +270,10 @@ pub fn is_silence_phrase(text: &str) -> bool {
         .split(['.', '!', '?'])
         .map(|sentence| sentence.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|sentence| !sentence.is_empty())
-        .all(|sentence| SILENCE_PHRASES.contains(&sentence.as_str()))
+        .all(|sentence| {
+            SILENCE_PHRASES.contains(&sentence.as_str())
+                || (with_noise_words && NOISE_PHRASES.contains(&sentence.as_str()))
+        })
 }
 
 #[cfg(test)]
@@ -263,12 +285,34 @@ mod tests {
         assert_eq!(Verdict::from_signals(Some(true), true), Verdict::Speech);
         assert_eq!(Verdict::from_signals(Some(false), false), Verdict::NoSpeech);
         // A key click: loud enough for the gate, no voice for the detector.
-        assert_eq!(Verdict::from_signals(Some(false), true), Verdict::Unsure);
+        assert_eq!(
+            Verdict::from_signals(Some(false), true),
+            Verdict::NoVoiceHeard
+        );
         // Quiet speech under the gate that the detector finds.
-        assert_eq!(Verdict::from_signals(Some(true), false), Verdict::Unsure);
+        assert_eq!(
+            Verdict::from_signals(Some(true), false),
+            Verdict::QuietVoice
+        );
         // No detector: the gate decides what to skip, as before.
-        assert_eq!(Verdict::from_signals(None, true), Verdict::Unsure);
+        assert_eq!(Verdict::from_signals(None, true), Verdict::NoVoiceHeard);
         assert_eq!(Verdict::from_signals(None, false), Verdict::NoSpeech);
+    }
+
+    #[test]
+    fn only_unsure_recordings_hold_text_back_and_quiet_voices_keep_short_words() {
+        assert!(!Verdict::Speech.holds_back("Thank you."));
+        assert!(Verdict::QuietVoice.holds_back("you"));
+        assert!(
+            !Verdict::QuietVoice.holds_back("Okay."),
+            "a real quiet 'okay'"
+        );
+        assert!(
+            Verdict::NoVoiceHeard.holds_back("Okay."),
+            "the model's guess at a click"
+        );
+        assert!(Verdict::NoVoiceHeard.holds_back("♪♪"));
+        assert!(!Verdict::NoVoiceHeard.holds_back("Turn left at the light."));
     }
 
     #[test]
@@ -297,10 +341,14 @@ mod tests {
             "you",
             "Thanks for watching!",
             "Thank you. Thank you.",
-            " Bye. ",
             "Thank you for watching!",
+            "♪♪♪",
         ] {
-            assert!(is_silence_phrase(text), "{text:?}");
+            assert!(is_silence_phrase(text, false), "{text:?}");
+        }
+        for text in [" Bye. ", "Oh.", "Uh.", "Okay."] {
+            assert!(!is_silence_phrase(text, false), "{text:?}");
+            assert!(is_silence_phrase(text, true), "{text:?}");
         }
         for text in [
             "Thank you for the update.",
@@ -310,7 +358,7 @@ mod tests {
             "Thank you. See you tomorrow.",
             "you know what I mean",
         ] {
-            assert!(!is_silence_phrase(text), "{text:?}");
+            assert!(!is_silence_phrase(text, true), "{text:?}");
         }
     }
 }

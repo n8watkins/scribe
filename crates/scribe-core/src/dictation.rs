@@ -360,7 +360,7 @@ fn transcribe_recording_inner(
     // disagree, or the detector couldn't run), and the model wrote only its
     // usual words for silence ("Thank you."): not typed, not saved. The audio
     // is kept for "Transcribe anyway", in case those words were said.
-    if verdict == Verdict::Unsure && crate::voice::is_silence_phrase(&whisper_result.text) {
+    if verdict.holds_back(&whisper_result.text) {
         log::info!(
             "Session {}: unsure of a voice and the model wrote only its words for silence ({} chars); not typing it",
             recording.session_id,
