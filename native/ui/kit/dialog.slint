@@ -35,6 +35,8 @@ export component Dialog {
     in property <string> message;
     in property <bool> danger;
     in property <IconName> icon: IconName.alert;
+    // `InfoDialog` has a heading and no icon tile.
+    in property <bool> show-icon: true;
     preferred-width: 420px;
     max-width: 420px;
     accessible-role: groupbox;
@@ -54,12 +56,15 @@ export component Dialog {
         border-color: root.danger ? rgba(248, 113, 113, 0.38) : Theme.p.accent-soft;
         background: Theme.card-gradient;
     }
+    // A click on the panel is the panel's: only a click on the scrim
+    // around it dismisses (`event.target === event.currentTarget`).
+    TouchArea { }
     VerticalLayout {
         padding: 17px;
         spacing: 12px;
         HorizontalLayout {
             spacing: 9px;
-            Rectangle {
+            if root.show-icon: Rectangle {
                 width: 28px;
                 height: 28px;
                 border-radius: 7px;

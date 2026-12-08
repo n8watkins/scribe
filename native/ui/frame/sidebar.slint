@@ -1,0 +1,107 @@
+// The sidebar (`.sidebar`, `.nav-list` in App.css; App.tsx): 190 px with a
+// line on its right, the settings search on top, then the pages in their
+// four groups. Every entry is a Tab stop and opens its page with Enter or
+// Space, as today's buttons do. It scrolls when the window is too short
+// for it, and keeps its scroll bar's 10 px for that, as today's does.
+import { Theme, ScrollArea, SidebarItem, SidebarGroupLabel, IconName } from "../kit/kit.slint";
+import { SearchField } from "search.slint";
+
+// One entry: the page's number (`Page::index` in native/src/nav.rs), its
+// name and its icon.
+export struct NavEntry {
+    page: int,
+    label: string,
+    icon: IconName,
+}
+
+// One group: its heading and its entries.
+export struct NavGroup {
+    title: string,
+    entries: [NavEntry],
+}
+
+export component Sidebar {
+    in property <[NavGroup]> groups;
+    // The open page's number.
+    in property <int> page;
+    in-out property <string> query <=> search.query;
+    in property <int> hit-count;
+    in-out property <int> active-hit <=> search.active;
+    out property <bool> search-has-focus: search.has-focus;
+    // Where the search field is, for the results under it.
+    out property <length> search-x: search.absolute-position.x;
+    out property <length> search-y: search.absolute-position.y;
+    out property <length> search-width: search.width;
+    callback navigate(int);
+    callback search-edited(string);
+    callback choose-hit(int);
+    callback search-left();
+    width: 190px;
+    accessible-role: groupbox;
+    accessible-label: "Primary";
+
+    public function focus-search() {
+        search.focus-field();
+    }
+    public function search-done() {
+        search.done();
+    }
+
+    // `var(--scribe-sidebar-bg)` (its 20 px backdrop blur is a flat color,
+    // approved) and `border-right: 1px solid var(--scribe-border)`.
+    Rectangle {
+        background: Theme.p.sidebar-bg;
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.p.border;
+    }
+    // 10 px of padding on three sides; the scroll bar's gutter is the right
+    // one.
+    scroll := ScrollArea {
+        x: 0;
+        y: 0;
+        width: parent.width - 1px;
+        height: parent.height;
+        content-height: column.preferred-height;
+        column := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            padding-left: 10px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 10px;
+            alignment: start;
+            search := SearchField {
+                count: root.hit-count;
+                edited(text) => {
+                    root.search-edited(text);
+                }
+                choose(index) => {
+                    root.choose-hit(index);
+                }
+                left => {
+                    root.search-left();
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                for group in root.groups: VerticalLayout {
+                    SidebarGroupLabel {
+                        text: group.title;
+                    }
+                    for entry in group.entries: SidebarItem {
+                        text: entry.label;
+                        icon: entry.icon;
+                        active: entry.page == root.page;
+                        clicked => {
+                            root.navigate(entry.page);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

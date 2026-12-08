@@ -44,6 +44,10 @@ pub fn built_flavor() -> Flavor {
 pub trait WindowPort: Send + Sync + 'static {
     /// Shows the window in front, on a route (`None` is the default one).
     fn open(&self, route: Option<&str>) -> Result<(), CommandError>;
+    /// Shows the window in front on the page it shows: a second launch.
+    fn bring_forward(&self) -> Result<(), CommandError> {
+        self.open(None)
+    }
     /// Hides the window when it is in front, else shows it in front.
     fn toggle(&self) -> Result<(), CommandError>;
     /// The window's inner size in logical pixels.
@@ -147,6 +151,13 @@ impl NativeHost {
         &self.state
     }
 
+    /// A second launch: the window comes to the front on the page it shows
+    /// (the Tauri shell's `process_second_launch` shows it and navigates
+    /// nowhere).
+    pub fn bring_forward(&self) -> Result<(), CommandError> {
+        self.window.bring_forward()
+    }
+
     /// Whether this copy holds global hotkeys (`--hotkeys`).
     pub fn hotkeys_enabled(&self) -> bool {
         self.hotkeys.is_some()
@@ -219,7 +230,8 @@ impl Host for NativeHost {
         self.state.set_launch_at_startup(settings.launch_at_startup);
     }
 
-    /// Partial: shows the one window there is; there are no routes yet.
+    /// Real: the main window in front, on the route's page (Home when none
+    /// is named). The pages themselves are placeholders until Stage 4.
     fn open_dashboard(&self, route: Option<&str>) -> Result<(), CommandError> {
         self.window.open(route)
     }

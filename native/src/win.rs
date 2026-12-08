@@ -11,18 +11,18 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
@@ -335,6 +335,102 @@ pub fn monitors() -> Vec<Rect> {
         );
     }
     list
+}
+
+fn work_area(monitor: HMONITOR) -> Option<Rect> {
+    // SAFETY: MONITORINFO is plain data, valid when zeroed.
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: `monitor` came from Windows; `info` is sized and outlives the call.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    let r = info.rcWork;
+    Some(Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    })
+}
+
+/// Every monitor's work area: the screen less the taskbar (physical pixels).
+pub fn work_areas() -> Vec<Rect> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `Vec` below, alive and not otherwise borrowed
+        // while Windows calls back during `EnumDisplayMonitors`.
+        let list = unsafe { &mut *(data as *mut Vec<Rect>) };
+        if let Some(r) = work_area(monitor) {
+            list.push(r);
+        }
+        1
+    }
+    let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: the callback only runs during this call, while `list` lives.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(each),
+            (&raw mut list) as LPARAM,
+        );
+    }
+    list
+}
+
+/// The main monitor's work area and its scale (1.0 at 96 DPI).
+pub fn primary_work_area() -> Option<(Rect, f32)> {
+    // SAFETY: takes a point by value.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    let area = work_area(monitor)?;
+    let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: `monitor` came from Windows; both outputs outlive the call.
+    let ok =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
+    let scale = if ok == 0 && dpi_x > 0 {
+        dpi_x as f32 / 96.0
+    } else {
+        1.0
+    };
+    Some((area, scale))
+}
+
+/// Whether the window is maximized.
+pub fn is_maximized(window: Hwnd) -> bool {
+    // SAFETY: as `show_inactive`.
+    unsafe { IsZoomed(window.raw()) != 0 }
+}
+
+/// Where the window is when it is neither maximized nor minimized, in
+/// screen pixels: its rectangle now, or the one it goes back to.
+pub fn normal_bounds(window: Hwnd) -> Rect {
+    // SAFETY: as `show_inactive`.
+    let resting = unsafe { IsZoomed(window.raw()) == 0 && IsIconic(window.raw()) == 0 };
+    if resting {
+        return bounds(window);
+    }
+    // SAFETY: WINDOWPLACEMENT is plain data, valid when zeroed.
+    let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    // SAFETY: as `show_inactive`; `placement` is sized and outlives the call.
+    if unsafe { GetWindowPlacement(window.raw(), &raw mut placement) } == 0 {
+        return bounds(window);
+    }
+    let r = placement.rcNormalPosition;
+    // `rcNormalPosition` is in workspace coordinates: the work area of the
+    // window's monitor starts at 0, 0 there.
+    // SAFETY: takes a handle and a flag.
+    let monitor = unsafe { MonitorFromWindow(window.raw(), MONITOR_DEFAULTTONEAREST) };
+    let (dx, dy) = match (monitor_rect(monitor), work_area(monitor)) {
+        (Some(full), Some(work)) => (work.x - full.x, work.y - full.y),
+        _ => (0, 0),
+    };
+    Rect {
+        x: r.left + dx,
+        y: r.top + dy,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    }
 }
 
 /// The primary monitor's rectangle (`currentMonitor` for a window that was

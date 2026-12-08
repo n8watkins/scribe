@@ -1,0 +1,44 @@
+// Places the frame keeps for the update screens (Stage 5 of
+// docs/NATIVE-PHASE3.md), which are built as components of their own in
+// `native/ui/update/`. The frame (`frame.slint`) puts each of these where
+// today's window shows its counterpart; Stage 5 fills them by changing this
+// file only, so the frame's files and `window.rs` need no change:
+//
+//   TopbarBanner      the "What's new" banner, in the page's top bar between
+//                     the page's name and its buttons (`WhatsNewBanner` in
+//                     App.tsx). It takes the room it needs and pushes the
+//                     buttons right, as today's `margin: 0 auto 0 16px`.
+//   TopbarUpdate      the "Update v…" button, first among the top bar's
+//                     buttons (`.update-available-button`).
+//   UpdateOverlay     the full-window update screen (`UpdateOverlay`), over
+//                     everything, the title bar included.
+//
+// `FrameSlots` is how the shell's Rust code reaches them: it is exported
+// from `shell.slint`, so `ui.global::<FrameSlots>()` works on the main
+// window. Add what the update screens need to it. Until then every slot is
+// empty and takes no room, and `open-about` is how a slot asks the frame to
+// show the About page (the banner's "See what changed").
+
+export global FrameSlots {
+    // Set by a slot: the frame opens the About page.
+    callback open-about();
+    // Set by a slot: the frame opens the General page (the update button).
+    callback open-general();
+    // Whether the overlay is showing; the frame keeps keys from the page
+    // behind it while it is.
+    in-out property <bool> overlay-shown;
+}
+
+export component TopbarBanner {
+    width: 0px;
+    height: 0px;
+}
+
+export component TopbarUpdate {
+    width: 0px;
+    height: 0px;
+}
+
+export component UpdateOverlay {
+    visible: FrameSlots.overlay-shown;
+}

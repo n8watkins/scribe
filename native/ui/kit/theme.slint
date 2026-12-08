@@ -339,13 +339,16 @@ export global Theme {
         text-muted: #94a3b8,
     };
     // The font. Today's stack is `Inter, "Segoe UI Variable", "Segoe UI",
-    // system-ui`; Windows has no Inter unless the user installed it, so the
-    // shell draws Segoe UI Variable, and the golden pictures draw the Inter
-    // the gallery bundles (`gallery::set_test_font`).
-    in-out property <string> font-family: "Segoe UI Variable Text";
+    // system-ui`, and on Windows WebView2 draws it in Segoe UI: Windows has
+    // no Inter unless the user installed it, and "Segoe UI Variable" names
+    // no font there (its families are "Segoe UI Variable Text" and so on),
+    // as Stage 1c measured. So the shell draws Segoe UI (the owner's
+    // decision of 2026-12-08), and the golden pictures draw the Inter the
+    // gallery bundles (`gallery::set_test_font`).
+    in-out property <string> font-family: "Segoe UI";
     // The font's ascent and descent (`hhea`) as fractions of its size:
-    // Segoe UI Variable's 2210 and 514 of 2048 units by default; the gallery
-    // sets Inter's for the pictures.
+    // Segoe UI's 2210 and 514 of 2048 units by default; the gallery sets
+    // Inter's for the pictures.
     in-out property <float> ascent: 2210 / 2048;
     in-out property <float> descent: 514 / 2048;
     // Set when `font-family` has fixed weights only and no weight axis, as
@@ -355,8 +358,8 @@ export global Theme {
     // drawn as 900, Black), which made the kit's buttons heavier and
     // several pixels wider than today's on Windows. With this set the kit
     // asks for the weight DirectWrite would take (measured on Windows,
-    // Stage 1c).
-    in-out property <bool> static-weights;
+    // Stage 1c). On by default, for Segoe UI.
+    in-out property <bool> static-weights: true;
     // The browser's monospace font (`kbd`, `code`): Consolas on Windows,
     // with its Windows ascent and descent (1884 and 514 of 2048, which
     // WebView2 measures too); the gallery sets DejaVu Sans Mono, which
