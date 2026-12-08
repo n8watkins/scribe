@@ -1,5 +1,7 @@
 name: CI
 
+# The app's checks. The native shell's (native/) are in native-proofs.yml,
+# where its release build is made once and shared with its proofs.
 on:
   push:
     branches: [main]
@@ -47,89 +49,6 @@ jobs:
 
       - name: Test the e2e-audio feature
         run: cargo test --locked --workspace --features e2e-audio test_audio
-
-  # The native shell (native/, a Cargo workspace of its own): the real engine
-  # under a Slint window, with no Tauri and no web view. The jobs above never
-  # compile it, and its Windows-only code compiles nowhere else. Nothing here
-  # ships: release.yml builds the Tauri app alone.
-  native-shell:
-    name: Native shell (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          key: native
-          workspaces: native
-
-      # A release bumps the engine crate's version, which native/Cargo.lock
-      # records, so `--locked` alone would refuse after every release. A
-      # plain resolve brings that path entry up to date; the check after it
-      # keeps `--locked` meaning something: apart from the version lines of
-      # Scribe's own two crates, the lock must be exactly the committed one.
-      - name: Resolve the native lock for Scribe's own crates
-        run: cargo fetch --manifest-path native/Cargo.toml
-
-      - name: The resolve changed nothing but Scribe's own versions
-        shell: bash
-        run: |
-          own_versions_masked() {
-            # The runner may check text files out with CRLF line ends.
-            tr -d '\r' | awk '
-              own { own = 0; if ($0 ~ /^version = /) { print "version = <own>"; next } }
-              /^name = "(scribe-core|scribe-desktop)"$/ { own = 1 }
-              { print }
-            '
-          }
-          if ! diff <(git show HEAD:native/Cargo.lock | own_versions_masked) <(own_versions_masked < native/Cargo.lock); then
-            echo "::error::native/Cargo.lock is out of date beyond Scribe's own versions: remake it as native/README.md says and commit it"
-            exit 1
-          fi
-
-      - name: Check formatting
-        run: cargo fmt --manifest-path native/Cargo.toml --check
-
-      - name: Run clippy
-        run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
-
-      - name: Run the native shell's tests
-        run: cargo test --manifest-path native/Cargo.toml --locked
-
-      - name: Build the release exe
-        run: cargo build --manifest-path native/Cargo.toml --locked --release
-
-      # The point of the shell: no Tauri crate and no web view in what it
-      # links. `tauri-winrt-notification` is the toast crate notify-rust
-      # uses; it depends on no Tauri crate (docs/NATIVE-PHASE2.md).
-      - name: The shell links no Tauri and no web view
-        shell: bash
-        run: |
-          tree=$(cargo tree --manifest-path native/Cargo.toml --locked -e normal --target x86_64-pc-windows-msvc --prefix none)
-          found=$(printf '%s\n' "$tree" | grep -i -E 'tauri|wry|webview' | grep -v '^tauri-winrt-notification ' | sort -u || true)
-          if [ -n "$found" ]; then
-            echo "::error::The native shell depends on: $found"
-            exit 1
-          fi
-
-      # The built exe on a throwaway runner: it refuses to start without a
-      # data folder of its own, and with one it starts the engine, shows its
-      # window, and stops the engine on its way out.
-      - name: Run the release exe
-        shell: pwsh
-        run: ./native/scripts/smoke.ps1 -Exe native/target/release/scribe-native.exe
-
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-shell-smoke
-          path: ${{ runner.temp }}/scribe-native-smoke
-          if-no-files-found: ignore
 
   desktop-frontend:
     name: Desktop frontend
@@ -203,58 +122,6 @@ jobs:
       - name: Run tests
         working-directory: cli
         run: cargo test --locked
-
-  native-gallery:
-    # The native Windows interface's widget kit (native/ui/kit): every
-    # control in every state and theme drawn headless with the software
-    # renderer and the bundled fonts, against the committed golden pictures.
-    # Linux only: the pictures need no window system. The gallery is a member
-    # of the shell's workspace (native/), so it shares its lock file; a
-    # command run in native/gallery builds the gallery alone.
-    name: Native kit golden pictures
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          key: gallery
-          workspaces: native
-
-      # Slint's font loader links fontconfig on Linux.
-      - name: Install fontconfig
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
-
-      # As the native shell's job: a release bumps the engine crate's
-      # version, which the shared lock records, and `--locked` would refuse.
-      # This brings only the workspace's own path entries up to date, and
-      # downloads nothing.
-      - name: Resolve the native lock for Scribe's own crates
-        run: cargo update --manifest-path native/Cargo.toml --workspace
-
-      - name: Check formatting
-        working-directory: native/gallery
-        run: cargo fmt --check
-
-      - name: Run clippy
-        working-directory: native/gallery
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Compare with the golden pictures
-        working-directory: native/gallery
-        run: cargo test --locked
-
-      - name: Upload the differing pictures
-        if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: native-golden-diffs
-          path: native/target/golden-diffs
-          if-no-files-found: ignore
 
   mcp-server:
     name: MCP server
