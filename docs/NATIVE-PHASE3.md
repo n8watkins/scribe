@@ -434,6 +434,80 @@ Recorded in `docs/PARITY.md` (the pill and tray rows) and `native/README.md` ("K
 A hands-on check on a real PC needs the native exe started with a data folder of its own (`native/README.md`, "It runs only in a data folder of its own") and `--hotkeys`, a microphone, and the owner at the keyboard for a few dictations into Notepad: watching that the pill appears without taking the focus, looks like today's over his wallpaper, can be dragged and copied from, and that the tray icon's menu works from where Windows put it.
 It belongs in the Stage 6 checklist.
 
+## Stage 3 results (2026-12-08)
+
+The main window's frame was built in `native/` (pull request #221): `native/ui/frame/` and `native/src/window.rs`, with the pages and routes (`nav.rs`), the settings search (`settings_search.rs`) and the size and place (`placement.rs`) copied from today's window.
+Tests read `navigation.ts` and `settingsSearch.ts`, so a page, a route or a searchable setting added there and not here fails the build.
+Every page is an empty, titled placeholder until Stage 4.
+It was proven on a GitHub-hosted Windows runner (Windows Server 2025, build 26100), never on the owner's PC: the job is "Native proofs, frame (Windows)", which runs `native/scripts/frame.ps1` with real keys and mouse (SendInput), UI Automation and screen pictures, and uploads `report.json`, pictures, accessibility trees and logs as `native-proofs-frame`.
+The figures below are from run 48034623860, where all 25 checks passed.
+A headless test (`native/tests/window.rs`) walks the same paths on every pull request.
+
+### What was proven
+
+- **The title bar.** A real drag moves the window by exactly the pointer's 150 by 60 px; a double click maximizes it to the work area and another restores it; Maximize, Minimize and their restore work; the close button turns red under the pointer; a drag 2 px inside the right edge resizes the window by the drag's 80 px.
+- **The sidebar by keyboard.** From nothing focused, Tab stops on Minimize, Maximize, Close, the search, then each of the 14 entries in order, and Enter or Space opens each one's page; one more Tab reaches Start. The focused entry shows the focus ring.
+- **The sidebar by mouse.** A real click on each of the 14 entries, in a random order, opens its page.
+- **Developer.** With developer settings on, the entry appears between General and About and opens its page; turned off while its page is open, the entry goes and the window goes to Home, as today.
+- **The settings search.** Ctrl+K focuses the field from anywhere, typing "tray" lists "Minimize to tray" first, Enter opens General and the page says which setting it went to; Down picks the second result; a click on a result goes to it; Escape empties the field and leaves it.
+- **The dialogs.** A dialog opens with the focus on its confirm button, Tab and Shift+Tab stay on its two buttons, Ctrl+K does not reach the search behind it, Escape cancels, Enter confirms, a click on the panel keeps it open and a click on the scrim cancels; an information dialog opens on Close.
+- **Closing to the tray.** A real click on the title bar's X destroys the window (no window of that title is left) and the shell keeps running; a second launch opens it again in front, where it was moved to and at the size it was dragged to, on the page it showed. A window closed maximized opens maximized. A window moved where no monitor is (as one left on an unplugged monitor) opens again in the middle of the main monitor's work area.
+- **The foreground.** A second launch brings the window to the front; a plain start with Notepad in front shows the window and leaves Notepad in front.
+- **Scaling.** At 100, 125 and 150 percent a first opening has the size `placement.rs` works out for the work area (1320 x 880, 1120 x 760 and 960 x 660 logical), the measured parts are within 0.6 logical px of their 100 percent places, and keyboard and mouse open pages.
+- **High Contrast.** With High Contrast Black on, the window draws, keyboard and mouse open pages, and a dialog takes the focus and closes with Escape. The frame keeps its own theme; it does not take High Contrast's colors (Stage 6).
+
+### Memory
+
+A runner's figures, not the owner's PC's, for the shell's own process (Task Manager's "Memory" column is the private working set), with no speech model loaded:
+
+| When | Private working set | Private bytes (commit) |
+| --- | --- | --- |
+| Started as at sign-in, window never opened | 2.41 MB | 3.41 MB |
+| Window open (first opening, then three more) | 9.32, 10.80, 10.48, 10.30 MB | 10.69 MB (first) |
+| Window closed, 5 s after (four closes) | 6.79, 6.55, 6.08, 6.20 MB | 8.66 MB (first) |
+| 25 s after the last close | 4.37 MB | 8.78 MB |
+
+Opening the window costs about 7 to 8 MB, under the plan's 10 MB, and closing it gives back about 4 MB at once and more as Windows trims the working set; four open and close cycles did not grow it.
+
+### The look beside today's
+
+The Look job draws the frame in all seven themes at today's size beside today's window in WebView2, with the page's own content hidden on today's side (the native pages are empty), at 100 percent (1120 x 760) and 150 percent (960 x 660), into `frame/` of `native-proofs-look`: each pair side by side with the differing pixels in red, the share of differing pixels per region, and where the frame's parts are.
+A pixel differs when a channel is more than 24 of 255 apart.
+
+- About 1 percent of the window's pixels differ in every theme at 100 percent and 1.1 percent at 150 percent: the title bar 0.6 to 0.9 percent, the top bar 0.8 to 1.0, the page 0.3 to 0.4, the sidebar 3.3 to 4.1.
+  Nearly all of it is the letters' edges: WebView2 draws text with ClearType (colored edges), Slint with gray ones, as Stage 1c found.
+- Every sidebar entry, the three window buttons and Start are within 0.64 logical px of today's at 100 percent; at 150 percent the entries and buttons are 0.67 px (one device pixel) shorter or narrower, and Start 1.31 px to the right.
+- The "Ctrl K" key cap's left edge is about a pixel from today's.
+
+What the comparison found and this pull request fixed: the window buttons drawn on the left, the sidebar 10 px too wide, the group headings not in capitals, the Compact window's tighter page padding (`@media (max-height: 660px)`), Ctrl+K arriving from Windows as a control character, a scrim only as big as its dialog, a window opened behind instead of in front (winit makes the window a turn of the event loop after `show`), and Slint's `WindowMoveArea` letting the window trail the pointer by its 8 px drag threshold (the title bar now hands the press to Windows at once, as Tauri's drag region does).
+
+### Differences from today's frame
+
+Recorded in `docs/PARITY.md` (the main window, settings search, dialogs and close-to-tray rows):
+
+- Closing destroys the window and remembers its place, size, maximized state and page while the shell runs; today's hides it. A place on no monitor any more opens in the middle of the main monitor.
+- Tab and Shift+Tab stay inside a dialog; today's lets the focus walk out behind the scrim.
+- A search result opens its page and says which setting it went to (to a screen reader), but cannot scroll to the setting and flash it until the pages exist.
+- The window title is "Scribe" on a stable build, where today's is empty.
+- The sidebar entries are tab items to a screen reader; today's are buttons marked as the current page.
+- The title bar's mark has no glow (`drop-shadow` on an image).
+- winit's frameless window with Windows' shadow moves the drawing down one device pixel, so the bottom row of the frame is not shown and the window's top row is dark (winit's own note on `MARKER_UNDECORATED_SHADOW`); Tauri's tao keeps the shadow with invisible borders instead. Copying tao's `WM_NCCALCSIZE` handling would close it.
+
+### For Stage 5: the slots
+
+`native/ui/frame/slots.slint` keeps three places in the frame, each empty and taking no room until filled: `TopbarBanner` (between the page's name and its buttons, for the "What's new" banner), `TopbarUpdate` (first among the top bar's buttons, for "Update v…") and `UpdateOverlay` (over the whole window, title bar included).
+The global `FrameSlots` (exported from `shell.slint`) carries `open-about`, `open-general` and `overlay-shown`; while `overlay-shown` is set, Ctrl+K does not move the focus.
+Stage 5 compiles its screens as a unit of their own (`ui/update/screens.slint`), so filling a slot means importing those components into `slots.slint` as well.
+
+### Not checked
+
+- Anything on the owner's PC: memory, the look over his desktop (the shadow and the rounded corners), his monitors.
+- A real drag between monitors with different scales, a real 125 or 150 percent display (the runs set Slint's scale), and Windows' snap layouts flyout on the maximize button.
+- Narrator or NVDA by ear, and whether the frame should follow High Contrast's colors (Stage 6).
+- "Minimize to tray" off on a real window (the headless test covers that closing then quits).
+- The Start, Stop and Discard buttons with a real dictation (they submit the same requests as the tray).
+- The frame in Inter, on a PC that has it installed (today's window draws in Inter there).
+
 ## Stage 5 results (2026-12-08)
 
 Pull request #222.
