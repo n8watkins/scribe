@@ -456,13 +456,21 @@ impl LiveWatch {
 
     /// How the device behaved over the whole recording.
     pub(crate) fn observation(&self) -> Observation {
+        // A run of zeros still open at the end counts as a gap too: a
+        // recording cut off by `WentSilent` (or stopped while muted) must not
+        // look like a clean one, or a muted device would learn to be watched.
+        let open = if self.first_sound.is_some() && self.zero_run >= self.prompt_start {
+            Some(self.zero_run > self.short_gap)
+        } else {
+            None
+        };
         Observation {
             heard_sound: self.first_sound.is_some(),
             prompt: self
                 .first_sound
                 .is_some_and(|first| first < self.prompt_start),
-            short_gaps: self.short_gaps,
-            long_gaps: self.long_gaps,
+            short_gaps: self.short_gaps + u32::from(open == Some(false)),
+            long_gaps: self.long_gaps + u32::from(open == Some(true)),
         }
     }
 }
@@ -970,6 +978,24 @@ mod tests {
             signals,
             [(LiveSignal::Alive, 10), (LiveSignal::WentSilent, 2_000)]
         );
+    }
+
+    /// A recording cut off by `WentSilent` ends in an open run of zeros: it
+    /// teaches nothing, never counts as a clean start for watching.
+    #[test]
+    fn a_recording_cut_off_by_silence_teaches_nothing() {
+        let (signals, observation) = watch(true, &then(quiet_speech(500), zeros(3_000)));
+        assert!(signals.contains(&(LiveSignal::WentSilent, 2_000)));
+        assert_eq!(observation.short_gaps + observation.long_gaps, 1);
+        assert_eq!(observation.verdict(), Verdict::Neutral);
+        let memory = MicMemory::default();
+        for _ in 0..LEARNED_AFTER {
+            memory.learn("muted", observation);
+        }
+        assert!(!memory.watches("muted"));
+        // Stopped by the user while muted after a short stretch: neutral too.
+        let (_, observation) = watch(false, &then(quiet_speech(500), zeros(400)));
+        assert_eq!(observation.verdict(), Verdict::Neutral);
     }
 
     #[test]
