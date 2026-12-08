@@ -937,14 +937,13 @@ pub(crate) mod tests {
         PLAYED.with(|played| std::mem::take(&mut *played.borrow_mut()))
     }
 
-    /// Every cue asked for, on any thread, with the backend it was for, so
-    /// a test that runs the dictation worker sees its cues and no other
-    /// test's.
-    static PLAYED_BY_BACKEND: Mutex<Vec<(usize, Cue, Instant)>> = Mutex::new(Vec::new());
+    /// Every cue asked for, on any thread, with the backend it was for (by
+    /// its unique `test_id`, never reused, unlike an address), so a test
+    /// that runs the dictation worker sees its cues and no other test's.
+    static PLAYED_BY_BACKEND: Mutex<Vec<(u64, Cue, Instant)>> = Mutex::new(Vec::new());
 
-    fn backend_key(state: &BackendState) -> usize {
-        let backend: &crate::backend::Backend = state;
-        backend as *const crate::backend::Backend as usize
+    fn backend_key(state: &BackendState) -> u64 {
+        state.test_id
     }
 
     pub(crate) fn record_for_backend(state: &BackendState, cue: Cue) {

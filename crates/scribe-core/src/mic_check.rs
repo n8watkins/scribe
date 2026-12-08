@@ -73,9 +73,16 @@ pub const PROMPT_START: Duration = Duration::from_millis(100);
 /// its noise floor, never zeros, so a pause can't trigger this.
 pub const SILENT_STRETCH: Duration = Duration::from_millis(1_500);
 
-/// No audio at all from the capture stream for this long (no error either):
-/// the microphone is gone. WASAPI delivers a buffer about every 10 ms.
+/// No audio from the capture stream for this long after its first buffer
+/// (no error either): the microphone is gone. WASAPI delivers a buffer
+/// about every 10 ms.
 pub const STALLED_AFTER: Duration = Duration::from_secs(3);
+
+/// No audio at all since the stream started, for this long: the microphone
+/// never came up. Longer than [`STALLED_AFTER`], since a Bluetooth headset
+/// switching to its hands-free profile can take seconds before its first
+/// buffer.
+pub const NEVER_STARTED_AFTER: Duration = Duration::from_secs(10);
 
 /// Recordings that started at once, with no zeros between sounds, before a
 /// device is watched from its first moments.
@@ -163,6 +170,13 @@ impl MicOff {
             MicOff::Missing => {
                 "No microphone is available. Connect or enable a microphone, then try again."
             }
+            // macOS sends silence when the app has no microphone permission,
+            // and that is far likelier than a mute switch there.
+            #[cfg(target_os = "macos")]
+            MicOff::Silent => {
+                "Your microphone is sending no sound. Check that Scribe is allowed to use it in System Settings > Privacy & Security > Microphone."
+            }
+            #[cfg(not(target_os = "macos"))]
             MicOff::Silent => "Your microphone is sending no sound. Check its mute switch.",
             MicOff::Lost => {
                 "Your microphone stopped sending audio. What you said before that is saved in History."
@@ -328,9 +342,44 @@ pub(crate) enum LiveSignal {
 pub(crate) struct Observation {
     /// It sent some sound.
     pub heard_sound: bool,
-    /// Its first sound came within [`PROMPT_START`], and it never sent a gap
-    /// of zeros that long between sounds.
-    pub prompt_and_steady: bool,
+    /// Its first sound came within [`PROMPT_START`].
+    pub prompt: bool,
+    /// Gaps of exact zeros between sounds that lasted [`PROMPT_START`] to
+    /// [`SHORT_GAP`]: what a noise gate makes in every pause.
+    pub short_gaps: u32,
+    /// Longer gaps of zeros between sounds: a mute switch flipped off and on.
+    pub long_gaps: u32,
+}
+
+/// The longest gap of zeros between sounds that counts as a noise gate's
+/// pause rather than a mute switch flipped off and on.
+pub const SHORT_GAP: Duration = Duration::from_secs(3);
+
+/// What one recording says about its device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Answered at once, no zero gaps between sounds.
+    Clean,
+    /// Two or more short zero gaps between sounds: a noise gate's pattern.
+    GateLike,
+    /// Nothing to learn either way: a late first sound (Bluetooth profile
+    /// switch, or a press while muted, then unmuted), one gap (a mute switch
+    /// flipped off and on), or no sound at all.
+    Neutral,
+}
+
+impl Observation {
+    pub(crate) fn verdict(&self) -> Verdict {
+        if !self.heard_sound {
+            Verdict::Neutral
+        } else if self.short_gaps >= 2 {
+            Verdict::GateLike
+        } else if self.prompt && self.short_gaps == 0 && self.long_gaps == 0 {
+            Verdict::Clean
+        } else {
+            Verdict::Neutral
+        }
+    }
 }
 
 /// Watches one recording's audio as it arrives. Pure, so its rules are unit
@@ -343,10 +392,12 @@ pub(crate) struct LiveWatch {
     silent_start: u64,
     prompt_start: u64,
     silent_stretch: u64,
+    short_gap: u64,
     seen: u64,
     first_sound: Option<u64>,
     zero_run: u64,
-    zeros_between_sounds: bool,
+    short_gaps: u32,
+    long_gaps: u32,
     fired: bool,
 }
 
@@ -359,10 +410,12 @@ impl LiveWatch {
             silent_start: samples(SILENT_START),
             prompt_start: samples(PROMPT_START),
             silent_stretch: samples(SILENT_STRETCH),
+            short_gap: samples(SHORT_GAP),
             seen: 0,
             first_sound: None,
             zero_run: 0,
-            zeros_between_sounds: false,
+            short_gaps: 0,
+            long_gaps: 0,
             fired: false,
         }
     }
@@ -375,8 +428,10 @@ impl LiveWatch {
                 if self.first_sound.is_none() {
                     self.first_sound = Some(self.seen);
                     alive = true;
+                } else if self.zero_run > self.short_gap {
+                    self.long_gaps += 1;
                 } else if self.zero_run >= self.prompt_start {
-                    self.zeros_between_sounds = true;
+                    self.short_gaps += 1;
                 }
                 self.zero_run = 0;
             } else {
@@ -403,10 +458,11 @@ impl LiveWatch {
     pub(crate) fn observation(&self) -> Observation {
         Observation {
             heard_sound: self.first_sound.is_some(),
-            prompt_and_steady: self
+            prompt: self
                 .first_sound
-                .is_some_and(|first| first < self.prompt_start)
-                && !self.zeros_between_sounds,
+                .is_some_and(|first| first < self.prompt_start),
+            short_gaps: self.short_gaps,
+            long_gaps: self.long_gaps,
         }
     }
 }
@@ -419,19 +475,30 @@ fn is_sound(sample: f32) -> bool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct DeviceRecord {
-    /// Recordings that started at once with no zero gaps.
+    /// Clean recordings ([`Verdict::Clean`]) in a row, up to
+    /// [`RELEARN_AFTER`].
     prompt_starts: u32,
-    /// Seen sending zeros in normal use: never watched again.
+    /// Gate-like recordings ([`Verdict::GateLike`]) since the device was
+    /// last marked or cleared.
+    gate_like: u32,
+    /// Marked as sending zeros in normal use (a noise gate): watched again
+    /// only after [`RELEARN_AFTER`] clean recordings in a row, which also
+    /// clears this.
     sends_zeros: bool,
 }
 
 /// Which capture devices answer at once and never send zeros while working,
 /// so silence from them can be called a mute within [`SILENT_START`]. A
-/// device is watched after [`LEARNED_AFTER`] such recordings. One that sends
-/// zeros in a recording that also had sound (a noise gate, a Bluetooth
-/// profile switch, a slow driver) keeps the end-of-recording check only, so
-/// it is never cut short, until [`RELEARN_AFTER`] clean recordings in a
-/// row. Kept in
+/// device is watched after [`LEARNED_AFTER`] clean recordings in a row.
+///
+/// A noise gate and a mute switch both send zeros between sounds, but not
+/// the same way: a gate makes short gaps in every pause, recording after
+/// recording; a mute switch makes one long gap, or a late first sound. So a
+/// device is marked as sending zeros only after [`GATE_LIKE_RECORDINGS`]
+/// recordings that each had two or more short gaps ([`Verdict::GateLike`]),
+/// and a mute flip or a muted press teaches nothing ([`Verdict::Neutral`]).
+/// A marked device keeps the end-of-recording check only, so it is never cut
+/// short, until [`RELEARN_AFTER`] clean recordings in a row. Kept in
 /// `microphones.json` in the app data folder; a file that can't be read or
 /// written only means relearning.
 #[derive(Debug, Default)]
@@ -472,18 +539,32 @@ impl MicMemory {
     /// Learns from a finished recording. One with no sound at all teaches
     /// nothing (it was muted, or ended before the first buffer).
     pub(crate) fn learn(&self, device_id: &str, observation: Observation) {
-        if !observation.heard_sound {
+        let verdict = observation.verdict();
+        if verdict == Verdict::Neutral {
             return;
         }
         let snapshot = {
             let mut devices = self.devices();
             let record = devices.entry(device_id.to_string()).or_default();
             let before = *record;
-            if observation.prompt_and_steady {
-                record.prompt_starts = record.prompt_starts.saturating_add(1).min(RELEARN_AFTER);
-            } else {
-                record.prompt_starts = 0;
-                record.sends_zeros = true;
+            match verdict {
+                Verdict::Clean => {
+                    record.prompt_starts =
+                        record.prompt_starts.saturating_add(1).min(RELEARN_AFTER);
+                    if record.prompt_starts >= RELEARN_AFTER {
+                        record.sends_zeros = false;
+                        record.gate_like = 0;
+                    }
+                }
+                Verdict::GateLike => {
+                    record.gate_like = record.gate_like.saturating_add(1);
+                    if record.gate_like >= GATE_LIKE_RECORDINGS {
+                        record.sends_zeros = true;
+                        record.gate_like = 0;
+                        record.prompt_starts = 0;
+                    }
+                }
+                Verdict::Neutral => {}
             }
             match (before.watched(), record.watched()) {
                 (true, false) => log::info!(
@@ -500,11 +581,13 @@ impl MicMemory {
     }
 }
 
-/// Clean recordings in a row before a device that once sent zeros is
-/// watched again (a mute switch flipped off and on within one dictation
-/// looks like a noise gate). A device with a noise gate almost never manages
-/// this many starts with no pause.
-pub const RELEARN_AFTER: u32 = 20;
+/// Gate-like recordings before a device is marked as sending zeros.
+pub const GATE_LIKE_RECORDINGS: u32 = 2;
+
+/// Clean recordings in a row before a marked device is watched again. A
+/// device with a noise gate rarely manages this many starts with no pause;
+/// a mic marked by mistake is back in a day's normal use.
+pub const RELEARN_AFTER: u32 = 8;
 
 impl DeviceRecord {
     fn watched(&self) -> bool {
@@ -524,7 +607,16 @@ fn save_devices(path: &Path, devices: &HashMap<String, DeviceRecord>) {
             if let Some(folder) = path.parent() {
                 std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
             }
-            let temporary = path.with_extension("json.tmp");
+            // Unique per write: Scribe and Scribe Beta can share the folder.
+            let unique = format!(
+                "json.{}-{}.tmp",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or_default()
+            );
+            let temporary = path.with_extension(unique);
             std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
             std::fs::rename(&temporary, path).map_err(|error| error.to_string())
         });
@@ -846,7 +938,7 @@ mod tests {
         // Room noise far below speech, about -70 dBFS, for 5 s.
         let (signals, observation) = watch(true, &noise(3e-4, 5_000, 3));
         assert_eq!(signals, [(LiveSignal::Alive, 10)]);
-        assert!(observation.prompt_and_steady);
+        assert_eq!(observation.verdict(), Verdict::Clean);
     }
 
     #[test]
@@ -856,7 +948,7 @@ mod tests {
             let (signals, observation) = watch(true, &then(zeros(leading), noise(3e-4, 1_000, 5)));
             assert_eq!(signals.len(), 1, "{leading} ms: {signals:?}");
             assert_eq!(signals[0].0, LiveSignal::Alive);
-            assert!(observation.prompt_and_steady, "{leading} ms");
+            assert_eq!(observation.verdict(), Verdict::Clean, "{leading} ms");
         }
     }
 
@@ -865,7 +957,7 @@ mod tests {
         // A noise gate: 8 s of zeros, then a soft voice.
         let (signals, observation) = watch(false, &then(zeros(8_000), quiet_speech(1_000)));
         assert_eq!(signals, [(LiveSignal::Alive, 8_010)]);
-        assert!(observation.heard_sound && !observation.prompt_and_steady);
+        assert!(observation.heard_sound && !observation.prompt);
         let (signals, _) = watch(false, &zeros(5_000));
         assert!(signals.is_empty());
     }
@@ -888,28 +980,121 @@ mod tests {
         );
         let (signals, observation) = watch(true, &audio);
         assert_eq!(signals, [(LiveSignal::Alive, 10)]);
-        assert!(observation.prompt_and_steady);
+        assert_eq!(observation.verdict(), Verdict::Clean);
+    }
+
+    /// A noise gate closes in every pause: phrases with short gaps of
+    /// zeros between them.
+    fn gated_dictation(phrases: usize) -> Vec<f32> {
+        let mut audio = quiet_speech(400);
+        for index in 1..phrases {
+            audio.extend(zeros(150 + 250 * (index % 4)));
+            audio.extend(quiet_speech(400));
+        }
+        audio
     }
 
     #[test]
-    fn zeros_between_sounds_mark_a_device_that_sends_zeros() {
-        // A noise gate closing between two phrases.
-        let audio = then(then(quiet_speech(500), zeros(300)), quiet_speech(500));
-        let (_, observation) = watch(false, &audio);
-        assert!(observation.heard_sound && !observation.prompt_and_steady);
-        // A slow start (a Bluetooth profile switch).
-        let (_, observation) = watch(false, &then(zeros(400), quiet_speech(500)));
-        assert!(!observation.prompt_and_steady);
+    fn a_noise_gate_is_told_from_a_mute_switch() {
+        // A real gate's pattern: several short gaps, lined up with pauses.
+        let (_, observation) = watch(false, &gated_dictation(5));
+        assert_eq!(observation.short_gaps, 4);
+        assert_eq!(observation.verdict(), Verdict::GateLike);
+        // A mute flipped off and on mid-dictation: one gap, short or long.
+        for gap in [800, 6_000] {
+            let audio = then(then(quiet_speech(500), zeros(gap)), quiet_speech(500));
+            let (_, observation) = watch(false, &audio);
+            assert_eq!(observation.verdict(), Verdict::Neutral, "{gap} ms");
+        }
+        // A press while muted, then unmuted (or a Bluetooth profile switch):
+        // a late first sound.
+        let (_, observation) = watch(false, &then(zeros(2_000), quiet_speech(500)));
+        assert_eq!(observation.verdict(), Verdict::Neutral);
+        // A single pause where a gate closed once: not enough to say.
+        let (_, observation) = watch(false, &gated_dictation(2));
+        assert_eq!(observation.verdict(), Verdict::Neutral);
     }
 
-    const PROMPT: Observation = Observation {
+    const CLEAN: Observation = Observation {
         heard_sound: true,
-        prompt_and_steady: true,
+        prompt: true,
+        short_gaps: 0,
+        long_gaps: 0,
     };
-    const SENDS_ZEROS: Observation = Observation {
+    const GATED: Observation = Observation {
         heard_sound: true,
-        prompt_and_steady: false,
+        prompt: true,
+        short_gaps: 4,
+        long_gaps: 0,
     };
+    const MUTE_FLIP: Observation = Observation {
+        heard_sound: true,
+        prompt: true,
+        short_gaps: 1,
+        long_gaps: 0,
+    };
+    const MUTED_PRESS_THEN_UNMUTED: Observation = Observation {
+        heard_sound: true,
+        prompt: false,
+        short_gaps: 0,
+        long_gaps: 0,
+    };
+
+    fn learned(memory: &MicMemory, device: &str) {
+        for _ in 0..LEARNED_AFTER {
+            memory.learn(device, CLEAN);
+        }
+        assert!(memory.watches(device));
+    }
+
+    #[test]
+    fn a_mute_flip_mid_dictation_keeps_the_microphone_watched() {
+        let memory = MicMemory::default();
+        learned(&memory, "fifine");
+        for _ in 0..5 {
+            memory.learn("fifine", MUTE_FLIP);
+            memory.learn(
+                "fifine",
+                Observation {
+                    long_gaps: 1,
+                    short_gaps: 0,
+                    ..CLEAN
+                },
+            );
+        }
+        assert!(memory.watches("fifine"));
+    }
+
+    #[test]
+    fn a_muted_press_then_unmuting_keeps_the_microphone_watched() {
+        let memory = MicMemory::default();
+        learned(&memory, "fifine");
+        for _ in 0..5 {
+            // The muted press itself, ended at once: no sound at all.
+            memory.learn("fifine", Observation::default());
+            memory.learn("fifine", MUTED_PRESS_THEN_UNMUTED);
+        }
+        assert!(memory.watches("fifine"));
+    }
+
+    #[test]
+    fn a_real_noise_gate_is_marked_after_two_gated_recordings_and_relearned_in_a_day() {
+        let memory = MicMemory::default();
+        learned(&memory, "gate");
+        memory.learn("gate", GATED);
+        assert!(memory.watches("gate"), "one gated recording is not enough");
+        memory.learn("gate", GATED);
+        assert!(!memory.watches("gate"));
+        for _ in 0..RELEARN_AFTER - 1 {
+            memory.learn("gate", CLEAN);
+        }
+        assert!(!memory.watches("gate"));
+        memory.learn("gate", CLEAN);
+        assert!(memory.watches("gate"));
+        // Cleared: one gated recording afterwards doesn't mark it again.
+        memory.learn("gate", GATED);
+        assert!(memory.watches("gate"));
+    }
 
     #[test]
     fn a_microphone_is_watched_after_three_prompt_recordings_and_remembered() {
@@ -917,36 +1102,16 @@ mod tests {
         let path = dir.path().join(MicMemory::FILE_NAME);
         let memory = MicMemory::open(path.clone());
         for _ in 0..LEARNED_AFTER - 1 {
-            memory.learn("fifine", PROMPT);
+            memory.learn("fifine", CLEAN);
             assert!(!memory.watches("fifine"));
         }
         // A muted recording teaches nothing either way.
         memory.learn("fifine", Observation::default());
-        memory.learn("fifine", PROMPT);
+        memory.learn("fifine", CLEAN);
         assert!(memory.watches("fifine"));
         assert!(!memory.watches("headset"));
         // After a restart.
         assert!(MicMemory::open(path).watches("fifine"));
-    }
-
-    #[test]
-    fn a_microphone_that_sends_zeros_is_not_watched_until_it_relearns() {
-        let memory = MicMemory::default();
-        for _ in 0..LEARNED_AFTER {
-            memory.learn("gate", PROMPT);
-        }
-        assert!(memory.watches("gate"));
-        memory.learn("gate", SENDS_ZEROS);
-        assert!(!memory.watches("gate"));
-        for _ in 0..RELEARN_AFTER - 1 {
-            memory.learn("gate", PROMPT);
-        }
-        assert!(!memory.watches("gate"));
-        memory.learn("gate", SENDS_ZEROS);
-        for _ in 0..RELEARN_AFTER {
-            memory.learn("gate", PROMPT);
-        }
-        assert!(memory.watches("gate"));
     }
 
     #[test]
@@ -957,9 +1122,16 @@ mod tests {
         let memory = MicMemory::open(path.clone());
         assert!(!memory.watches("fifine"));
         for _ in 0..LEARNED_AFTER {
-            memory.learn("fifine", PROMPT);
+            memory.learn("fifine", CLEAN);
         }
-        assert!(MicMemory::open(path).watches("fifine"));
+        assert!(MicMemory::open(path.clone()).watches("fifine"));
+        // Saved through a temporary file of its own, none left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 
     #[test]
