@@ -169,6 +169,7 @@ Built in one pass (2026-12-08).
 | Remove filler words, its "More", the switch off while a save runs | Done | W filler, headless, pictures |
 | Filler words: comma list in a two-line box, saved when left as lowercase single words, each once; the same list written another way saves nothing and stays as typed | Done | W filler, headless, unit |
 | Advanced: the pause (100 to 1500 ms) with "≈ 0.3 s" under it and "Off because Remove filler words is off." | Done | W pause, headless, unit, pictures (`busy`) |
+| Advanced's summary is as wide as its 650-weight text | Different by text measure: today's draws "Advanced" narrower as the scale grows (75.2, 74.1 and 73.5 CSS px at 100, 125 and 150%) where the native text keeps one width, so the summary's right edge is up to 3 device px wider at 150%; its other edges are within 0.62 px | look (right edge reported, not compared) |
 | The pause field keeps digits only, commits on Enter or when left, held to its range; an empty field shows the stored value again | Done | W pause, headless, unit |
 | Enter in the pause field takes the focus away from it | Different: it commits and the field keeps the focus | W pause |
 | A refused save puts the value back and shows the error line with Refresh; the line stays until the next save | Done (on the page, above the cards, as General's) | W error, headless, unit |
