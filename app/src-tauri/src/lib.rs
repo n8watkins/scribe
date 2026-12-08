@@ -1152,7 +1152,7 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 84] = [
+    const COMMANDS: [&str; 86] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",

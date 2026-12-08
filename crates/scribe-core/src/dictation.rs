@@ -788,16 +788,7 @@ fn nothing_heard(parts: Parts, recoverable: bool) {
 /// loudness gate to decide, made safe by the silence-words check.
 fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
     let gate = crate::audio::wav_has_speech(wav);
-    #[cfg(test)]
-    let answer = core
-        .backend()
-        .test_voice_detector
-        .lock()
-        .ok()
-        .and_then(|answer| answer.clone());
-    #[cfg(not(test))]
-    let answer: Option<Result<std::time::Duration, String>> = None;
-    let detector = answer.unwrap_or_else(|| {
+    let detector = test_voice_detector(core).unwrap_or_else(|| {
         crate::voice::SileroVad::bundled(core.host().as_ref())
             .map_err(|error| error.message)
             .and_then(|vad| vad.speech(wav))
@@ -812,6 +803,21 @@ fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
     let verdict = Verdict::from_signals(detector, gate);
     log::info!("Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?}");
     verdict
+}
+
+/// Tests: the voice detector's answer, in place of the bundled tool.
+#[cfg(test)]
+fn test_voice_detector(core: &Core) -> Option<Result<std::time::Duration, String>> {
+    core.backend()
+        .test_voice_detector
+        .lock()
+        .ok()
+        .and_then(|answer| answer.clone())
+}
+
+#[cfg(not(test))]
+fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, String>> {
+    None
 }
 
 /// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
