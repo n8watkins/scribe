@@ -324,6 +324,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
+        assert_eq!(model.len(), 885_098);
         let digest: String = Sha256::digest(&model)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -332,6 +333,18 @@ mod tests {
             digest,
             "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
         );
+        // Its license and source are written down beside it.
+        let note = std::fs::read_to_string(format!(
+            "{}/../../app/src-tauri/resources/models/README.md",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        for needed in [VAD_MODEL, "License: MIT", "885,098 bytes", &digest] {
+            assert!(
+                note.contains(needed),
+                "resources/models/README.md lacks {needed:?}"
+            );
+        }
     }
 
     #[test]

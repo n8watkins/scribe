@@ -91,3 +91,10 @@ The silence and noise phrases are what whisper base.en and small.en wrote for th
 
 The Windows end-to-end, Linux and macOS jobs run the shipped tool on `app/src-tauri/tests/fixtures/jfk.wav`.
 The Windows end-to-end job also runs it on a fixed subset (`app/src-tauri/tests/fixtures/voice/`, 10 single words and 4 background noise clips from Speech Commands, CC BY 4.0, see `ATTRIBUTION.md` there): every word must be speech and every noise clip not.
+Packaged builds must find it:
+
+- the Windows end-to-end job's "nothing said" scenario checks the app logged `Speech check: detector Some(false)` (the detector ran) and kept the recording;
+- the native proofs job checks the native shell's dictation logged `Speech check: detector Some(true)`;
+- the release job checks the installed copy contains the tool and the model;
+- the updater job runs the tool it stages;
+- `voice::tests::the_bundled_model_is_the_measured_one` pins the model's size, SHA-256 and license note.
