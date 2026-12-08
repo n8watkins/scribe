@@ -1,0 +1,307 @@
+// History's date filter (`.filter-field` with `input[type=date]`): the
+// label, the field Chromium draws ("mm/dd/yyyy", its parts typed or
+// stepped with the arrow keys, the focused part highlighted, the calendar
+// glyph) and a month calendar to pick a day from. Today the calendar is
+// Chromium's own; here it is the kit's, in the theme's colors.
+import { Theme } from "theme.slint";
+import { Label, Icon, IconName, FieldRing } from "base.slint";
+import { Pressable } from "buttons.slint";
+
+// A day, or none (year 0).
+export struct Day {
+    year: int,
+    month: int,
+    day: int,
+}
+
+global Calendar {
+    public pure function leap(y: int) -> bool {
+        return Math.mod(y, 4) == 0 && (Math.mod(y, 100) != 0 || Math.mod(y, 400) == 0);
+    }
+    public pure function days-in(y: int, m: int) -> int {
+        if m == 2 {
+            return leap(y) ? 29 : 28;
+        }
+        return m == 4 || m == 6 || m == 9 || m == 11 ? 30 : 31;
+    }
+    // 0 = Sunday (Sakamoto's method).
+    public pure function weekday(y: int, m: int, d: int) -> int {
+        let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let yy = m < 3 ? y - 1 : y;
+        return Math.mod(yy + floor(yy / 4) - floor(yy / 100) + floor(yy / 400) + t[m - 1] + d, 7);
+    }
+    public pure function two(n: int) -> string {
+        return n < 10 ? "0" + n : "" + n;
+    }
+    public pure function month-name(m: int) -> string {
+        return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1];
+    }
+}
+
+// The month grid, for the field's pop-up.
+component MonthView {
+    in-out property <int> year;
+    in-out property <int> month;
+    in property <Day> chosen;
+    in property <Day> today;
+    callback picked(Day);
+    property <int> first: Calendar.weekday(root.year, root.month, 1);
+    property <int> days: Calendar.days-in(root.year, root.month);
+    property <length> cell: 28px;
+    width: 7 * root.cell + 16px;
+    height: 32px + 20px + 6 * root.cell + 12px;
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.p.border;
+        background: Theme.p.surface-raised;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: rgba(0, 0, 0, 0.35);
+    }
+    // The month and the two arrows.
+    Label {
+        x: 12px;
+        y: 8px;
+        text: Calendar.month-name(root.month) + " " + root.year;
+        font-size: Theme.text-button;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text;
+    }
+    for arrow[i] in [-1, 1]: Rectangle {
+        x: root.width - 8px - (2 - i) * 26px;
+        y: 4px;
+        width: 24px;
+        height: 24px;
+        border-radius: 5px;
+        background: arrow-touch.has-hover ? Theme.p.accent-soft : transparent;
+        accessible-role: button;
+        accessible-label: i == 0 ? "Previous month" : "Next month";
+        Path {
+            width: 8px;
+            height: 8px;
+            x: 8px;
+            y: 8px;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            commands: i == 0 ? "M 5.5 0.5 L 2 4 L 5.5 7.5" : "M 2.5 0.5 L 6 4 L 2.5 7.5";
+            stroke: Theme.p.text-muted;
+            stroke-width: 1.5px;
+            fill: transparent;
+        }
+        arrow-touch := TouchArea {
+            clicked => {
+                if arrow < 0 {
+                    root.month = root.month == 1 ? 12 : root.month - 1;
+                    root.year = root.month == 12 ? root.year - 1 : root.year;
+                } else {
+                    root.month = root.month == 12 ? 1 : root.month + 1;
+                    root.year = root.month == 1 ? root.year + 1 : root.year;
+                }
+            }
+        }
+    }
+    // Weekday initials.
+    for name[i] in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]: Label {
+        x: 8px + i * root.cell;
+        y: 32px;
+        width: root.cell;
+        text: name;
+        font-size: 10.5px;
+        font-weight: Theme.weight-bold;
+        horizontal-alignment: center;
+        color: Theme.p.text-faint;
+    }
+    for d[i] in root.days: Rectangle {
+        property <int> slot: root.first + i;
+        property <bool> on: root.chosen.year == root.year && root.chosen.month == root.month && root.chosen.day == i + 1;
+        property <bool> now: root.today.year == root.year && root.today.month == root.month && root.today.day == i + 1;
+        x: 8px + Math.mod(self.slot, 7) * root.cell + 2px;
+        y: 52px + floor(self.slot / 7) * root.cell + 2px;
+        width: root.cell - 4px;
+        height: root.cell - 4px;
+        border-radius: 5px;
+        border-width: self.now && !self.on ? 1px : 0px;
+        border-color: Theme.p.accent-soft;
+        background: self.on ? Theme.p.accent : day-touch.has-hover ? Theme.p.accent-soft : transparent;
+        accessible-role: button;
+        accessible-label: (i + 1) + " " + Calendar.month-name(root.month) + " " + root.year;
+        Label {
+            y: (parent.height - self.height) / 2;
+            width: 100%;
+            text: i + 1;
+            font-size: Theme.text-button;
+            horizontal-alignment: center;
+            color: parent.on ? Theme.p.accent-on : Theme.p.text;
+        }
+        day-touch := TouchArea {
+            clicked => {
+                root.picked({ year: root.year, month: root.month, day: i + 1 });
+            }
+        }
+    }
+}
+
+// `.filter-field`: an 11 px upper-case label, then the date field (at
+// least 132 px; 28 px; the field ring on focus). `value` is none while
+// empty; `today` opens the calendar on that month.
+export component DateFilter {
+    in property <string> label;
+    in-out property <Day> value;
+    in property <Day> today: { year: 2026, month: 12, day: 7 };
+    in property <bool> enabled <=> press.enabled;
+    in property <length> field-width: 142px;
+    out property <bool> has-focus: press.has-focus;
+    callback changed(Day);
+    // The part the keyboard edits: 0 month, 1 day, 2 year.
+    property <int> part;
+    property <string> typed;
+    property <bool> empty: root.value.year == 0;
+    property <length> line: Theme.text-body * Theme.line-height;
+    height: Theme.control-height;
+    preferred-width: caption.preferred-width + 6px + root.field-width;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: root.empty ? "" : Calendar.two(root.value.month) + "/" + Calendar.two(root.value.day) + "/" + root.value.year;
+    accessible-enabled: root.enabled;
+    forward-focus: press;
+
+    public function show-calendar() {
+        popup.show();
+    }
+    function set(d: Day) {
+        root.value = d;
+        root.changed(d);
+    }
+    function step(by: int) {
+        let base = root.empty ? root.today : root.value;
+        if root.part == 0 {
+            set({ year: base.year, month: Math.mod(base.month - 1 + by + 12, 12) + 1, day: min(base.day, Calendar.days-in(base.year, Math.mod(base.month - 1 + by + 12, 12) + 1)) });
+        } else if root.part == 1 {
+            let n = Calendar.days-in(base.year, base.month);
+            set({ year: base.year, month: base.month, day: Math.mod(base.day - 1 + by + n, n) + 1 });
+        } else {
+            set({ year: base.year + by, month: base.month, day: min(base.day, Calendar.days-in(base.year + by, base.month)) });
+        }
+    }
+
+    caption := Label {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        font-size: Theme.text-compact;
+        font-weight: Theme.weight-bold;
+        letter-spacing: 0.44px;
+        color: Theme.p.text-faint;
+    }
+    field := Rectangle {
+        x: caption.preferred-width + 6px;
+        width: root.field-width;
+        FieldRing {
+            width: 100%;
+            height: 100%;
+            shown: press.has-focus;
+        }
+        Rectangle {
+            border-width: 1px;
+            border-radius: Theme.radius-control;
+            border-color: press.has-focus ? Theme.p.accent : Theme.p.border;
+            background: Theme.p.bg-elevated;
+        }
+        press := Pressable {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                root.part = 0;
+            }
+            key(event) => {
+                if event.text == Key.RightArrow {
+                    root.part = min(root.part + 1, 2);
+                    root.typed = "";
+                    return accept;
+                }
+                if event.text == Key.LeftArrow {
+                    root.part = max(root.part - 1, 0);
+                    root.typed = "";
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.step(1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.step(-1);
+                    return accept;
+                }
+                if event.text == Key.Backspace || event.text == Key.Delete {
+                    root.set({ year: 0, month: 0, day: 0 });
+                    return accept;
+                }
+                if event.text == " " || event.text == Key.F4 {
+                    popup.show();
+                    return accept;
+                }
+                return reject;
+            }
+            HorizontalLayout {
+                padding-left: 9px;
+                alignment: start;
+                for segment[i] in [
+                    root.empty ? "mm" : Calendar.two(root.value.month), "/",
+                    root.empty ? "dd" : Calendar.two(root.value.day), "/",
+                    root.empty ? "yyyy" : "" + root.value.year,
+                ]: Rectangle {
+                    property <bool> lit: press.has-focus && i == root.part * 2;
+                    width: text.preferred-width;
+                    background: self.lit ? Theme.date-highlight : transparent;
+                    text := Label {
+                        y: (parent.height - self.height) / 2;
+                        text: segment;
+                        color: parent.lit ? Theme.date-highlight-text : Theme.p.text;
+                        overflow: clip;
+                    }
+                }
+            }
+        }
+        // Chromium's calendar button.
+        Rectangle {
+            x: parent.width - 23px;
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: button;
+            accessible-label: "Show calendar";
+            Icon {
+                x: 0px;
+                y: 0px;
+                name: IconName.calendar;
+                size: 12px;
+                colorize: Theme.p.light ? #000000 : #ffffff;
+            }
+            TouchArea {
+                enabled: root.enabled;
+                clicked => {
+                    popup.show();
+                }
+            }
+        }
+    }
+    popup := PopupWindow {
+        x: field.x;
+        y: root.height + 4px;
+        width: month.width;
+        height: month.height;
+        close-policy: close-on-click-outside;
+        month := MonthView {
+            year: root.empty ? root.today.year : root.value.year;
+            month: root.empty ? root.today.month : root.value.month;
+            chosen: root.value;
+            today: root.today;
+            picked(d) => {
+                root.set(d);
+                popup.close();
+            }
+        }
+    }
+}

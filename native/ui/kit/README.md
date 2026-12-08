@@ -1,0 +1,43 @@
+# Scribe's native widget kit
+
+The Slint controls the native Windows window is built from (Phase 3, Stage 1b of `PHASE3-PLAN`).
+Each one copies a control of today's window (`app/src/App.css` and the components that use it) to the pixel where Slint allows it.
+Pages build from these pieces only; a page that needs something new asks for it here.
+
+## Rules
+
+- Colors come from `Theme` only: `Theme.p.<token>` for the theme's palette (the `--scribe-*` variables without the prefix), `Theme.line(alpha)` and the other fixed colors App.css keeps the same in every theme.
+  No widget names a hex color of its own except the few Chromium draws itself, which are tokens too (`Theme.placeholder`, `Theme.native-*`, `Theme.focus-*`).
+- The shell sets `Theme.name` from the setting (`midnight`, `ocean`, `slate`, `emerald`, `violet`, `daylight` for Pewter, `custom`) and `Theme.custom` from the five custom colors; `Presets.custom` derives the rest as `customTheme.ts` does.
+- Text goes through `Label` (one line) and `WrapLabel` (wrapping): they put the baseline where Chromium does and measure widths exactly.
+  A paragraph with a link after its last word is a `FlowText` (give it the words; Slint cannot say where a text's last line ends).
+- Keyboard focus shows Chromium's ring (`FocusRing`) only when it came from the keyboard, as `:focus-visible` does; fields show the accent border and ring (`FieldRing`).
+- A disabled control is drawn in opaque colors already faded toward `Theme.under` (`Theme.dim`), because Slint's software renderer fades each shape on its own; set `Theme.under` to what is behind a region when it is not a card.
+- Options of a group (segmented control, tabs, radios) are one Tab stop with the arrow keys inside, as Traybay's kit does.
+- Approved differences from today: the backdrop blur of the sidebar and the dialog scrim is a flat color; the color picker is `ColorField` (a swatch, a palette and the hex code); the drop-down list and the date filter's calendar are the kit's own.
+
+## The pieces
+
+| File | Controls |
+|---|---|
+| `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
+| `base.slint` | `Label`, `WrapLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
+| `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
+| `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
+| `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
+| `select.slint` | `DropDown` |
+| `date.slint` | `DateFilter` |
+| `color.slint` | `ColorField` |
+| `status.slint` | `Badge`, `StatusDot`, `Kbd`, `ProgressBar`, `Meter`, `InlineNotice` |
+| `layout.slint` | `Card`, `SectionHeading`, `SettingRow`, `SettingBlock`, `ListRow`, `Disclosure`, `FlowText` |
+| `nav.slint` | `SidebarItem`, `SidebarGroupLabel`, `Tabs`, `ThemeCard` |
+| `dialog.slint` | `ModalScrim`, `Dialog` |
+| `scroll.slint` | `ScrollArea` |
+
+`kit.slint` exports them all.
+The window puts one `TooltipLayer` last, so tooltips draw above everything.
+
+## Pictures
+
+`native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
+A new control or state gets a line in the gallery's `SPECIMENS` (`src/lib.rs`), a cell in `ui/gallery.slint`, and, where today's window has it, an entry in `web/controls.mjs` so the comparison page can set the two side by side.

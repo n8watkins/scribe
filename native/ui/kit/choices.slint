@@ -1,0 +1,361 @@
+// On and off, one of a few: the switch (`.toggle`), the check box and the
+// radio Chromium draws with `accent-color`, the segmented control
+// (`.segmented-control`) and the slider.
+import { Theme } from "theme.slint";
+import { Label, FocusRing } from "base.slint";
+import { Pressable } from "buttons.slint";
+
+// `.toggle`: a 38 x 20 pill, its 14 px knob 18 px further right when on.
+export component Toggle {
+    in-out property <bool> checked;
+    in property <bool> enabled <=> press.enabled;
+    in property <string> label;
+    callback toggled(bool);
+    width: 38px;
+    height: 20px;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    property <color> fill: root.checked ? Theme.p.accent : Theme.p.surface-strong;
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+        track := Rectangle {
+            border-width: 1px;
+            border-radius: root.height / 2;
+            border-color: Theme.dim-on(root.checked ? Theme.p.accent : Theme.line(0.2), root.fill, root.enabled);
+            background: Theme.dim(root.fill, root.enabled);
+            animate background, border-color { duration: Theme.quick; easing: ease; }
+            knob := Rectangle {
+                x: root.checked ? 21px : 3px;
+                y: 3px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: Theme.dim-on(root.checked ? Theme.p.accent-on : Theme.p.text-secondary, root.fill, root.enabled);
+                drop-shadow-offset-y: 2px;
+                drop-shadow-blur: 6px;
+                drop-shadow-color: Theme.dim-shadow(rgba(0, 0, 0, 0.32), root.enabled);
+                animate x, background { duration: Theme.quick; easing: ease; }
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: root.height / 2;
+        }
+    }
+}
+
+// The check box Chromium draws (`accent-color: var(--scribe-accent)`),
+// 15 px: a 2 px-rounded square, filled with the accent and a check in it
+// when checked. Like any input, keyboard focus gives it the field ring.
+export component Checkbox {
+    in-out property <bool> checked;
+    in property <bool> enabled <=> press.enabled;
+    in property <string> label;
+    in property <length> size: 15px;
+    callback toggled(bool);
+    width: root.size;
+    height: root.size;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+        // `input:focus { box-shadow: 0 0 0 2px var(--scribe-accent-ring) }`.
+        if press.has-focus: Rectangle {
+            x: -2px;
+            y: -2px;
+            width: root.width + 4px;
+            height: root.height + 4px;
+            // Chromium draws a check box's and a radio's box-shadow square,
+            // whatever their border radius (measured).
+            border-radius: 0px;
+            background: Theme.p.accent-ring;
+        }
+        Rectangle {
+            border-radius: 2px;
+            border-width: root.checked ? 0px : 1px;
+            border-color: !root.enabled ? Theme.native-border-disabled : press.hovered ? Theme.native-border-hover : Theme.native-border;
+            background: root.checked ? Theme.fade(Theme.p.accent, root.enabled ? 1 : 0.5) : Theme.native-fill;
+        }
+        if root.checked: Path {
+            // Chromium's check mark, in a 15 px box.
+            width: 100%;
+            height: 100%;
+            viewbox-width: 15;
+            viewbox-height: 15;
+            commands: "M 3.4 7.6 L 6.1 10.3 L 11.6 4.6";
+            stroke: Theme.native-check;
+            stroke-width: 2px;
+            fill: transparent;
+        }
+    }
+}
+
+// The radio Chromium draws, 15 px: when chosen an accent ring and a 9 px
+// accent dot. One radio of a group is a Tab stop (`tab-stop`).
+export component Radio {
+    in-out property <bool> checked;
+    in property <bool> enabled <=> press.enabled;
+    in property <bool> tab-stop <=> press.tab-stop;
+    in property <string> label;
+    callback chosen;
+    width: 15px;
+    height: 15px;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.checked = true;
+            root.chosen();
+        }
+        if press.has-focus: Rectangle {
+            x: -2px;
+            y: -2px;
+            width: root.width + 4px;
+            height: root.height + 4px;
+            border-radius: 0px;
+            background: Theme.p.accent-ring;
+        }
+        Rectangle {
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: root.checked ? Theme.fade(Theme.p.accent, root.enabled ? 1 : 0.5)
+                : !root.enabled ? Theme.native-border-disabled
+                : press.hovered ? Theme.native-border-hover : Theme.native-border;
+            background: root.checked ? Theme.native-check : Theme.native-fill;
+        }
+        if root.checked: Rectangle {
+            x: 3px;
+            y: 3px;
+            width: 9px;
+            height: 9px;
+            border-radius: 4.5px;
+            background: Theme.fade(Theme.p.accent, root.enabled ? 1 : 0.5);
+        }
+    }
+}
+
+// One option of a segmented control.
+export struct SegmentOption {
+    label: string,
+    value: string,
+}
+
+// `.segmented-control`: options in equal columns (at least 64 px each,
+// or each its own width when `fit`), the chosen one raised. Tab reaches the
+// chosen option; the arrow keys move the choice.
+export component Segmented {
+    in property <[SegmentOption]> options;
+    // The chosen option's index; `options[current].value` is its value.
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    // `.output-after-control`: each option its label's width plus 8 px a
+    // side, instead of equal columns.
+    in property <bool> fit;
+    callback changed-to(int);
+    accessible-role: tab-list;
+    property <int> count: root.options.length;
+    min-height: 32px;
+    preferred-height: 32px;
+    preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 8px);
+
+    function step(by: int) {
+        root.current = Math.mod(root.current + by + root.count, root.count);
+        root.changed-to(root.current);
+    }
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: Theme.line(0.16);
+        background: Theme.inset(0.42);
+    }
+    row := HorizontalLayout {
+        padding: 4px;
+        spacing: 4px;
+        for option[i] in root.options: seg := Rectangle {
+            property <bool> on: i == root.current;
+            horizontal-stretch: root.fit ? 0 : 1;
+            min-width: root.fit ? label.preferred-width + 18px : 64px;
+            preferred-width: label.preferred-width + 18px;
+            accessible-role: AccessibleRole.tab;
+            accessible-label: option.label;
+            accessible-checked: self.on;
+            accessible-enabled: root.enabled;
+            accessible-action-default => { press.clicked(); }
+            press := Pressable {
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled;
+                tab-stop: seg.on;
+                clicked => {
+                    root.current = i;
+                    root.changed-to(i);
+                }
+                key(event) => {
+                    if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                        root.step(1);
+                        return accept;
+                    }
+                    if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+                        root.step(-1);
+                        return accept;
+                    }
+                    return reject;
+                }
+                face := Rectangle {
+                    border-width: 1px;
+                    border-radius: Theme.radius-compact;
+                    border-color: seg.on ? Theme.dim(Theme.p.accent-soft, root.enabled) : transparent;
+                    background: seg.on ? Theme.dim(Theme.inset(0.95), root.enabled) : transparent;
+                    // `box-shadow: inset 0 0 0 1px var(--scribe-accent-glow)`.
+                    Rectangle {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        border-width: 1px;
+                        border-radius: Theme.radius-compact - 1px;
+                        border-color: seg.on ? Theme.dim(Theme.p.accent-glow, root.enabled) : transparent;
+                    }
+                    label := Label {
+                        width: 100%;
+                        y: (parent.height - self.height) / 2;
+                        text: option.label;
+                        horizontal-alignment: center;
+                        font-size: Theme.text-compact;
+                        font-weight: Theme.weight-segment;
+                        color: Theme.dim(seg.on ? Theme.p.text : Theme.p.text-muted, root.enabled);
+                    }
+                    FocusRing {
+                        width: 100%;
+                        height: 100%;
+                        shown: press.focus-visible;
+                        radius: Theme.radius-compact;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A slider for a value between `minimum` and `maximum`. Today's pages have
+// none; it is drawn in the kit's language: the progress bar's 4 px track
+// and the switch's knob, the arrow keys move it by `step`.
+export component Slider {
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled <=> press.enabled;
+    in property <string> label;
+    callback moved(float);
+    height: 20px;
+    min-width: 60px;
+    preferred-width: 160px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    forward-focus: press;
+
+    property <float> share: (root.value - root.minimum) / max(0.0001, root.maximum - root.minimum);
+    function set-to(v: float) {
+        root.value = clamp(round(v / root.step) * root.step, root.minimum, root.maximum);
+        root.moved(root.value);
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        key(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.set-to(root.value + root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.set-to(root.value - root.step);
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            y: (parent.height - 4px) / 2;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.dim(Theme.line(0.12), root.enabled);
+            Rectangle {
+                x: 0;
+                width: parent.width * root.share;
+                border-radius: 2px;
+                background: Theme.dim(Theme.p.accent, root.enabled);
+            }
+        }
+        knob := Rectangle {
+            x: (parent.width - 14px) * root.share;
+            y: 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Theme.dim(Theme.p.accent, root.enabled);
+            background: Theme.dim(press.hovered || press.pressed ? Theme.p.accent-bright : Theme.p.text-secondary, root.enabled);
+            drop-shadow-offset-y: 2px;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: Theme.dim-shadow(rgba(0, 0, 0, 0.32), root.enabled);
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+                radius: 7px;
+            }
+        }
+        TouchArea {
+            enabled: root.enabled;
+            moved => {
+                if self.pressed {
+                    root.set-to(root.minimum + clamp((self.mouse-x - 7px) / (self.width - 14px), 0, 1) * (root.maximum - root.minimum));
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.set-to(root.minimum + clamp((self.mouse-x - 7px) / (self.width - 14px), 0, 1) * (root.maximum - root.minimum));
+                }
+            }
+        }
+    }
+}
