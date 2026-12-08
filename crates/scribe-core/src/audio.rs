@@ -251,11 +251,12 @@ impl AudioService {
     /// is kept, not replaced by the stand-in: a headset that is only
     /// unplugged for now is used again as soon as it is back.
     fn note_fallback(&mut self, selected_mic_id: Option<&str>, used: &str) {
-        if self.fallback_logged.as_deref() == selected_mic_id {
+        let selected = format!("{selected_mic_id:?}");
+        if self.fallback_logged.as_deref() == Some(selected.as_str()) {
             log::debug!("The selected microphone is still not connected; recording with {used}");
             return;
         }
-        self.fallback_logged = selected_mic_id.map(str::to_string);
+        self.fallback_logged = Some(selected);
         log::warn!(
             "Selected microphone {:?} is not connected; recording with {} instead (logged once until it is back)",
             selected_mic_id,
@@ -2338,6 +2339,19 @@ mod tests {
         assert_eq!(
             choose_input_index(&[&a, &b], Some("headset")),
             Some((1, true))
+        );
+    }
+
+    #[test]
+    fn a_missing_microphone_is_logged_once_until_it_is_back() {
+        let mut service = AudioService::new(std::env::temp_dir());
+        // The first fallback is logged even with no saved choice.
+        service.note_fallback(None, "Laptop mic");
+        assert_eq!(service.fallback_logged.as_deref(), Some("None"));
+        service.note_fallback(Some("usb-mic"), "Laptop mic");
+        assert_eq!(
+            service.fallback_logged.as_deref(),
+            Some("Some(\"usb-mic\")")
         );
     }
 
