@@ -180,7 +180,11 @@ function Run-Proofs {
     Press "Space"; $off = Heard "set fillerSuppressionEnabled=false"
     $mores = @(All-Els $h | Where-Object { $_.Current.Name -eq "More" } | Sort-Object { (Rect-Of $_).y })
     Click-El $mores[0]; Start-Sleep -Milliseconds 400
-    $more = Says $h "Fluent uses such as `"oh no`" or `"like this`" stay. Runs on this computer." -or [bool](@(All-Els $h | Where-Object { $_.Current.HelpText -like "*Runs on this computer.*" }).Count)
+    # The row's words are its description, which UI Automation does not
+    # report: the link that showed the rest is gone, the other one stays.
+    $left = @(All-Els $h | Where-Object { $_.Current.Name -eq "More" })
+    $more = $mores.Count -eq 2 -and $left.Count -eq 1 -and (Rect-Of $left[0]).y -gt (Rect-Of $switch).y
+    Shot-Client $h "words-more" | ForEach-Object { $_.Dispose() }
     Retype $h "Filler words, comma-separated" "um uh Like"; Press "Tab"
     $words = Heard 'set fillerWords=["um","uh","like"]'
     $shown = (Value-Of (Edit-Of $h "Filler words, comma-separated")) -eq "um, uh, like"
@@ -390,8 +394,14 @@ function Run-Look {
             $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
             $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
             $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            foreach ($a in $apart) { if ([math]::Abs($a) -gt $eworst) { $eworst = [math]::Abs($a); $ewhich = $k } }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
+            # The Advanced summary is as wide as its 650-weight text
+            # (`width: fit-content`), which today's draws narrower as the
+            # scale grows (75.2, 74.1, 73.5 CSS px at 100, 125, 150 percent;
+            # the native text keeps one width): its right edge is the text's
+            # measure, reported and not compared, as History's search input.
+            $edges = if ($k -eq "advancedSummary") { @(0, 1, 3) } else { @(0, 1, 2, 3) }
+            foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhich = $k } }
+            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
           }
           $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhich; unmeasured = $emissing; parts = $eb }
         } else { Note "no native geometry at $nf" }
