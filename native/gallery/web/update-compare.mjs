@@ -21,7 +21,25 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, nav, serve } from "./frontend.mjs";
+import { spawn } from "node:child_process";
+import { app, launch, nav } from "./frontend.mjs";
+
+/** Vite on `port`, on the IPv4 loopback the pages are opened at (Vite's own
+ * default is `localhost`, which a runner may resolve to IPv6 only). */
+async function serve(port) {
+  const vite = spawn(path.join(app, "node_modules/.bin/vite"), ["--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+    cwd: app,
+    stdio: "ignore",
+  });
+  for (let i = 0; i < 400; i++) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/`)).ok) return vite;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  vite.kill();
+  throw new Error(`Vite did not answer on ${port}`);
+}
 import { openPairer } from "./pairs.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
