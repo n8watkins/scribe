@@ -987,7 +987,7 @@ mod engine_tests {
             "scribe:microphone-off",
             json!({
                 "reason": "silent",
-                "message": "Your microphone is sending no sound. Check its mute switch."
+                "message": crate::mic_check::MicOff::Silent.message()
             })
         )));
         assert_eq!(
