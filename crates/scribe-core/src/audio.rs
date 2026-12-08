@@ -141,12 +141,10 @@ pub struct RecordingResult {
     /// the mute switch. Engine-side only, not sent to the windows.
     #[serde(skip)]
     pub digital_silence: bool,
-    /// No voice anywhere in the recording ([`crate::voice::has_voice`]): a
-    /// working microphone that only heard the room, a key click or a
-    /// breath. Not transcribed, so the speech model can't write "Thank you."
-    /// for it. Engine-side only; false (transcribe) when not known.
+    /// "Transcribe anyway" of a kept "Nothing heard" recording: no speech
+    /// check, and the text is saved, not pasted. Engine-side only.
     #[serde(skip)]
-    pub no_voice: bool,
+    pub forced: bool,
     /// Whether this recording's start cue played. For a watched microphone
     /// it waits for the first sound; a recording stopped before that gets no
     /// stop cue either, so the cues always come in pairs. Engine-side only.
@@ -1494,17 +1492,6 @@ fn finalize_recording(
     // sent nothing but exact zeros (a mute switch, a blocked device) from
     // start to stop. Leading zeros followed by any sound are not this.
     let digital_silence = mic_check::is_digital_silence(&samples);
-    // Also over the whole recording, at the microphone's own rate.
-    let no_voice = !digital_silence && {
-        let voiced = crate::voice::voiced(&samples, source_sample_rate);
-        log::info!(
-            "Session {}: {:?} of voice in {} ms of audio",
-            info.session_id,
-            voiced,
-            duration_ms
-        );
-        voiced < crate::voice::MIN_VOICE
-    };
     let samples = trim_silence(samples, source_sample_rate, silence_trim_enabled);
     let normalized = normalize_to_whisper_wav_samples(samples, source_sample_rate);
     let wav_path = temp_dir.join(format!("{}.wav", info.session_id));
@@ -1527,7 +1514,6 @@ fn finalize_recording(
         disconnected,
     );
     result.digital_silence = digital_silence;
-    result.no_voice = no_voice;
     Ok(result)
 }
 
@@ -1558,7 +1544,7 @@ fn recording_result(
         is_transform: info.is_transform,
         disconnected,
         digital_silence: false,
-        no_voice: false,
+        forced: false,
         start_cue_played: true,
     }
 }
@@ -2318,29 +2304,6 @@ mod tests {
             is_transform: false,
             microphone_fallback: false,
         }
-    }
-
-    #[test]
-    fn a_recording_with_a_voice_is_transcribed_and_one_without_is_not() {
-        let mut reader =
-            hound::WavReader::open("../../app/src-tauri/tests/fixtures/jfk.wav").unwrap();
-        let jfk: Vec<f32> = reader
-            .samples::<i16>()
-            .map(|sample| sample.unwrap() as f32 / i16::MAX as f32)
-            .collect();
-        assert!(!finalized(jfk).no_voice);
-        // A quiet room with a loud click: once at speech level, no voice.
-        let mut room: Vec<f32> = (0..16_000 * 2)
-            .map(|index| ((index * 7919 % 200) as f32 - 100.0) * 2e-5)
-            .collect();
-        for (offset, sample) in room[8_000..8_640].iter_mut().enumerate() {
-            *sample +=
-                0.6 * (-(offset as f32) / 50.0).exp() * if offset % 2 == 0 { 1.0 } else { -1.0 };
-        }
-        let result = finalized(room);
-        assert!(result.no_voice && !result.digital_silence);
-        // All zeros is the mute switch's case, not this one.
-        assert!(!finalized(vec![0.0; 16_000]).no_voice);
     }
 
     fn finalized(samples: Vec<f32>) -> RecordingResult {
@@ -3350,14 +3313,32 @@ mod live_check_end_to_end {
             .collect()
     }
 
+    fn voice_detector_answers(bench: &Bench, answer: Result<Duration, String>) {
+        *bench
+            .test
+            .core
+            .backend()
+            .test_voice_detector
+            .lock()
+            .unwrap() = Some(answer);
+    }
+
+    fn kept_nothing_heard(bench: &Bench) -> Option<crate::nothing_heard::KeptRecording> {
+        crate::nothing_heard::last(&bench.test.core.backend().dirs().data_dir)
+            .map(|(_, about)| about)
+    }
+
     /// The owner's report: a working microphone, nothing said, the key
-    /// pressed twice. Scribe must type nothing: no speech model runs, the
-    /// app goes back to Idle with "Nothing heard", and the only sounds are
-    /// the start and stop cues (no error cue: the microphone is fine).
+    /// pressed twice. Neither the voice detector nor the loudness gate
+    /// hears speech: no speech model runs, nothing is typed or saved, the
+    /// app goes back to Idle with "Nothing heard" (offering "Transcribe
+    /// anyway"), the only sounds are the start and stop cues, and the audio
+    /// is kept, never deleted.
     #[test]
-    fn nothing_said_types_nothing_and_never_reaches_the_speech_model() {
+    fn nothing_said_types_nothing_and_keeps_the_audio() {
         let mut bench = Bench::new();
-        bench.microphone(&nothing_said(1_500), None);
+        voice_detector_answers(&bench, Ok(Duration::ZERO));
+        bench.microphone(&room_noise(3_000), None);
         bench.mark();
 
         bench.press(Intent::Toggle);
@@ -3366,11 +3347,19 @@ mod live_check_end_to_end {
         bench.press(Intent::Toggle);
         bench.wait_idle(5_000);
 
+        let empty = bench
+            .test
+            .host
+            .events()
+            .into_iter()
+            .skip(bench.events_from)
+            .find_map(|event| match event {
+                CoreEvent::DictationEmpty(payload) => Some(payload),
+                _ => None,
+            })
+            .expect("\"Nothing heard\"");
+        assert!(empty.recoverable, "offers Transcribe anyway");
         let events = bench.events();
-        assert!(
-            events.contains(&"scribe:dictation-empty"),
-            "no \"Nothing heard\": {events:?}"
-        );
         assert!(
             !events.contains(&"audio://recording-error"),
             "the speech model was asked: {events:?}"
@@ -3378,6 +3367,42 @@ mod live_check_end_to_end {
         assert_eq!(bench.status(), AppStatus::Idle);
         assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
         assert!(bench.notifications().is_empty());
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+        let kept = kept_nothing_heard(&bench).expect("the audio is kept");
+        assert!(kept.duration_ms >= 1_500, "{kept:?}");
+    }
+
+    /// A key click alone is loud enough for the old gate: the voice
+    /// detector finding no voice makes it unsure, so it goes to the speech
+    /// model (whose silence words are then not typed); it is never skipped
+    /// untranscribed and never deleted.
+    #[test]
+    fn key_clicks_with_no_voice_go_to_the_model_and_are_never_deleted() {
+        let mut bench = Bench::new();
+        voice_detector_answers(&bench, Ok(Duration::ZERO));
+        bench.microphone(&nothing_said(1_500), None);
+        bench.mark();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(2_000));
+        bench.press(Intent::Toggle);
+        // No speech model in tests: the attempt fails, which shows it was
+        // made; the failed recording is quarantined, not deleted.
+        bench.wait_settled(10_000);
+        let failed = bench.test.core.backend().dirs().data_dir.join("failed");
+        assert!(
+            std::fs::read_dir(&failed)
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+                == 1,
+            "the audio was kept in {failed:?}"
+        );
         assert!(bench
             .test
             .core

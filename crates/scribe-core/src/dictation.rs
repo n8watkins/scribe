@@ -23,6 +23,7 @@ use crate::{
     selection_transform::CapturedSelection,
     settings::{AppSettings, Language},
     transcript::Transcript,
+    voice::{Verdict, VoiceDetector},
     whisper::{WhisperRequest, WhisperTranscription},
 };
 
@@ -145,12 +146,16 @@ fn transcribe_recording_checked(
         return Ok(None);
     }
 
-    // A working microphone that heard no voice (the room, the key's click,
-    // a breath): the speech model would write its usual words for silence
-    // ("Thank you.", "Thanks for watching!"), so it never sees this audio,
-    // and live segments transcribed while it ran are dropped. Quietly: the
-    // stop cue already played, and "Nothing heard" says why.
-    if recording.no_voice {
+    // Is there speech at all? Neither the voice detector nor the loudness
+    // gate finding any means the room, a click or a breath: the speech model
+    // would write its words for silence ("Thank you."), so it doesn't run.
+    // The audio is kept, never deleted, for "Transcribe anyway".
+    let verdict = if recording.forced {
+        Verdict::Speech
+    } else {
+        speech_verdict(core, &wav_path)
+    };
+    if verdict == Verdict::NoSpeech {
         log::info!(
             "No voice in session {} ({} ms); not transcribing it",
             recording.session_id,
@@ -159,14 +164,20 @@ fn transcribe_recording_checked(
         if let Some(handle) = incremental {
             handle.cancel();
         }
-        cleanup.remove();
+        keep_nothing_heard(core, recording, &wav_path);
         transition_after_empty(Parts::of(core));
-        nothing_heard(Parts::of(core));
+        nothing_heard(Parts::of(core), true);
         return Ok(None);
     }
 
-    let result =
-        transcribe_recording_inner(core, recording, wav_path.clone(), incremental, stopped);
+    let result = transcribe_recording_inner(
+        core,
+        recording,
+        wav_path.clone(),
+        incremental,
+        stopped,
+        verdict,
+    );
     match &result {
         Ok(_) => cleanup.remove(),
         Err(error) => {
@@ -278,6 +289,7 @@ fn transcribe_recording_inner(
     wav_path: PathBuf,
     incremental: Option<SessionHandle>,
     stopped: Instant,
+    verdict: Verdict,
 ) -> Result<Option<DictationResult>, CommandError> {
     let parts = Parts::of(core);
     let host = core.host().as_ref();
@@ -294,35 +306,23 @@ fn transcribe_recording_inner(
     {
         Some(assembled) => Ok(assembled),
         None => {
-            // Skip the model entirely on effectively-silent audio (e.g. a record
-            // toggle on/off with nothing said) so Whisper can't hallucinate text
-            // from silence. Fails open: an unreadable WAV still transcribes.
-            if !crate::audio::wav_has_speech(&wav_path) {
-                log::info!(
-                    "No speech detected for session {}; skipping transcription (empty result)",
-                    recording.session_id
-                );
-                Ok(crate::whisper::WhisperTranscription {
-                    text: String::new(),
-                    latency_ms: 0,
-                })
-            } else {
-                log::info!(
-                    "Transcription started for session {} (model {}, recording {} ms)",
-                    recording.session_id,
-                    model_id,
-                    recording.duration_ms
-                );
-                // The warm whisper-server transcriber falls back to whisper-cli
-                // internally when the server path is unavailable.
-                core.warm_transcriber()
-                    .transcribe(WhisperRequest::for_settings(
-                        &model_id,
-                        model_path,
-                        wav_path.clone(),
-                        &settings,
-                    ))
-            }
+            // Whether to run the model at all was decided before
+            // (`speech_verdict`).
+            log::info!(
+                "Transcription started for session {} (model {}, recording {} ms)",
+                recording.session_id,
+                model_id,
+                recording.duration_ms
+            );
+            // The warm whisper-server transcriber falls back to whisper-cli
+            // internally when the server path is unavailable.
+            core.warm_transcriber()
+                .transcribe(WhisperRequest::for_settings(
+                    &model_id,
+                    model_path,
+                    wav_path.clone(),
+                    &settings,
+                ))
         }
     };
 
@@ -356,6 +356,25 @@ fn transcribe_recording_inner(
     let replacements = core.replacements().current().rows;
     let final_text = crate::text_replace::apply(&whisper_result.text, &replacements);
 
+    // Unsure whether anyone spoke (the voice detector and the loudness gate
+    // disagree, or the detector couldn't run), and the model wrote only its
+    // usual words for silence ("Thank you."): not typed, not saved. The audio
+    // is kept for "Transcribe anyway", in case those words were said.
+    if verdict == Verdict::Unsure && crate::voice::is_silence_phrase(&whisper_result.text) {
+        log::info!(
+            "Session {}: unsure of a voice and the model wrote only its words for silence ({} chars); not typing it",
+            recording.session_id,
+            whisper_result.text.trim().len()
+        );
+        if recording.is_transform {
+            core.backend().discard_pending_transform();
+        }
+        keep_nothing_heard(core, recording, &wav_path);
+        transition_after_empty(parts);
+        nothing_heard(parts, true);
+        return Ok(None);
+    }
+
     // A voice Transform Selection recording: the transcribed text is the user's
     // spoken *instruction*, not dictation. Route it to the transform engine —
     // rewrite the selection captured when the recording started, paste it back
@@ -381,8 +400,9 @@ fn transcribe_recording_inner(
             recording.session_id,
             model_id
         );
+        let kept = keep_nothing_heard(core, recording, &wav_path);
         transition_after_empty(parts);
-        nothing_heard(parts);
+        nothing_heard(parts, kept);
         return Ok(None);
     };
 
@@ -415,7 +435,9 @@ fn transcribe_recording_inner(
     // the mic died on dead air, so auto-pasting would dump Whisper's silence
     // hallucinations into the focused app. It's in History; Paste-Last can
     // recover it if the user really did say something before the drop.
-    if !transcript.is_note && !recording.disconnected {
+    // "Transcribe anyway" (`forced`) is not pasted either: the user is in
+    // Scribe's own window, or long past where they meant to type it.
+    if !transcript.is_note && !recording.disconnected && !recording.forced {
         let outcome = output::handle_transcription_output(core, &transcript, &settings);
         settle_output(&transcript, outcome);
     }
@@ -727,18 +749,28 @@ fn transition_if_transcribing(parts: Parts, event: AppEvent) {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DictationEmptyPayload {
     pub message: String,
+    /// The recording was kept (`crate::nothing_heard`): the notice offers
+    /// "Transcribe anyway". Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recoverable: bool,
 }
 
 /// Tells the frontend that a dictation finished without producing any text,
 /// so it can show a gentle info toast instead of an error. On its own (a
 /// quick tap too short to transcribe) no sound beyond the stop cue.
 pub(crate) fn emit_dictation_empty(parts: Parts) {
+    emit_nothing_heard(parts, false);
+}
+
+fn emit_nothing_heard(parts: Parts, recoverable: bool) {
     parts
         .host
         .emit(CoreEvent::DictationEmpty(DictationEmptyPayload {
             message: EMPTY_DICTATION_MESSAGE.to_string(),
+            recoverable,
         }));
 }
 
@@ -746,8 +778,109 @@ pub(crate) fn emit_dictation_empty(parts: Parts) {
 /// none, or the transcript came back empty): the gentle "Nothing heard"
 /// notice and the stop cue that already played, no error cue. The error cue
 /// is reserved for a microphone that is really off (see `finish_silent_recording`).
-fn nothing_heard(parts: Parts) {
-    emit_dictation_empty(parts);
+/// `recoverable`: the audio was kept and can be transcribed anyway.
+fn nothing_heard(parts: Parts, recoverable: bool) {
+    emit_nothing_heard(parts, recoverable);
+}
+
+/// The two signals' verdict on the 16 kHz WAV the model would read. A
+/// detector that can't run (not bundled, failed, too slow) leaves the
+/// loudness gate to decide, made safe by the silence-words check.
+fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
+    let gate = crate::audio::wav_has_speech(wav);
+    #[cfg(test)]
+    let answer = core
+        .backend()
+        .test_voice_detector
+        .lock()
+        .ok()
+        .and_then(|answer| answer.clone());
+    #[cfg(not(test))]
+    let answer: Option<Result<std::time::Duration, String>> = None;
+    let detector = answer.unwrap_or_else(|| {
+        crate::voice::SileroVad::bundled(core.host().as_ref())
+            .map_err(|error| error.message)
+            .and_then(|vad| vad.speech(wav))
+    });
+    let detector = match detector {
+        Ok(speech) => Some(!speech.is_zero()),
+        Err(error) => {
+            log::warn!("The voice detector could not run; deciding without it: {error}");
+            None
+        }
+    };
+    let verdict = Verdict::from_signals(detector, gate);
+    log::info!("Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?}");
+    verdict
+}
+
+/// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
+/// replacing the one kept before. Returns whether it was kept.
+fn keep_nothing_heard(core: &Core, recording: &RecordingResult, wav: &Path) -> bool {
+    crate::nothing_heard::keep(
+        &core.backend().dirs().data_dir,
+        wav,
+        &crate::nothing_heard::KeptRecording {
+            recorded_at: recording.started_at,
+            duration_ms: recording.duration_ms,
+            is_note: recording.is_note,
+        },
+    )
+}
+
+/// Transcribes the kept "Nothing heard" recording anyway and saves the text
+/// to History (not pasted). Errors with `nothing_heard_missing` when there
+/// is none. Runs on the dictation worker.
+pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, CommandError> {
+    let data_dir = core.backend().dirs().data_dir.clone();
+    let (audio, kept) = crate::nothing_heard::last(&data_dir).ok_or_else(|| {
+        CommandError::new(
+            "nothing_heard_missing",
+            "There is no recording to transcribe: the last one was already transcribed or replaced.",
+        )
+    })?;
+    // Transcribe a copy, so a failure keeps the original.
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let temp_dir = core.backend().dirs().cache_dir.join("recordings");
+    fs::create_dir_all(&temp_dir).map_err(|error| {
+        CommandError::new(
+            "recording_failed",
+            format!("Could not prepare the recording. {error}"),
+        )
+    })?;
+    let wav = temp_dir.join(format!("{session_id}.wav"));
+    fs::copy(&audio, &wav).map_err(|error| {
+        CommandError::new(
+            "recording_failed",
+            format!("Could not read the kept recording. {error}"),
+        )
+    })?;
+    let settings = core.backend().db()?.get_settings()?;
+    crate::session_model::global().pin(&session_id, settings.selected_model_id.as_deref());
+    let recording = RecordingResult {
+        session_id,
+        status: RecordingResultStatus::Completed,
+        wav_path: Some(wav.to_string_lossy().into_owned()),
+        duration_ms: kept.duration_ms,
+        sample_rate: crate::audio::TARGET_SAMPLE_RATE,
+        channels: 1,
+        bits_per_sample: 16,
+        bytes_written: None,
+        reason: None,
+        started_at: kept.recorded_at,
+        stopped_at: Utc::now(),
+        is_note: kept.is_note,
+        is_transform: false,
+        disconnected: false,
+        digital_silence: false,
+        start_cue_played: true,
+        forced: true,
+    };
+    let result = transcribe_recording(core, recording)?;
+    if result.is_some() {
+        crate::nothing_heard::forget(&data_dir);
+    }
+    Ok(result)
 }
 
 /// A dictation that was digital silence from start to stop: back to Idle
@@ -937,7 +1070,7 @@ mod engine_tests {
             is_transform: false,
             disconnected: false,
             digital_silence: false,
-            no_voice: false,
+            forced: false,
             start_cue_played: true,
         }
     }
@@ -978,7 +1111,7 @@ mod engine_tests {
         crate::sounds::tests::take_played();
         // Every recording end plays the stop cue first.
         crate::sounds::play(&fixture.backend, crate::sounds::Cue::Stop);
-        nothing_heard(fixture.parts());
+        nothing_heard(fixture.parts(), false);
         assert_eq!(
             fixture.sent(),
             [(

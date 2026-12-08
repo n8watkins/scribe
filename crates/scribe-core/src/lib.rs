@@ -37,6 +37,7 @@ pub mod model_manager;
 pub mod models;
 pub mod note_analysis;
 pub mod note_sync;
+pub mod nothing_heard;
 pub mod output;
 pub mod parakeet;
 pub mod paths;
