@@ -66,14 +66,87 @@ pub fn terminate_if_same(recorded: &ProcessIdentity) -> bool {
     imp::terminate_if(recorded.pid, &|current| same_process(recorded, current))
 }
 
-/// Physical memory (RAM) the process uses, in bytes: the working set on
-/// Windows (close to Task Manager's "Memory" column), anonymous resident
-/// memory on Linux, and the physical footprint Activity Monitor shows on
-/// macOS. This is the RAM unloading the model gives back. (Windows' private
-/// commit is larger: ggml reserves buffers it never fills, so it would
-/// overstate the saving.)
-pub fn resident_memory_bytes(pid: u32) -> Option<u64> {
-    imp::resident_memory_bytes(pid)
+/// The memory a process holds, kept apart in the three senses a user can
+/// compare against Task Manager. A speech engine on the graphics card holds
+/// little RAM, its model in card memory, and a commit charge about as large
+/// as both together; adding them up, or showing one as another, misleads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessMemory {
+    /// RAM only this process uses: the private working set on Windows (Task
+    /// Manager's default "Memory" column), anonymous resident memory on
+    /// Linux, the physical footprint Activity Monitor shows on macOS (which
+    /// includes what the GPU uses there: that memory is shared).
+    pub ram_bytes: Option<u64>,
+    /// Dedicated graphics card memory (Task Manager's "Dedicated GPU memory"
+    /// column). Measured on Windows only.
+    pub gpu_bytes: Option<u64>,
+    /// Windows' commit charge (Task Manager's "Commit size" column): memory
+    /// Windows has promised the process, in RAM or the page file, whether or
+    /// not it is used. Not RAM in use. Windows only.
+    pub commit_bytes: Option<u64>,
+}
+
+impl ProcessMemory {
+    /// The larger of each figure, for "the most it held while loaded".
+    pub fn max(self, other: Self) -> Self {
+        fn larger(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }
+        }
+        Self {
+            ram_bytes: larger(self.ram_bytes, other.ram_bytes),
+            gpu_bytes: larger(self.gpu_bytes, other.gpu_bytes),
+            commit_bytes: larger(self.commit_bytes, other.commit_bytes),
+        }
+    }
+
+    /// Whether any figure moved by at least `step` bytes from `known`.
+    pub fn moved_from(&self, known: &Self, step: u64) -> bool {
+        let moved = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => a.abs_diff(b) >= step,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        moved(self.ram_bytes, known.ram_bytes)
+            || moved(self.gpu_bytes, known.gpu_bytes)
+            || moved(self.commit_bytes, known.commit_bytes)
+    }
+}
+
+/// The process's RAM and, on Windows, its commit charge (see
+/// [`ProcessMemory`]). Cheap: safe to call right after a dictation. The card
+/// memory is left out; [`gpu_memory_bytes`] reads it.
+pub fn memory(pid: u32) -> Option<ProcessMemory> {
+    imp::memory(pid)
+}
+
+/// The process's dedicated graphics card memory, summed over the cards it
+/// uses, or None when it holds none or it cannot be read (always None off
+/// Windows). Reads Windows' "GPU Process Memory" performance counters, as
+/// Task Manager does; that takes a few milliseconds or more, so it is read
+/// in the background, never while a dictation waits.
+pub fn gpu_memory_bytes(pid: u32) -> Option<u64> {
+    imp::gpu_memory_bytes(pid)
+}
+
+/// Sums the "Dedicated Usage" counter instances that belong to `pid`. An
+/// instance is named `pid_<pid>_luid_<adapter>_phys_<n>`, one per card the
+/// process touched.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sum_gpu_instances<'a>(
+    pid: u32,
+    instances: impl IntoIterator<Item = (&'a str, i64)>,
+) -> Option<u64> {
+    let prefix = format!("pid_{pid}_");
+    let mut total: Option<u64> = None;
+    for (name, value) in instances {
+        if name.starts_with(&prefix) {
+            *total.get_or_insert(0) += u64::try_from(value).unwrap_or(0);
+        }
+    }
+    total
 }
 
 #[cfg(windows)]
@@ -85,8 +158,14 @@ mod imp {
         Win32::{
             Foundation::{CloseHandle, FILETIME, HANDLE},
             System::{
+                Performance::{
+                    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+                    PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_CSTATUS_NEW_DATA,
+                    PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE,
+                    PDH_MORE_DATA,
+                },
                 ProcessStatus::{
-                    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+                    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
                 },
                 Threading::{
                     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
@@ -159,21 +238,103 @@ mod imp {
         Some((exe, start))
     }
 
-    pub fn resident_memory_bytes(pid: u32) -> Option<u64> {
+    /// `PROCESS_MEMORY_COUNTERS_EX2` carries the private working set (Windows
+    /// 10 21H2 and later). An older Windows may refuse the larger structure or
+    /// leave the field at zero; the RAM figure is then unknown rather than a
+    /// guess.
+    pub fn memory(pid: u32) -> Option<super::ProcessMemory> {
         let handle = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
             ..Default::default()
         };
         unsafe {
             GetProcessMemoryInfo(
                 handle.0,
-                &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+                &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
                 counters.cb,
             )
             .ok()?;
         }
-        Some(counters.WorkingSetSize as u64)
+        let private_working_set = counters.PrivateWorkingSetSize as u64;
+        Some(super::ProcessMemory {
+            ram_bytes: (private_working_set > 0).then_some(private_working_set),
+            gpu_bytes: None,
+            commit_bytes: Some(counters.PrivateUsage as u64),
+        })
+    }
+
+    struct Query(isize);
+
+    impl Drop for Query {
+        fn drop(&mut self) {
+            unsafe {
+                PdhCloseQuery(self.0);
+            }
+        }
+    }
+
+    pub fn gpu_memory_bytes(pid: u32) -> Option<u64> {
+        unsafe {
+            let mut raw = 0isize;
+            if PdhOpenQueryW(windows::core::PCWSTR::null(), 0, &mut raw) != 0 {
+                return None;
+            }
+            let query = Query(raw);
+            let mut counter = 0isize;
+            // The English name works on every display language.
+            if PdhAddEnglishCounterW(
+                query.0,
+                windows::core::w!("\\GPU Process Memory(*)\\Dedicated Usage"),
+                0,
+                &mut counter,
+            ) != 0
+            {
+                return None;
+            }
+            if PdhCollectQueryData(query.0) != 0 {
+                return None;
+            }
+            let mut size = 0u32;
+            let mut count = 0u32;
+            if PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, None)
+                != PDH_MORE_DATA
+            {
+                return None;
+            }
+            // The items come first, then the instance names they point to;
+            // u64 storage keeps the items aligned.
+            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+            let items = buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+            if PdhGetFormattedCounterArrayW(
+                counter,
+                PDH_FMT_LARGE,
+                &mut size,
+                &mut count,
+                Some(items),
+            ) != 0
+            {
+                return None;
+            }
+            let items = std::slice::from_raw_parts(items, count as usize);
+            let named: Vec<(String, i64)> = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.FmtValue.CStatus,
+                        PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+                    )
+                })
+                .filter_map(|item| {
+                    let name = item.szName.to_string().ok()?;
+                    Some((name, item.FmtValue.Anonymous.largeValue))
+                })
+                .collect();
+            super::sum_gpu_instances(
+                pid,
+                named.iter().map(|(name, value)| (name.as_str(), *value)),
+            )
+        }
     }
 }
 
@@ -224,13 +385,21 @@ mod imp {
         stopped
     }
 
-    pub fn resident_memory_bytes(pid: u32) -> Option<u64> {
+    pub fn memory(pid: u32) -> Option<super::ProcessMemory> {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        status.lines().find_map(|line| {
+        let ram = status.lines().find_map(|line| {
             let value = line.strip_prefix("RssAnon:")?;
             let kib: u64 = value.trim().trim_end_matches("kB").trim().parse().ok()?;
             Some(kib * 1024)
+        })?;
+        Some(super::ProcessMemory {
+            ram_bytes: Some(ram),
+            ..Default::default()
         })
+    }
+
+    pub fn gpu_memory_bytes(_pid: u32) -> Option<u64> {
+        None
     }
 }
 
@@ -280,7 +449,7 @@ mod imp {
             && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 }
     }
 
-    pub fn resident_memory_bytes(pid: u32) -> Option<u64> {
+    pub fn memory(pid: u32) -> Option<super::ProcessMemory> {
         let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
         let result = unsafe {
             libc::proc_pid_rusage(
@@ -289,7 +458,14 @@ mod imp {
                 (&mut info as *mut libc::rusage_info_v2).cast(),
             )
         };
-        (result == 0).then_some(info.ri_phys_footprint)
+        (result == 0).then_some(super::ProcessMemory {
+            ram_bytes: Some(info.ri_phys_footprint),
+            ..Default::default()
+        })
+    }
+
+    pub fn gpu_memory_bytes(_pid: u32) -> Option<u64> {
+        None
     }
 }
 
@@ -428,9 +604,65 @@ mod tests {
     }
 
     #[test]
-    fn reads_own_resident_memory() {
-        let bytes = resident_memory_bytes(std::process::id()).expect("own memory is readable");
-        assert!(bytes > 0);
+    fn reads_own_memory() {
+        let own = memory(std::process::id()).expect("own memory is readable");
+        assert!(own.ram_bytes.is_some_and(|bytes| bytes > 0), "{own:?}");
+        // Commit is a Windows figure, and never below the private RAM.
+        if cfg!(windows) {
+            assert!(own.commit_bytes >= own.ram_bytes, "{own:?}");
+        } else {
+            assert_eq!(own.commit_bytes, None);
+        }
+        assert_eq!(own.gpu_bytes, None, "card memory is read separately");
+    }
+
+    #[test]
+    fn a_process_without_card_memory_reads_none() {
+        // This test process never touches a graphics card.
+        assert_eq!(gpu_memory_bytes(std::process::id()), None);
+    }
+
+    #[test]
+    fn card_memory_sums_only_this_processes_instances() {
+        let instances = [
+            ("pid_42_luid_0x00000000_0x0000D1A5_phys_0", 800),
+            ("pid_42_luid_0x00000000_0x0000E2B6_phys_0", 7),
+            ("pid_420_luid_0x00000000_0x0000D1A5_phys_0", 5_000),
+            ("pid_4_luid_0x00000000_0x0000D1A5_phys_0", 9_000),
+        ];
+        assert_eq!(sum_gpu_instances(42, instances), Some(807));
+        assert_eq!(sum_gpu_instances(43, instances), None);
+        assert_eq!(sum_gpu_instances(7, [("pid_7_luid_x_phys_0", -1)]), Some(0));
+    }
+
+    #[test]
+    fn memory_peaks_and_moves_per_figure() {
+        let mb = 1024 * 1024;
+        let loaded = ProcessMemory {
+            ram_bytes: Some(80 * mb),
+            gpu_bytes: None,
+            commit_bytes: Some(1_200 * mb),
+        };
+        let later = ProcessMemory {
+            ram_bytes: Some(70 * mb),
+            gpu_bytes: Some(800 * mb),
+            commit_bytes: Some(1_250 * mb),
+        };
+        assert_eq!(
+            loaded.max(later),
+            ProcessMemory {
+                ram_bytes: Some(80 * mb),
+                gpu_bytes: Some(800 * mb),
+                commit_bytes: Some(1_250 * mb),
+            }
+        );
+        assert!(!loaded.moved_from(&loaded, 4 * mb));
+        assert!(later.moved_from(&loaded, 4 * mb), "card memory appeared");
+        let nudged = ProcessMemory {
+            ram_bytes: Some(81 * mb),
+            ..loaded
+        };
+        assert!(!nudged.moved_from(&loaded, 4 * mb));
     }
 
     #[cfg(target_os = "linux")]

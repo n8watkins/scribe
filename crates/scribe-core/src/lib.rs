@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod dictation;
 pub mod dictation_state;
 pub mod dictation_worker;
+pub mod engine_log;
 pub mod error;
 pub mod events;
 pub mod export;

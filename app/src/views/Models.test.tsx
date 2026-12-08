@@ -11,11 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, ModelInfo } from "../backend";
 import type { ViewActions } from "../types";
 
-const { deleteModelMock, listModelsMock, openLinkMock } = vi.hoisted(() => ({
-  deleteModelMock: vi.fn(),
-  listModelsMock: vi.fn(),
-  openLinkMock: vi.fn(),
-}));
+const { deleteModelMock, getEngineStatusMock, listModelsMock, openLinkMock } =
+  vi.hoisted(() => ({
+    deleteModelMock: vi.fn(),
+    // Never answers unless a test says otherwise: no engine row.
+    getEngineStatusMock: vi.fn(() => new Promise(() => {})),
+    listModelsMock: vi.fn(),
+    openLinkMock: vi.fn(),
+  }));
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
@@ -26,7 +29,7 @@ vi.mock("../backend", async (importOriginal) => {
   return {
     ...original,
     deleteModel: deleteModelMock,
-    getEngineStatus: vi.fn(() => new Promise(() => {})),
+    getEngineStatus: getEngineStatusMock,
     listModels: listModelsMock,
     openLink: openLinkMock,
   };
@@ -166,5 +169,68 @@ describe("ModelsView while dictating", () => {
     render(<ModelsView actions={actions} settings={settings} />);
     await screen.findByRole("button", { name: /browse models/i });
     expect(screen.queryByText(/used from your next/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ModelsView unload delay", () => {
+  const engineStatus = (keepLoaded: boolean, state = "not_loaded") => ({
+    engine: "whisper",
+    modelId: "tiny.en",
+    modelName: "Whisper Tiny English",
+    state,
+    memory: null,
+    keepLoaded,
+    measured: null,
+  });
+
+  beforeEach(() => {
+    listModelsMock.mockReset();
+    listModelsMock.mockResolvedValue([tinyEn]);
+    vi.mocked(actions.updateSettings).mockClear();
+  });
+
+  afterEach(() => {
+    getEngineStatusMock.mockImplementation(() => new Promise(() => {}));
+  });
+
+  it("offers 1, 5 or 15 minutes once the model is not kept loaded", async () => {
+    getEngineStatusMock.mockResolvedValue(engineStatus(false));
+    render(
+      <ModelsView
+        actions={actions}
+        settings={{ ...settings, unloadModelAfterMinutes: 5 } as AppSettings}
+      />,
+    );
+    const select = await screen.findByRole("combobox", {
+      name: "Unload the model after",
+    });
+    expect(select).toHaveValue("5");
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["1 minute", "5 minutes", "15 minutes"]);
+
+    fireEvent.change(select, { target: { value: "15" } });
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      unloadModelAfterMinutes: 15,
+    });
+  });
+
+  it("is hidden while the model is kept loaded or loads per dictation", async () => {
+    getEngineStatusMock.mockResolvedValue(engineStatus(true));
+    render(<ModelsView actions={actions} settings={settings} />);
+    await screen.findByRole("button", { name: "Keep the speech model loaded" });
+    expect(
+      screen.queryByRole("combobox", { name: "Unload the model after" }),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    getEngineStatusMock.mockResolvedValue(engineStatus(false, "per_dictation"));
+    render(<ModelsView actions={actions} settings={settings} />);
+    await screen.findByRole("button", { name: "Keep the speech model loaded" });
+    expect(
+      screen.queryByRole("combobox", { name: "Unload the model after" }),
+    ).not.toBeInTheDocument();
   });
 });

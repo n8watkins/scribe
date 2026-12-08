@@ -29,9 +29,11 @@ import {
   openModelsFolder,
   retryModelDownload,
   selectModel,
+  UNLOAD_MODEL_AFTER_MINUTES,
   type AppSettings,
   type ModelDownloadProgress,
   type ModelInfo,
+  type UnloadModelAfterMinutes,
 } from "../backend";
 import type { ViewActions } from "../types";
 import {
@@ -50,6 +52,7 @@ import { engineSupport, modelGuide } from "../lib/modelGuide";
 import {
   engineStateLabel,
   keepLoadedCaveat,
+  keepLoadedMore,
   useEngineStatus,
 } from "../lib/engineStatus";
 
@@ -385,6 +388,7 @@ export function ModelsView({
           <SettingRow
             description={keepLoadedCaveat(engineStatus)}
             label="Keep the speech model loaded"
+            more={keepLoadedMore(engineStatus)}
           >
             <Toggle
               checked={engineStatus.keepLoaded}
@@ -400,6 +404,33 @@ export function ModelsView({
                 )
               }
             />
+          </SettingRow>
+        ) : null}
+        {engineStatus &&
+        !engineStatus.keepLoaded &&
+        engineStatus.state !== "per_dictation" ? (
+          <SettingRow
+            description="How long after your last dictation the model stays ready before it is unloaded."
+            label="Unload the model after"
+          >
+            <select
+              aria-label="Unload the model after"
+              disabled={actions.savingSettings}
+              onChange={(event) =>
+                actions.updateSettings({
+                  unloadModelAfterMinutes: Number(
+                    event.currentTarget.value,
+                  ) as UnloadModelAfterMinutes,
+                })
+              }
+              value={settings.unloadModelAfterMinutes ?? 1}
+            >
+              {UNLOAD_MODEL_AFTER_MINUTES.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes === 1 ? "1 minute" : `${minutes} minutes`}
+                </option>
+              ))}
+            </select>
           </SettingRow>
         ) : null}
       </article>
