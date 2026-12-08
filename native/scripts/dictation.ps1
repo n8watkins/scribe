@@ -54,7 +54,8 @@ $script:appName = "Scribe Dev"
 # What the clip says (app/e2e/windows/run.py, JFK_WORDS).
 $JFK_WORDS = @("fellow", "americans", "ask", "country", "can", "do", "for", "you")
 # The tray menu, top to bottom (app/src-tauri/src/tray.rs).
-$MENU = @("Start Dictation", "Stop Dictation", "Paste Last Transcript", "Open Scribe", "Open History", "Settings", "Launch at startup", "Quit")
+# (PowerShell names ignore case: not $MENU, which `$menu` would hide.)
+$TRAY_ITEMS = @("Start Dictation", "Stop Dictation", "Paste Last Transcript", "Open Scribe", "Open History", "Settings", "Launch at startup", "Quit")
 # The engine's log line once the clip has been played whole.
 $CLIP_FINISHED = "E2E test audio: clip finished"
 
@@ -110,6 +111,12 @@ public static class W {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && (!visibleOnly || IsWindowVisible(h))) { var s = new StringBuilder(256); GetClassName(h, s, 256); if (s.ToString() == cls) { found = h; return false; } } return true; }, IntPtr.Zero);
     return found;
+  }
+  // Every top-level window of the process with this title: "hwnd ex-style visible".
+  public static string[] Titled(uint pid, string title) {
+    var list = new System.Collections.Generic.List<string>();
+    EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == title) list.Add("0x" + h.ToInt64().ToString("x") + " 0x" + GetWindowLongPtr(h, -20).ToInt64().ToString("x") + " " + (IsWindowVisible(h) ? "visible" : "hidden")); } return true; }, IntPtr.Zero);
+    return list.ToArray();
   }
   // Every top-level window of the process: "title|class|visible".
   public static string[] Windows(uint pid) {
@@ -569,7 +576,7 @@ try {
     $bmp = [Px]::Grab($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); $bmp.Save((Join-Path $out "tray-menu.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     Close-Menu; Close-Overflow; Shot-Screen "after-menu"
     $byClick = $script:menuBy -eq "a right-click on the icon"
-    $ok = $byClick -and (($names -join "|") -eq ($MENU -join "|")) -and $launch -and -not $launch.checked
+    $ok = $byClick -and (($names -join "|") -eq ($TRAY_ITEMS -join "|")) -and $launch -and -not $launch.checked
     Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" (Verdict $ok) "opened by $($script:menuBy); the menu says: $($names -join ', '); Launch at startup ticked: $($launch.checked)"
   }
 
@@ -591,7 +598,7 @@ try {
     $flags = [ordered]@{ toolWindow = (($ex -band 0x80) -ne 0); noActivate = (($ex -band 0x08000000) -ne 0); topmost = (($ex -band 0x8) -ne 0); appWindow = (($ex -band 0x40000) -ne 0) }
     $fgNow = [W]::GetForegroundWindow()
     $status = Wait-Until "the status Recording" { $s = Status; if ($s -eq "Recording") { $s } } 30
-    Check "P" "shown" "The pill shows for the dictation, a tool window that never takes the focus" (Verdict ($flags.toolWindow -and $flags.noActivate -and $flags.topmost -and -not $flags.appWindow -and $fgNow -eq $form)) ("status {0}; extended style 0x{1:x8} (tool window {2}, no-activate {3}, topmost {4}, app window {5}); foreground still the stand-in app: {6}" -f $status, $ex, $flags.toolWindow, $flags.noActivate, $flags.topmost, $flags.appWindow, ($fgNow -eq $form))
+    Check "P" "shown" "The pill shows for the dictation, a tool window that never takes the focus" (Verdict ($flags.toolWindow -and $flags.noActivate -and $flags.topmost -and -not $flags.appWindow -and $fgNow -eq $form)) ("status {0}; window 0x{7:x}, extended style 0x{1:x8} (tool window {2}, no-activate {3}, topmost {4}, app window {5}); foreground still the stand-in app: {6}; every window titled '{8}': {9}" -f $status, $ex, $flags.toolWindow, $flags.noActivate, $flags.topmost, $flags.appWindow, ($fgNow -eq $form), $h.ToInt64(), $PILL_TITLE, ([W]::Titled([uint32]$script:proc.Id, $PILL_TITLE) -join '; '))
   }
   Try-Check "P" "recording" "Recording: the text layout, the waveform moving, the live text" {
     Start-Sleep -Milliseconds 1500

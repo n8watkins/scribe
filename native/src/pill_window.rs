@@ -676,7 +676,8 @@ impl Controller {
         self.hwnd = Some(hwnd);
         self.made = true;
         log::info!(
-            "The pill's window was made (extended style {:#x})",
+            "The pill's window {:#x} was made (extended style {:#x})",
+            hwnd.0,
             crate::win::ex_style(hwnd)
         );
         self.refresh();
@@ -783,7 +784,16 @@ impl Controller {
         log::info!("The pill is shown");
         #[cfg(windows)]
         if let Some(hwnd) = self.hwnd {
+            // The style again before every show, in case anything changed
+            // it while the pill was hidden (`win::style_pill` keeps it).
+            let before = crate::win::ex_style(hwnd);
+            crate::win::style_pill(hwnd);
             crate::win::show_inactive(hwnd);
+            log::debug!(
+                "The pill's window {:#x} is shown (extended style {before:#x} before, {:#x} after)",
+                hwnd.0,
+                crate::win::ex_style(hwnd)
+            );
             return;
         }
         if let Some(ui) = &self.ui

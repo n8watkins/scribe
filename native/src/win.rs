@@ -169,7 +169,14 @@ unsafe extern "system" fn keep_pill_style(
         // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
         // Windows will apply once this returns.
         let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-        change.styleNew = pill_ex_style(change.styleNew);
+        let kept = pill_ex_style(change.styleNew);
+        if kept != change.styleNew {
+            log::debug!(
+                "Kept the pill's style: {:#x} was asked for, {kept:#x} is set",
+                change.styleNew
+            );
+        }
+        change.styleNew = kept;
     }
     if message == WM_NCDESTROY {
         // SAFETY: the subclass was set on this window with this procedure and id.
