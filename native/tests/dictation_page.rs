@@ -89,7 +89,11 @@ fn value(ui: &Ui, label: &str) -> String {
 fn pick(ui: &Ui, label: &str, option: &str) {
     let combo = el(ui, label, AccessibleRole::Combobox);
     let item = el(ui, option, AccessibleRole::ListItem);
-    let (c, i, s) = (combo.absolute_position(), item.absolute_position(), item.size());
+    let (c, i, s) = (
+        combo.absolute_position(),
+        item.absolute_position(),
+        item.size(),
+    );
     let position = slint::LogicalPosition::new(
         c.x + i.x + s.width / 2.0,
         c.y + combo.size().height + 1.0 + i.y + s.height / 2.0,
@@ -129,7 +133,10 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     main.use_dictation_page(engine.clone());
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
-    assert!(main.dictation_page().is_none(), "no page state before it opens");
+    assert!(
+        main.dictation_page().is_none(),
+        "no page state before it opens"
+    );
     // The tray's "Settings" item and the `settings` route open this page.
     main.navigate(nav::route_to_page("settings").expect("the settings route"));
     pump(&main);
@@ -139,7 +146,10 @@ fn the_dictation_page_works_on_the_fixture_engine() {
 
     // ---- the two cards and today's words ----
     for card in ["After you dictate", "Floating pill"] {
-        assert!(with_role(&ui, card, AccessibleRole::Groupbox).is_some(), "the {card} card");
+        assert!(
+            with_role(&ui, card, AccessibleRole::Groupbox).is_some(),
+            "the {card} card"
+        );
     }
     let row = |label: &str| el(&ui, label, AccessibleRole::Groupbox);
     assert_eq!(
@@ -148,10 +158,14 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     );
     assert_eq!(
         row("Insert method").accessible_description().as_deref(),
-        Some("Scribe pastes the text, then puts back whatever was on your clipboard. Dictations stay out of Windows clipboard history.")
+        Some(
+            "Scribe pastes the text, then puts back whatever was on your clipboard. Dictations stay out of Windows clipboard history."
+        )
     );
     assert_eq!(
-        row("Show floating pill").accessible_description().as_deref(),
+        row("Show floating pill")
+            .accessible_description()
+            .as_deref(),
         Some("A small bar on top of other windows while Scribe listens.")
     );
     assert_eq!(
@@ -160,7 +174,10 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     );
     assert!(chosen(&ui, "Insert at cursor"));
     assert_eq!(value(&ui, "Insert method"), "Paste, keeps your clipboard");
-    assert_eq!(el(&ui, "Show floating pill", AccessibleRole::Switch).accessible_checked(), Some(true));
+    assert_eq!(
+        el(&ui, "Show floating pill", AccessibleRole::Switch).accessible_checked(),
+        Some(true)
+    );
     assert_eq!(value(&ui, "Pill style"), "Waveform and text");
     assert_eq!(pill_note(&ui), "");
 
@@ -173,7 +190,9 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "Insert method", AccessibleRole::Combobox).is_none());
     assert_eq!(
         row("After dictation").accessible_description().as_deref(),
-        Some("Your words go on the clipboard for you to paste. Ctrl + Alt + V also pastes the last one.")
+        Some(
+            "Your words go on the clipboard for you to paste. Ctrl + Alt + V also pastes the last one."
+        )
     );
     click(&el(&ui, "Save only", AccessibleRole::Tab));
     pump(&main);
@@ -240,7 +259,10 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     press(&ui, Key::Tab);
     press(&ui, Key::UpArrow);
     pump(&main);
-    assert_eq!(value(&ui, "Insert method"), "Paste, leaves it on the clipboard");
+    assert_eq!(
+        value(&ui, "Insert method"),
+        "Paste, leaves it on the clipboard"
+    );
     assert_eq!(
         last_call(&engine),
         "set outputMode=copy_and_paste pasteMethod=clipboard_paste"
@@ -258,20 +280,33 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     press(&ui, Key::DownArrow);
     pump(&main);
     assert_eq!(value(&ui, "Pill style"), "Waveform and text");
-    assert_eq!(last_call(&engine), "set pillDisplayMode=visualizer_with_text");
+    assert_eq!(
+        last_call(&engine),
+        "set pillDisplayMode=visualizer_with_text"
+    );
 
     // ---- a refused save: the control goes back, the error line says why ----
     engine.fail_next("The settings could not be saved.");
     click(&el(&ui, "Save only", AccessibleRole::Tab));
     pump(&main);
-    assert!(chosen(&ui, "Insert at cursor"), "the refused choice is back");
+    assert!(
+        chosen(&ui, "Insert at cursor"),
+        "the refused choice is back"
+    );
     assert!(says(&ui, "The settings could not be saved."));
     let reads = |e: &FixtureDictation| e.calls().iter().filter(|c| *c == "settings").count();
     let before = reads(&engine);
     el(&ui, "Refresh", AccessibleRole::Button).invoke_accessible_default_action();
     pump(&main);
-    assert_eq!(reads(&engine), before + 1, "Refresh reads the settings again");
-    assert!(says(&ui, "The settings could not be saved."), "Refresh keeps the line");
+    assert_eq!(
+        reads(&engine),
+        before + 1,
+        "Refresh reads the settings again"
+    );
+    assert!(
+        says(&ui, "The settings could not be saved."),
+        "Refresh keeps the line"
+    );
     // The next save clears it.
     click(&el(&ui, "Show floating pill", AccessibleRole::Switch));
     pump(&main);
@@ -293,7 +328,9 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     assert_eq!(value(&ui, "Pill style"), "Waveform");
     assert_eq!(
         row("After dictation").accessible_description().as_deref(),
-        Some("Your words go on the clipboard for you to paste. Ctrl + Shift + F7 also pastes the last one.")
+        Some(
+            "Your words go on the clipboard for you to paste. Ctrl + Shift + F7 also pastes the last one."
+        )
     );
 
     // ---- the page's state goes with the page ----

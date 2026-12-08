@@ -25,7 +25,9 @@ pub fn show(ui: &ScribeWindow, model: &DictationModel) {
 }
 
 fn pick<T: Copy>(all: &[T], index: i32) -> Option<T> {
-    usize::try_from(index).ok().and_then(|i| all.get(i).copied())
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| all.get(i).copied())
 }
 
 /// Wires the open page to `controller`: what it shows follows the model,

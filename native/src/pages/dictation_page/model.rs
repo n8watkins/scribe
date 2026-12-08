@@ -17,7 +17,13 @@ use super::engine::{After, Change, DictationSettings, Method};
 pub fn format_hotkey(value: &str) -> String {
     value
         .split('+')
-        .map(|part| if part == "Backquote" { "~ (tilde)" } else { part })
+        .map(|part| {
+            if part == "Backquote" {
+                "~ (tilde)"
+            } else {
+                part
+            }
+        })
         .collect::<Vec<_>>()
         .join(" + ")
 }
@@ -28,9 +34,13 @@ pub fn after_description(after: After, paste_last: &str) -> String {
     match after {
         After::Insert => "Your words go straight into the app you're typing in.".into(),
         After::Copy => {
-            format!("Your words go on the clipboard for you to paste. {keys} also pastes the last one.")
+            format!(
+                "Your words go on the clipboard for you to paste. {keys} also pastes the last one."
+            )
         }
-        After::Save => format!("Your words are saved in History only. Paste the last one with {keys}."),
+        After::Save => {
+            format!("Your words are saved in History only. Paste the last one with {keys}.")
+        }
     }
 }
 
@@ -108,7 +118,11 @@ impl DictationModel {
 
     /// The note under "Pill style", or none.
     pub fn pill_note(&self) -> &'static str {
-        if self.settings.show_pill { "" } else { PILL_OFF_NOTE }
+        if self.settings.show_pill {
+            ""
+        } else {
+            PILL_OFF_NOTE
+        }
     }
 
     /// The user changed something: shown at once, and the save to run, or

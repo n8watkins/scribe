@@ -197,10 +197,18 @@ impl DictationSettings {
         for (key, value) in patch {
             let bad = |e: serde_json::Error| CommandError::invalid_settings(e.to_string());
             match key.as_str() {
-                "outputMode" => next.output_mode = serde_json::from_value(value.clone()).map_err(bad)?,
-                "pasteMethod" => next.paste_method = serde_json::from_value(value.clone()).map_err(bad)?,
-                "showFloatingPill" => next.show_pill = serde_json::from_value(value.clone()).map_err(bad)?,
-                "pillDisplayMode" => next.pill_style = serde_json::from_value(value.clone()).map_err(bad)?,
+                "outputMode" => {
+                    next.output_mode = serde_json::from_value(value.clone()).map_err(bad)?
+                }
+                "pasteMethod" => {
+                    next.paste_method = serde_json::from_value(value.clone()).map_err(bad)?
+                }
+                "showFloatingPill" => {
+                    next.show_pill = serde_json::from_value(value.clone()).map_err(bad)?
+                }
+                "pillDisplayMode" => {
+                    next.pill_style = serde_json::from_value(value.clone()).map_err(bad)?
+                }
                 other => {
                     return Err(CommandError::invalid_settings(format!(
                         "\"{other}\" is not a setting."

@@ -23,13 +23,43 @@ fn settings(output_mode: OutputMode, paste_method: PasteMethod) -> DictationSett
 fn after_and_method_read_the_stored_modes_as_today() {
     // Today's `afterDictationOf` and `insertMethodOf`, case by case.
     let cases = [
-        (OutputMode::AutoPaste, PasteMethod::ClipboardPaste, After::Insert, Method::PasteRestore),
-        (OutputMode::AutoPaste, PasteMethod::DirectInsert, After::Insert, Method::Type),
-        (OutputMode::CopyAndPaste, PasteMethod::ClipboardPaste, After::Insert, Method::PasteKeep),
+        (
+            OutputMode::AutoPaste,
+            PasteMethod::ClipboardPaste,
+            After::Insert,
+            Method::PasteRestore,
+        ),
+        (
+            OutputMode::AutoPaste,
+            PasteMethod::DirectInsert,
+            After::Insert,
+            Method::Type,
+        ),
+        (
+            OutputMode::CopyAndPaste,
+            PasteMethod::ClipboardPaste,
+            After::Insert,
+            Method::PasteKeep,
+        ),
         // The engine ignores the paste method under copy and paste.
-        (OutputMode::CopyAndPaste, PasteMethod::DirectInsert, After::Insert, Method::PasteKeep),
-        (OutputMode::CopyClipboard, PasteMethod::DirectInsert, After::Copy, Method::Type),
-        (OutputMode::SaveOnly, PasteMethod::ClipboardPaste, After::Save, Method::PasteRestore),
+        (
+            OutputMode::CopyAndPaste,
+            PasteMethod::DirectInsert,
+            After::Insert,
+            Method::PasteKeep,
+        ),
+        (
+            OutputMode::CopyClipboard,
+            PasteMethod::DirectInsert,
+            After::Copy,
+            Method::Type,
+        ),
+        (
+            OutputMode::SaveOnly,
+            PasteMethod::ClipboardPaste,
+            After::Save,
+            Method::PasteRestore,
+        ),
     ];
     for (mode, method, after, shown) in cases {
         let s = settings(mode.clone(), method.clone());
@@ -74,7 +104,10 @@ fn a_choice_patches_only_what_changed_as_today() {
         serde_json::json!({ "pillDisplayMode": "dot" })
     );
     // The same choice again asks nothing.
-    assert!(s.patch_to(&s.with(&Change::After(After::Insert))).is_empty());
+    assert!(
+        s.patch_to(&s.with(&Change::After(After::Insert)))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -100,7 +133,11 @@ fn every_patch_merges_into_the_stored_settings() {
             };
             let merged = scribe_core::settings_store::merge_patch(&stored, &patch)
                 .unwrap_or_else(|e| panic!("{start} {change:?}: {}", e.message));
-            assert_eq!(DictationSettings::from_settings(&merged), next, "{start} {change:?}");
+            assert_eq!(
+                DictationSettings::from_settings(&merged),
+                next,
+                "{start} {change:?}"
+            );
             assert_eq!(from.patched(&patch).unwrap(), next, "{start} {change:?}");
         }
     }
@@ -119,12 +156,18 @@ fn the_words_are_today_s() {
         after_description(After::Save, "Ctrl+Alt+V"),
         "Your words are saved in History only. Paste the last one with Ctrl + Alt + V."
     );
-    assert!(method_description(Method::PasteRestore).ends_with(" Dictations stay out of Windows clipboard history."));
+    assert!(
+        method_description(Method::PasteRestore)
+            .ends_with(" Dictations stay out of Windows clipboard history.")
+    );
     let mut model = DictationModel::default();
     assert!(model.shows_method());
     assert_eq!(model.pill_note(), "");
     model.settings.show_pill = false;
-    assert_eq!(model.pill_note(), "Not shown while Show floating pill is off.");
+    assert_eq!(
+        model.pill_note(),
+        "Not shown while Show floating pill is off."
+    );
     model.settings.output_mode = OutputMode::SaveOnly;
     assert!(!model.shows_method());
 }
@@ -166,13 +209,23 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     page.wait_idle();
     assert_eq!(page.model().method(), Method::Type);
     assert_eq!(engine.stored().paste_method, PasteMethod::DirectInsert);
-    assert!(engine.calls().contains(&"set pasteMethod=direct_insert".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set pasteMethod=direct_insert".to_string())
+    );
 
     engine.fail_next("The settings could not be saved.");
     page.change(Change::PillStyle(PillDisplayMode::Dot));
     page.wait_idle();
-    assert_eq!(page.model().settings.pill_style, PillDisplayMode::VisualizerWithText);
-    assert_eq!(page.model().error.as_deref(), Some("The settings could not be saved."));
+    assert_eq!(
+        page.model().settings.pill_style,
+        PillDisplayMode::VisualizerWithText
+    );
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The settings could not be saved.")
+    );
 
     let mut settings = AppSettings::default();
     settings.hotkeys.paste_last_transcript = "Ctrl+Shift+F7".into();
