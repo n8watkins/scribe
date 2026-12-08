@@ -97,3 +97,8 @@ for (const scale of SCALES) {
 }
 writeFileSync(OUT, JSON.stringify(results, null, 1));
 console.log(`Wrote ${OUT}${results.missing.length ? ` (${results.missing.length} pairs missing a picture)` : ""}`);
+// A comparison with holes is a failed run; how close the pairs are is not.
+if (results.missing.length) {
+  for (const line of results.missing) console.error(`Missing: ${line}`);
+  process.exitCode = 1;
+}

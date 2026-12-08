@@ -352,9 +352,10 @@ export global Theme {
     // Segoe UI has (400, 600, 700 and 900). Asked for a weight between two
     // of them, DirectWrite, which draws today's window, takes the nearest
     // (760 is drawn as 700, Bold) and Slint takes the next heavier (760 is
-    // drawn as 900, Black), which made the kit's buttons heavier and up to
-    // 11 px wider than today's on Windows. With this set the kit asks for
-    // the weight DirectWrite would take (measured on Windows, Stage 1c).
+    // drawn as 900, Black), which made the kit's buttons heavier and
+    // several pixels wider than today's on Windows. With this set the kit
+    // asks for the weight DirectWrite would take (measured on Windows,
+    // Stage 1c).
     in-out property <bool> static-weights;
     // The browser's monospace font (`kbd`, `code`): Consolas on Windows,
     // with its Windows ascent and descent (1884 and 514 of 2048, which
