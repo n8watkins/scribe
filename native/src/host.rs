@@ -186,10 +186,6 @@ impl NativeHost {
     fn set_launch_at_login_stub(&self, _enabled: bool) -> Result<(), String> {
         Err(SIGN_IN_STUB.to_string())
     }
-
-    /// Stub: the tray menu's "Launch at startup" tick. There is no tray yet
-    /// (Stage 2), so there is nothing to tick.
-    fn sync_settings_stub(&self, _settings: &AppSettings) {}
 }
 
 impl Host for NativeHost {
@@ -206,18 +202,21 @@ impl Host for NativeHost {
         self.flavor
     }
 
-    /// Partial: the status word is shown in the window; the tray is Stage 2.
+    /// Real: the tray tooltip's status word (`tray`), also shown in the
+    /// window.
     fn update_tray_status(&self, status: AppStatus) {
         self.state.set_status(&status);
     }
 
-    /// Partial: the line is shown in the window; the tray is Stage 2.
+    /// Real: the tray tooltip's speech-model line, also shown in the window.
     fn update_engine_summary(&self, summary: String) {
         self.state.set_engine_summary(summary);
     }
 
+    /// Real: the tray menu's "Launch at startup" check mark follows the
+    /// stored setting.
     fn sync_settings(&self, settings: &AppSettings) {
-        self.sync_settings_stub(settings);
+        self.state.set_launch_at_startup(settings.launch_at_startup);
     }
 
     /// Partial: shows the one window there is; there are no routes yet.
@@ -406,5 +405,19 @@ mod tests {
         let view = host.state().view();
         assert_eq!(view.status, "Transcribing");
         assert_eq!(view.engine, "Whisper Small · loaded");
+    }
+
+    #[test]
+    fn the_launch_at_startup_tick_follows_the_stored_setting() {
+        let host = host();
+        let mut settings = AppSettings {
+            launch_at_startup: true,
+            ..AppSettings::default()
+        };
+        host.sync_settings(&settings);
+        assert!(host.state().view().launch_at_startup);
+        settings.launch_at_startup = false;
+        host.sync_settings(&settings);
+        assert!(!host.state().view().launch_at_startup);
     }
 }

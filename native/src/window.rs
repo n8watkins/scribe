@@ -16,12 +16,19 @@ use crate::ui::StatusWindow;
 type Size = Arc<Mutex<Option<(u32, u32)>>>;
 
 /// The winit backend with the software renderer, the only one this build
-/// links (Traybay's D41). Windows are created without the focus.
+/// links (Traybay's D41). Windows are created without the focus; the pill's
+/// also off screen, frameless and see-through (`pill_window`).
 pub fn select_backend() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|attributes| attributes.with_active(false))
+        .with_winit_window_attributes_hook(|attributes| {
+            if crate::pill_window::creating() {
+                crate::pill_window::window_attributes(attributes)
+            } else {
+                attributes.with_active(false)
+            }
+        })
         .select()
 }
 

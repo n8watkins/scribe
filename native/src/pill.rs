@@ -1,0 +1,713 @@
+//! What the floating pill shows, decided from the engine's events and the
+//! stored settings exactly as `app/src/PillApp.tsx` decides it: plain data
+//! with no toolkit and no window in it, so every rule is tested headless.
+//! `pill_window` draws it and moves the window.
+//!
+//! The React component's state maps to [`PillModel`]'s fields one to one
+//! (`appState`, `settings`, `partial`, `confirmation`, `copied`,
+//! `noteSession`), and its render and show-hide effect to [`PillModel::view`].
+#![forbid(unsafe_code)]
+
+use std::time::Duration;
+
+use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
+    events::CoreEvent,
+    settings::{AppSettings, PillDisplayMode},
+};
+
+/// `READY_HIDE_DELAY_MS`: "Done" hides itself after this long.
+pub const READY_HIDE_DELAY: Duration = Duration::from_millis(2000);
+/// `CONFIRM_HIDE_DELAY_MS`: the "Transcribed" confirmation lingers this long.
+pub const CONFIRM_HIDE_DELAY: Duration = Duration::from_millis(8000);
+/// `COPIED_RESET_MS`: "Copied" turns back into "Copy" after this long.
+pub const COPIED_RESET: Duration = Duration::from_millis(1500);
+/// `MOVE_PERSIST_DEBOUNCE_MS`: a dragged position is saved after this long.
+pub const MOVE_PERSIST_DEBOUNCE: Duration = Duration::from_millis(600);
+/// `DRAG_THRESHOLD_PX`, in logical pixels: a press that moves less is a click.
+pub const DRAG_THRESHOLD_PX: f32 = 4.0;
+/// `TEXT_MAX_HEIGHT`: the text layout grows with the transcript up to this.
+pub const TEXT_MAX_HEIGHT: f32 = 150.0;
+
+/// The pill's three window layouts (`PillLayout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Dot,
+    Bar,
+    Text,
+}
+
+impl Layout {
+    /// `LAYOUT_SIZES`, in logical pixels.
+    pub fn size(self) -> (f32, f32) {
+        match self {
+            Layout::Dot => (58.0, 56.0),
+            Layout::Bar => (158.0, 56.0),
+            Layout::Text => (320.0, 80.0),
+        }
+    }
+}
+
+/// `pillTone()`: the status class on `.pill-shell`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Idle,
+    Recording,
+    Pending,
+    Ready,
+    Error,
+}
+
+/// The settings the pill reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PillSettings {
+    pub show: bool,
+    pub mode: PillDisplayMode,
+    pub color_normal: String,
+    pub color_note: String,
+    pub color_background: String,
+    /// The saved position, in physical pixels.
+    pub saved: Option<(i32, i32)>,
+}
+
+impl From<&AppSettings> for PillSettings {
+    fn from(settings: &AppSettings) -> Self {
+        Self {
+            show: settings.show_floating_pill,
+            mode: settings.pill_display_mode.clone(),
+            color_normal: settings.pill_color_normal.clone(),
+            color_note: settings.pill_color_note.clone(),
+            color_background: settings.pill_color_background.clone(),
+            saved: settings.pill_x.zip(settings.pill_y),
+        }
+    }
+}
+
+/// The transcript the confirmation shows, and the id Copy copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmation {
+    pub id: String,
+    pub text: String,
+}
+
+/// What a change asks of the window's timers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Follow {
+    /// A new confirmation arrived: (re)start its 8 s timer.
+    pub confirm_timer: bool,
+    /// The visualizer was just mounted afresh: start the bars from silence.
+    pub reset_bars: bool,
+}
+
+/// What the pill shows right now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PillView {
+    /// Whether the window is on screen.
+    pub visible: bool,
+    pub layout: Layout,
+    pub tone: Tone,
+    pub confirming: bool,
+    pub copied: bool,
+    pub recording: bool,
+    pub dot_mode: bool,
+    pub with_text: bool,
+    pub note_tone: bool,
+    /// The status line ("Transcribing...", "Done", an error's message).
+    pub label: String,
+    /// The live text, or "Listening..." before the first words.
+    pub live_text: String,
+    pub confirm_text: String,
+    /// Whether the waveform is mounted (recording with bars).
+    pub bars: bool,
+    /// Whether "Done" should hide itself after [`READY_HIDE_DELAY`].
+    pub ready_timer: bool,
+    /// The settings colors, as stored (`#rrggbb`).
+    pub color_normal: String,
+    pub color_note: String,
+    pub color_background: String,
+    /// What the React pill says on hover (its `title`).
+    pub hint: String,
+}
+
+/// The values the show-hide effect of `PillApp` depends on: when one of
+/// them changes, the window is shown again and "Done"'s hide timer starts
+/// over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectKey {
+    status: Option<AppStatus>,
+    show: bool,
+    saved: Option<(i32, i32)>,
+    updated_at: String,
+    confirming: bool,
+    layout: Layout,
+}
+
+/// The pill's state, as `PillApp`'s.
+#[derive(Debug, Default)]
+pub struct PillModel {
+    settings: Option<PillSettings>,
+    app_state: Option<AppStateSnapshot>,
+    partial: String,
+    confirmation: Option<Confirmation>,
+    copied: bool,
+    note_session: bool,
+    /// "Done" hid itself; any change of the effect's values shows it again.
+    ready_hidden: bool,
+}
+
+/// `VISIBLE_STATUSES`.
+fn shows(status: &AppStatus) -> bool {
+    matches!(
+        status,
+        AppStatus::Recording
+            | AppStatus::Stopping
+            | AppStatus::Transcribing
+            | AppStatus::Pasting
+            | AppStatus::Ready
+            | AppStatus::Error
+    )
+}
+
+fn pending(status: Option<&AppStatus>) -> bool {
+    matches!(
+        status,
+        Some(AppStatus::Stopping | AppStatus::Transcribing | AppStatus::Pasting)
+    )
+}
+
+/// `pillLayout()`.
+pub fn layout_for(mode: &PillDisplayMode, status: Option<&AppStatus>, confirming: bool) -> Layout {
+    let recording = status == Some(&AppStatus::Recording);
+    if *mode == PillDisplayMode::VisualizerWithText && (recording || confirming || pending(status))
+    {
+        return Layout::Text;
+    }
+    if *mode == PillDisplayMode::Dot && !confirming {
+        return Layout::Dot;
+    }
+    Layout::Bar
+}
+
+/// `pillTone()`.
+pub fn tone_for(status: &AppStatus) -> Tone {
+    match status {
+        AppStatus::Recording => Tone::Recording,
+        AppStatus::Stopping | AppStatus::Transcribing | AppStatus::Pasting => Tone::Pending,
+        AppStatus::Ready => Tone::Ready,
+        AppStatus::Error => Tone::Error,
+        AppStatus::Idle | AppStatus::Paused => Tone::Idle,
+    }
+}
+
+/// `pillLabel()`.
+pub fn label_for(snapshot: &AppStateSnapshot) -> String {
+    match snapshot.status {
+        AppStatus::Stopping => "Saving...".into(),
+        AppStatus::Transcribing => "Transcribing...".into(),
+        AppStatus::Pasting => "Inserting...".into(),
+        AppStatus::Ready => "Done".into(),
+        AppStatus::Error => snapshot
+            .error
+            .as_ref()
+            .map(|error| error.message.clone())
+            .unwrap_or_else(|| "Check Scribe".into()),
+        _ => String::new(),
+    }
+}
+
+/// The defaults `PillApp` uses until the settings have loaded.
+fn default_settings() -> PillSettings {
+    PillSettings {
+        show: false,
+        mode: PillDisplayMode::VisualizerWithText,
+        color_normal: "#fbbf24".into(),
+        color_note: "#38bdf8".into(),
+        color_background: "#0f1e38".into(),
+        saved: None,
+    }
+}
+
+impl PillModel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The settings the pill was started with (read from the database).
+    pub fn set_settings(&mut self, settings: PillSettings) {
+        self.settings = Some(settings);
+    }
+
+    pub fn settings(&self) -> Option<&PillSettings> {
+        self.settings.as_ref()
+    }
+
+    /// The dictation state the pill was started with.
+    pub fn set_app_state(&mut self, snapshot: AppStateSnapshot) {
+        self.app_state = Some(snapshot);
+    }
+
+    /// The confirmation's transcript, for Copy.
+    pub fn confirmation(&self) -> Option<&Confirmation> {
+        self.confirmation.as_ref()
+    }
+
+    /// Takes in an engine event. Events the pill does not follow change
+    /// nothing; the microphone level goes to the waveform, not here.
+    pub fn event(&mut self, event: &CoreEvent) -> Follow {
+        match event {
+            CoreEvent::AppState(snapshot) => self.app_state = Some(snapshot.clone()),
+            CoreEvent::SettingsChanged(settings) => self.settings = Some(settings.into()),
+            CoreEvent::PartialTranscript(partial) => self.partial = partial.text.clone(),
+            CoreEvent::DictationTranscribed(result) => {
+                self.confirmation = Some(Confirmation {
+                    id: result.transcript.id.clone(),
+                    text: result.transcript.text.clone(),
+                });
+                self.copied = false;
+                return Follow {
+                    confirm_timer: true,
+                    reset_bars: false,
+                };
+            }
+            CoreEvent::RecordingStarted(info) => {
+                self.partial.clear();
+                self.confirmation = None;
+                self.copied = false;
+                self.note_session = info.is_note;
+                return Follow {
+                    confirm_timer: false,
+                    reset_bars: true,
+                };
+            }
+            _ => {}
+        }
+        Follow::default()
+    }
+
+    /// The confirmation's time is up: the pill follows the dictation state
+    /// again (usually Idle by then, which hides it).
+    pub fn confirmation_expired(&mut self) {
+        self.confirmation = None;
+        self.copied = false;
+    }
+
+    /// Copy put the transcript on the clipboard.
+    pub fn copied(&mut self) {
+        self.copied = true;
+    }
+
+    /// "Copied" turns back into "Copy".
+    pub fn copied_expired(&mut self) {
+        self.copied = false;
+    }
+
+    /// "Done" hid itself.
+    pub fn ready_expired(&mut self) {
+        self.ready_hidden = true;
+        self.partial.clear();
+    }
+
+    /// The values the show-hide effect follows.
+    pub fn effect_key(&self) -> EffectKey {
+        let settings = self.settings.clone().unwrap_or_else(default_settings);
+        let status = self.app_state.as_ref().map(|state| state.status.clone());
+        let confirming = self.confirmation.is_some();
+        EffectKey {
+            layout: layout_for(&settings.mode, status.as_ref(), confirming),
+            status,
+            show: settings.show,
+            saved: settings.saved,
+            updated_at: self
+                .app_state
+                .as_ref()
+                .map(|state| state.updated_at.to_string())
+                .unwrap_or_default(),
+            confirming,
+        }
+    }
+
+    /// The effect ran again because one of its values changed: "Done" may
+    /// show again.
+    pub fn effect_changed(&mut self) {
+        self.ready_hidden = false;
+    }
+
+    /// What the pill shows now. Hidden, it forgets the live text, as
+    /// `PillApp` does.
+    pub fn view(&mut self) -> PillView {
+        let settings = self.settings.clone().unwrap_or_else(default_settings);
+        let status = self.app_state.as_ref().map(|state| state.status.clone());
+        let confirming = self.confirmation.is_some();
+        let recording = status == Some(AppStatus::Recording);
+        let layout = layout_for(&settings.mode, status.as_ref(), confirming);
+        let visible = self.app_state.is_some()
+            && settings.show
+            && (confirming || status.as_ref().is_some_and(shows))
+            && !self.ready_hidden;
+        if !visible {
+            self.partial.clear();
+        }
+        let label = self.app_state.as_ref().map(label_for).unwrap_or_default();
+        let note_tone = self.note_session && !confirming && (recording || pending(status.as_ref()));
+        let live = self.partial.trim();
+        let hint = if recording {
+            "Click to stop - drag to move".to_string()
+        } else if layout == Layout::Dot && !label.is_empty() {
+            label.clone()
+        } else {
+            String::new()
+        };
+        PillView {
+            visible,
+            layout,
+            tone: status.as_ref().map(tone_for).unwrap_or(Tone::Idle),
+            confirming,
+            copied: self.copied,
+            recording,
+            dot_mode: settings.mode == PillDisplayMode::Dot,
+            with_text: settings.mode == PillDisplayMode::VisualizerWithText,
+            note_tone,
+            label,
+            live_text: if live.is_empty() {
+                "Listening...".into()
+            } else {
+                live.into()
+            },
+            confirm_text: self
+                .confirmation
+                .as_ref()
+                .map(|confirmation| confirmation.text.clone())
+                .unwrap_or_default(),
+            bars: visible && recording && !confirming && settings.mode != PillDisplayMode::Dot,
+            ready_timer: visible && status == Some(AppStatus::Ready) && !confirming,
+            color_normal: settings.color_normal,
+            color_note: settings.color_note,
+            color_background: settings.color_background,
+            hint,
+        }
+    }
+}
+
+/// A `#rrggbb` color as its three channels, or `None` when it is not one
+/// (`hexWithAlpha` then leaves it alone; the pill falls back to its default).
+pub fn hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let digits = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(((value >> 16) as u8, (value >> 8) as u8, value as u8))
+}
+
+#[cfg(test)]
+mod tests {
+    use scribe_core::app_state::{AppErrorCode, AppErrorInfo};
+
+    use super::*;
+
+    fn snapshot(status: AppStatus) -> AppStateSnapshot {
+        AppStateSnapshot {
+            status,
+            error: None,
+            updated_at: Default::default(),
+        }
+    }
+
+    fn shown(mode: PillDisplayMode) -> PillModel {
+        let mut model = PillModel::new();
+        model.set_settings(PillSettings {
+            mode,
+            show: true,
+            ..default_settings()
+        });
+        model
+    }
+
+    fn state(model: &mut PillModel, status: AppStatus) {
+        model.event(&CoreEvent::AppState(snapshot(status)));
+    }
+
+    #[test]
+    fn layouts_follow_pill_layout() {
+        use AppStatus::*;
+        use PillDisplayMode::*;
+        assert_eq!(layout_for(&Dot, Some(&Recording), false), Layout::Dot);
+        assert_eq!(layout_for(&Dot, Some(&Ready), true), Layout::Bar);
+        assert_eq!(
+            layout_for(&Visualizer, Some(&Recording), false),
+            Layout::Bar
+        );
+        assert_eq!(
+            layout_for(&VisualizerWithText, Some(&Recording), false),
+            Layout::Text
+        );
+        assert_eq!(
+            layout_for(&VisualizerWithText, Some(&Transcribing), false),
+            Layout::Text
+        );
+        assert_eq!(
+            layout_for(&VisualizerWithText, Some(&Ready), false),
+            Layout::Bar
+        );
+        assert_eq!(
+            layout_for(&VisualizerWithText, Some(&Ready), true),
+            Layout::Text
+        );
+        assert_eq!(
+            layout_for(&VisualizerWithText, Some(&Error), false),
+            Layout::Bar
+        );
+        assert_eq!(Layout::Dot.size(), (58.0, 56.0));
+        assert_eq!(Layout::Bar.size(), (158.0, 56.0));
+        assert_eq!(Layout::Text.size(), (320.0, 80.0));
+    }
+
+    #[test]
+    fn it_shows_only_for_the_visible_statuses_and_only_when_switched_on() {
+        let mut model = shown(PillDisplayMode::Visualizer);
+        // Nothing known yet: hidden, as React renders nothing.
+        assert!(!model.view().visible);
+        for (status, visible) in [
+            (AppStatus::Idle, false),
+            (AppStatus::Paused, false),
+            (AppStatus::Recording, true),
+            (AppStatus::Stopping, true),
+            (AppStatus::Transcribing, true),
+            (AppStatus::Pasting, true),
+            (AppStatus::Ready, true),
+            (AppStatus::Error, true),
+        ] {
+            state(&mut model, status.clone());
+            assert_eq!(model.view().visible, visible, "{status:?}");
+        }
+        let mut off = PillModel::new();
+        off.set_settings(default_settings());
+        state(&mut off, AppStatus::Recording);
+        assert!(!off.view().visible, "Show floating pill is off");
+    }
+
+    #[test]
+    fn labels_and_tones_are_the_react_ones() {
+        let mut model = shown(PillDisplayMode::Visualizer);
+        for (status, label, tone) in [
+            (AppStatus::Recording, "", Tone::Recording),
+            (AppStatus::Stopping, "Saving...", Tone::Pending),
+            (AppStatus::Transcribing, "Transcribing...", Tone::Pending),
+            (AppStatus::Pasting, "Inserting...", Tone::Pending),
+            (AppStatus::Ready, "Done", Tone::Ready),
+            (AppStatus::Error, "Check Scribe", Tone::Error),
+        ] {
+            state(&mut model, status);
+            let view = model.view();
+            assert_eq!((view.label.as_str(), view.tone), (label, tone));
+        }
+        model.event(&CoreEvent::AppState(AppStateSnapshot {
+            status: AppStatus::Error,
+            error: Some(AppErrorInfo {
+                code: AppErrorCode::RecordingFailed,
+                message: "The selected microphone is unavailable.".into(),
+            }),
+            updated_at: Default::default(),
+        }));
+        assert_eq!(
+            model.view().label,
+            "The selected microphone is unavailable."
+        );
+    }
+
+    #[test]
+    fn a_dictation_runs_from_listening_to_the_confirmation_and_back() {
+        let mut model = shown(PillDisplayMode::VisualizerWithText);
+        let started = model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        assert!(started.reset_bars);
+        state(&mut model, AppStatus::Recording);
+        let view = model.view();
+        assert_eq!(
+            (view.layout, view.live_text.as_str(), view.bars),
+            (Layout::Text, "Listening...", true)
+        );
+        assert_eq!(view.hint, "Click to stop - drag to move");
+        model.event(&partial("And so my fellow Americans "));
+        assert_eq!(model.view().live_text, "And so my fellow Americans");
+
+        state(&mut model, AppStatus::Transcribing);
+        let view = model.view();
+        assert_eq!((view.layout, view.bars), (Layout::Text, false));
+
+        let follow = model.event(&transcribed("t1", "Ask not."));
+        assert!(follow.confirm_timer);
+        state(&mut model, AppStatus::Ready);
+        let view = model.view();
+        assert!(view.confirming && view.visible && !view.ready_timer);
+        assert_eq!(
+            (view.confirm_text.as_str(), view.layout),
+            ("Ask not.", Layout::Text)
+        );
+        assert_eq!(model.confirmation().unwrap().id, "t1");
+
+        model.copied();
+        assert!(model.view().copied);
+        model.copied_expired();
+        assert!(!model.view().copied);
+
+        state(&mut model, AppStatus::Idle);
+        assert!(model.view().visible, "the confirmation outlasts Idle");
+        model.confirmation_expired();
+        assert!(!model.view().visible);
+    }
+
+    #[test]
+    fn done_hides_itself_until_the_effect_runs_again() {
+        let mut model = shown(PillDisplayMode::Visualizer);
+        state(&mut model, AppStatus::Ready);
+        let view = model.view();
+        assert!(view.visible && view.ready_timer);
+        let key = model.effect_key();
+        model.ready_expired();
+        assert!(!model.view().visible);
+        // A level or a word changes nothing the effect follows.
+        model.event(&partial("x"));
+        assert_eq!(model.effect_key(), key);
+        // A new state does: the window is shown again.
+        model.event(&CoreEvent::AppState(AppStateSnapshot {
+            status: AppStatus::Ready,
+            error: None,
+            updated_at: chrono_later(),
+        }));
+        assert_ne!(model.effect_key(), key);
+        model.effect_changed();
+        assert!(model.view().visible);
+    }
+
+    #[test]
+    fn a_note_dictation_is_drawn_in_the_note_color_until_it_is_confirmed() {
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&CoreEvent::RecordingStarted(recording_info(true)));
+        state(&mut model, AppStatus::Recording);
+        assert!(model.view().note_tone);
+        state(&mut model, AppStatus::Transcribing);
+        assert!(model.view().note_tone);
+        model.event(&transcribed("n1", "A note."));
+        assert!(!model.view().note_tone);
+        // The next ordinary dictation is not a note.
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        let view = model.view();
+        assert!(!view.note_tone && !view.confirming);
+    }
+
+    #[test]
+    fn dot_mode_is_a_dot_until_the_confirmation_needs_the_bar() {
+        let mut model = shown(PillDisplayMode::Dot);
+        state(&mut model, AppStatus::Recording);
+        let view = model.view();
+        assert_eq!(
+            (view.layout, view.dot_mode, view.bars),
+            (Layout::Dot, true, false)
+        );
+        state(&mut model, AppStatus::Error);
+        assert_eq!(model.view().hint, "Check Scribe");
+        model.event(&transcribed("t", "Hello."));
+        assert_eq!(model.view().layout, Layout::Bar);
+    }
+
+    #[test]
+    fn hidden_it_forgets_the_live_text() {
+        let mut model = shown(PillDisplayMode::VisualizerWithText);
+        state(&mut model, AppStatus::Recording);
+        model.event(&partial("words"));
+        state(&mut model, AppStatus::Idle);
+        assert!(!model.view().visible);
+        state(&mut model, AppStatus::Recording);
+        assert_eq!(model.view().live_text, "Listening...");
+    }
+
+    #[test]
+    fn settings_come_from_the_stored_ones() {
+        let settings = AppSettings {
+            show_floating_pill: true,
+            pill_display_mode: PillDisplayMode::Dot,
+            pill_x: Some(-1040),
+            pill_y: Some(537),
+            pill_color_background: "#112233".into(),
+            ..AppSettings::default()
+        };
+        let pill = PillSettings::from(&settings);
+        assert_eq!(pill.saved, Some((-1040, 537)));
+        assert_eq!(pill.mode, PillDisplayMode::Dot);
+        let mut model = PillModel::new();
+        model.event(&CoreEvent::SettingsChanged(settings));
+        assert_eq!(model.settings(), Some(&pill));
+        // Half a position is no position.
+        let half = AppSettings {
+            pill_x: Some(5),
+            pill_y: None,
+            ..AppSettings::default()
+        };
+        assert_eq!(PillSettings::from(&half).saved, None);
+    }
+
+    #[test]
+    fn colors_are_read_as_react_reads_them() {
+        assert_eq!(hex_rgb("#0f1e38"), Some((0x0f, 0x1e, 0x38)));
+        assert_eq!(hex_rgb("FBBF24"), Some((0xfb, 0xbf, 0x24)));
+        assert_eq!(hex_rgb(" #38bdf8 "), Some((0x38, 0xbd, 0xf8)));
+        assert_eq!(hex_rgb("#fff"), None);
+        assert_eq!(hex_rgb("red"), None);
+    }
+
+    fn recording_info(is_note: bool) -> scribe_core::audio::RecordingSessionInfo {
+        scribe_core::audio::RecordingSessionInfo {
+            session_id: "s".into(),
+            microphone_id: "m".into(),
+            microphone_name: "Mic".into(),
+            sample_rate: 16_000,
+            channels: 1,
+            started_at: Default::default(),
+            max_duration_ms: 60_000,
+            is_test_clip: false,
+            is_note,
+            is_transform: false,
+            microphone_fallback: false,
+        }
+    }
+
+    fn partial(text: &str) -> CoreEvent {
+        CoreEvent::PartialTranscript(scribe_core::incremental::PartialTranscriptEvent {
+            session_id: "s".into(),
+            text: text.into(),
+            segments: 1,
+            finalized: false,
+        })
+    }
+
+    fn transcribed(id: &str, text: &str) -> CoreEvent {
+        let transcript: scribe_core::transcript::Transcript =
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "text": text,
+                "createdAt": "2026-12-08T10:00:00Z",
+                "durationMs": null,
+                "wordCount": 2,
+                "characterCount": text.len(),
+                "modelId": null,
+                "language": null,
+                "outputMode": null,
+                "pasteMethod": null,
+                "transcriptionLatencyMs": null,
+            }))
+            .expect("a transcript");
+        CoreEvent::DictationTranscribed(scribe_core::dictation::DictationResult {
+            session_id: "s".into(),
+            status: scribe_core::dictation::DictationStatus::Saved,
+            transcript,
+            model_id: "small.en-q5_1".into(),
+            duration_ms: 1_000,
+            transcription_latency_ms: 100,
+        })
+    }
+
+    fn chrono_later() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::<chrono::Utc>::default() + chrono::TimeDelta::seconds(5)
+    }
+}
