@@ -346,6 +346,164 @@ fn no_golden_picture_is_left_over() {
     assert!(stray.is_empty(), "left over: {stray:?}");
 }
 
+/// The scenes whose release notes are measured box by box beside today's
+/// (`native/gallery/web/notes-boxes.mjs`), and the scales they are drawn at.
+const NOTE_SCENES: [&str; 3] = [
+    "panel-available",
+    "panel-notes-rich",
+    "panel-notes-paragraph",
+];
+const NOTE_SCALES: [f32; 3] = [1.0, 1.25, 1.5];
+
+/// Writes where every piece of the notes is (`SCRIBE_NOTES_BOXES=<folder>`:
+/// `<scene>-<percent>.json`, logical pixels relative to the notes box):
+/// the box, each line's flow and each run with its text, for the
+/// comparison with today's at 100, 125 and 150 percent. Each scene is also
+/// drawn at that scale (`<scene>-<percent>.png`, midnight and daylight).
+#[test]
+fn the_notes_boxes_are_written_for_the_web_comparison() {
+    use i_slint_backend_testing::ElementHandle;
+    use scribe_native::update_view::{Note, parse_inline, words};
+    let Some(folder) = std::env::var_os("SCRIBE_NOTES_BOXES") else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    for name in NOTE_SCENES {
+        let scene = fixtures::scene_named(name).expect("the scene exists");
+        for scale in NOTE_SCALES {
+            for look in [LOOKS[0], LOOKS[5]] {
+                let windows = headless();
+                let ui = UpdateProofWindow::new().unwrap();
+                let window = windows.borrow_mut().pop().expect("an adapter");
+                let theme = ui.global::<Theme>();
+                theme.set_name(look.1);
+                theme.set_font_family("Inter".into());
+                theme.set_ascent(1984.0 / 2048.0);
+                theme.set_descent(494.0 / 2048.0);
+                theme.set_static_weights(false);
+                theme.set_mono_family("DejaVu Sans Mono".into());
+                theme.set_mono_ascent(1901.0 / 2048.0);
+                theme.set_mono_descent(483.0 / 2048.0);
+                theme.set_under(theme.get_p().bg_elevated);
+                show(&ui, &scene.model);
+                ui.set_show_panel(true);
+                ui.set_show_banner(false);
+                ui.set_show_overlay(false);
+                window.dispatch_event(WindowEvent::ScaleFactorChanged {
+                    scale_factor: scale,
+                });
+                let logical_width = PANEL_WIDTH + 20.0;
+                let width = (logical_width * scale).round() as u32;
+                window.set_size(PhysicalSize::new(width, 16));
+                ui.show().unwrap();
+                theme.set_device_scale(scale);
+                render(&window, width, 16);
+                let height = (ui.get_content_height() * scale).ceil() as u32;
+                window.set_size(PhysicalSize::new(width, height));
+                render(&window, width, height);
+                advance(Duration::from_secs(2));
+                let rgb = render(&window, width, height);
+                let percent = (scale * 100.0).round() as u32;
+                Picture { width, height, rgb }
+                    .write(&folder.join(format!("{name}-{percent}-{}.png", look.0)));
+                if look.0 != "midnight" {
+                    ui.hide().unwrap();
+                    continue;
+                }
+                // Every line in view: the box holds all of the notes (a
+                // line scrolled out of the box is not found below).
+                ui.set_notes_limit(10000.0);
+                // Borders of one logical pixel, as headless Chromium draws
+                // them at every scale (WebView2 and the shell draw one device
+                // pixel, `Theme.hairline`): the boxes are compared like for
+                // like. The pictures above keep the shell's borders.
+                theme.set_device_scale(1.0);
+                advance(Duration::from_millis(100));
+                let height = (ui.get_content_height() * scale).ceil() as u32;
+                window.set_size(PhysicalSize::new(width, height));
+                render(&window, width, height);
+                advance(Duration::from_millis(100));
+                let at = |e: &ElementHandle| {
+                    let (p, s) = (e.absolute_position(), e.size());
+                    [p.x, p.y, s.width, s.height]
+                };
+                let boxes: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "NotesBox")
+                    .map(|e| at(&e))
+                    .collect();
+                let origin = boxes[0];
+                let rel = |b: [f32; 4]| {
+                    serde_json::json!([b[0] - origin[0], b[1] - origin[1], b[2], b[3]])
+                };
+                let flows: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "NoteFlow")
+                    .map(|e| rel(at(&e)))
+                    .collect();
+                let run_boxes: Vec<_> =
+                    ElementHandle::find_by_element_type_name(&ui, "NoteRunView")
+                        .map(|e| at(&e))
+                        .collect();
+                // The runs in the order they are laid out, with their text.
+                // A word wider than a line is drawn as one wrapping text
+                // (its runs are hidden): it is listed whole, as "Long".
+                let notes = scene.model.panel().notes;
+                let mut runs = Vec::new();
+                // The flow lays its words out 8 times larger than drawn
+                // (`NoteWordItem`); a wrapped long word is its `wrap` text.
+                let mut long_boxes = ElementHandle::find_by_element_id(&ui, "NoteWordItem::wrap")
+                    .map(|e| at(&e))
+                    .collect::<Vec<_>>()
+                    .into_iter();
+                let mut next_run = run_boxes.iter();
+                for note in &notes {
+                    let (text, heading) = match note {
+                        Note::Heading(t) => (t, true),
+                        Note::Paragraph(t) | Note::Bullet(t) => (t, false),
+                    };
+                    for word in words(&parse_inline(text), heading) {
+                        // The fixtures' only word wider than a line is the
+                        // checksum (64 characters).
+                        if word.text().chars().count() > 40 {
+                            let b = long_boxes.next().expect("a long word's text");
+                            runs.push(serde_json::json!({
+                                "text": word.text(),
+                                "kind": "Long",
+                                "opens": true,
+                                "box": rel(b),
+                            }));
+                            continue;
+                        }
+                        for run in &word.runs {
+                            let b = *next_run.next().expect("a box per run");
+                            runs.push(serde_json::json!({
+                                "text": run.text,
+                                "kind": format!("{:?}", run.kind),
+                                "opens": run.opens,
+                                "box": rel(b),
+                            }));
+                        }
+                    }
+                }
+                assert!(
+                    long_boxes.next().is_none() && next_run.next().is_none(),
+                    "{name}: every box has its run"
+                );
+                let json = serde_json::json!({
+                    "scale": scale,
+                    "box": [0.0, 0.0, origin[2], origin[3]],
+                    "flows": flows,
+                    "runs": runs,
+                });
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(
+                    folder.join(format!("{name}-{percent}.json")),
+                    serde_json::to_string_pretty(&json).unwrap(),
+                )
+                .unwrap();
+                ui.hide().unwrap();
+            }
+        }
+    }
+}
+
 /// Writes every scene as JSON (`SCRIBE_UPDATE_SCENES=<file>`), for the
 /// comparison with today's screens: the web view is fed the same engine
 /// state (`native/gallery/web/update-compare.mjs`).
