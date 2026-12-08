@@ -9,9 +9,10 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens and the History scenes
+#                                 screens, the History scenes and the
+#                                 General scenes
 #                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History scenes only
+#   <Out>\frame\today-125         the History and General scenes only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -102,6 +103,6 @@ $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
 Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates)
 
-# 125%, the History page only, at Standard's 1120 x 760.
+# 125%, the History and General pages only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates)
