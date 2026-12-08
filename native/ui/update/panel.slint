@@ -25,7 +25,8 @@ component SwitchRow {
     // drawn, so the switch takes it again whenever it changes.
     in property <bool> value;
     callback toggled(bool);
-    min-height: root.divider ? 31px : 20px;
+    // The divider is a 1 px border (one device pixel) and 10 px of padding.
+    min-height: root.divider ? 30px + Theme.hairline : 20px;
     preferred-height: self.min-height;
 
     changed value => {
@@ -34,11 +35,11 @@ component SwitchRow {
 
     if root.divider: Rectangle {
         y: 0;
-        height: 1px;
+        height: Theme.hairline;
         background: Theme.line(0.12);
     }
     HorizontalLayout {
-        y: root.divider ? 11px : 0px;
+        y: root.divider ? 10px + Theme.hairline : 0px;
         height: 20px;
         spacing: 12px;
         Label {
@@ -158,16 +159,18 @@ export component UpdatesPanel {
         Rectangle {
             preferred-height: stack.preferred-height;
             Rectangle {
-                border-width: 1px;
+                // `.about-block`: a 1 px border (one device pixel) and
+                // 9 px 10 px of padding inside it.
+                border-width: Theme.hairline;
                 border-radius: Theme.radius-control;
                 border-color: Theme.line(0.13);
                 background: Theme.inset(0.32);
             }
             stack := VerticalLayout {
-                padding-top: 10px;
-                padding-bottom: 10px;
-                padding-left: 11px;
-                padding-right: 11px;
+                padding-top: 9px + Theme.hairline;
+                padding-bottom: 9px + Theme.hairline;
+                padding-left: 10px + Theme.hairline;
+                padding-right: 10px + Theme.hairline;
                 spacing: 0px;
                 WrapText {
                     text: root.state.status;
