@@ -16,9 +16,11 @@ import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
+import { AboutPage, AboutData, AboutRelease, AboutTarget, DiagnosticsState } from "about.slint";
+export { AboutData, AboutRelease, AboutTarget, DiagnosticsState }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general }
+export enum PageKind { none, history, general, about }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -38,6 +40,11 @@ export component PageHost {
         height: 100%;
         compact: root.compact;
         narrow: root.narrow;
+    }
+    if root.kind == PageKind.about: AboutPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
     }
 }
 
