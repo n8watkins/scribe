@@ -4,7 +4,7 @@
 //! that it changed.
 #![forbid(unsafe_code)]
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use scribe_core::{app_state::AppStatus, events::CoreEvent};
 
@@ -23,6 +23,9 @@ pub struct View {
     pub live_text: String,
     /// The text of the last dictation, or empty.
     pub last_transcript: String,
+    /// The stored "Launch at startup", which the tray menu's check mark
+    /// shows (`Host::sync_settings`).
+    pub launch_at_startup: bool,
 }
 
 impl Default for View {
@@ -34,6 +37,7 @@ impl Default for View {
             engine: String::new(),
             live_text: String::new(),
             last_transcript: String::new(),
+            launch_at_startup: false,
         }
     }
 }
@@ -52,13 +56,16 @@ pub fn status_label(status: &AppStatus) -> &'static str {
     }
 }
 
-type Changed = Box<dyn Fn() + Send + Sync>;
+type Changed = Arc<dyn Fn() + Send + Sync>;
+type Listener = Arc<dyn Fn(&CoreEvent) + Send + Sync>;
 
-/// The shared [`View`] and who to tell when it changes.
+/// The shared [`View`], who to tell when it changes, and who else hears
+/// the engine's events (the pill).
 #[derive(Default)]
 pub struct ShellState {
     view: Mutex<View>,
-    changed: OnceLock<Changed>,
+    changed: Mutex<Vec<Changed>>,
+    listeners: Mutex<Vec<Listener>>,
 }
 
 impl ShellState {
@@ -72,14 +79,30 @@ impl ShellState {
     }
 
     /// Calls `changed` after every change of the view, on the thread that
-    /// made it and with nothing locked. Set once; a second call is ignored.
+    /// made it and with nothing locked. Each window and the tray add one.
     pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
-        let _ = self.changed.set(Box::new(changed));
+        lock(&self.changed).push(Arc::new(changed));
     }
 
-    /// Takes in an engine event. Most events change nothing on screen (the
-    /// microphone level arrives 25 times a second) and tell nobody.
+    /// Calls `listener` with every engine event, on the thread that sent it
+    /// and with nothing locked, after the view took it in. For what follows
+    /// events the view does not keep (the pill's microphone level).
+    pub fn on_event(&self, listener: impl Fn(&CoreEvent) + Send + Sync + 'static) {
+        lock(&self.listeners).push(Arc::new(listener));
+    }
+
+    /// Takes in an engine event and hands it on to every listener. Most
+    /// events change nothing in the view (the microphone level arrives 25
+    /// times a second) and tell no follower of the view.
     pub fn apply(&self, event: &CoreEvent) {
+        self.take_in(event);
+        let listeners = lock(&self.listeners).clone();
+        for listener in listeners {
+            listener(event);
+        }
+    }
+
+    fn take_in(&self, event: &CoreEvent) {
         self.update(|view| match event {
             CoreEvent::AppState(snapshot) => {
                 view.status = status_label(&snapshot.status).to_string();
@@ -122,6 +145,12 @@ impl ShellState {
         self.update(|view| view.last_transcript = text);
     }
 
+    /// The stored "Launch at startup" (`Host::sync_settings`, and the
+    /// settings read at startup).
+    pub fn set_launch_at_startup(&self, enabled: bool) {
+        self.update(|view| view.launch_at_startup = enabled);
+    }
+
     fn update(&self, change: impl FnOnce(&mut View)) {
         let changed = {
             let mut view = self.lock();
@@ -129,16 +158,23 @@ impl ShellState {
             change(&mut view);
             *view != before
         };
-        if changed && let Some(tell) = self.changed.get() {
-            tell();
+        if changed {
+            let followers = lock(&self.changed).clone();
+            for tell in followers {
+                tell();
+            }
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, View> {
-        self.view
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.view)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -214,6 +250,32 @@ mod tests {
         assert_eq!(view.engine, "Whisper Small · not loaded");
         assert_eq!(view.last_transcript, "Hello there.");
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn every_follower_is_told_and_every_listener_hears_every_event() {
+        let (state, first) = counted();
+        let second = Arc::new(AtomicUsize::new(0));
+        let seen = second.clone();
+        state.on_change(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        let heard = Arc::new(AtomicUsize::new(0));
+        let ear = heard.clone();
+        state.on_event(move |_| {
+            ear.fetch_add(1, Ordering::SeqCst);
+        });
+        state.set_launch_at_startup(true);
+        assert!(state.view().launch_at_startup);
+        assert_eq!(
+            (first.load(Ordering::SeqCst), second.load(Ordering::SeqCst)),
+            (1, 1)
+        );
+        // A level changes nothing in the view, but the pill hears it.
+        state.apply(&CoreEvent::HotkeyAction("toggle_dictation".into()));
+        state.apply(&app_state(AppStatus::Recording, None));
+        assert_eq!(heard.load(Ordering::SeqCst), 2);
+        assert_eq!(first.load(Ordering::SeqCst), 2);
     }
 
     #[test]

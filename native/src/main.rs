@@ -20,7 +20,7 @@ use scribe_native::{
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor},
-    instance_identifier,
+    instance_identifier, pill_window,
     proof::ProofScreen,
     shutdown::EngineShutdown,
     state::ShellState,
@@ -153,6 +153,14 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         move || core.shutdown()
     });
 
+    // Stage 2: the floating pill and the tray, on the real engine.
+    pill_window::start_on(&core, host.cell().clone(), host.state());
+    #[cfg(windows)]
+    if let Err(error) = scribe_native::tray::start(&host) {
+        log::error!("The tray icon could not be added: {error}");
+    }
+    let surfaces = Surfaces;
+
     // Closing the status window ends the shell (there is no tray to go to
     // yet). Closing the proof screen destroys its window and nothing else.
     if let Screen::Status(window) = &screen {
@@ -238,6 +246,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         break asked.unwrap_or(0);
     };
     drop(exit_timer);
+    drop(surfaces);
 
     let pending = core.updates().take_pending_install();
     shutdown.run(if pending.is_some() {
@@ -257,6 +266,19 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         }
     }
     code
+}
+
+/// The pill and the tray icon, ended when `run` returns on any path. The
+/// process ends with `exit`, which runs no thread-local destructor, so the
+/// tray icon is taken out here, or Windows would keep a dead one.
+struct Surfaces;
+
+impl Drop for Surfaces {
+    fn drop(&mut self) {
+        pill_window::stop();
+        #[cfg(windows)]
+        scribe_native::tray::stop();
+    }
 }
 
 /// What the running copy does when a later copy starts with the same data
