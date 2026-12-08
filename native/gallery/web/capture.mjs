@@ -15,7 +15,7 @@ const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : unde
 const OUT = arg("--out");
 if (!OUT) throw new Error("usage: node capture.mjs --out <folder> [--scale 2] [--theme <name>] [--only <control>]");
 const SCALE = Number(arg("--scale") ?? 1);
-const PORT = 4712;
+const PORT = Number(arg("--port") ?? 4712);
 // The padding around a control, as the gallery's cells have (`pad`).
 const PAD = 10;
 const THEMES = ["midnight", "ocean", "slate", "emerald", "violet", "daylight", "custom"];

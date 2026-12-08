@@ -29,7 +29,8 @@ fn goldens() -> PathBuf {
 fn diffs() -> PathBuf {
     std::env::var_os("SCRIBE_GOLDEN_DIFFS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/golden-diffs"))
+        // The workspace's target folder (native/target).
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/golden-diffs"))
 }
 
 /// How many pixels differ beyond the tolerance, and a picture of them (red

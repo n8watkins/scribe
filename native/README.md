@@ -16,7 +16,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 
 | Path | What |
 |---|---|
-| `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. |
+| `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
 | `build.rs` | Compiles `ui/status.slint`, and fixes the version and flavor the shell reports. |
 | `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
@@ -26,7 +26,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it without taking the focus. |
 | `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
 | `ui/status.slint` | The Stage 1a window. |
-| `ui/kit/`, `gallery/` | The widget kit and its gallery, owned by another lane. |
+| `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
 
 ## It runs only in a data folder of its own

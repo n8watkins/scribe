@@ -2,8 +2,12 @@
 # and its dependencies never change the lock file or the features of the
 # shipping Tauri app (docs/NATIVE-PHASE2.md; Traybay's D33). Its path
 # dependencies, the engine and the desktop pieces, stay members of the root
-# workspace.
+# workspace. The widget gallery (gallery/) is the workspace's other member:
+# one lock file, so the kit is drawn by the Slint the shell links. A command
+# given this manifest builds the shell alone; the gallery is `-p
+# scribe-native-gallery`, or any command run in its folder.
 [workspace]
+members = [".", "gallery"]
 
 [package]
 name = "scribe-native"
