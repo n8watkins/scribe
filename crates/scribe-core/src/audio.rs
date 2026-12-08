@@ -1705,7 +1705,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
         }
         return Ok(OpenedInput {
             info: clip.microphone_info(),
-            fallback: false,
+            fallback: clip.simulated.is_fallback(),
             sample_rate: clip.sample_rate,
             channels: 1,
             shares_its_name: false,
