@@ -2487,6 +2487,26 @@ class Run:
         finally:
             self.close_to_tray()
 
+    def pill_window(self) -> int | None:
+        for hwnd in top_windows(self.app.process.pid):
+            if user32.IsWindowVisible(hwnd) and window_title(hwnd).endswith("Pill"):
+                return hwnd
+        return None
+
+    def pill_click_keeps_the_game_in_front(self) -> None:
+        """Clicking the pill stops the dictation without activating it."""
+
+        def click_pill() -> None:
+            pill = wait_until("the pill to show", self.pill_window, 10)
+            rect = wintypes.RECT()
+            user32.GetWindowRect(pill, ctypes.byref(rect))
+            click((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+
+        self.in_front_of_a_game(
+            "a click on the pill to stop",
+            self.empty_dictation(lambda: press("toggleDictation"), click_pill),
+        )
+
     def bare_toggle_keeps_the_game_in_front(self) -> None:
         """The owner's own binding: the shipped bare toggle key on Release
         (Backquote on his PC), tapped on and off with nothing said."""
@@ -3422,6 +3442,7 @@ class Run:
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),
                     ("Over a full-screen game: the open dashboard never comes forward", self.dashboard_open_keeps_the_game_in_front),
+                    ("Over a full-screen game: a click on the pill stops without taking the foreground", self.pill_click_keeps_the_game_in_front),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
