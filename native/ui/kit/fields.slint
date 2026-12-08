@@ -22,8 +22,6 @@ component FieldText {
     callback accepted(string);
     property <length> line: root.font-size * Theme.line-height;
     forward-focus: input;
-    accessible-role: none;
-
     public function focus-now() {
         input.focus();
     }
@@ -90,8 +88,8 @@ export component TextField {
     min-width: 40px;
     preferred-width: 132px;
     forward-focus: field;
-    // The `TextInput` inside carries the role, as it takes the focus.
-    accessible-role: none;
+    // No role of its own: the `TextInput` inside carries it, as it takes the
+    // focus.
 
     FieldRing {
         width: 100%;
@@ -148,8 +146,6 @@ export component Editor {
     min-width: 60px;
     preferred-width: 300px;
     forward-focus: field;
-    accessible-role: none;
-
     Rectangle {
         border-width: 1px;
         border-radius: Theme.radius-control;
@@ -208,8 +204,6 @@ export component SearchField {
     min-width: 200px;
     preferred-width: 300px;
     forward-focus: field;
-    accessible-role: none;
-
     Rectangle {
         border-width: 1px;
         border-radius: Theme.radius-control;
@@ -249,8 +243,7 @@ export component SettingsSearch {
     min-width: 120px;
     preferred-width: 170px;
     forward-focus: field;
-    // The field inside carries the role, as it takes the focus.
-    accessible-role: none;
+    // No role of its own: the field inside carries it, as it takes the focus.
 
     FieldRing {
         width: 100%;

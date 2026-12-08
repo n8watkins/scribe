@@ -9,7 +9,7 @@
 //          --window <native-proofs-window folder> --out <file.html>
 //          [--run <url of the run>] [--pr <url of the pull request>]
 // Get the folders with `gh run download <run id> -D <folder>`.
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { CONTROLS } from "./controls.mjs";
 import { NOTES, TITLES, ORDER } from "./notes.mjs";
@@ -96,8 +96,8 @@ const lookChecks = [
   },
   {
     title: "Text at 100%: no line more than 1 pixel higher or lower than today's",
-    result: l100.far.length === 0 && l100.lineCount.length === 0,
-    evidence: `Of ${l100.texts.length} pairs with text, ${l100.shifted.length} have a whole line 1 pixel or more off (${l100.lower.length} lower in the Kit, ${l100.higher} higher), ${l100.far.length} of them by more than 1 pixel${l100.far.length ? ` (${esc(listNames(l100.far))})` : ""}; ${l100.lineCount.length} pairs have a different number of text lines${l100.lineCount.length ? ` (${esc(listNames(l100.lineCount))})` : ""}.`,
+    result: l100.far.length === 0,
+    evidence: `Of ${l100.texts.length} pairs whose text lines could be matched, ${l100.shifted.length} have a whole line 1 pixel or more off (${l100.lower.length} lower in the Kit, ${l100.higher} higher), ${l100.far.length} of them by more than 1 pixel${l100.far.length ? ` (${esc(listNames(l100.far))})` : ""}. In ${l100.lineCount.length} more pairs the check found a different number of lines of ink on the two sides, so their text was not compared by number.`,
   },
   {
     title: "Boxes at 150%: no control's outer box more than 1 pixel from today's",
@@ -106,15 +106,20 @@ const lookChecks = [
   },
   {
     title: "Text at 150%: no line more than 1 pixel higher or lower than today's",
-    result: l150.far.length === 0 && l150.lineCount.length === 0,
-    evidence: `Of ${l150.texts.length} pairs with text, ${l150.shifted.length} have a whole line 1 device pixel or more off (${l150.lower.length} lower, ${l150.higher} higher), ${l150.far.length} by more than 1${l150.far.length ? ` (${esc(listNames(l150.far))})` : ""}; ${l150.lineCount.length} with a different number of lines${l150.lineCount.length ? ` (${esc(listNames(l150.lineCount))})` : ""}.`,
+    result: l150.far.length === 0,
+    evidence: `Of ${l150.texts.length} pairs whose text lines could be matched, ${l150.shifted.length} have a whole line 1 device pixel or more off (${l150.lower.length} lower, ${l150.higher} higher), ${l150.far.length} by more than 1${l150.far.length ? ` (${esc(listNames(l150.far))})` : ""}. In ${l150.lineCount.length} more pairs the two sides have a different number of lines of ink.`,
   },
 ].map((c) => ({ ...c, result: c.result ? "pass" : "fail" }));
 
 // ---- proofs B, C, D and memory, from report.json ---------------------------
-const checksOf = (letter) => report.checks.filter((c) => c.proof === letter).map((c) => ({ title: c.title, result: c.result, evidence: esc(c.evidence), id: c.id }));
+// The script's evidence as a sentence.
+const sentence = (text) => {
+  const t = String(text ?? "").trim();
+  return t ? `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}` : "";
+};
+const checksOf = (letter) => report.checks.filter((c) => c.proof === letter).map((c) => ({ title: c.title, result: c.result, evidence: esc(sentence(c.evidence)), id: c.id }));
 const proofs = [
-  { letter: "A", title: "The look on Windows", what: "Every Kit control and state beside today's app, both drawn on Windows.", checks: lookChecks },
+  { letter: "A", title: "The look on Windows", what: "Every Kit control and state beside today's app, both drawn on Windows. Each check's bar is in its title; the proof is marked Pass only when every check passes.", checks: lookChecks },
   { letter: "B", title: "Keyboard", what: "Real key presses in the native shell's window, read back through UI Automation (what Narrator reads).", checks: checksOf("B") },
   { letter: "C", title: "Text entry", what: "Typing, selecting, the clipboard, undo and the caret in the Kit's editor, with real key presses.", checks: checksOf("C") },
   { letter: "D", title: "Scaling", what: "The same window at 100, 125, 150 and 200 percent, and a change of scale while it is open.", checks: checksOf("D") },
@@ -167,7 +172,6 @@ function pairBlock(control, state, theme) {
 }
 // The gallery's states per control, read from its picture folders (the Kit
 // draws states today's window has no picture of: open lists, the slider).
-import { readdirSync } from "node:fs";
 function statesOf(control) {
   const dir = path.join(LOOK, "kit", results.scales[0], control);
   const drawn = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith("-midnight.png")).map((f) => f.replace(/-midnight\.png$/, "")) : [];

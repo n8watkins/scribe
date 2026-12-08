@@ -115,6 +115,9 @@ export async function attachApp(browser, scenario = {}, scale = 1) {
   let state = attached.get(page);
   if (!state) {
     state = { cdp: await context.newCDPSession(page), script: null };
+    // A session's scripts for new documents run only while its Page domain
+    // is enabled.
+    await state.cdp.send("Page.enable");
     attached.set(page, state);
     page.on("pageerror", (e) => console.error("page error:", e.message));
   }
@@ -130,8 +133,14 @@ export async function attachApp(browser, scenario = {}, scale = 1) {
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(800);
-  const answered = await page.evaluate(() => (window.__SCRIBE_ANSWERED || []).length);
-  if (!answered) throw new Error("The fixture answered no command in the real app: its page is talking to the real backend");
+  const seen = await page.evaluate(() => ({
+    answered: (window.__SCRIBE_ANSWERED || []).length,
+    scenario: typeof window.__SCRIBE_SCENARIO,
+    fetch: String(window.fetch).slice(0, 60),
+    internals: Object.keys(window.__TAURI_INTERNALS__ || {}).join(","),
+    url: location.href,
+  }));
+  if (!seen.answered) throw new Error(`The fixture answered no command in the real app, so its page is talking to the real backend: ${JSON.stringify(seen)}`);
   return page;
 }
 

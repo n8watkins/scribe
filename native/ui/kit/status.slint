@@ -70,7 +70,6 @@ export component StatusDot {
     in property <DotKind> kind: DotKind.neutral;
     width: 8px;
     height: 8px;
-    accessible-role: none;
     Rectangle {
         border-radius: 4px;
         background: root.kind == DotKind.success ? #22c55e : root.kind == DotKind.warning ? #f59e0b : #64748b;
@@ -90,8 +89,6 @@ export component Kbd {
     height: root.line + (root.small ? 0px : 6px) + 2px;
     preferred-width: label.preferred-width + (root.small ? 8px : 12px) + 2px;
     min-width: self.preferred-width;
-    accessible-role: none;
-
     Rectangle {
         border-radius: root.small ? 3px : 5px;
         border-width: 1px;
