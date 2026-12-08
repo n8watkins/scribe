@@ -222,10 +222,32 @@ fn the_pill_follows_a_dictation_in_all_thirteen_states() {
     mode(PillDisplayMode::VisualizerWithText);
     recording_started(false);
     status(AppStatus::Recording);
-    assert_eq!(size(), (320, 80));
+    // One line is CSS's 12 px times 1.45 in whatever font the system has,
+    // so one line fits the 80 px the text layout starts at.
+    // (Slint rounds a text's height up to a whole pixel, the browser's
+    // offsetHeight to the nearest one.)
+    let line = ui().get_live_natural();
+    assert!(
+        (17.4..18.4).contains(&line),
+        "one line of live text is 17.4 px tall: {line}"
+    );
+    assert_eq!(size(), (320, 80), "one line of live text is {line} px tall");
     assert!(says("Listening..."));
 
-    // 6. text-full: the live text grows the pill upward, up to 150.
+    // 6. text-full: the live text grows the pill upward, by whole lines of
+    // 17.4 px as the browser measures them, up to 150.
+    partial(
+        "And so, my fellow Americans, ask not what your country can do for you; ask what you can do.",
+    );
+    advance(16);
+    let natural = ui().get_live_natural();
+    let lines = (natural / 17.4).round();
+    assert!(lines >= 2.0, "the text wraps: {natural}");
+    assert_eq!(
+        size(),
+        (320, (64.0 + (lines * 17.4).round()) as u32),
+        "{lines} lines ({natural} px in Slint)"
+    );
     partial(LONG);
     advance(16);
     let (width, height) = size();

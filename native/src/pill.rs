@@ -28,6 +28,18 @@ pub const MOVE_PERSIST_DEBOUNCE: Duration = Duration::from_millis(600);
 pub const DRAG_THRESHOLD_PX: f32 = 4.0;
 /// `TEXT_MAX_HEIGHT`: the text layout grows with the transcript up to this.
 pub const TEXT_MAX_HEIGHT: f32 = 150.0;
+/// `.pill-text`'s line height (12 px times 1.45), which `ui/pill.slint`
+/// gives every line of the live text and the transcript in any font.
+pub const TEXT_LINE_HEIGHT: f32 = 12.0 * 1.45;
+
+/// The height the browser measures for the pill's text (`offsetHeight`),
+/// from the height Slint gives it: Slint rounds `n` lines of
+/// [`TEXT_LINE_HEIGHT`] up to a whole pixel, the browser to the nearest one.
+/// One line is then 17 px, as in the Tauri pill, not 18.
+pub fn browser_text_height(slint_height: f32) -> f32 {
+    let lines = (slint_height / TEXT_LINE_HEIGHT).round();
+    (lines * TEXT_LINE_HEIGHT).round()
+}
 
 /// The pill's three window layouts (`PillLayout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,6 +437,22 @@ mod tests {
 
     fn state(model: &mut PillModel, status: AppStatus) {
         model.event(&CoreEvent::AppState(snapshot(status)));
+    }
+
+    #[test]
+    fn text_heights_are_the_browsers_whole_lines() {
+        // Slint's rounded-up heights for 1 to 5 lines of 17.4 px, and what
+        // the browser's offsetHeight says for the same lines.
+        for (slint, browser) in [
+            (18.0, 17.0),
+            (35.0, 35.0),
+            (53.0, 52.0),
+            (70.0, 70.0),
+            (87.0, 87.0),
+        ] {
+            assert_eq!(browser_text_height(slint), browser, "{slint}");
+        }
+        assert_eq!(browser_text_height(0.0), 0.0);
     }
 
     #[test]

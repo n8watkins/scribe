@@ -26,7 +26,8 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::pill::{
     CONFIRM_HIDE_DELAY, COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE,
-    PillModel, PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone, hex_rgb,
+    PillModel, PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone,
+    browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
 use crate::state::ShellState;
@@ -381,11 +382,11 @@ impl Controller {
         } else {
             8.0 + 2.0 + 20.0 + 28.0 + 6.0
         };
-        let natural = if view.confirming {
+        let natural = browser_text_height(if view.confirming {
             ui.get_confirm_natural()
         } else {
             ui.get_live_natural()
-        };
+        });
         let desired = (chrome + natural).clamp(Layout::Text.size().1, TEXT_MAX_HEIGHT);
         if (desired - self.height).abs() < 2.0 {
             return;

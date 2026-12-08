@@ -67,18 +67,22 @@ component Bars {
 
 // .pill-text: 12 px, line-height 1.45, #e2e8f0, the latest line pinned to the
 // bottom edge and older lines clipped off the top.
+// CSS gives every line the same 17.4 px whatever the font, so the factor is
+// worked out from the font Slint actually found: Segoe UI Variable's metrics
+// change with its optical size, and a fallback font has its own.
 component ClipText inherits Rectangle {
     in property <string> text;
-    in property <float> line-factor;
+    in property <length> line-height;
     out property <length> natural-height: t.preferred-height;
     clip: true;
     t := Text {
+        property <length> font-line: self.font-metrics.ascent - self.font-metrics.descent;
         width: parent.width;
         height: self.preferred-height;
         y: parent.height - self.height;
         text: root.text;
         font-size: 12px;
-        line-height-factor: root.line-factor;
+        line-height-factor: self.font-line > 0 ? root.line-height / self.font-line : 1.09;
         color: #e2e8f0;
         wrap: word-wrap;
         horizontal-alignment: left;
@@ -116,8 +120,9 @@ export component PillWindow inherits Window {
     in property <color> bg: #0f1e38;
     // Off while the pill is hidden, so nothing animates out of sight.
     in property <bool> animate: true;
-    // CSS line-height 1.45 over the font's natural line height (1.33 for Segoe UI).
-    in property <float> text-line-factor: 1.09;
+    // .pill-text's line-height 1.45 at 12 px: each line of the live text and
+    // the transcript is this tall, as in CSS, in any font.
+    in property <length> text-line-height: 12px * 1.45;
     in property <float> label-line-factor: 1.0;
     // Slint centers a line on the font's ascent and descent, Chromium on its
     // line box: Slint's labels land 1 px lower than WebView2's at 100%
@@ -311,7 +316,7 @@ export component PillWindow inherits Window {
         y: shell.y + shell.pad-y + 28px + 6px;
         height: max(0, shell.ch - 28px - 6px);
         text: root.live-text;
-        line-factor: root.text-line-factor;
+        line-height: root.text-line-height;
         visible: root.is-text && root.recording && !root.confirming && root.with-text;
     }
 
@@ -321,7 +326,7 @@ export component PillWindow inherits Window {
         y: shell.y + shell.pad-y + 11px * 1.3 + 8px + 6px;
         height: max(0, shell.ch - (11px * 1.3 + 8px) - 6px);
         text: root.confirm-text;
-        line-factor: root.text-line-factor;
+        line-height: root.text-line-height;
         visible: root.is-text && root.confirming;
     }
 }
