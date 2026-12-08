@@ -55,3 +55,5 @@ Scribe deliberately does not request repository-administration permission or cre
 
 If expiring user access tokens are enabled, Scribe stores both tokens in the OS keychain and rotates the refresh token before the access token expires.
 Existing raw OAuth access-token credentials remain readable during migration, but new connections require a configured GitHub App client ID.
+
+<!-- CI scenario: an app-only change; never merged. -->
