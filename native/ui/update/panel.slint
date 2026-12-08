@@ -137,14 +137,22 @@ export component UpdatesPanel {
     callback toggle-auto-check(bool);
     callback toggle-auto-install(bool);
     callback toggle-beta(bool);
+    // The Compact window's tighter card (General, `@media (max-height:
+    // 660px)`).
+    in property <bool> compact;
     // The card's height at its width, for a parent that lays it out by hand.
     out property <length> content-height: card.preferred-height;
     preferred-height: root.content-height;
 
     card := Card {
         // The card's width is the panel's, not what its longest line would
-        // like.
+        // like; its height is the panel's too, so a parent can stretch it
+        // (General's two cards are as tall as the taller one).
+        x: 0;
+        y: 0;
         width: root.width;
+        height: max(root.height, self.preferred-height);
+        compact: root.compact;
         title: "Updates";
         icon: IconName.refresh;
         Rectangle {

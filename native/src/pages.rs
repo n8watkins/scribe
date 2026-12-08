@@ -6,6 +6,7 @@
 //! The window (`window.rs`) builds a page's controller when the page opens
 //! and drops it when the page or the window closes.
 
+pub mod general;
 pub mod history;
 
 use crate::nav::Page;
@@ -15,6 +16,7 @@ use crate::ui::PageKind;
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::History => PageKind::History,
+        Page::General => PageKind::General,
         _ => PageKind::None,
     }
 }

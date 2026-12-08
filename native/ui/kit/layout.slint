@@ -174,6 +174,10 @@ export component Card {
     in property <IconName> icon: IconName.none;
     in property <length> inset: 10px;
     in property <length> spacing: 6px;
+    // The Compact window (`@media (max-height: 660px)`): 8 px of padding
+    // above and below, 6 px under the heading, the rows 4 px apart
+    // (`.settings-list`).
+    in property <bool> compact;
     accessible-role: groupbox;
     accessible-label: root.title;
 
@@ -191,17 +195,20 @@ export component Card {
         background: Theme.card-gradient;
     }
     VerticalLayout {
-        padding: root.inset + Theme.hairline;
+        padding-left: root.inset + Theme.hairline;
+        padding-right: root.inset + Theme.hairline;
+        padding-top: (root.compact ? root.inset - 2px : root.inset) + Theme.hairline;
+        padding-bottom: (root.compact ? root.inset - 2px : root.inset) + Theme.hairline;
         spacing: 0px;
         if root.title != "": VerticalLayout {
-            padding-bottom: 8px;
+            padding-bottom: root.compact ? 6px : 8px;
             SectionHeading {
                 title: root.title;
                 icon: root.icon;
             }
         }
         VerticalLayout {
-            spacing: root.spacing;
+            spacing: root.compact ? root.spacing - 2px : root.spacing;
             @children
         }
     }
@@ -219,8 +226,11 @@ export component SettingRow {
     in property <[string]> description-words;
     in property <string> more;
     in property <string> blocked;
+    // The Compact window (`@media (max-height: 660px)`): 5 px above and
+    // below, at least 32 px tall, the description 12 px on 1.3 lines.
+    in property <bool> compact;
     callback more-clicked;
-    min-height: 36px;
+    min-height: root.compact ? 32px : 36px;
     accessible-role: groupbox;
     accessible-label: root.label;
     accessible-description: root.description;
@@ -232,8 +242,8 @@ export component SettingRow {
         background: Theme.inset(0.32);
     }
     HorizontalLayout {
-        padding-top: 8px + Theme.hairline;
-        padding-bottom: 8px + Theme.hairline;
+        padding-top: (root.compact ? 5px : 8px) + Theme.hairline;
+        padding-bottom: (root.compact ? 5px : 8px) + Theme.hairline;
         padding-left: 9px + Theme.hairline;
         padding-right: 9px + Theme.hairline;
         spacing: 8px;
@@ -250,15 +260,16 @@ export component SettingRow {
                 text: root.description;
                 words: root.description-words;
                 link: root.more;
-                line-height: 1.35;
+                font-size: root.compact ? 12px : Theme.text-small;
+                line-height: root.compact ? 1.3 : 1.35;
                 link-clicked => {
                     root.more-clicked();
                 }
             }
             if root.description-words.length == 0 && root.description != "": WrapLabel {
                 text: root.description;
-                font-size: Theme.text-small;
-                line-height: 1.35;
+                font-size: root.compact ? 12px : Theme.text-small;
+                line-height: root.compact ? 1.3 : 1.35;
                 color: Theme.p.text-muted;
             }
             if root.blocked != "": VerticalLayout {

@@ -34,6 +34,11 @@ use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
     self,
+    general::{
+        GeneralController, WeakGeneral,
+        engine::{CoreGeneral, GeneralEngine},
+        fixtures::FixtureGeneral,
+    },
     history::{
         HistoryController, WeakHistory,
         engine::{CoreHistory, HistoryEngine},
@@ -76,6 +81,9 @@ pub const UPDATE_CALLS_FILE: &str = "update-calls.txt";
 /// Where a proof run's History engine and player ([`FixtureHistory`],
 /// [`FixturePlayer`]) write each command they hear.
 pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
+/// Where a proof run's General engine ([`FixtureGeneral`]) writes each
+/// command it hears.
+pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -361,6 +369,13 @@ struct Inner {
     history_source: RefCell<Option<HistorySource>>,
     /// The time zone History shows dates in: the computer's, or a test's.
     history_zone: Cell<Zone>,
+    /// The General page's controller while the page is open
+    /// (`pages::general`), and the same for the engine's events.
+    general: RefCell<Option<GeneralController>>,
+    general_events: Arc<Mutex<Option<WeakGeneral>>>,
+    /// An engine a test or a proof run gives the General page instead of
+    /// the real one.
+    general_source: RefCell<Option<Arc<dyn GeneralEngine>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -413,6 +428,9 @@ impl MainWindow {
             player: RefCell::new(None),
             history_source: RefCell::new(None),
             history_zone: Cell::new(Zone::Local),
+            general: RefCell::new(None),
+            general_events: Arc::default(),
+            general_source: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -425,6 +443,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakHistory::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does General.
+        let general = inner.general_events.clone();
+        state.on_event(move |event| {
+            let open = general
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakGeneral::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -599,6 +629,17 @@ impl MainWindow {
     pub fn history(&self) -> Option<HistoryController> {
         self.inner.history.borrow().clone()
     }
+
+    /// The General page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_general(&self, engine: Arc<dyn GeneralEngine>) {
+        *self.inner.general_source.borrow_mut() = Some(engine);
+    }
+
+    /// The General page's controller while the page is open.
+    pub fn general(&self) -> Option<GeneralController> {
+        self.inner.general.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -684,6 +725,7 @@ impl Inner {
     /// then: built when History opens (a fresh view, as today's page
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
+        self.sync_general(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -705,11 +747,38 @@ impl Inner {
             *self.history.borrow_mut() = Some(controller.clone());
             controller.start();
         } else if !wanted && open {
-            self.drop_pages();
+            self.drop_history();
+        }
+    }
+
+    /// The same for General: built when it opens, dropped when it closes.
+    fn sync_general(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::General;
+        let open = self.general.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.general_engine() else {
+                log::warn!("The General page has no engine yet");
+                return;
+            };
+            let controller = GeneralController::new(engine);
+            pages::general::show::bind(ui, &controller);
+            *self
+                .general_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.general.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_general();
         }
     }
 
     fn drop_pages(&self) {
+        self.drop_history();
+        self.drop_general();
+    }
+
+    fn drop_history(&self) {
         let controller = self.history.borrow_mut().take();
         if let Some(controller) = controller {
             controller.stop_playback();
@@ -718,6 +787,31 @@ impl Inner {
             .history_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn drop_general(&self) {
+        self.general.borrow_mut().take();
+        *self
+            .general_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the General page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn general_engine(&self) -> Option<Arc<dyn GeneralEngine>> {
+        if let Some(engine) = self.general_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture: Arc<dyn GeneralEngine> = Arc::new(FixtureGeneral::new(Some(
+                requests.with_file_name(GENERAL_CALLS_FILE),
+            )));
+            *self.general_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreGeneral(self.core()?)))
     }
 
     /// What the History page runs on: a test's engine, a proof run's
@@ -1100,6 +1194,38 @@ impl Inner {
             let screens = get().and_then(|inner| inner.updates.borrow().clone());
             if let Some(screens) = screens {
                 screens.dismiss_overlay();
+            }
+        });
+        // The Updates card's buttons and switches (General).
+        let slots = ui.global::<FrameSlots>();
+        let screens = {
+            let get = me.clone();
+            move || get().and_then(|inner| inner.updates.borrow().clone())
+        };
+        let s = screens.clone();
+        slots.on_check(move || s().iter().for_each(UpdateScreens::check));
+        let s = screens.clone();
+        slots.on_install(move || s().iter().for_each(UpdateScreens::install));
+        let s = screens.clone();
+        slots.on_download(move || s().iter().for_each(UpdateScreens::download));
+        let s = screens.clone();
+        slots.on_view_releases(move || s().iter().for_each(UpdateScreens::view_releases));
+        let s = screens.clone();
+        slots.on_toggle_auto_check(move |on| {
+            if let Some(screens) = s() {
+                screens.set_setting(update_view::UpdateSetting::AutoCheck, on);
+            }
+        });
+        let s = screens.clone();
+        slots.on_toggle_auto_install(move |on| {
+            if let Some(screens) = s() {
+                screens.set_setting(update_view::UpdateSetting::AutoInstall, on);
+            }
+        });
+        let s = screens;
+        slots.on_toggle_beta(move |on| {
+            if let Some(screens) = s() {
+                screens.set_setting(update_view::UpdateSetting::Beta, on);
             }
         });
         // The update screen's background drags the window, as the title
