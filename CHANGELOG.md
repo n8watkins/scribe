@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 - 2026-12-07
+
+### New
+
+- Scribe now installs its own updates on Windows and waits until you finish dictating before it restarts.
+- You can now opt in to beta versions of Scribe in General, Updates, and go back to stable at the next release.
+
 ## 0.17.0 - 2026-12-07
 
 ### New
