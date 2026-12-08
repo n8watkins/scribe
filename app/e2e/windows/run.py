@@ -823,7 +823,14 @@ def log_text() -> str:
 # Logged when a dictation ends with nothing heard: no voice in the recording
 # (crates/scribe-core/src/dictation.rs, before any speech model runs), or the
 # model's text came back empty.
-NOTHING_HEARD_LOGS = ("No voice in session", "Transcription empty")
+NOTHING_HEARD_LOGS = (
+    "No voice in session",
+    "Transcription empty",
+    "the model wrote only its words for silence",
+)
+# The last "Nothing heard" recording, kept for Transcribe anyway
+# (crates/scribe-core/src/nothing_heard.rs).
+NOTHING_HEARD_AUDIO = DATA_DIR / "nothing-heard" / "last.wav"
 
 
 def nothing_heard_count() -> int:
@@ -2470,8 +2477,9 @@ class Run:
     def nothing_said(self) -> None:
         """The owner's report: a working microphone, nothing said, the key
         pressed twice. The speech model would type "Thank you." for that;
-        Scribe must type nothing, save nothing, and say "Nothing heard"
-        quietly (no microphone-off message: the microphone is fine)."""
+        Scribe must type nothing, save nothing, say "Nothing heard" quietly
+        (no microphone-off message: the microphone is fine), and keep the
+        recording for Transcribe anyway."""
         target = self.targets["A"]
         self.prepare(target, "clipboard before saying nothing")
         rate, frames = 16_000, bytearray()
@@ -2507,14 +2515,19 @@ class Run:
             writer.writeframes(bytes(frames))
         shutil.copyfile(path, self.clip_path)
         previous, count, played = last_transcript(), transcript_count(), clips_finished()
-        mic_off, no_voice = len(log_lines(MIC_OFF_LOG)), len(log_lines("No voice in session"))
+        mic_off, heard = len(log_lines(MIC_OFF_LOG)), nothing_heard_count()
+        NOTHING_HEARD_AUDIO.unlink(missing_ok=True)
         try:
             press("toggleDictation")
             wait_recording()
             wait_clip_played(played)
             press("toggleDictation")
-            wait_until("Scribe to skip the dictation with no voice", lambda: len(log_lines("No voice in session")) > no_voice, 30)
+            # The clicks pass the loudness gate and the voice detector hears no
+            # voice: the model runs, and its words for silence are not typed.
+            wait_until("Scribe to say nothing was heard", lambda: nothing_heard_count() > heard, 60)
             wait_idle(30)
+            check(log_lines("Speech check: detector Some(false)"), "The voice detector did not run on the dictation")
+            check(NOTHING_HEARD_AUDIO.is_file(), "The recording was not kept for Transcribe anyway")
             stays(
                 "nothing transcribed when nothing was said",
                 lambda: status() in ("Idle", "Ready") and transcript_count() == count,
