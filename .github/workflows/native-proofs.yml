@@ -15,6 +15,10 @@ name: Native proofs (Windows)
 #           closing to the tray and the memory it gives back, reopening,
 #           scaling and High Contrast; and Stage 5's update screens in it
 #           (native/scripts/frame.ps1).
+#   history Stage 4: the History page with real keys and mouse on the
+#           fixture History engine, 5,000 entries timed, and memory
+#           (native/scripts/history.ps1); history-compare draws today's page
+#           in headless Chromium beside the page's golden pictures.
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1).
@@ -116,6 +120,45 @@ jobs:
         with:
           name: native-proofs-frame
           path: proofs-frame/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 4: the History page in the main window on the fixture History
+  # engine, with real keys and mouse: every behavior of today's page, every
+  # control reached by Tab, 5,000 entries timed, and memory
+  # (native/scripts/history.ps1).
+  history:
+    name: Native proofs, History (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the release exe
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+
+      - name: The History page by keyboard and mouse, 5,000 entries, and memory
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-history
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-history
+          path: proofs-history/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -338,6 +381,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Writing the update states failed" }
           "UPDATE_STATES=$states" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The History page's invented transcripts (the native proof's fixture
+      # engine), for today's frontend.
+      - name: Write the History fixtures
+        shell: pwsh
+        run: |
+          $fixtures = "$env:RUNNER_TEMP\history-fixtures.json"
+          native\target\release\scribe-history-fixtures.exe $fixtures
+          if ($LASTEXITCODE -ne 0) { throw "Writing the History fixtures failed" }
+          "HISTORY_FIXTURES=$fixtures" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # Stage 3: today's whole window and the native frame, in every theme,
       # at the same size (Standard, 1120 x 760), and how far they differ;
       # today's with its page hidden too, since the native pages are empty
@@ -349,7 +402,7 @@ jobs:
           $today = "$env:LOOK\frame\today-100"
           $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
           try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1 --update-states $env:UPDATE_STATES
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1 --update-states $env:UPDATE_STATES --history $env:HISTORY_FIXTURES
             if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
           }
           finally {
@@ -359,6 +412,9 @@ jobs:
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
+          # Stage 4: the History page in each pictured state beside today's.
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100"
+          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       # Every control and state from today's app, then the same from the
       # kit over the same backdrops and in the fonts WebView2 drew, in the
@@ -415,7 +471,7 @@ jobs:
           $today = "$env:LOOK\frame\today-150"
           $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
           try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5 --update-states $env:UPDATE_STATES
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5 --update-states $env:UPDATE_STATES --history $env:HISTORY_FIXTURES
             if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
           }
           finally {
@@ -425,6 +481,8 @@ jobs:
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150"
+          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       - name: Measure every pair
         shell: pwsh
@@ -517,6 +575,76 @@ jobs:
         with:
           name: native-proofs-update-compare
           path: proofs-update-compare/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 4: the History page's golden pictures (bundled Inter, Linux) beside
+  # today's frontend in headless Chromium in Inter, fed the same invented
+  # transcripts, state by state (native/gallery/web/history-compare.mjs). A
+  # comparison with its measured differences, not a gate: the gate is the
+  # golden pictures (native/tests/history_pictures.rs).
+  history-compare:
+    name: Native proofs, History beside today's (Linux)
+    # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_VERSION: "1.60.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-update-compare
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+
+      - name: Install application dependencies
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild
+
+      - name: Install Playwright and its browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          for attempt in 1 2 3; do
+            "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 20
+          done
+          echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Write the History fixtures
+        run: |
+          cargo run --manifest-path native/Cargo.toml --locked --bin scribe-history-fixtures -- "$RUNNER_TEMP/history-fixtures.json"
+
+      - name: Draw today's page and compare with the golden pictures
+        run: |
+          node native/gallery/web/history-compare.mjs --fixtures "$RUNNER_TEMP/history-fixtures.json" --out "$GITHUB_WORKSPACE/proofs-history-compare"
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-history-compare
+          path: proofs-history-compare/
           retention-days: 30
           if-no-files-found: ignore
 
