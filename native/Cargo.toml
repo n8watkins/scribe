@@ -67,6 +67,10 @@ hound = "3.5"
 # History's combine preview Copy, an ordinary clipboard write, as the web
 # view's `navigator.clipboard`; the engine's clipboard library.
 arboard = "3.4"
+# Where a line of release notes may break (src/update_view.rs, `words`):
+# Unicode line breaking, as the browser breaks today's notes; the version
+# Slint already builds with.
+unicode-linebreak = "0.1.5"
 # Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
 # the winit backend with the software renderer only: no Skia (Traybay's D41).
 slint = { version = "=1.19.1", default-features = false, features = [
