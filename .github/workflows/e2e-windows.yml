@@ -131,6 +131,13 @@ jobs:
           # The voice detector on the repo's speech fixture: it must find speech.
           $vad = & "$dest\whisper-vad-speech-segments.exe" --vad-model app/src-tauri/resources/models/ggml-silero-v5.1.2.bin --file app/src-tauri/tests/fixtures/jfk.wav --no-prints
           if ($LASTEXITCODE -ne 0 -or -not ($vad -match "Speech segment 0")) { throw "whisper-vad-speech-segments.exe does not find speech in jfk.wav: $vad" }
+          # The fixed subset (tests/fixtures/voice, CC BY 4.0): single words
+          # are speech, background noise is not, with Scribe's settings.
+          foreach ($clip in Get-ChildItem app/src-tauri/tests/fixtures/voice -Filter *.wav) {
+            $out = & "$dest\whisper-vad-speech-segments.exe" --vad-model app/src-tauri/resources/models/ggml-silero-v5.1.2.bin --file $clip.FullName --no-prints --threads 2 --vad-min-speech-duration-ms 60
+            $speech = [bool]($out -match "Speech segment 0")
+            if ($speech -ne $clip.Name.StartsWith("word_")) { throw "Voice detector on $($clip.Name): speech=$speech" }
+          }
 
       # The Parakeet v3 model for the Parakeet scenario, checked against the
       # same SHA-256 the app's catalog pins. Scribe finds it through

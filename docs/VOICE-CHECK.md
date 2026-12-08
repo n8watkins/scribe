@@ -1,0 +1,93 @@
+# Is there speech in a recording?
+
+Speech models write text for audio with no speech in it: "Thank you.", "you", "Thanks for watching!", music notes.
+A dictation where nothing was said must not type that, but Scribe must never throw away words someone said.
+The code is `crates/scribe-core/src/voice.rs` (the decision), `crates/scribe-core/src/dictation.rs` (where it runs) and `crates/scribe-core/src/nothing_heard.rs` (the kept recording).
+
+## The rule
+
+Scribe never deletes a recording because it judged it empty.
+A recording that ends "Nothing heard" is kept (the last one, replaced by the next) and "Transcribe anyway" on the notice or in History turns it into text in History.
+Only a recording of exact digital silence (a muted microphone) is not kept: nothing could have been said.
+
+## The decision
+
+Two signals, over the whole recording once it ended, on the 16 kHz WAV the speech model would read:
+
+- the voice detector: Silero VAD v5.1.2 (MIT), run by whisper.cpp's own `whisper-vad-speech-segments` tool, shipped next to whisper-server, with a 60 ms minimum speech length (whisper.cpp's default of 250 ms drops about one single word in ten);
+- the loudness gate Scribe always had: some 30 ms at speech level (`audio::wav_has_speech`).
+
+| Detector | Gate | What happens |
+| --- | --- | --- |
+| speech | passes | transcribed and typed, as always |
+| no speech | fails | not transcribed; "Nothing heard", recording kept |
+| speech | fails (quiet speech) | transcribed; typed unless the text is only a classic silence phrase ("you", "Thank you.", "Thanks for watching!", music notes) |
+| no speech, or can't run | passes (a click, noise) | transcribed; typed unless the text is only a silence phrase or a noise word ("Oh.", "Uh.", "Okay.", "So", "Thanks.") |
+
+Text that is held back is not typed or saved, and the recording is kept for "Transcribe anyway".
+Nothing the old gate let through is skipped untranscribed, so the detector can only stop a paste, never a transcription.
+Without the detector (not bundled, failed, or slower than 20 s), the gate decides as before and the silence-word check still applies.
+
+## Cost
+
+Measured on Linux (WSL, 14 threads) with whisper.cpp v1.9.1, CPU only, 2 threads:
+
+- a 1 to 11 s dictation: about 10 ms, 11 MB peak memory, in a process that exits at once;
+- 100 s of speech: 150 ms, 16 MB peak;
+- the tool is about 0.6 MB (statically linked on Linux and macOS; on Windows it uses the whisper and ggml DLLs Scribe already ships), the model 0.9 MB.
+
+Windows timings come from the Windows end-to-end job's logs, not measured here.
+
+## Measured
+
+Data (not in the repository; `tools/voice-check/README.md` says how to fetch and run it):
+
+- LibriSpeech dev-clean-2 (CC BY 4.0), 52 utterances from 26 speakers, as recorded and in variants;
+- Speech Commands v0.02 test set (CC BY 4.0), 40 recordings each of yes, no, up, down, left, right, on, off, stop and go (400), as recorded and in variants, and its background noise (dishes, a running tap, an exercise bike, a cat, white and pink noise);
+- synthetic key clicks in a quiet room (the dictation key at the start and at the stop), typing and breath.
+
+Miss: the speech was not typed (it stays recoverable with "Transcribe anyway").
+False accept: something was typed for a clip with no speech.
+"Old gate" is what Scribe did before this change (gate passes: transcribed and typed).
+
+| Condition | n | Silero alone (miss) | Old gate (miss) | Scribe now, base.en | Scribe now, small.en |
+| --- | --- | --- | --- | --- | --- |
+| Continuous speech, 16 kHz | 52 | 0% | 0% | 0% | 0% |
+| Continuous speech, 48 kHz | 52 | 0% | 0% | 0% | 0% |
+| Continuous speech, 44.1 kHz | 52 | 0% | 0% | 0% | 0% |
+| Peak -6 dBFS | 52 | 0% | 0% | 0% | 0% |
+| Peak -18 dBFS | 52 | 0% | 3.8% | 0% | 0% |
+| Peak -24 dBFS | 52 | 0% | 88.5% | 0% | 0% |
+| Far microphone (reverb, -12 dB, room tone) | 52 | 0% | 7.7% | 0% | 0% |
+| Over real noise, 5 dB | 52 | 0% | 0% | 0% | 0% |
+| Over real noise, 0 dB | 52 | 9.6% | 0% | 1.9% | 1.9% |
+| Over music-like sound | 52 | 0% | 0% | 0% | 0% |
+| Single word as recorded | 400 | 0.7% | 0.5% | 0% | 0% |
+| Single word in a 48 kHz dictation (room before and after) | 400 | 2.0% | 0.5% | 0.7% | 0.7% |
+| Single word, peak -6 dBFS | 400 | 0.7% | 0% | 0% | 0% |
+| Single word, peak -18 dBFS | 400 | 0.7% | 3.5% | 0.5% | 0.5% |
+| Single word, peak -24 dBFS | 400 | 1.0% | 94.0% | 1.2% | 1.0% |
+
+| Condition (no speech) | n | Silero alone (false accept) | Old gate (false accept) | Scribe now, base.en | Scribe now, small.en |
+| --- | --- | --- | --- | --- | --- |
+| Background noise, 1 s | 200 | 0% | 53% | 0.5% | 0% |
+| Background noise, 3 s | 6 | 0% | 67% | 0% | 0% |
+| Background noise, loud | 6 | 17% | 100% | 17% | 17% |
+| Key clicks in a quiet room | 30 | 0% | 100% | 0% | 0% |
+| Typing | 10 | 0% | 100% | 0% | 0% |
+| Breath | 10 | 0% | 0% | 0% | 0% |
+
+Against the targets:
+
+- At most 1% missed at normal level, single words included: met (0% to 0.7%).
+- No worse than the old gate where it passed: not fully met. On 3 of 400 single words in a dictation and 1 of 52 utterances over 0 dB noise, the old gate passed and the model wrote only "you", "Oh" or "Um" for a word it misheard ("no", "off", "up"); Scribe now holds that text back (the recording is kept), where it used to type the wrong word.
+- No key click or room noise typed: met on clicks, typing, breath and quiet room noise. The one loud-noise false accept is a cat meowing, which the detector takes for a voice; the model wrote "Ugh." and it is typed.
+
+Not measured: real whispers (no licensed whispered speech found; a whisper has no pitch, and the detector's behavior on it is unknown), children's voices, and real keyboard recordings (ESC-50 has them but is CC BY-NC, so it can be used locally only and nothing from it is committed).
+
+The silence and noise phrases are what whisper base.en and small.en wrote for the non-speech clips above (English only); the lists in `voice.rs` and `tools/voice-check/phrases.py` must stay the same.
+
+## In CI
+
+The Windows end-to-end, Linux and macOS jobs run the shipped tool on `app/src-tauri/tests/fixtures/jfk.wav`.
+The Windows end-to-end job also runs it on a fixed subset (`app/src-tauri/tests/fixtures/voice/`, 10 single words and 4 background noise clips from Speech Commands, CC BY 4.0, see `ATTRIBUTION.md` there): every word must be speech and every noise clip not.

@@ -315,6 +315,25 @@ mod tests {
         assert!(!Verdict::NoVoiceHeard.holds_back("Turn left at the light."));
     }
 
+    /// The measured model (`docs/VOICE-CHECK.md`) and no other is bundled.
+    #[test]
+    fn the_bundled_model_is_the_measured_one() {
+        use sha2::{Digest, Sha256};
+        let model = std::fs::read(format!(
+            "{}/../../app/src-tauri/resources/models/{VAD_MODEL}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let digest: String = Sha256::digest(&model)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+        );
+    }
+
     #[test]
     fn reads_the_tools_segments_in_hundredths_of_a_second() {
         let output = "\nDetected 2 speech segments:\nSpeech segment 0: start = 29.00, end = 221.00\nSpeech segment 1: start = 330.00, end = 377.00\n\n";
