@@ -2389,6 +2389,9 @@ class Run:
         game = Target(f"Game{self.games}", self.work, 0, 0, game=True)
         try:
             self.prepare(game, f"clipboard before {describe}")
+            # The pill of the previous dictation lingers for a moment; it must
+            # be gone, so this dictation shows it afresh as the owner's did.
+            wait_until("the pill of the last dictation to hide", lambda: not self.pill_window(), 15)
             stays("the stand-in game to keep the foreground", lambda: user32.GetForegroundWindow() == game.form, 0.5)
             events_before = len(game.activation_events())
             watch = FocusWatch(self.app.process.pid, self.scribe_thread(), game.form)
