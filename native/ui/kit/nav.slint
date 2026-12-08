@@ -185,12 +185,16 @@ export component Tabs {
 }
 
 // `.theme-card`: a theme's palette strip, its name and a line about it;
-// the chosen card has the accent outline, glow and check.
+// the chosen card has the accent outline, glow and check. `large` is the
+// Large window's thicker card (`@media (min-width: 1280px) and
+// (min-height: 840px)`: 11 x 12 px padding, 9 px gap, a 20 px strip, a
+// 14 px name).
 export component ThemeCard {
     in property <string> name;
     in property <string> description;
     in property <[color]> swatches;
     in property <bool> active;
+    in property <bool> large;
     in property <bool> enabled <=> press.enabled;
     callback clicked <=> press.clicked;
     property <bool> lifted: press.hovered && root.enabled;
@@ -224,30 +228,30 @@ export component ThemeCard {
                 drop-shadow-color: Theme.p.accent-glow;
             }
             Rectangle {
-                border-width: 1px;
+                border-width: Theme.hairline;
                 border-radius: 8px;
                 border-color: Theme.dim(root.active ? Theme.p.accent : root.lifted ? Theme.p.accent-soft : Theme.p.border, root.enabled);
                 background: Theme.inset(0.32);
             }
             VerticalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-top: 9px;
-                padding-bottom: 9px;
-                spacing: 7px;
+                padding-left: (root.large ? 12px : 9px) + Theme.hairline;
+                padding-right: (root.large ? 12px : 9px) + Theme.hairline;
+                padding-top: (root.large ? 11px : 8px) + Theme.hairline;
+                padding-bottom: (root.large ? 11px : 8px) + Theme.hairline;
+                spacing: root.large ? 9px : 7px;
                 Rectangle {
-                    height: 12px;
+                    height: root.large ? 20px : 12px;
                     border-radius: 4px;
                     clip: true;
                     HorizontalLayout {
-                        padding: 1px;
+                        padding: Theme.hairline;
                         for swatch in root.swatches: Rectangle {
                             horizontal-stretch: 1;
                             background: swatch;
                         }
                     }
                     Rectangle {
-                        border-width: 1px;
+                        border-width: Theme.hairline;
                         border-radius: 4px;
                         border-color: Theme.line(0.28);
                     }
@@ -256,6 +260,7 @@ export component ThemeCard {
                     spacing: 2px;
                     Label {
                         text: root.name;
+                        font-size: root.large ? 14px : 13px;
                         font-weight: Theme.weight-strong;
                         color: Theme.p.text;
                     }
@@ -268,9 +273,9 @@ export component ThemeCard {
                 }
             }
             if root.active: Rectangle {
-                x: parent.width - 1px - 8px - 16px;
+                x: parent.width - Theme.hairline - 8px - 16px;
                 // `top: 26px` from inside the 1 px border.
-                y: 27px;
+                y: Theme.hairline + 26px;
                 width: 16px;
                 height: 16px;
                 border-radius: 8px;
