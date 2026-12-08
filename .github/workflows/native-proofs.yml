@@ -297,7 +297,7 @@ jobs:
   look:
     name: Native proofs, look (Windows)
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       LOOK: ${{ github.workspace }}\proofs-look
       WEBVIEW2_DEBUG_PORT: "9222"
@@ -413,7 +413,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
           # Stage 4: the History page in each pictured state beside today's.
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100"
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100" -ReportOnly
           if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       # Every control and state from today's app, then the same from the
@@ -481,7 +481,39 @@ jobs:
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150"
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150" -ReportOnly
+          if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
+
+      # Stage 4: the History page at 125 percent too (today's app built once
+      # more with WebView2 told to draw at 1.25), at Standard's 1120 x 760.
+      - name: The History page beside today's at 125%
+        shell: pwsh
+        run: |
+          $overlay = Get-Content $env:DEBUG_CONFIG -Raw | ConvertFrom-Json
+          foreach ($window in $overlay.app.windows) { $window.additionalBrowserArgs += " --force-device-scale-factor=1.25" }
+          $scaledConfig = "$env:RUNNER_TEMP\tauri.webview-debug-125.conf.json"
+          $overlay | ConvertTo-Json -Depth 20 | Set-Content $scaledConfig -Encoding utf8
+          Push-Location app
+          try {
+            npm run tauri -- build --no-bundle `
+              --config src-tauri/tauri.dev-flavor.conf.json `
+              --config src-tauri/tauri.e2e.conf.json `
+              --config $scaledConfig
+            if ($LASTEXITCODE -ne 0) { throw "The build of today's app at 125% failed" }
+          }
+          finally { Pop-Location }
+          $today = "$env:LOOK\frame\today-125"
+          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+          try {
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1.25 --history $env:HISTORY_FIXTURES --only-history
+            if ($LASTEXITCODE -ne 0) { throw "Capturing today's History page failed" }
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.25 -Width 1120 -Height 760 -Out "$env:LOOK\history\125" -ReportOnly
           if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       - name: Measure every pair
@@ -492,6 +524,21 @@ jobs:
           $fonts = "$env:WINDIR\Fonts"
           @{ segoeUiVariable = (Test-Path "$fonts\SegUIVar.ttf"); segoeUi = (Test-Path "$fonts\segoeui.ttf"); consolas = (Test-Path "$fonts\consola.ttf"); inter = [bool](Get-ChildItem $fonts -Filter "Inter*" -ErrorAction SilentlyContinue); os = (Get-CimInstance Win32_OperatingSystem).Caption + " " + (Get-CimInstance Win32_OperatingSystem).Version } |
             ConvertTo-Json | Set-Content "$env:LOOK\machine.json" -Encoding utf8
+
+      # The History look ran report-only so every scale was drawn; its checks
+      # (each picture there, every box within a device pixel) gate here.
+      - name: The History page's look checks
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($pct in @("100", "125", "150")) {
+            $file = "$env:LOOK\history\$pct\report.json"
+            if (-not (Test-Path $file)) { $failed += "no History look report at $pct%"; continue }
+            $r = Get-Content -Raw $file | ConvertFrom-Json
+            if ($r.stopped) { $failed += "$pct%: the run stopped: $($r.stopped)" }
+            foreach ($c in $r.checks) { Write-Host "$($c.result.ToUpper()) $($c.id): $($c.evidence)"; if ($c.result -ne "pass") { $failed += "$pct% $($c.id)" } }
+          }
+          if ($failed.Count) { throw "History look: $($failed -join '; ')" }
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

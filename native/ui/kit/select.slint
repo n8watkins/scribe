@@ -20,7 +20,7 @@ export component DropDown {
     min-height: Theme.control-height;
     preferred-height: Theme.control-height;
     // `select` sizes to its longest option, plus its padding.
-    preferred-width: longest.preferred-width + 8px + 26px + 2px;
+    preferred-width: longest.preferred-width + 8px + 26px + 2 * Theme.hairline;
     min-width: 60px;
     accessible-role: combobox;
     accessible-label: root.label;
@@ -86,14 +86,14 @@ export component DropDown {
             return reject;
         }
         Rectangle {
-            border-width: 1px;
+            border-width: Theme.hairline;
             border-radius: Theme.radius-control;
             border-color: Theme.fade(press.has-focus ? Theme.p.accent : Theme.p.border, root.keep);
             background: Theme.fade(Theme.p.bg-elevated, root.keep);
             Label {
-                x: 9px;
+                x: 8px + Theme.hairline;
                 y: (parent.height - self.height) / 2;
-                width: parent.width - 9px - 27px;
+                width: parent.width - 8px - Theme.hairline - 27px;
                 text: root.options[root.current];
                 color: Theme.fade(Theme.p.text, root.keep);
             }

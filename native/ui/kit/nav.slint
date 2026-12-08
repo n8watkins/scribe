@@ -110,12 +110,13 @@ export component Tabs {
         background: Theme.card-gradient;
     }
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-card;
         border-color: Theme.p.border;
     }
+    // 5 px of padding inside the border.
     HorizontalLayout {
-        padding: 6px;
+        padding: 5px + Theme.hairline;
         spacing: 6px;
         alignment: start;
         for tab[i] in root.tabs: tb := Rectangle {
@@ -146,7 +147,7 @@ export component Tabs {
                     return reject;
                 }
                 Rectangle {
-                    border-width: 1px;
+                    border-width: Theme.hairline;
                     border-radius: Theme.radius-control;
                     border-color: tb.on ? Theme.p.accent : press.hovered ? Theme.p.accent-soft : transparent;
                     background: tb.on ? Theme.p.accent : transparent;
@@ -155,8 +156,8 @@ export component Tabs {
                     drop-shadow-color: tb.on ? Theme.p.accent-soft : transparent;
                     animate background, border-color { duration: Theme.quick; easing: ease; }
                     row := HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
+                        padding-left: 11px + Theme.hairline;
+                        padding-right: 11px + Theme.hairline;
                         spacing: 6px;
                         Icon {
                             y: (parent.height - self.height) / 2;

@@ -54,6 +54,13 @@ public static class W {
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
+  // Every visible top-level window of the process (a pop-up, such as a
+  // calendar, may be a window of its own).
+  public static IntPtr[] Handles(uint pid) {
+    var list = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
+    return list.ToArray();
+  }
   public static string[] Windows(uint pid) {
     var list = new System.Collections.Generic.List<string>();
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); list.Add(s.ToString() + "|" + (IsWindowVisible(h) ? "1" : "0")); } return true; }, IntPtr.Zero);
@@ -358,6 +365,13 @@ function Describe($e) {
 function All-Els($h) { @((Root $h).FindAll($Desc, [Windows.Automation.Condition]::TrueCondition)) }
 function Find-El($h, [string]$name, [string]$type) {
   foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq $name -and (Type-Name $e) -eq $type) { return $e } } catch {} }
+  $null
+}
+# The same in every window of the shell: the main window first, then its
+# pop-ups.
+function Find-Anywhere($h, [string]$name, [string]$type) {
+  $e = Find-El $h $name $type; if ($e) { return $e }
+  foreach ($w in [W]::Handles([uint32]$script:proc.Id)) { if ($w -ne $h) { $e = Find-El $w $name $type; if ($e) { return $e } } }
   $null
 }
 function Find-All($h, [string]$type) { @(foreach ($e in (All-Els $h)) { try { if ((Type-Name $e) -eq $type) { $e } } catch {} }) }

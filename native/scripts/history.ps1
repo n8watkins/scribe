@@ -168,6 +168,44 @@ function Run-Proofs {
     Check "H" "date-filter" "The To date by keyboard filters the list, and Delete clears it" (Verdict ($none -and $heard -and $all -and $value -match '^\d\d/\d\d/\d{4}$')) "Down on the year set To to '$value' (a year back from today): no entries ($none), the engine searched with a 'to' bound ($heard); Delete emptied the field and the 12 came back: $all"
   }
 
+  Try-Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" {
+    Fresh-History $h
+    # To a year back from today, by keyboard.
+    Click-El (Find-El $h "Filter to date" "Edit"); Press "Right"; Press "Right"; Press "Down"
+    $to = (Describe (Find-El $h "Filter to date" "Edit")).value
+    # From's calendar opens on today's month: every day is after To.
+    # F4 opens a date field's calendar (Space is the field's own click).
+    Click-El (Find-El $h "Filter from date" "Edit"); Press "F4"; Start-Sleep -Milliseconds 600
+    $now = Get-Date
+    $month = (Get-Culture).DateTimeFormat.GetMonthName($now.Month)
+    $todayDay = Find-Anywhere $h "$($now.Day) $month $($now.Year)" "Button"
+    $todayOff = $todayDay -and -not $todayDay.Current.IsEnabled
+    Click-El $todayDay; Start-Sleep -Milliseconds 400
+    $stillEmpty = -not (Describe (Find-El $h "Filter from date" "Edit")).value
+    # Twelve months back, To's month: the days up to To are offered, the
+    # ones after it are not; a click on the first sets From.
+    for ($i = 0; $i -lt 12; $i++) { Click-El (Find-Anywhere $h "Previous month" "Button") }
+    $lastMonth = (Get-Culture).DateTimeFormat.GetMonthName($now.Month)
+    $y = $now.Year - 1
+    $first = Find-Anywhere $h "1 $lastMonth $y" "Button"
+    $after = Find-Anywhere $h "$([math]::Min(28, $now.Day + 1)) $lastMonth $y" "Button"
+    $firstOn = $first -and $first.Current.IsEnabled
+    $afterOff = ($now.Day -ge 28) -or ($after -and -not $after.Current.IsEnabled)
+    Click-El $first; Start-Sleep -Milliseconds 400
+    $from = (Describe (Find-El $h "Filter from date" "Edit")).value
+    # To's calendar (on To's month) now offers nothing before From: the
+    # month before shows none.
+    Click-El (Find-El $h "Filter to date" "Edit"); Press "F4"; Start-Sleep -Milliseconds 600
+    $prevMonth = (Get-Culture).DateTimeFormat.GetMonthName((($now.Month + 10) % 12) + 1)
+    Click-El (Find-Anywhere $h "Previous month" "Button")
+    $yb = if ($now.Month -eq 1) { $y - 1 } else { $y }
+    $beforeFrom = Find-Anywhere $h "15 $prevMonth $yb" "Button"
+    $beforeOff = $beforeFrom -and -not $beforeFrom.Current.IsEnabled
+    # A click outside closes the calendar.
+    Click-At ($client.x + 500) ($client.y + 55); Start-Sleep -Milliseconds 300
+    Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" (Verdict ($todayOff -and $stillEmpty -and $firstOn -and $afterOff -and $from -match '^\d\d/01/\d{4}$' -and $beforeOff)) "To set to '$to'; in From's calendar today ($($now.Day) $month $($now.Year)) is off: $todayOff, and a click on it left From empty: $stillEmpty; twelve months back the 1st is offered: $firstOn and the day after To is not: $afterOff; a click on the 1st set From to '$from'; in To's calendar a day before From (15 $prevMonth $yb) is off: $beforeOff"
+  }
+
   Try-Check "H" "sort" "Sort by keyboard: Oldest puts the oldest first" {
     Fresh-History $h
     Click-El (Find-El $h "Filter to date" "Edit"); Press "Tab"
@@ -439,17 +477,44 @@ function Run-Look {
         $tb.Dispose()
       } else { $pair.missing = "no picture of today's $scene in $theme" }
       # Where the parts are (Midnight), in logical pixels, beside today's.
-      if ($theme -eq "midnight" -and $g) {
+      if ($theme -eq "midnight" -and $g -and $scene -eq "filled") {
+        # Box by box, in device pixels from the client area's corner: the
+        # native box from UI Automation (unrounded), today's from its CSS
+        # box times the scale, and how far each edge is apart.
         $c = Client $h
-        $where = { param($e) if (-not $e) { return $null }; $r = Rect-Of $e; @([math]::Round(($r.x - $c.x) / $fac, 2), [math]::Round(($r.y - $c.y) / $fac, 2), [math]::Round($r.w / $fac, 2), [math]::Round($r.h / $fac, 2)) }
-        $pair.positions = [ordered]@{
-          search = [ordered]@{ native = (& $where (Find-El $h "Search transcripts" "Edit")); today = $g.search }
-          clear = [ordered]@{ native = (& $where (Btn $h "Clear all")); today = $g.clear }
-          settings = [ordered]@{ native = (& $where (Btn $h "Settings")); today = $g.settings }
-          selectAll = [ordered]@{ native = (& $where (Btn $h "Select all")); today = $g.selectAll }
-          list = [ordered]@{ native = (& $where (Find-El $h "Transcript archive" "List")); today = $g.list }
-          firstRow = [ordered]@{ native = (& $where ((Rows $h) | Select-Object -First 1)); today = $(if ($g.rows) { $g.rows[0] }) }
+        $rowsNow = Rows $h
+        $parts = [ordered]@{
+          tabStrip = @((Find-El $h "History" "Tab"), $g.tabs)
+          tab = @((Find-El $h "Dictations" "TabItem"), $g.tab)
+          searchInput = @((Find-El $h "Search transcripts" "Edit"), $g.searchInput)
+          clearAll = @((Btn $h "Clear all"), $g.clear)
+          settings = @((Btn $h "Settings"), $g.settings)
+          from = @((Find-El $h "Filter from date" "Edit"), $g.filters[0])
+          to = @((Find-El $h "Filter to date" "Edit"), $g.filters[1])
+          sortSelect = @((Find-El $h "Sort transcripts" "ComboBox"), $g.sortSelect)
+          combine = @((Btn $h "Combine (0)"), $g.combine)
+          selectAll = @((Btn $h "Select all"), $g.selectAll)
+          list = @((Find-El $h "Transcript archive" "List"), $g.list)
+          firstRow = @($(if ($rowsNow.Count -gt 0) { $rowsNow[0] }), $(if ($g.rows) { $g.rows[0] }))
+          secondRow = @($(if ($rowsNow.Count -gt 1) { $rowsNow[1] }), $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] }))
+          previous = @((Btn $h "Previous"), $g.previous)
         }
+        $pair.boxes = [ordered]@{}; $worst = 0.0; $unmeasured = @()
+        foreach ($k in $parts.Keys) {
+          $e = $parts[$k][0]; $t = $parts[$k][1]
+          if (-not $e -or -not $t) { $unmeasured += $k; continue }
+          $r = $e.Current.BoundingRectangle
+          $n = @(($r.X - $c.x), ($r.Y - $c.y), ($r.X - $c.x + $r.Width), ($r.Y - $c.y + $r.Height))
+          $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
+          $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
+          # The search's text input is the field's text line, not today's
+          # 28 px input box: only its left and right edges are compared.
+          $edges = if ($k -eq "searchInput") { @(0, 2) } else { @(0, 1, 2, 3) }
+          foreach ($i in $edges) { $worst = [math]::Max($worst, [math]::Abs($apart[$i])) }
+          $pair.boxes[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
+        }
+        $pair.boxesWorst = $worst; $pair.boxesUnmeasured = $unmeasured
+        $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; unmeasured = $unmeasured; parts = $pair.boxes }
       }
       $nb.Dispose()
       if ($scene -eq "delete") { Press "Escape" }
@@ -461,6 +526,9 @@ function Run-Look {
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
   Check "L" "history-look-$pct" "The History page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 14)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  $boxes = $report.look["boxes$pct"]
+  $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
+  Check "L" "history-boxes-$pct" "Every measured box of the filled page within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { $boxes.worstDevicePx }) device px; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
   Stop-Shell
 }
 

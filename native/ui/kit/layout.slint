@@ -186,12 +186,12 @@ export component Card {
     }
     Rectangle {
         border-radius: Theme.radius-card;
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-color: Theme.p.border;
         background: Theme.card-gradient;
     }
     VerticalLayout {
-        padding: root.inset + 1px;
+        padding: root.inset + Theme.hairline;
         spacing: 0px;
         if root.title != "": VerticalLayout {
             padding-bottom: 8px;
@@ -226,16 +226,16 @@ export component SettingRow {
     accessible-description: root.description;
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.line(0.13);
         background: Theme.inset(0.32);
     }
     HorizontalLayout {
-        padding-top: 9px;
-        padding-bottom: 9px;
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-top: 8px + Theme.hairline;
+        padding-bottom: 8px + Theme.hairline;
+        padding-left: 9px + Theme.hairline;
+        padding-right: 9px + Theme.hairline;
         spacing: 8px;
         words := VerticalLayout {
             alignment: center;
@@ -296,16 +296,16 @@ export component SettingBlock {
     accessible-description: root.description;
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.line(0.13);
         background: Theme.inset(0.32);
     }
     VerticalLayout {
-        padding-top: 9px;
-        padding-bottom: 9px;
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-top: 8px + Theme.hairline;
+        padding-bottom: 8px + Theme.hairline;
+        padding-left: 9px + Theme.hairline;
+        padding-right: 9px + Theme.hairline;
         spacing: 8px;
         VerticalLayout {
             spacing: 1px;
@@ -342,16 +342,16 @@ export component ListRow {
     in property <length> padding-y: 8px;
     accessible-role: list-item;
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: root.selected ? Theme.p.accent-soft : Theme.line(0.13);
         background: root.selected ? Theme.p.accent-glow : Theme.inset(0.32);
     }
     HorizontalLayout {
-        padding-left: root.padding-x + 1px;
-        padding-right: root.padding-x + 1px;
-        padding-top: root.padding-y + 1px;
-        padding-bottom: root.padding-y + 1px;
+        padding-left: root.padding-x + Theme.hairline;
+        padding-right: root.padding-x + Theme.hairline;
+        padding-top: root.padding-y + Theme.hairline;
+        padding-bottom: root.padding-y + Theme.hairline;
         spacing: 8px;
         @children
     }

@@ -212,6 +212,59 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
+    // The filled page's boxes at 100, 125 and 150 percent, at the window
+    // sizes the Windows look compares (`scripts/history.ps1 -Look`), for the
+    // comparison with today's in headless Chromium.
+    if let Some(folder) = std::env::var_os("SCRIBE_HISTORY_PICTURES") {
+        for (scale, w, h) in [
+            (1.0f32, 1120u32, 760u32),
+            (1.25, 1120, 760),
+            (1.5, 960, 660),
+        ] {
+            let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+            main.use_history(
+                Arc::new(FixtureHistory::new(12, None)),
+                Arc::new(FixturePlayer::new(None, true)),
+            );
+            main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
+            main.open_without_focus().unwrap();
+            let window = windows.borrow_mut().pop().expect("the window's adapter");
+            let ui = main.window().unwrap();
+            let t = ui.global::<Theme>();
+            t.set_font_family("Inter".into());
+            t.set_ascent(1984.0 / 2048.0);
+            t.set_descent(494.0 / 2048.0);
+            t.set_static_weights(false);
+            window.dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            window.set_size(PhysicalSize::new(
+                (w as f32 * scale).round() as u32,
+                (h as f32 * scale).round() as u32,
+            ));
+            // `SCRIBE_HISTORY_WHOLE_PIXEL_BORDERS=0`: the borders as they
+            // were before Stage 4 (one logical pixel at every scale), for
+            // the before-and-after numbers.
+            let whole =
+                std::env::var("SCRIBE_HISTORY_WHOLE_PIXEL_BORDERS").map_or(true, |v| v != "0");
+            main.navigate(Page::History);
+            let page = main.history().expect("the page opened");
+            page.wait_idle();
+            show::show(&ui, &page.model().view());
+            advance(Duration::from_secs(1));
+            // After the window took its size (which sets the scale itself).
+            t.set_device_scale(if whole { scale } else { 1.0 });
+            advance(Duration::from_secs(1));
+            assert!((t.get_device_scale() - if whole { scale } else { 1.0 }).abs() < 1e-6);
+            write_geometry(
+                &ui,
+                &Path::new(&folder)
+                    .join(format!("filled-geometry-{}.json", (scale * 100.0) as u32)),
+            );
+            main.close();
+            advance(Duration::from_millis(50));
+        }
+    }
     pictures
 }
 
@@ -227,6 +280,7 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
     };
     for label in [
         "History",
+        "Dictations",
         "Search transcripts",
         "Clear all",
         "Settings",
@@ -250,6 +304,20 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
     }
     for (i, e) in ElementHandle::find_by_element_type_name(ui, "HistoryItem").enumerate() {
         put(format!("row {i}"), &e);
+    }
+    // The boxes that have no name of their own: the page's two cards, the
+    // tab strip, the fields.
+    for kind in [
+        "Panel",
+        "Tabs",
+        "SearchField",
+        "DateFilter",
+        "SortField",
+        "SelectAll",
+    ] {
+        for (i, e) in ElementHandle::find_by_element_type_name(ui, kind).enumerate() {
+            put(format!("{kind} {i}"), &e);
+        }
     }
     for e in ElementHandle::find_by_element_type_name(ui, "Button")
         .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))

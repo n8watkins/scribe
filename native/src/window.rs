@@ -204,6 +204,15 @@ pub fn text_stroke(scale: f32) -> f32 {
     device / scale.max(0.5)
 }
 
+/// The window's scale, for the frame and for the kit's borders
+/// (`Theme.hairline`: one device pixel at 125% and 150%, as Chromium draws a
+/// 1 px border).
+fn set_scale(ui: &ScribeWindow) {
+    let scale = ui.window().scale_factor();
+    ui.set_device_scale(scale);
+    ui.global::<Theme>().set_device_scale(scale);
+}
+
 fn set_text_stroke(ui: &ScribeWindow) {
     if on_winit() && cfg!(windows) {
         ui.global::<Theme>()
@@ -911,7 +920,7 @@ impl Inner {
                 reveal(&ui);
             }
         }
-        ui.set_device_scale(ui.window().scale_factor());
+        set_scale(&ui);
         let shown = ui.window().size().to_logical(ui.window().scale_factor());
         *self.size.lock().unwrap_or_else(PoisonError::into_inner) =
             logical(shown.width, shown.height);
@@ -1063,7 +1072,7 @@ impl Inner {
         ui.on_resized(move |width, height| {
             *size.lock().unwrap_or_else(PoisonError::into_inner) = logical(width, height);
             if let Some(ui) = window.upgrade() {
-                ui.set_device_scale(ui.window().scale_factor());
+                set_scale(&ui);
                 set_text_stroke(&ui);
             }
         });

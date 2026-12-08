@@ -76,9 +76,13 @@ export async function geometry(page) {
     };
     return {
       tabs: box(q(".page-tabs")),
+      tab: box(q(".page-tabs .settings-tab.is-active")),
+      dates: [...document.querySelectorAll(".filter-field input")].map(box),
+      sortSelect: box(q(".filter-field select")),
       toolbar: box(cards[0]),
       archive: box(cards[1]),
       search: box(q(".search-field")),
+      searchInput: box(q(".search-field input")),
       clear: box(q(".toolbar-row .danger")),
       settings: box(q(".toolbar-row .ghost-button")),
       filters: [...document.querySelectorAll(".filter-field")].map(box),
@@ -96,6 +100,7 @@ export async function geometry(page) {
         actions: box(row.querySelector(".row-actions")),
       },
       pages: box(q(".pagination-row")),
+      previous: box(q(".pagination-row button")),
       empty: box(q(".view-history .empty-state")),
       preview: box(q(".combine-panel")),
       dialog: box(q(".modal-panel")),
