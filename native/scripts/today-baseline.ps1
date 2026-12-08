@@ -12,6 +12,7 @@
 #                                 screens and the History scenes
 #                                 (gallery/web/frame-capture.mjs)
 #   <Out>\frame\today-125         the History scenes only
+#   (each also the Microphone scenes, frame-capture.mjs --microphone)
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -84,7 +85,7 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
   With-App $exe {
-    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @extra
+    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures --microphone @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }
 }
