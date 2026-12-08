@@ -152,6 +152,20 @@ const memTable = mem.length
       .join("")}</tbody></table>`
   : "<p class=\"none\">No memory figures in this run.</p>";
 
+// The table's first open and close in a sentence.
+const mb = (n) => `${Math.round(n * 10) / 10} MB`;
+const memWords = (() => {
+  const s = report.memory?.summary;
+  if (!s || s.idlePrivateWorkingSetMb == null) return "";
+  const opened = s.openPrivateWorkingSetMb - s.idlePrivateWorkingSetMb;
+  const back = s.openPrivateWorkingSetMb - s.closedPrivateWorkingSetMb;
+  const openedCommit = s.openPrivateBytesMb - s.idlePrivateBytesMb;
+  const backCommit = s.openPrivateBytesMb - s.closedPrivateBytesMb;
+  return `<p class="note">By private working set: opening the window added ${mb(opened)} to the ${mb(s.idlePrivateWorkingSetMb)} of a shell whose window was never opened; closing it gave back ${mb(back)}, and ${mb(opened - back)} stayed. By private bytes: opening added ${mb(openedCommit)} to ${mb(s.idlePrivateBytesMb)}, closing gave back ${mb(backCommit)}, and ${mb(openedCommit - backCommit)} stayed. The plan's mark for the real main window is about 10 MB or less on top of idle (<code>docs/NATIVE-PHASE3.md</code>); this proof window is smaller than that window will be.</p>`;
+})();
+const treeCount = report.keyboard?.tree;
+const treeWords = treeCount ? `<p class="note">The window's tree has ${treeCount.elements} elements; ${treeCount.unnamed} have no name${treeCount.unnamed ? ` (said as ${(Array.isArray(treeCount.unnamedSaidAs) ? treeCount.unnamedSaidAs : [treeCount.unnamedSaidAs]).map((x) => `"${esc(x)}"`).join(", ")})` : ""}. The first run of these proofs found 31 nameless "region" elements among 46: the Kit's labels, focus rings and wrappers. They were removed from the tree in this pull request.</p>` : "";
+
 // ---- the pairs ---------------------------------------------------------------
 const cell = (scale, theme, control, state, side) => path.join(LOOK, side, scale, control, `${state}-${theme}.png`);
 function pairBlock(control, state, theme) {
@@ -290,6 +304,7 @@ ${list(LOOK_NOTES.summary(results, { l100, l150, fontsWeb, fontsKit, machine, LI
 <div class="scroll"><table class="data"><thead><tr><th>Tab</th><th>Control type</th><th>Said as</th><th>Name</th><th>Reports it can take focus</th><th>Reports it has focus</th><th>State</th></tr></thead><tbody>${stops}</tbody></table></div>
 <div class="shots">${shot("focus-row-focused.png", "Row 1 with the keyboard focus (twice the size)", 2)}${shot("focus-row-unfocused.png", "Row 1 without it", 2)}</div>
 <div class="shots">${shot("keyboard-search.png", 'After typing "dentist" in the search field')}${shot("keyboard-end-row.png", "After End: the last row, scrolled into view")}</div>
+${treeWords}
 <details><summary>The whole accessibility tree of the window, as UI Automation gives it</summary><pre>${esc(tree)}</pre></details>
 </section>
 
@@ -309,6 +324,7 @@ ${scaleShots}
 <section id="memory"><h2>Memory in detail</h2>
 <p class="note">Measured on the runner, with the real engine running and no speech model loaded. The first row is the shell started as at sign-in, its window never opened. The two measures differ: private working set is what Task Manager shows; private bytes (commit) is larger because it counts memory the process has reserved but Windows has not put in RAM.</p>
 <div class="scroll">${memTable}</div>
+${memWords}
 </section>
 
 <section id="unchecked"><h2>What nobody checked</h2>

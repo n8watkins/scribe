@@ -460,9 +460,11 @@ try {
     $unnamed = @($every | Where-Object { -not $_.name })
     $unnamedControl = @($unnamed | Where-Object { $_.control })
     $report.keyboard.tree = [ordered]@{ elements = $every.Count; unnamed = $unnamed.Count; unnamedInControlView = $unnamedControl.Count; unnamedSaidAs = @($unnamed | ForEach-Object { $_.said } | Select-Object -Unique) }
-    $ok = ($missing.Count -eq 0) -and ($rows.Count -ge 4) -and $switchOk
+    # A nameless element in the control view is one a screen reader stops on and cannot say.
+    $ok = ($missing.Count -eq 0) -and ($rows.Count -ge 4) -and $switchOk -and ($unnamedControl.Count -eq 0)
+    $nameless = if ($unnamed.Count) { "$($unnamed.Count) of the tree's $($every.Count) elements have no name (said as '$(@($unnamed | ForEach-Object { $_.said } | Select-Object -Unique) -join "', '")'), $($unnamedControl.Count) of them in the control view a screen reader walks" } else { "every one of the tree's $($every.Count) elements has a name" }
     $said = ($found | ForEach-Object { "$($_.part): $($_.said) '$($_.name)'" }) -join "; "
-    Check "B" "roles" "Roles and names in the UI Automation tree" (Verdict $ok) "$said; $($rows.Count) rows in the tree as list items (only the rows in view are in the tree), the first '$($rowSample.name)' (said as '$($rowSample.said)', patterns $($rowSample.patterns -join ','))$(if ($missing.Count) { '; MISSING: ' + ($missing -join ', ') })$(if (-not $switchOk) { '; the switch has no Toggle pattern' }). Also in the tree: $($unnamed.Count) of its $($every.Count) elements have no name (said as '$(@($unnamed | ForEach-Object { $_.said } | Select-Object -Unique) -join "', '")'), $($unnamedControl.Count) of them in the control view a screen reader walks; and before it has the focus the switch reports that it cannot take it (focusable: $($switch.focusable)), though Tab reaches it"
+    Check "B" "roles" "Roles and names in the UI Automation tree" (Verdict $ok) "$said; $($rows.Count) rows in the tree as list items (only the rows in view are in the tree), the first '$($rowSample.name)' (said as '$($rowSample.said)', patterns $($rowSample.patterns -join ','))$(if ($missing.Count) { '; MISSING: ' + ($missing -join ', ') })$(if (-not $switchOk) { '; the switch has no Toggle pattern' }). Also: $nameless; and before it has the focus the switch reports that it cannot take it (focusable: $($switch.focusable)), though Tab reaches it"
   }
 
   # The Tab order from nothing focused: every stop UI Automation reports.
