@@ -133,6 +133,8 @@ export component PillWindow inherits Window {
     // clamps the window to 80..150 (the React code measures the same way).
     out property <length> live-natural: live-clip.natural-height;
     out property <length> confirm-natural: confirm-clip.natural-height;
+    // The width Slint lays the pill out at, for the log.
+    out property <length> width-seen: root.width;
 
     callback press();
     callback drag-moved();
@@ -140,6 +142,15 @@ export component PillWindow inherits Window {
     callback copy();
     // A screen reader's "click" on the pill: the same as a click.
     callback activate();
+    // The text's natural height changed (new words, or a new width once the
+    // window took its size): Rust fits the window to it again.
+    callback text-resized();
+    changed live-natural => {
+        root.text-resized();
+    }
+    changed confirm-natural => {
+        root.text-resized();
+    }
 
     property <bool> is-text: layout == PillLayout.text;
     property <bool> is-dot: layout == PillLayout.dot;

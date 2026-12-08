@@ -614,7 +614,10 @@ try {
     $bmp = Shot-Pill "pill-confirm"; $bmp.Dispose()
     Dump-Pill "confirm" | Out-Null
     $r = Pill-Rect
-    $ok = $words -and ($names -contains "Copy")
+    # The clip's sentence is three lines of the pill's text: the window fits
+    # them (the head and three lines, about 110 px), short of the 150 px
+    # a longer one is held to.
+    $ok = $words -and ($names -contains "Copy") -and $r.w -eq 320 -and $r.h -lt 150
     Check "D" "transcribed" "Whisper transcribes the clip; the pill confirms it with the words" (Verdict $ok) "the pill says: $(($names | Where-Object { $_ }) -join ' / '); window $($r.w)x$($r.h)"
   }
   Try-Check "D" "pasted" "The words are pasted into the app that had the focus" {

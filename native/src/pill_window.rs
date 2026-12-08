@@ -382,15 +382,21 @@ impl Controller {
         } else {
             8.0 + 2.0 + 20.0 + 28.0 + 6.0
         };
-        let natural = browser_text_height(if view.confirming {
+        let slint_height = if view.confirming {
             ui.get_confirm_natural()
         } else {
             ui.get_live_natural()
-        });
+        };
+        let natural = browser_text_height(slint_height);
         let desired = (chrome + natural).clamp(Layout::Text.size().1, TEXT_MAX_HEIGHT);
         if (desired - self.height).abs() < 2.0 {
             return;
         }
+        log::debug!(
+            "The pill's text layout goes from {} to {desired} px ({slint_height} px of text, the window {} px wide)",
+            self.height,
+            ui.get_width_seen()
+        );
         let scale = self.scale();
         let bounds = self.bounds();
         let y = place::anchored_y(bounds.y, phys(self.height, scale), phys(desired, scale));
@@ -620,6 +626,12 @@ impl Controller {
         });
         ui.on_activate(|| {
             with(Controller::on_click);
+        });
+        // Out of the property change, on the next turn of the event loop.
+        ui.on_text_resized(|| {
+            Timer::single_shot(Duration::ZERO, || {
+                with(Controller::grow);
+            });
         });
         // A native window on Windows; Slint's own calls anywhere else, and
         // on Slint's headless platform (the tests) on Windows too.

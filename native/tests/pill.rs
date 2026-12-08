@@ -331,6 +331,30 @@ fn the_pill_follows_a_dictation_in_all_thirteen_states() {
     status(AppStatus::Idle);
     assert!(!shown());
 
+    // The same with a transcript of two or three lines: the pill is the
+    // head and the lines, not the full 150.
+    const MID: &str = "And so, my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.";
+    recording_started(false);
+    status(AppStatus::Recording);
+    status(AppStatus::Transcribing);
+    transcribed(MID);
+    status(AppStatus::Ready);
+    advance(16);
+    let natural = ui().get_confirm_natural();
+    let lines = (natural / 17.4).round();
+    // The head (11 px text, 1.3 line, 8 px of button) and its 6 px gap, the
+    // 30 px of padding and border, the 8 px margin, then the lines.
+    let chrome = 8.0 + 2.0 + 20.0 + (11.0 * 1.3 + 8.0) + 6.0;
+    assert!((2.0..=3.0).contains(&lines), "{natural}");
+    assert_eq!(
+        size(),
+        (320, (chrome + (lines * 17.4).round()).round() as u32),
+        "{lines} lines of transcript ({natural} px in Slint)"
+    );
+    advance(8_000);
+    status(AppStatus::Idle);
+    assert!(!shown());
+
     // Switched off in Settings: nothing shows.
     send(CoreEvent::SettingsChanged(AppSettings {
         show_floating_pill: false,
