@@ -619,8 +619,10 @@ impl Controller {
         ui.on_activate(|| {
             with(Controller::on_click);
         });
+        // A native window on Windows; Slint's own calls anywhere else, and
+        // on Slint's headless platform (the tests) on Windows too.
         #[cfg(windows)]
-        {
+        if crate::window::on_winit() {
             // Slint may make the native window after `show` returns: the
             // hook keeps giving the pill's attributes until it exists.
             CREATING.with(|creating| creating.set(true));
@@ -633,13 +635,11 @@ impl Controller {
                 .start(TimerMode::Repeated, Duration::from_millis(5), || {
                     with(Controller::when_made);
                 });
+            return Ok(());
         }
-        #[cfg(not(windows))]
-        {
-            self.ui = Some(ui);
-            self.made = true;
-            log::info!("The pill's window was made");
-        }
+        self.ui = Some(ui);
+        self.made = true;
+        log::info!("The pill's window was made");
         Ok(())
     }
 
