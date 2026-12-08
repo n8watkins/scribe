@@ -24,7 +24,7 @@ use scribe_native::{
     proof::ProofScreen,
     shutdown::EngineShutdown,
     state::ShellState,
-    window::{self, About, MainWindow},
+    window::{self, MainWindow},
 };
 
 /// The exit code after a panic on the UI thread.
@@ -90,8 +90,8 @@ fn main() {
 
 /// What this copy shows.
 enum Screen {
-    /// The Stage 1a status window.
-    Status(MainWindow),
+    /// The main window (Stage 3).
+    Main(MainWindow),
     /// The Stage 1c proof screen (`--proof-screen`).
     Proofs(ProofScreen),
 }
@@ -106,30 +106,20 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         log::error!("The window system could not start: {error}");
         return 1;
     }
-    let data_folder = folders.root().display().to_string();
-    // The status window, or with `--proof-screen` the Stage 1c proof screen,
-    // whose window exists only while it is open.
+    let state = Arc::new(ShellState::new());
+    // The main window, or with `--proof-screen` the Stage 1c proof screen;
+    // either exists only while it is open.
     let screen = if args.proof_screen {
         Screen::Proofs(ProofScreen::new(folders.root()))
     } else {
-        match MainWindow::new(&About {
-            app_name: flavor.display_name(),
-            version: APP_VERSION,
-            data_folder: &data_folder,
-        }) {
-            Ok(window) => Screen::Status(window),
-            Err(error) => {
-                log::error!("The window could not be created: {error}");
-                return 1;
-            }
-        }
+        Screen::Main(MainWindow::new(
+            flavor.is_dev(),
+            state.clone(),
+            args.frame_proof.then(|| folders.root().to_path_buf()),
+        ))
     };
-    let state = Arc::new(ShellState::new());
     let port: Box<dyn WindowPort> = match &screen {
-        Screen::Status(window) => {
-            window.follow(&state);
-            Box::new(window.port())
-        }
+        Screen::Main(window) => Box::new(window.port()),
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
     let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
@@ -140,6 +130,9 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         }
     };
     let _ = HOST.set(host.clone());
+    if let Screen::Main(window) = &screen {
+        window.attach(host.cell().clone());
+    }
 
     let core = match engine::start(host.clone()) {
         Ok(core) => core,
@@ -161,11 +154,13 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     }
     let surfaces = Surfaces;
 
-    // Closing the status window ends the shell (there is no tray to go to
-    // yet). Closing the proof screen destroys its window and nothing else.
-    if let Screen::Status(window) = &screen {
+    // Closing the main window hides it to the tray and destroys it; with
+    // "Minimize to tray" off it ends the shell, as today. Closing the proof
+    // screen destroys its window and nothing else.
+    if let Screen::Main(window) = &screen {
+        window.refresh_settings();
         let host = host.clone();
-        window.on_close(move || host.exit(0));
+        window.on_quit(move || host.exit(0));
     }
     // An installer closing the app (Restart Manager) ends it through the
     // usual exit, which stops the engine; a sign-out ends the process itself.
@@ -190,7 +185,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     if autostart::launched_at_sign_in(&args.rest) {
         log::info!("Started at sign-in; the window stays hidden");
     } else if let Err(error) = match &screen {
-        Screen::Status(window) => window.show_without_focus(),
+        Screen::Main(window) => window.open_without_focus(),
         Screen::Proofs(proofs) => proofs.open(),
     } {
         log::error!("The window could not be shown: {error}");
@@ -304,7 +299,7 @@ fn handle_second_launch(launch: SecondLaunch) {
         return;
     }
     log::info!("Second launch; bringing the window forward");
-    if let Err(error) = host.open_dashboard(None) {
+    if let Err(error) = host.bring_forward() {
         log::warn!("The window could not be brought forward. {}", error.message);
     }
 }

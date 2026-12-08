@@ -17,7 +17,7 @@ Phase 4 puts the Slint build in front of real installs, Windows first, and waits
 It is not Phase 5 either, which retires only the Windows web view build.
 It changes nothing on macOS and Linux, which keep the Tauri app for good.
 
-The inventory has 57 rows: 49 not started, 5 with a trial behind them (`spikes/slint-trial`, fixture data and no engine), and 3 not needed on Windows.
+When this plan was written the inventory had 57 rows (Stage 3 split the settings search and the dialogs into rows of their own): 49 not started, 5 with a trial behind them (`spikes/slint-trial`, fixture data and no engine), and 3 not needed on Windows.
 The engine reaches its shell through one interface of 19 calls (`trait Host` in `crates/scribe-core/src/host.rs`), and the web view reaches the engine through about 84 commands.
 The Slint shell needs an answer for each.
 Phase 2 gives Phase 3 the system pieces for free: logging, the single-copy guard, start at sign-in, hotkeys, notifications, opening links, sounds, and the updater with safe mode.
@@ -102,6 +102,8 @@ Status: built in one lane (pull request #217) and proven on a hosted Windows run
 - Custom title bar, sidebar (4 groups and 14 pages, plus Developer), settings search, close to tray, saved window size, pop-up dialogs, and destroying the window on close so its memory returns.
 - It starts after 1b and Stage 2.
 - The owner sees side-by-side pictures of the empty frame in each theme, and the window-open memory figure.
+
+Status: built in one lane (pull request #221) and proven on a hosted Windows runner; see "Stage 3 results".
 
 ### Stage 4: the 14 pages
 
@@ -293,7 +295,8 @@ What the runs found:
 - **Today's app is drawn in Segoe UI on Windows, not Segoe UI Variable.**
   The style asks for `Inter, "Segoe UI Variable", "Segoe UI"`, but the variable font's family names are "Segoe UI Variable Text", "Display" and "Small", so Chromium does not find it and takes Segoe UI.
   A PC with Inter installed shows Inter.
-  The comparison draws the kit in Segoe UI too; the kit's default font is still "Segoe UI Variable Text".
+  The comparison draws the kit in Segoe UI too.
+  The owner decided on 2026-12-08 that the native font is Segoe UI, what today's app draws in, and Stage 3 made it the kit's default (`Theme.font-family`, with `Theme.static-weights` on).
 - **Bold weights.** Segoe UI has fixed weights.
   For the kit's 750 to 780, DirectWrite takes Bold and Slint takes Black, which made the kit's buttons, segments and badges heavier and several pixels wider.
   `Theme.static-weights` now makes the kit ask for the weight DirectWrite takes.
@@ -430,6 +433,104 @@ Recorded in `docs/PARITY.md` (the pill and tray rows) and `native/README.md` ("K
 
 A hands-on check on a real PC needs the native exe started with a data folder of its own (`native/README.md`, "It runs only in a data folder of its own") and `--hotkeys`, a microphone, and the owner at the keyboard for a few dictations into Notepad: watching that the pill appears without taking the focus, looks like today's over his wallpaper, can be dragged and copied from, and that the tray icon's menu works from where Windows put it.
 It belongs in the Stage 6 checklist.
+
+## Stage 3 results (2026-12-08)
+
+The main window's frame was built in `native/` (pull request #221): `native/ui/frame/` and `native/src/window.rs`, with the pages and routes (`nav.rs`), the settings search (`settings_search.rs`) and the size and place (`placement.rs`) copied from today's window.
+Tests read `navigation.ts` and `settingsSearch.ts`, so a page, a route or a searchable setting added there and not here fails the build.
+Every page is an empty, titled placeholder until Stage 4.
+It was proven on a GitHub-hosted Windows runner (Windows Server 2025, build 26100), never on the owner's PC: the job is "Native proofs, frame (Windows)", which runs `native/scripts/frame.ps1` with real keys and mouse (SendInput), UI Automation and screen pictures, and uploads `report.json`, pictures, accessibility trees and logs as `native-proofs-frame`.
+The figures below are from run 48048191446, where all 26 checks passed.
+A headless test (`native/tests/window.rs`) walks the same paths on every pull request.
+
+### What was proven
+
+- **The title bar.** A real drag moves the window by exactly the pointer's 150 by 60 px; a double click maximizes it to the work area and another restores it; Maximize, Minimize and their restore work; the close button turns red under the pointer; a drag 2 px inside the right edge resizes the window by the drag's 80 px.
+- **The frame's edges.** Every pixel on the four edges of what is seen of the window (the corners Windows 11 rounds left out) is the frame's own, at 100, 125 and 150 percent, restored and maximized (4,328 to 5,832 pixels each time, none off); maximized, the client area is exactly the work area (0,0 1920 x 1032).
+- **The sidebar by keyboard.** From nothing focused, Tab stops on Minimize, Maximize, Close, the search, then each of the 14 entries in order, and Enter or Space opens each one's page; one more Tab reaches Start. The focused entry shows the focus ring.
+- **The sidebar by mouse.** A real click on each of the 14 entries, in a random order, opens its page.
+- **Developer.** With developer settings on, the entry appears between General and About and opens its page; turned off while its page is open, the entry goes and the window goes to Home, as today.
+- **The settings search.** Ctrl+K focuses the field from anywhere, typing "tray" lists "Minimize to tray" first, Enter opens General and the page says which setting it went to; Down picks the second result; a click on a result goes to it; Escape empties the field and leaves it.
+- **The dialogs.** A dialog opens with the focus on its confirm button, Tab and Shift+Tab stay on its two buttons, Ctrl+K does not reach the search behind it, Escape cancels, Enter confirms, a click on the panel keeps it open and a click on the scrim cancels; an information dialog opens on Close.
+- **Closing to the tray.** A real click on the title bar's X destroys the window (no window of that title is left) and the shell keeps running; a second launch opens it again in front, where it was moved to and at the size it was dragged to, on the page it showed. A window closed maximized opens maximized. A window moved where no monitor is (as one left on an unplugged monitor) opens again in the middle of the main monitor's work area.
+- **The foreground.** A second launch brings the window to the front; a plain start with Notepad in front shows the window and leaves Notepad in front.
+- **Scaling.** At 100, 125 and 150 percent a first opening has the size `placement.rs` works out for the work area (1320 x 880, 1120 x 760 and 960 x 660 logical), the measured parts are within 0.6 logical px of their 100 percent places, and keyboard and mouse open pages.
+- **High Contrast.** With High Contrast Black on, the window draws, keyboard and mouse open pages, and a dialog takes the focus and closes with Escape. The frame keeps its own theme; it does not take High Contrast's colors (Stage 6).
+
+### Memory
+
+A runner's figures, not the owner's PC's, for the shell's own process (Task Manager's "Memory" column is the private working set), with no speech model loaded:
+
+| When | Private working set | Private bytes (commit) |
+| --- | --- | --- |
+| Started as at sign-in, window never opened | 2.35 MB | 3.33 MB |
+| Window open (first opening, then three more) | 9.14, 10.83, 10.56, 10.44 MB | 10.46 MB (first) |
+| Window closed, 5 s after (four closes) | 6.63, 6.68, 6.46, 6.38 MB | 8.42 MB (first) |
+| 25 s after the last close | 6.07 MB | 8.79 MB |
+
+Opening the window costs about 7 to 8 MB, under the plan's 10 MB, and closing it gives back about 4 MB; four open and close cycles did not grow it.
+(Earlier runs of the same job measured 4.4 to 4.9 MB 25 s after the last close, as Windows trimmed the working set more.)
+
+### The look beside today's
+
+The Look job draws the frame in all seven themes at today's size beside today's window in WebView2, with the page's own content hidden on today's side (the native pages are empty), at 100 percent (1120 x 760) and 150 percent (960 x 660), into `frame/` of `native-proofs-look`: each pair side by side with the differing pixels in red, the share of differing pixels per region, and where the frame's parts are.
+A pixel differs when a channel is more than 24 of 255 apart.
+
+| Region | 100 percent (7 themes) | 150 percent (7 themes) |
+| --- | --- | --- |
+| Whole window | 0.53 to 0.55% | 0.72 to 0.76% |
+| Title bar | 0.42 to 0.51% | 0.64 to 0.75% |
+| Sidebar | 2.87 to 3.04% | 3.34 to 3.53% |
+| Top bar | 0.66 to 0.77% | 0.89 to 0.96% |
+| Page | 0.00% | 0.00% |
+
+Before the frame and text fixes below, the run the first review looked at had the whole window at 0.9 to 1.1 percent and the sidebar at 3.3 to 4.1 (100 percent).
+
+- Every sidebar entry, the three window buttons and Start are within 0.64 logical px of today's at 100 percent; at 150 percent the entries and buttons are 0.66 px (one device pixel) shorter or narrower, and Start 1.31 px to the right.
+- The "Ctrl K" key cap's left edge is about a pixel from today's.
+
+#### The sidebar's text, measured
+
+Today's computed style (from the page itself, `frame-capture.mjs`) and the frame's are the same for every piece of the sidebar's text: entries `#cbd5e1`, 12.5 px, weight 400, no letter spacing; the open entry `#f8fafc`; group headings `#7e8ea4`, 10 px, weight 700, 0.8 px letter spacing, capitals; the search's placeholder `#757575`, 12 px; the "Ctrl K" cap `#7e8ea4`, 9.5 px, weight 700, monospace (Consolas).
+Both pictures were also measured the same way: each line's ink (pixels more than 40 of 255 from the line's background), its leftmost and rightmost column, how many pixels and how bright.
+
+- **Widths.** No run is wider than today's. At 100 percent 9 of the 19 lines are exactly as wide and 9 are 1 px narrower; "Home" (the open entry) is 2 px narrower and starts 1 px later, and "Use" is 1 px narrower and starts 1 px later: Slint places glyphs at quarter pixels, so a first column that is only partly covered can fall under the 40 level. So the text is not set wider.
+- **Weight.** It was dimmer: the entries had 67 percent of today's ink pixels at 100 percent and 79 percent at 150, and their ink was 9 percent darker. Slint's software renderer draws outlines unhinted at quarter-pixel positions and blends their edges without gamma; DirectWrite snaps stems to whole pixels and draws light-on-dark text heavier. The group headings, at 700, already had today's ink (105 and 93 percent).
+- **The fix.** The kit can now stroke regular-weight text in its own color (`Theme.text-stroke`), and the main window sets half a device pixel below 125 percent and three eighths from there up (`window::text_stroke`). The look job measures 0, 0.25, 0.375 and 0.5 logical px each run; the chosen widths give the entries 97 percent of today's ink at 100 percent and 102 percent at 150, with the same brightness (155 against 156), and leave every width as it was.
+- **What remains.** The sidebar's 2.9 to 3.5 percent are the glyphs' pixels sitting where an unhinted, quarter-pixel outline puts them rather than where a hinted one does: the same letters, a fraction of a pixel apart. The stroke moved that share by a tenth of a point at most. Closing it would take hinting in Slint's renderer (its `swash` scaler is built without it), which is Slint's to change.
+
+What the comparison found and this pull request fixed: the window buttons drawn on the left, the sidebar 10 px too wide, the group headings not in capitals, the Compact window's tighter page padding (`@media (max-height: 660px)`), Ctrl+K arriving from Windows as a control character, a scrim only as big as its dialog, a window opened behind instead of in front (winit makes the window a turn of the event loop after `show`), Slint's `WindowMoveArea` letting the window trail the pointer by its 8 px drag threshold (the title bar now hands the press to Windows at once, as Tauri's drag region does), a clicked button wearing the keyboard focus ring after the window was minimized and restored (the kit's `Pressable` took the window's return as keyboard focus), and, after the first review, two more:
+
+- **The frame's last row was cut off.** winit's frameless window with a shadow moves the client area one device pixel down, so its bottom row lay outside the window (the desktop showed through there) and the top row was dark. The shell now handles `WM_NCCALCSIZE` itself, as Tauri's tao does (`win::frame_window`): invisible resize borders on three sides and, on Windows 11, one pixel on top, so Windows draws the shadow, the rounded corners and the border, and the whole client area is seen; maximized, the client area is the monitor's work area, a pixel short of a taskbar that hides itself. winit sizes such a window as if it had no borders, so the shell gives it the borders too (placement, the minimum size in `WM_GETMINMAXINFO`), and the window is made unseen and shown once it has its frame.
+- **The text was dimmer** (above).
+
+### Differences from today's frame
+
+Recorded in `docs/PARITY.md` (the main window, settings search, dialogs and close-to-tray rows):
+
+- Closing destroys the window and remembers its place, size, maximized state and page while the shell runs; today's hides it. A place on no monitor any more opens in the middle of the main monitor.
+- Tab and Shift+Tab stay inside a dialog; today's lets the focus walk out behind the scrim.
+- A search result opens its page and says which setting it went to (to a screen reader), but cannot scroll to the setting and flash it until the pages exist.
+- The window title is "Scribe" on a stable build, where today's is empty.
+- The sidebar entries are tab items to a screen reader; today's are buttons marked as the current page.
+- The title bar's mark has no glow (`drop-shadow` on an image).
+- Text is unhinted (above); regular-weight text has a stroke of a fraction of a pixel to match today's weight.
+- The search field's placeholder and typed text are a `TextInput`, which takes no stroke: the placeholder has 93 percent of today's ink and is 1 px narrower.
+
+### For Stage 5: the slots
+
+`native/ui/frame/slots.slint` keeps three places in the frame, each empty and taking no room until filled: `TopbarBanner` (between the page's name and its buttons, for the "What's new" banner), `TopbarUpdate` (first among the top bar's buttons, for "Update v…") and `UpdateOverlay` (over the whole window, title bar included).
+The global `FrameSlots` (exported from `shell.slint`) carries `open-about`, `open-general` and `overlay-shown`; while `overlay-shown` is set, Ctrl+K does not move the focus.
+Stage 5 compiles its screens as a unit of their own (`ui/update/screens.slint`), so filling a slot means importing those components into `slots.slint` as well.
+
+### Not checked
+
+- Anything on the owner's PC: memory, the look over his desktop (the shadow and the rounded corners), his monitors.
+- A real drag between monitors with different scales, a real 125 or 150 percent display (the runs set Slint's scale), and Windows' snap layouts flyout on the maximize button.
+- Narrator or NVDA by ear, and whether the frame should follow High Contrast's colors (Stage 6).
+- "Minimize to tray" off on a real window (the headless test covers that closing then quits).
+- The Start, Stop and Discard buttons with a real dictation (they submit the same requests as the tray).
+- The frame in Inter, on a PC that has it installed (today's window draws in Inter there).
 
 ## Stage 5 results (2026-12-08)
 

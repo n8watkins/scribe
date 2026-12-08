@@ -1,0 +1,164 @@
+// The main window's own title bar (`.titlebar` in app/src/App.css, the
+// `TitleBar` of App.tsx): 32 px with its 1 px line under it, the Scribe mark
+// and name (with "DEV" on a Dev build) on the left, and minimize, maximize
+// and close on the right. The bar is where the window is dragged from
+// (Windows moves it and snaps it to the screen's edges and halves), and a
+// double click on it maximizes or restores the window, as on today's.
+import { Theme, Label, Icon, IconName, FocusRing, Pressable } from "../kit/kit.slint";
+
+// `.win-ctl`: 44 px wide, the bar's height, an icon in the middle; under
+// the mouse a faint face (the close button's is red, with white).
+component WindowButton {
+    in property <IconName> icon;
+    in property <length> icon-size;
+    in property <string> label;
+    in property <bool> close;
+    callback clicked <=> press.clicked;
+    width: 44px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            background: press.hovered ? (root.close ? Theme.close-hover : Theme.line(0.16)) : transparent;
+            animate background { duration: 120ms; easing: ease; }
+        }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: root.icon-size;
+            colorize: press.hovered ? (root.close ? #ffffff : Theme.p.text) : Theme.p.text-muted;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: 0px;
+        }
+    }
+}
+
+export component TitleBar {
+    // "Scribe", and "DEV" beside it on a Dev build.
+    in property <bool> dev;
+    // The window's scale, to pick the mark drawn for it.
+    in property <float> device-scale: 1;
+    // The width the window buttons take, which is not caption.
+    out property <length> buttons-width: buttons.width;
+    callback minimize();
+    callback maximize();
+    callback close();
+    // The left button went down on the caption.
+    callback drag();
+    height: 32px;
+
+    // `rgba(var(--scribe-surface-rgb), 0.92)` over the page, and the line
+    // under it (`border-bottom: 1px solid rgba(148, 163, 184, 0.12)`).
+    Rectangle {
+        background: Theme.inset(0.92);
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line(0.12);
+    }
+    // Everything left of the buttons is caption.
+    // A press hands the window to Windows' own move at once, as Tauri's drag
+    // region does: Slint's `WindowMoveArea` waits for an 8 px drag first,
+    // so the window then trailed the pointer by those 8 px (Stage 3 proof).
+    // The shell tells a double click from a drag (`window.rs`).
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width - buttons.width;
+        height: parent.height;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.drag();
+            }
+        }
+    }
+
+    // `.titlebar-brand`: 11 px in, the 18 px mark, 7 px, then the name in
+    // 12 px at 800 (Bold where the font has fixed weights), the accent.
+    brand := HorizontalLayout {
+        x: 11px;
+        y: 0;
+        // Its own width: a layout outside a layout takes its parent's.
+        width: self.preferred-width;
+        height: parent.height - 1px;
+        spacing: 7px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            accessible-role: none;
+            source: root.device-scale >= 1.75 ? @image-url("scribe-mark-36.png")
+                : root.device-scale >= 1.2 ? @image-url("scribe-mark-27.png")
+                : @image-url("scribe-mark-18.png");
+        }
+        name := Label {
+            y: (parent.height - self.height) / 2;
+            text: "Scribe";
+            font-size: 12px;
+            font-weight: Theme.weight-heavy;
+            letter-spacing: 0.12px;
+            color: Theme.p.accent-strong;
+        }
+        // `.brand-badge`: 9 px at 800, spaced out, in a 1 px accent box.
+        if root.dev: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: badge.preferred-width + 10px + 2px;
+            height: 9px * Theme.line-height + 2px + 2px;
+            border-width: 1px;
+            border-radius: 4px;
+            border-color: Theme.p.accent-soft;
+            badge := Label {
+                x: 6px;
+                y: 2px;
+                text: "DEV";
+                font-size: 9px;
+                font-weight: Theme.weight-heavy;
+                letter-spacing: 0.72px;
+                color: Theme.p.accent-bright;
+            }
+        }
+    }
+
+    buttons := HorizontalLayout {
+        x: parent.width - self.width;
+        y: 0;
+        width: 3 * 44px;
+        height: parent.height - 1px;
+        WindowButton {
+            icon: IconName.minus;
+            icon-size: 15px;
+            label: "Minimize";
+            clicked => {
+                root.minimize();
+            }
+        }
+        WindowButton {
+            icon: IconName.square;
+            icon-size: 12px;
+            label: "Maximize";
+            clicked => {
+                root.maximize();
+            }
+        }
+        WindowButton {
+            icon: IconName.x;
+            icon-size: 16px;
+            label: "Close";
+            close: true;
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}

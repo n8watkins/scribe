@@ -29,6 +29,11 @@ pub struct Args {
     /// without ending the shell. For the Windows proofs CI runs
     /// (`scripts/proofs.ps1`).
     pub proof_screen: bool,
+    /// `--frame-proof`: the main window also takes requests from a file in
+    /// the data folder (`window::REQUEST_FILE`: a theme, a dialog, a size),
+    /// for the Stage 3 proofs CI runs (`scripts/frame.ps1`). Nothing else
+    /// changes.
+    pub frame_proof: bool,
     /// The program name and every argument the shell does not know, in
     /// order: what the engine's remote commands and the sign-in flag are
     /// read from.
@@ -53,6 +58,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
             parsed.hotkeys = true;
         } else if text == "--proof-screen" {
             parsed.proof_screen = true;
+        } else if text == "--frame-proof" {
+            parsed.frame_proof = true;
         } else if text == "--no-dialog" {
             parsed.unattended = true;
         } else if text == "--exit-after-ms" {
@@ -151,6 +158,10 @@ mod tests {
         assert!(args.proof_screen);
         // The flag is the shell's own, not a remote command.
         assert_eq!(args.rest, ["scribe-native", "show"]);
+        assert!(!args.frame_proof);
+        let args = parse_line("scribe-native --frame-proof --data-dir /tmp/a");
+        assert!(args.frame_proof && !args.proof_screen);
+        assert_eq!(args.rest, ["scribe-native"]);
     }
 
     #[test]

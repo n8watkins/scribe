@@ -16,7 +16,7 @@ const NAMES = [
   "sparkles", "x", "minus", "play", "info", "chevron-down", "calendar", "plus", "refresh-cw", "folder-open",
   "gauge", "history", "file-audio", "book-open", "radio", "database", "keyboard", "cloud", "shield-check",
   "palette", "sliders-horizontal", "monitor-cog", "circle-alert", "circle-check", "repeat-2", "notebook-pen",
-  "download",
+  "eraser", "download",
 ];
 
 mkdirSync(out, { recursive: true });

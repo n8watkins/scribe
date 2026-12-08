@@ -1,23 +1,60 @@
-//! The shell's one window in Stage 1a: live engine state, drawn by Slint's
-//! software renderer. The real screens replace it in later stages; what
-//! stays is how it is shown (never taking the focus unless the user asked)
-//! and how the host reaches it from other threads ([`SlintPort`]).
+//! The main window (Stage 3 of `docs/NATIVE-PHASE3.md`): today's frame
+//! (`app/src/App.tsx`) with its title bar, sidebar, settings search, top bar
+//! and dialogs, and every page an empty, titled placeholder until Stage 4.
+//!
+//! The window exists only while it is open. Closing it (the title bar's
+//! close button, Alt+F4, the dashboard hotkey) destroys it, so its memory
+//! goes back, and the shell stays in the tray; with "Minimize to tray" off,
+//! closing it quits Scribe, as today. Opening it again builds it anew, at
+//! the place and size it had, and on the page it showed.
+//!
+//! It takes the focus only when the user asked for it (a second launch, the
+//! tray's "Open Scribe", the dashboard hotkey): Slint activates a window it
+//! shows, so it is created inactive and brought forward with Windows calls
+//! (`win`).
 #![forbid(unsafe_code)]
 
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use scribe_core::{error::CommandError, host::no_main_window};
-use slint::ComponentHandle;
+use scribe_core::{
+    core::CoreCell,
+    dictation_worker::{self, Intent},
+    error::CommandError,
+    events::CoreEvent,
+    host::no_main_window,
+    settings::{AppSettings, CustomTheme},
+};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::host::WindowPort;
-use crate::state::{ShellState, View};
-use crate::ui::StatusWindow;
+use crate::nav::{self, Page};
+use crate::settings_search::{self, Entry};
+use crate::state::ShellState;
+use crate::ui::{
+    CustomColors, DialogSpec, Dictation, FrameSlots, IconName, NavEntry, NavGroup, ScribeWindow,
+    SearchHit, Theme, ThemeName,
+};
 
 type Size = Arc<Mutex<Option<(u32, u32)>>>;
 
+/// The file a Stage 3 proof run writes requests into (`--frame-proof`),
+/// one per line, in the data folder: `theme <name>`, `custom <five hex
+/// colors>`, `developer on|off`, `dialog confirm|danger|info`, `size <w>
+/// <h>`, `page <name>`. Read and deleted by the shell. A dialog's answer is
+/// written to [`ANSWER_FILE`].
+pub const REQUEST_FILE: &str = "frame-request.txt";
+/// Where a proof run's dialog answer goes: `confirm` or `cancel`.
+pub const ANSWER_FILE: &str = "frame-answer.txt";
+
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
-/// also off screen, frameless and see-through (`pill_window`).
+/// also off screen, frameless and see-through (`pill_window`); a frameless
+/// window (the main one) with Windows' shadow, which also gives it rounded
+/// corners on Windows 11, as today's has.
 pub fn select_backend() -> Result<(), slint::PlatformError> {
     WINIT.store(true, std::sync::atomic::Ordering::SeqCst);
     slint::BackendSelector::new()
@@ -26,6 +63,15 @@ pub fn select_backend() -> Result<(), slint::PlatformError> {
         .with_winit_window_attributes_hook(|attributes| {
             if crate::pill_window::creating() {
                 crate::pill_window::window_attributes(attributes)
+            } else if CREATING_FRAME.get() {
+                // The main window: unseen until it has its frame
+                // (`win::frame_window`, which also keeps the shadow).
+                #[cfg(windows)]
+                let attributes = {
+                    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                    attributes.with_undecorated_shadow(true)
+                };
+                attributes.with_active(false).with_visible(false)
             } else {
                 attributes.with_active(false)
             }
@@ -43,78 +89,1034 @@ pub fn on_winit() -> bool {
     WINIT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// What the window says about the copy it belongs to.
-pub struct About<'a> {
-    pub app_name: &'a str,
-    pub version: &'a str,
-    pub data_folder: &'a str,
+/// What the frame takes from the settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub theme: String,
+    pub custom: CustomTheme,
+    pub developer: bool,
+    pub minimize_to_tray: bool,
+    /// Appearance > Window size, in logical pixels.
+    pub saved_size: Option<(f64, f64)>,
 }
 
-/// The window, on the UI thread.
+impl Look {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            theme: settings.theme.clone(),
+            custom: settings.custom_theme.clone(),
+            developer: settings.developer_settings_enabled,
+            minimize_to_tray: settings.minimize_to_tray,
+            saved_size: crate::placement::saved_size(
+                settings.window_width,
+                settings.window_height,
+                settings.window_size_logical,
+            ),
+        }
+    }
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self::from_settings(&AppSettings::default())
+    }
+}
+
+/// The theme a setting names; an unknown or empty one is the default, as
+/// today's `data-theme` falls back to Midnight.
+pub fn theme_name(theme: &str) -> ThemeName {
+    match theme {
+        "ocean" => ThemeName::Ocean,
+        "slate" => ThemeName::Slate,
+        "emerald" => ThemeName::Emerald,
+        "violet" => ThemeName::Violet,
+        "daylight" => ThemeName::Daylight,
+        "custom" => ThemeName::Custom,
+        _ => ThemeName::Midnight,
+    }
+}
+
+fn color(hex: &str, fallback: (u8, u8, u8)) -> slint::Color {
+    let (r, g, b) = crate::pill::hex_rgb(hex).unwrap_or(fallback);
+    slint::Color::from_rgb_u8(r, g, b)
+}
+
+/// The custom theme's five colors; one that is not a color keeps the
+/// default custom theme's.
+pub fn custom_colors(custom: &CustomTheme) -> CustomColors {
+    let fallback = CustomTheme::default();
+    let pick = |value: &str, default: &str| {
+        color(value, crate::pill::hex_rgb(default).unwrap_or((0, 0, 0)))
+    };
+    CustomColors {
+        background: pick(&custom.background, &fallback.background),
+        surface: pick(&custom.surface, &fallback.surface),
+        accent: pick(&custom.accent, &fallback.accent),
+        text: pick(&custom.text, &fallback.text),
+        text_muted: pick(&custom.text_muted, &fallback.text_muted),
+    }
+}
+
+/// Writes the theme into a window: its palette, and the custom colors.
+pub fn apply_look(ui: &ScribeWindow, look: &Look) {
+    let theme = ui.global::<Theme>();
+    theme.set_name(theme_name(&look.theme));
+    theme.set_custom(custom_colors(&look.custom));
+}
+
+/// The text stroke (`Theme.text-stroke`, logical pixels) that brings
+/// regular text to the weight WebView2 draws it at, at a window scale:
+/// half a device pixel below 125%, three eighths from there up (Slint
+/// rounds a stroke to eighths of a device pixel). Measured on Windows in
+/// the Stage 3 look proof: without it the sidebar's entries had 67% (at
+/// 100%) and 79% (at 150%) of today's ink, and dimmer; with it 97% and
+/// 102%. Only the shell's Windows window uses it: the golden pictures
+/// are drawn without.
+pub fn text_stroke(scale: f32) -> f32 {
+    let device = if scale < 1.25 { 0.5 } else { 0.375 };
+    device / scale.max(0.5)
+}
+
+fn set_text_stroke(ui: &ScribeWindow) {
+    if on_winit() && cfg!(windows) {
+        ui.global::<Theme>()
+            .set_text_stroke(text_stroke(ui.window().scale_factor()));
+    }
+}
+
+fn icon(name: &str) -> IconName {
+    match name {
+        "gauge" => IconName::Gauge,
+        "history" => IconName::History,
+        "file-audio" => IconName::FileAudio,
+        "mic" => IconName::Mic,
+        "book-open" => IconName::BookOpen,
+        "radio" => IconName::Radio,
+        "database" => IconName::Database,
+        "keyboard" => IconName::Keyboard,
+        "sparkles" => IconName::Sparkles,
+        "cloud" => IconName::Cloud,
+        "shield-check" => IconName::ShieldCheck,
+        "palette" => IconName::Palette,
+        "sliders" => IconName::Sliders,
+        "monitor-cog" => IconName::MonitorCog,
+        "info" => IconName::Info,
+        _ => IconName::None,
+    }
+}
+
+/// The sidebar's groups as the window shows them: their headings in
+/// capitals (`.nav-group-label { text-transform: uppercase }`).
+pub fn nav_model(developer: bool) -> ModelRc<NavGroup> {
+    let groups: Vec<NavGroup> = nav::groups(developer)
+        .into_iter()
+        .map(|group| NavGroup {
+            title: group.title.to_uppercase().into(),
+            entries: ModelRc::new(VecModel::from(
+                group
+                    .pages
+                    .into_iter()
+                    .map(|page| NavEntry {
+                        page: page.index() as i32,
+                        label: page.label().into(),
+                        icon: icon(page.icon()),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(groups))
+}
+
+/// What the Start button shows for the tray's status word.
+pub fn dictation_of(status: &str) -> (Dictation, bool) {
+    match status {
+        "Recording" => (Dictation::Recording, false),
+        // `canStartRecording`: only from these.
+        "Idle" | "Ready" | "Error" => (Dictation::Idle, true),
+        _ => (Dictation::Idle, false),
+    }
+}
+
+/// A pop-up dialog a page asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dialog {
+    pub title: String,
+    pub message: String,
+    pub confirm: String,
+    /// Empty for an information dialog, which has only its confirm button.
+    pub cancel: String,
+    pub danger: bool,
+}
+
+impl Dialog {
+    fn spec(&self) -> DialogSpec {
+        DialogSpec {
+            title: self.title.as_str().into(),
+            message: self.message.as_str().into(),
+            confirm: self.confirm.as_str().into(),
+            cancel: self.cancel.as_str().into(),
+            danger: self.danger,
+            busy: false,
+        }
+    }
+}
+
+type Answer = Box<dyn FnOnce(bool)>;
+
+/// Where the window was when it closed, to open there again.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Remembered {
+    /// Its restored rectangle on the screen (physical pixels).
+    rect: crate::place::Rect,
+    maximized: bool,
+}
+
+/// The main window, on the UI thread: the window while it is open, and
+/// what it showed while it is closed.
 pub struct MainWindow {
-    ui: StatusWindow,
+    inner: Rc<Inner>,
+}
+
+struct Inner {
+    window: RefCell<Option<ScribeWindow>>,
+    dev: bool,
+    page: Cell<Page>,
+    landed_on: RefCell<String>,
+    hits: RefCell<Vec<&'static Entry>>,
+    look: RefCell<Look>,
+    // Written and read by the Windows placement only.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    remembered: Cell<Option<Remembered>>,
     size: Size,
+    /// The engine, once the host exists ([`MainWindow::attach`]).
+    cell: RefCell<Option<CoreCell>>,
+    state: Arc<ShellState>,
+    quit: RefCell<Option<Rc<dyn Fn()>>>,
+    answer: RefCell<Option<Answer>>,
+    /// The last press on the title bar (when and where on the screen), to
+    /// tell a double click from a drag.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    title_press: Cell<Option<(std::time::Instant, (i32, i32))>>,
+    /// `--frame-proof`: the request file, and the timer that reads it.
+    requests: Option<PathBuf>,
+    watch: slint::Timer,
+}
+
+thread_local! {
+    /// Set while the main window's native window is being made, for the
+    /// backend's window attributes hook (`select_backend`).
+    static CREATING_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// The window, for calls that arrive from other threads through the
+    /// event loop ([`FramePort`]).
+    static FRAME: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
+}
+
+fn with_frame(run: impl FnOnce(&Rc<Inner>)) {
+    FRAME.with(|frame| {
+        if let Some(inner) = frame.borrow().as_ref() {
+            run(inner);
+        }
+    });
 }
 
 impl MainWindow {
-    pub fn new(about: &About<'_>) -> Result<Self, slint::PlatformError> {
-        let ui = StatusWindow::new()?;
-        ui.set_app_name(about.app_name.into());
-        ui.set_version(about.version.into());
-        ui.set_data_folder(about.data_folder.into());
-        apply_view(&ui, &View::default());
-        let size: Size = Arc::default();
-        let cache = size.clone();
-        ui.on_resized(move |width, height| {
-            *cache.lock().unwrap_or_else(PoisonError::into_inner) = logical(width, height);
+    /// The window of a Dev or a stable build, following `state`. With
+    /// `proof_folder` (`--frame-proof`) it reads requests from
+    /// [`REQUEST_FILE`] in that folder.
+    pub fn new(dev: bool, state: Arc<ShellState>, proof_folder: Option<PathBuf>) -> Self {
+        let inner = Rc::new(Inner {
+            window: RefCell::new(None),
+            dev,
+            page: Cell::new(Page::Home),
+            landed_on: RefCell::default(),
+            hits: RefCell::default(),
+            look: RefCell::default(),
+            remembered: Cell::new(None),
+            size: Arc::default(),
+            cell: RefCell::new(None),
+            state: state.clone(),
+            quit: RefCell::new(None),
+            answer: RefCell::new(None),
+            title_press: Cell::new(None),
+            requests: proof_folder.map(|folder| folder.join(REQUEST_FILE)),
+            watch: slint::Timer::default(),
         });
-        Ok(Self { ui, size })
+        FRAME.with(|frame| *frame.borrow_mut() = Some(inner.clone()));
+        // The settings and the dictation state arrive on engine threads and
+        // are written into the window on the UI thread.
+        state.on_event(|event| {
+            if let CoreEvent::SettingsChanged(settings) = event {
+                let look = Look::from_settings(settings);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_frame(|inner| inner.set_look(look));
+                });
+            }
+        });
+        state.on_change(|| {
+            let _ = slint::invoke_from_event_loop(|| with_frame(|inner| inner.show_status()));
+        });
+        if inner.requests.is_some() {
+            let weak = Rc::downgrade(&inner);
+            inner.watch.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(200),
+                move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.read_requests();
+                    }
+                },
+            );
+        }
+        Self { inner }
     }
 
     /// The window as the host reaches it from any thread.
-    pub fn port(&self) -> SlintPort {
-        SlintPort {
-            window: self.ui.as_weak(),
-            size: self.size.clone(),
+    pub fn port(&self) -> FramePort {
+        FramePort {
+            size: self.inner.size.clone(),
         }
     }
 
-    /// Shows `state` now and after each of its changes. The change arrives
-    /// on an engine thread; the window is written on the UI thread.
-    pub fn follow(&self, state: &Arc<ShellState>) {
-        apply_view(&self.ui, &state.view());
-        let window = self.ui.as_weak();
-        let shown = state.clone();
-        state.on_change(move || {
-            // The state is read on the UI thread, when the window is
-            // written: a view read here and posted could be drawn after a
-            // newer one. Fails only once the event loop is gone.
-            let shown = shown.clone();
-            let _ = window.upgrade_in_event_loop(move |ui| apply_view(&ui, &shown.view()));
-        });
+    /// The engine the window reads the settings from and starts dictations
+    /// on, found through `cell` once it runs.
+    pub fn attach(&self, cell: CoreCell) {
+        *self.inner.cell.borrow_mut() = Some(cell);
     }
 
-    /// Runs `closed` when the user closes the window. The window stays as it
-    /// is: the caller ends the shell, which takes the window with it.
-    pub fn on_close(&self, closed: impl Fn() + 'static) {
-        self.ui.window().on_close_requested(move || {
-            closed();
-            slint::CloseRequestResponse::KeepWindowShown
-        });
+    /// What ends the shell, for a close with "Minimize to tray" off.
+    pub fn on_quit(&self, quit: impl Fn() + 'static) {
+        *self.inner.quit.borrow_mut() = Some(Rc::new(quit));
     }
 
-    /// The first show, without taking the focus (the backend creates every
-    /// window inactive). Later shows and hides go through [`SlintPort`].
-    pub fn show_without_focus(&self) -> Result<(), slint::PlatformError> {
-        self.ui.show()?;
-        let size = self
-            .ui
-            .window()
-            .size()
-            .to_logical(self.ui.window().scale_factor());
+    /// Reads the settings again (once the engine runs).
+    pub fn refresh_settings(&self) {
+        self.inner.refresh_settings();
+    }
+
+    /// Takes the frame's settings from `settings` (as a settings change
+    /// does), on the UI thread.
+    pub fn apply_settings(&self, settings: &AppSettings) {
+        self.inner.set_look(Look::from_settings(settings));
+    }
+
+    /// Opens the window without taking the focus: the shell's own start.
+    pub fn open_without_focus(&self) -> Result<(), slint::PlatformError> {
+        self.inner.open(false, None)
+    }
+
+    /// Opens the window in front, with the focus: the user asked for it.
+    pub fn open(&self, page: Option<Page>) -> Result<(), slint::PlatformError> {
+        self.inner.open(true, page)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.inner.window.borrow().is_some()
+    }
+
+    /// The open window, for tests.
+    pub fn window(&self) -> Option<ScribeWindow> {
+        self.inner
+            .window
+            .borrow()
+            .as_ref()
+            .map(ComponentHandle::clone_strong)
+    }
+
+    /// The page the window shows (or will show when it opens).
+    pub fn page(&self) -> Page {
+        self.inner.page.get()
+    }
+
+    /// Shows `page` (the sidebar's, the search's or a route's).
+    pub fn navigate(&self, page: Page) {
+        self.inner.navigate(page);
+    }
+
+    /// Asks the user in a pop-up dialog; `answered` hears true for confirm.
+    /// Refused (false at once) while the window is closed.
+    pub fn ask(&self, dialog: &Dialog, answered: impl FnOnce(bool) + 'static) {
+        self.inner.ask(dialog, Box::new(answered));
+    }
+
+    /// The close the title bar's button, Alt+F4 and Windows ask for: to the
+    /// tray, or the end of the shell when "Minimize to tray" is off.
+    pub fn close(&self) {
+        self.inner.close_requested();
+    }
+}
+
+impl Inner {
+    fn core(&self) -> Option<scribe_core::core::Core> {
+        self.cell.borrow().as_ref()?.get()
+    }
+
+    fn core_settings(&self) -> Option<AppSettings> {
+        let core = self.core()?;
+        match core.backend().db().and_then(|db| db.get_settings()) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                log::warn!("The window could not read the settings. {}", error.message);
+                None
+            }
+        }
+    }
+
+    fn refresh_settings(&self) {
+        if let Some(settings) = self.core_settings() {
+            self.set_look(Look::from_settings(&settings));
+        }
+    }
+
+    fn set_look(&self, look: Look) {
+        let developer_changed = self.look.borrow().developer != look.developer;
+        *self.look.borrow_mut() = look;
+        let look = self.look.borrow().clone();
+        // Developer turned off while its page is open: back to Home, as
+        // today.
+        if !nav::shown(self.page.get(), look.developer) {
+            self.page.set(Page::Home);
+        }
+        if let Some(ui) = self.window.borrow().as_ref() {
+            apply_look(ui, &look);
+            if developer_changed {
+                ui.set_groups(nav_model(look.developer));
+            }
+            self.show_page(ui);
+        }
+    }
+
+    fn show_status(&self) {
+        if let Some(ui) = self.window.borrow().as_ref() {
+            let (dictation, can_start) = dictation_of(&self.state.view().status);
+            ui.set_dictation(dictation);
+            ui.set_can_start(can_start);
+        }
+    }
+
+    fn show_page(&self, ui: &ScribeWindow) {
+        let page = self.page.get();
+        ui.set_page(page.index() as i32);
+        ui.set_page_title(page.label().into());
+        ui.set_landed_on(self.landed_on.borrow().as_str().into());
+    }
+
+    fn navigate(&self, page: Page) {
+        if !nav::shown(page, self.look.borrow().developer) {
+            log::warn!(
+                "The {} page is not in the sidebar; staying put",
+                page.label()
+            );
+            return;
+        }
+        self.page.set(page);
+        self.landed_on.borrow_mut().clear();
+        if let Some(ui) = self.window.borrow().as_ref() {
+            self.show_page(ui);
+        }
+    }
+
+    fn search(&self, query: &str) {
+        let developer = self.look.borrow().developer;
+        let hits = settings_search::search(query, developer);
+        if let Some(ui) = self.window.borrow().as_ref() {
+            let model: Vec<SearchHit> = hits
+                .iter()
+                .map(|entry| SearchHit {
+                    label: entry.label.into(),
+                    page: entry.page.label().into(),
+                })
+                .collect();
+            ui.set_hits(ModelRc::new(VecModel::from(model)));
+        }
+        *self.hits.borrow_mut() = hits;
+    }
+
+    fn choose_hit(&self, index: usize) {
+        let Some(entry) = self.hits.borrow().get(index).copied() else {
+            return;
+        };
+        self.navigate(entry.page);
+        *self.landed_on.borrow_mut() = entry.target().to_string();
+        log::info!(
+            "Settings search went to \"{}\" on the {} page",
+            entry.target(),
+            entry.page.label()
+        );
+        if let Some(ui) = self.window.borrow().as_ref() {
+            self.show_page(ui);
+        }
+    }
+
+    fn open(self: &Rc<Self>, focus: bool, page: Option<Page>) -> Result<(), slint::PlatformError> {
+        if let Some(page) = page {
+            self.navigate(page);
+        }
+        if let Some(ui) = self.window.borrow().as_ref() {
+            if focus {
+                reveal(ui);
+            }
+            return Ok(());
+        }
+        self.refresh_settings();
+        let ui = ScribeWindow::new()?;
+        self.wire(&ui);
+        let look = self.look.borrow().clone();
+        apply_look(&ui, &look);
+        ui.set_dev(self.dev);
+        ui.set_groups(nav_model(look.developer));
+        self.show_page(&ui);
+        let (dictation, can_start) = dictation_of(&self.state.view().status);
+        ui.set_dictation(dictation);
+        ui.set_can_start(can_start);
+        let maximize = self.place(&ui, &look);
+        if on_winit() {
+            watch_ctrl_k(&ui);
+        }
+        // Made unseen (`select_backend`): it is shown once it has its frame.
+        // Slint makes the native window after `show` returns, so the hook
+        // keeps saying so until it exists.
+        CREATING_FRAME.set(on_winit());
+        if let Err(error) = ui.show() {
+            CREATING_FRAME.set(false);
+            return Err(error);
+        }
+        if on_winit() {
+            // winit makes the native window on its next turn of the event
+            // loop, not in `show`: its frame, maximizing it and showing it
+            // wait for it (the Stage 3 proof saw a window shown behind,
+            // unasked, when they did not).
+            let weak = ui.as_weak();
+            let spawned = slint::spawn_local(async move {
+                use slint::winit_030::WinitWindowAccessor;
+                let Some(ui) = weak.upgrade() else {
+                    CREATING_FRAME.set(false);
+                    return;
+                };
+                let made = ui.window().winit_window().await;
+                CREATING_FRAME.set(false);
+                if let Err(error) = made {
+                    log::warn!("The main window was never made: {error}");
+                    return;
+                }
+                set_text_stroke(&ui);
+                #[cfg(windows)]
+                if let Some(window) = crate::win::hwnd_of(ui.window()) {
+                    crate::win::frame_window(window);
+                    if !maximize && !focus {
+                        crate::win::show_inactive(window);
+                    }
+                }
+                if maximize {
+                    ui.window().set_maximized(true);
+                }
+                if focus {
+                    reveal(&ui);
+                }
+            });
+            if let Err(error) = spawned {
+                log::warn!("The main window could not be brought forward: {error}");
+            }
+        } else {
+            if maximize {
+                ui.window().set_maximized(true);
+            }
+            if focus {
+                reveal(&ui);
+            }
+        }
+        ui.set_device_scale(ui.window().scale_factor());
+        let shown = ui.window().size().to_logical(ui.window().scale_factor());
         *self.size.lock().unwrap_or_else(PoisonError::into_inner) =
-            logical(size.width, size.height);
+            logical(shown.width, shown.height);
+        *self.window.borrow_mut() = Some(ui);
+        log::info!(
+            "The main window opened ({}, {} page)",
+            if focus {
+                "in front"
+            } else {
+                "without the focus"
+            },
+            self.page.get().label()
+        );
         Ok(())
+    }
+
+    /// Gives the new window its size and place before it is shown: where
+    /// it was when it closed, or a first opening's (`placement`). Returns
+    /// whether to maximize it once shown.
+    fn place(&self, ui: &ScribeWindow, look: &Look) -> bool {
+        #[cfg(windows)]
+        if on_winit() {
+            use crate::placement;
+            let Some((primary, monitor_scale)) = crate::win::primary_work_area() else {
+                return false;
+            };
+            // A forced scale (SLINT_SCALE_FACTOR, which the proofs use) is
+            // the one Slint draws at.
+            let scale = std::env::var("SLINT_SCALE_FACTOR")
+                .ok()
+                .and_then(|text| text.trim().parse::<f32>().ok())
+                .filter(|scale| *scale > 0.0)
+                .unwrap_or(monitor_scale);
+            let bar = (32.0 * scale).round() as i32;
+            // The window's rectangle holds invisible borders around what is
+            // seen (`win::frame_window`); winit sizes a frameless window as
+            // if it had none, so it is given the whole rectangle.
+            let (left, top, right, bottom) = crate::win::frame_insets(crate::win::primary_dpi());
+            let (rect, maximized) = match self.remembered.get() {
+                Some(remembered) => (
+                    placement::reopen_at(remembered.rect, bar, &crate::win::work_areas(), primary),
+                    remembered.maximized,
+                ),
+                None => {
+                    let area = (
+                        f64::from(primary.w) / f64::from(scale),
+                        f64::from(primary.h) / f64::from(scale),
+                    );
+                    let (w, h) = placement::first_size(look.saved_size, area);
+                    let size = (
+                        (w * f64::from(scale)).round() as i32,
+                        (h * f64::from(scale)).round() as i32,
+                    );
+                    // What is seen goes in the middle.
+                    let seen = placement::centered(size, primary);
+                    let rect = crate::place::Rect {
+                        x: seen.x - left,
+                        y: seen.y - top,
+                        w: seen.w + left + right,
+                        h: seen.h + top + bottom,
+                    };
+                    (rect, false)
+                }
+            };
+            ui.window()
+                .set_size(slint::PhysicalSize::new(rect.w as u32, rect.h as u32));
+            ui.window()
+                .set_position(slint::PhysicalPosition::new(rect.x, rect.y));
+            log::info!(
+                "The main window goes to {},{} at {}x{} pixels (scale {scale}){}",
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if maximized { ", maximized" } else { "" }
+            );
+            return maximized;
+        }
+        let (w, h) = look.saved_size.unwrap_or((1120.0, 760.0));
+        ui.window()
+            .set_size(slint::LogicalSize::new(w as f32, h as f32));
+        false
+    }
+
+    fn wire(self: &Rc<Self>, ui: &ScribeWindow) {
+        let weak = Rc::downgrade(self);
+        let me = move || weak.upgrade();
+        let get = me.clone();
+        ui.on_navigate(move |index| {
+            if let (Some(inner), Some(page)) = (get(), Page::from_index(index as usize)) {
+                inner.navigate(page);
+            }
+        });
+        let get = me.clone();
+        ui.on_search(move |query| {
+            if let Some(inner) = get() {
+                inner.search(&query);
+            }
+        });
+        let get = me.clone();
+        ui.on_choose_hit(move |index| {
+            if let Some(inner) = get() {
+                inner.choose_hit(index as usize);
+                if let Some(ui) = inner.window.borrow().as_ref() {
+                    ui.invoke_search_done();
+                }
+            }
+        });
+        let get = me.clone();
+        ui.on_start(move || {
+            if let Some(inner) = get() {
+                inner.dictate(Intent::StartFromTray);
+            }
+        });
+        let get = me.clone();
+        ui.on_stop(move || {
+            if let Some(inner) = get() {
+                inner.dictate(Intent::Stop);
+            }
+        });
+        let get = me.clone();
+        ui.on_discard(move || {
+            if let Some(inner) = get() {
+                inner.dictate(Intent::Cancel);
+            }
+        });
+        let get = me.clone();
+        let window = ui.as_weak();
+        ui.on_title_pressed(move || {
+            if let (Some(inner), Some(ui)) = (get(), window.upgrade()) {
+                inner.title_pressed(&ui);
+            }
+        });
+        let window = ui.as_weak();
+        ui.on_close_clicked(move || {
+            if let Some(ui) = window.upgrade() {
+                // The same path as Alt+F4 and Windows' own close.
+                request_close(&ui);
+            }
+        });
+        let get = me.clone();
+        ui.on_dialog_answered(move |yes| {
+            if let Some(inner) = get() {
+                inner.answered(yes);
+            }
+        });
+        let size = self.size.clone();
+        let window = ui.as_weak();
+        ui.on_resized(move |width, height| {
+            *size.lock().unwrap_or_else(PoisonError::into_inner) = logical(width, height);
+            if let Some(ui) = window.upgrade() {
+                ui.set_device_scale(ui.window().scale_factor());
+                set_text_stroke(&ui);
+            }
+        });
+        let get = me.clone();
+        ui.global::<FrameSlots>().on_open_about(move || {
+            if let Some(inner) = get() {
+                inner.navigate(Page::About);
+            }
+        });
+        let get = me.clone();
+        ui.global::<FrameSlots>().on_open_general(move || {
+            if let Some(inner) = get() {
+                inner.navigate(Page::General);
+            }
+        });
+        let get = me;
+        ui.window().on_close_requested(move || match get() {
+            Some(inner) => inner.close_response(),
+            None => slint::CloseRequestResponse::HideWindow,
+        });
+    }
+
+    /// A press on the title bar: the second press of a double click
+    /// maximizes or restores the window; any other starts Windows' own move
+    /// at once, so the window follows the pointer from the first pixel (and
+    /// snaps to the screen's edges). Tauri's drag region does the same.
+    fn title_pressed(&self, ui: &ScribeWindow) {
+        #[cfg(windows)]
+        if on_winit() {
+            let now = std::time::Instant::now();
+            let at = crate::win::cursor();
+            let (time, w, h) = crate::win::double_click();
+            let double = self.title_press.get().is_some_and(|(then, from)| {
+                now.duration_since(then) <= time
+                    && (at.0 - from.0).abs() <= w / 2
+                    && (at.1 - from.1).abs() <= h / 2
+            });
+            if double {
+                self.title_press.set(None);
+                let maximized = ui.window().is_maximized();
+                ui.window().set_maximized(!maximized);
+                return;
+            }
+            self.title_press.set(Some((now, at)));
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window().with_winit_window(|window| {
+                if let Err(error) = window.drag_window() {
+                    log::warn!("The window could not be dragged: {error}");
+                }
+            });
+            return;
+        }
+        let _ = ui;
+    }
+
+    fn dictate(&self, intent: Intent) {
+        match self.core() {
+            Some(core) => dictation_worker::submit(&core, intent),
+            None => log::warn!("The engine is not running yet; dropped {intent:?}"),
+        }
+    }
+
+    fn close_requested(self: &Rc<Self>) {
+        let window = self.window.borrow().as_ref().map(ComponentHandle::as_weak);
+        if let Some(ui) = window.and_then(|weak| weak.upgrade()) {
+            request_close(&ui);
+        }
+    }
+
+    /// What a close request does: hide to the tray and destroy the window,
+    /// or end the shell when "Minimize to tray" is off (read now, as the
+    /// Tauri shell reads it).
+    fn close_response(self: &Rc<Self>) -> slint::CloseRequestResponse {
+        if let Some(settings) = self.core_settings() {
+            self.look.borrow_mut().minimize_to_tray = settings.minimize_to_tray;
+        }
+        if self.look.borrow().minimize_to_tray {
+            self.to_tray();
+            slint::CloseRequestResponse::HideWindow
+        } else {
+            log::info!("The main window was closed with \"Minimize to tray\" off; quitting");
+            let quit = self.quit.borrow().clone();
+            if let Some(quit) = quit {
+                quit();
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    }
+
+    /// Remembers where the window is, hides it and destroys it once the
+    /// close is handled. Its memory goes back; the shell stays in the tray.
+    fn to_tray(self: &Rc<Self>) {
+        self.remember();
+        // A dialog left open is cancelled.
+        if let Some(answer) = self.answer.borrow_mut().take() {
+            answer(false);
+        }
+        let me = Rc::downgrade(self);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(inner) = me.upgrade() {
+                inner.destroy();
+            }
+        });
+    }
+
+    fn remember(&self) {
+        #[cfg(windows)]
+        if let Some(ui) = self.window.borrow().as_ref()
+            && let Some(hwnd) = crate::win::hwnd_of(ui.window())
+        {
+            let remembered = Remembered {
+                rect: crate::win::normal_bounds(hwnd),
+                maximized: crate::win::is_maximized(hwnd),
+            };
+            log::info!(
+                "The main window was at {},{} at {}x{} pixels{}",
+                remembered.rect.x,
+                remembered.rect.y,
+                remembered.rect.w,
+                remembered.rect.h,
+                if remembered.maximized {
+                    ", maximized"
+                } else {
+                    ""
+                }
+            );
+            self.remembered.set(Some(remembered));
+        }
+    }
+
+    fn destroy(&self) {
+        let window = self.window.borrow_mut().take();
+        if let Some(ui) = window {
+            let _ = ui.hide();
+            drop(ui);
+            log::info!("The main window closed; its window is destroyed");
+        }
+        *self.size.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.hits.borrow_mut().clear();
+    }
+
+    /// Hides the window to the tray whatever "Minimize to tray" says: the
+    /// dashboard hotkey's second press, as today's `toggle_dashboard`.
+    fn hide_to_tray(self: &Rc<Self>) {
+        if self.window.borrow().is_some() {
+            self.to_tray();
+            if let Some(ui) = self.window.borrow().as_ref() {
+                let _ = ui.hide();
+            }
+        }
+    }
+
+    fn ask(&self, dialog: &Dialog, answered: Answer) {
+        let window = self.window.borrow();
+        let Some(ui) = window.as_ref() else {
+            answered(false);
+            return;
+        };
+        // One at a time: a dialog already open is cancelled first.
+        if let Some(previous) = self.answer.borrow_mut().take() {
+            previous(false);
+        }
+        *self.answer.borrow_mut() = Some(answered);
+        ui.set_dialog(dialog.spec());
+        ui.set_dialog_open(true);
+    }
+
+    fn answered(&self, yes: bool) {
+        if let Some(ui) = self.window.borrow().as_ref() {
+            ui.set_dialog_open(false);
+        }
+        let answer = self.answer.borrow_mut().take();
+        if let Some(answer) = answer {
+            answer(yes);
+        }
+    }
+
+    /// `--frame-proof`: acts on the request file's lines.
+    fn read_requests(self: &Rc<Self>) {
+        let Some(path) = self.requests.as_ref() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(path);
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(verb), rest) = (words.next(), words.collect::<Vec<_>>()) else {
+                continue;
+            };
+            log::info!("Proof run: {line}");
+            match (verb, rest.as_slice()) {
+                ("theme", [name]) => {
+                    let mut look = self.look.borrow().clone();
+                    look.theme = (*name).to_string();
+                    self.set_look(look);
+                }
+                ("custom", [background, surface, accent, text, muted]) => {
+                    let mut look = self.look.borrow().clone();
+                    look.custom = CustomTheme {
+                        background: (*background).to_string(),
+                        surface: (*surface).to_string(),
+                        accent: (*accent).to_string(),
+                        text: (*text).to_string(),
+                        text_muted: (*muted).to_string(),
+                    };
+                    self.set_look(look);
+                }
+                ("developer", [on]) => {
+                    let mut look = self.look.borrow().clone();
+                    look.developer = *on == "on";
+                    self.set_look(look);
+                }
+                // The text stroke (`Theme.text-stroke`), for the look
+                // proof's measurements.
+                ("stroke", [px]) => {
+                    if let (Ok(px), Some(ui)) = (px.parse::<f32>(), self.window.borrow().as_ref()) {
+                        ui.global::<Theme>().set_text_stroke(px);
+                    }
+                }
+                // The "DEV" badge, off for pictures beside today's stable
+                // window.
+                ("badge", [on]) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        ui.set_show_badge(*on == "on");
+                    }
+                }
+                ("page", words) => {
+                    if let Some(page) = Page::from_label(&words.join(" ")) {
+                        self.navigate(page);
+                    }
+                }
+                ("size", [w, h]) => {
+                    if let (Ok(w), Ok(h), Some(ui)) = (
+                        w.parse::<f32>(),
+                        h.parse::<f32>(),
+                        self.window.borrow().as_ref(),
+                    ) {
+                        set_seen_size(ui, w, h);
+                    }
+                }
+                ("dialog", [kind]) => {
+                    let dialog = match *kind {
+                        "danger" => Dialog {
+                            title: "Delete all history?".into(),
+                            message: "This removes every dictation and note on this computer. It cannot be undone.".into(),
+                            confirm: "Delete".into(),
+                            cancel: "Cancel".into(),
+                            danger: true,
+                        },
+                        "info" => Dialog {
+                            title: "Proof dialog".into(),
+                            message: String::new(),
+                            confirm: "Close".into(),
+                            cancel: String::new(),
+                            danger: false,
+                        },
+                        _ => Dialog {
+                            title: "Combine 2 dictations?".into(),
+                            message: "Their text is joined in one new dictation; the two stay as they are.".into(),
+                            confirm: "Combine".into(),
+                            cancel: "Cancel".into(),
+                            danger: false,
+                        },
+                    };
+                    let answer_file = path.with_file_name(ANSWER_FILE);
+                    self.ask(
+                        &dialog,
+                        Box::new(move |yes| {
+                            let _ = std::fs::write(
+                                &answer_file,
+                                if yes { "confirm" } else { "cancel" },
+                            );
+                        }),
+                    );
+                }
+                _ => log::warn!("Proof run: no such request: {line}"),
+            }
+        }
+    }
+}
+
+/// Ctrl+K goes to the settings search wherever the focus is, or when
+/// nothing in the window has it (a removed entry, a window just clicked
+/// on), which Slint's key handlers never hear. The window's own handler
+/// (`frame.slint`) covers Slint's test platform.
+fn watch_ctrl_k(ui: &ScribeWindow) {
+    use slint::winit_030::winit::event::{ElementState, WindowEvent};
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState};
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+    let weak = ui.as_weak();
+    let mut modifiers = ModifiersState::empty();
+    ui.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && modifiers.control_key()
+                    && !modifiers.alt_key()
+                    && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("k") || c == "\u{b}") =>
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_focus_search();
+                }
+                return EventResult::PreventDefault;
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
+/// Sizes the window so what is seen of it is `w` by `h` logical pixels:
+/// winit is given the invisible borders too (`win::frame_window`).
+fn set_seen_size(ui: &ScribeWindow, w: f32, h: f32) {
+    #[cfg(windows)]
+    if let Some(window) = crate::win::hwnd_of(ui.window()) {
+        let scale = ui.window().scale_factor();
+        let dpi = (crate::win::scale(window) * 96.0).round() as u32;
+        let (left, top, right, bottom) = crate::win::frame_insets(dpi);
+        ui.window().set_size(slint::PhysicalSize::new(
+            ((w * scale).round() as i32 + left + right) as u32,
+            ((h * scale).round() as i32 + top + bottom) as u32,
+        ));
+        return;
+    }
+    ui.window().set_size(slint::LogicalSize::new(w, h));
+}
+
+/// Asks the window to close as Windows does (Alt+F4, the taskbar), so every
+/// close goes through `on_close_requested`.
+fn request_close(ui: &ScribeWindow) {
+    if let Err(error) = ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+    {
+        log::warn!("The window could not be asked to close: {error}");
     }
 }
 
@@ -122,41 +1124,90 @@ fn logical(width: f32, height: f32) -> Option<(u32, u32)> {
     (width >= 1.0 && height >= 1.0).then(|| (width.round() as u32, height.round() as u32))
 }
 
-/// Writes the engine state into the window.
-pub fn apply_view(ui: &StatusWindow, view: &View) {
-    ui.set_status(view.status.as_str().into());
-    ui.set_error(view.error.as_str().into());
-    ui.set_model(view.model.as_str().into());
-    ui.set_engine(view.engine.as_str().into());
-    ui.set_live_text(view.live_text.as_str().into());
-    ui.set_last_transcript(view.last_transcript.as_str().into());
+/// Brings the window to the front with the focus: the user asked for it.
+/// On Windows through Win32 only: Slint must not learn that the window was
+/// shown again, or its next show would activate it itself.
+fn reveal(ui: &ScribeWindow) {
+    #[cfg(windows)]
+    if let Some(window) = crate::win::hwnd_of(ui.window()) {
+        crate::win::show_active(window);
+        if !crate::win::is_foreground(window) {
+            // Windows refuses the foreground to a process the user is not
+            // working in: a second launch hands over from another process
+            // (the Stage 3 proof saw the window open behind). winit's own
+            // focus call takes it as the Tauri shell's `set_focus` does.
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|window| window.focus_window());
+            log::info!(
+                "The main window asked for the foreground again; in front now: {}",
+                crate::win::is_foreground(window)
+            );
+        }
+        return;
+    }
+    if let Err(error) = ui.show() {
+        log::warn!("The window could not be shown: {error}");
+    }
+}
+
+/// Whether the window is on screen and the one the user is working in.
+fn in_front(ui: &ScribeWindow) -> bool {
+    #[cfg(windows)]
+    if let Some(window) = crate::win::hwnd_of(ui.window()) {
+        return crate::win::is_visible(window) && crate::win::is_foreground(window);
+    }
+    ui.window().is_visible()
 }
 
 /// The window for the host: every call is carried out on the UI thread.
-pub struct SlintPort {
-    window: slint::Weak<StatusWindow>,
+pub struct FramePort {
     size: Size,
 }
 
-impl WindowPort for SlintPort {
-    /// The user asked for the window, so it comes to the front. Stage 1a has
-    /// one screen, so the route is not used yet.
-    fn open(&self, _route: Option<&str>) -> Result<(), CommandError> {
-        self.window
-            .upgrade_in_event_loop(|ui| reveal(&ui))
-            .map_err(|_| no_main_window())
+impl WindowPort for FramePort {
+    /// The user asked for the window (the tray, a hotkey): it comes to the
+    /// front, on the route's page, or Home when none is named, as today's
+    /// `open_dashboard` sends it.
+    fn open(&self, route: Option<&str>) -> Result<(), CommandError> {
+        let page = nav::route_to_page(route.unwrap_or(nav::DEFAULT_ROUTE));
+        slint::invoke_from_event_loop(move || {
+            with_frame(|inner| {
+                if let Err(error) = inner.open(true, page) {
+                    log::warn!("The main window could not be opened: {error}");
+                }
+            });
+        })
+        .map_err(|_| no_main_window())
+    }
+
+    /// A second launch: the window comes to the front on the page it shows.
+    fn bring_forward(&self) -> Result<(), CommandError> {
+        slint::invoke_from_event_loop(|| {
+            with_frame(|inner| {
+                if let Err(error) = inner.open(true, None) {
+                    log::warn!("The main window could not be opened: {error}");
+                }
+            });
+        })
+        .map_err(|_| no_main_window())
     }
 
     fn toggle(&self) -> Result<(), CommandError> {
-        self.window
-            .upgrade_in_event_loop(|ui| {
-                if in_front(&ui) {
-                    conceal(&ui);
+        slint::invoke_from_event_loop(|| {
+            with_frame(|inner| {
+                let front = inner.window.borrow().as_ref().is_some_and(in_front);
+                if front {
+                    inner.hide_to_tray();
                 } else {
-                    reveal(&ui);
+                    let home = nav::route_to_page(nav::DEFAULT_ROUTE);
+                    if let Err(error) = inner.open(true, home) {
+                        log::warn!("The main window could not be opened: {error}");
+                    }
                 }
-            })
-            .map_err(|_| no_main_window())
+            });
+        })
+        .map_err(|_| no_main_window())
     }
 
     fn logical_size(&self) -> Option<(u32, u32)> {
@@ -169,35 +1220,74 @@ impl WindowPort for SlintPort {
     }
 }
 
-/// Shows the window in front. On Windows through Win32 only: Slint must not
-/// learn that the window was hidden, or its next show would be its own.
-fn reveal(ui: &StatusWindow) {
-    #[cfg(windows)]
-    if let Some(window) = crate::win::hwnd_of(ui.window()) {
-        crate::win::show_active(window);
-        return;
-    }
-    if let Err(error) = ui.show() {
-        log::warn!("The window could not be shown: {error}");
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn conceal(ui: &StatusWindow) {
-    #[cfg(windows)]
-    if let Some(window) = crate::win::hwnd_of(ui.window()) {
-        crate::win::hide(window);
-        return;
+    #[test]
+    fn a_theme_setting_names_its_palette() {
+        assert_eq!(theme_name("midnight"), ThemeName::Midnight);
+        assert_eq!(theme_name("daylight"), ThemeName::Daylight);
+        assert_eq!(theme_name("custom"), ThemeName::Custom);
+        // Unknown or blank: the default, as today's `|| "midnight"`.
+        assert_eq!(theme_name(""), ThemeName::Midnight);
+        assert_eq!(theme_name("sepia"), ThemeName::Midnight);
     }
-    if let Err(error) = ui.hide() {
-        log::warn!("The window could not be hidden: {error}");
-    }
-}
 
-/// Whether the window is on screen and the one the user is working in.
-fn in_front(ui: &StatusWindow) -> bool {
-    #[cfg(windows)]
-    if let Some(window) = crate::win::hwnd_of(ui.window()) {
-        return crate::win::is_visible(window) && crate::win::is_foreground(window);
+    #[test]
+    fn a_custom_color_that_is_no_color_keeps_the_default() {
+        let custom = CustomTheme {
+            accent: "not a color".into(),
+            ..CustomTheme::default()
+        };
+        let colors = custom_colors(&custom);
+        let default = custom_colors(&CustomTheme::default());
+        assert_eq!(colors.accent, default.accent);
+        assert_eq!(
+            colors.background,
+            slint::Color::from_rgb_u8(0x0b, 0x0e, 0x14)
+        );
     }
-    ui.window().is_visible()
+
+    #[test]
+    fn start_is_offered_only_when_a_dictation_can_start() {
+        assert_eq!(dictation_of("Idle"), (Dictation::Idle, true));
+        assert_eq!(dictation_of("Error"), (Dictation::Idle, true));
+        assert_eq!(dictation_of("Recording"), (Dictation::Recording, false));
+        assert_eq!(dictation_of("Transcribing"), (Dictation::Idle, false));
+    }
+
+    #[test]
+    fn the_text_stroke_is_whole_eighths_of_a_device_pixel() {
+        for (scale, device) in [(1.0, 0.5), (1.25, 0.375), (1.5, 0.375), (2.0, 0.375)] {
+            let stroke = text_stroke(scale);
+            assert!((stroke * scale - device).abs() < 1e-6, "{scale}: {stroke}");
+            assert_eq!((stroke * scale * 8.0).fract(), 0.0);
+        }
+    }
+
+    #[test]
+    fn every_page_has_an_icon() {
+        for page in Page::ALL {
+            assert_ne!(icon(page.icon()), IconName::None, "{}", page.label());
+        }
+    }
+
+    #[test]
+    fn the_settings_give_the_frames_look() {
+        let settings = AppSettings {
+            theme: "ocean".into(),
+            developer_settings_enabled: true,
+            minimize_to_tray: false,
+            window_width: Some(1000),
+            window_height: Some(700),
+            window_size_logical: true,
+            ..AppSettings::default()
+        };
+        let look = Look::from_settings(&settings);
+        assert_eq!(look.theme, "ocean");
+        assert!(look.developer && !look.minimize_to_tray);
+        assert_eq!(look.saved_size, Some((1000.0, 700.0)));
+        assert!(Look::default().minimize_to_tray);
+    }
 }

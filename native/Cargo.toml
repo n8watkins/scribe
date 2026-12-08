@@ -80,6 +80,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    # The main window's frame (src/win.rs, `frame_proc`): the Windows build,
+    # for the Windows 11 border.
+    "Win32_System_SystemInformation",
+    "Wdk_System_SystemServices",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

@@ -42,7 +42,7 @@ The window puts one `TooltipLayer` last, so tooltips draw above everything.
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
 A new control or state gets a line in the gallery's `SPECIMENS` (`src/lib.rs`), a cell in `ui/gallery.slint`, and, where today's window has it, an entry in `web/controls.mjs` so the comparison page can set the two side by side.
 The golden pictures are drawn on Linux in bundled fonts, so they are the same on every machine and they are the gate.
-On Windows the kit is drawn in Segoe UI Variable and Consolas, which come with Windows and cannot be bundled: "Native proofs (Windows)" (`.github/workflows/native-proofs.yml`) compares those pictures with today's app in WebView2 and uploads them, and holds no golden pictures of its own.
+On Windows the kit is drawn in Segoe UI (the font today's window shows there, and the owner's choice of 2026-12-08) and Consolas, which come with Windows and cannot be bundled: "Native proofs (Windows)" (`.github/workflows/native-proofs.yml`) compares those pictures with today's app in WebView2 and uploads them, and holds no golden pictures of its own.
 
 A stroked `Path` is cut off at the path's own bounds by the software renderer, so a stroke that must show whole (the check mark) is drawn as its filled outline.
 

@@ -11,18 +11,18 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
@@ -221,6 +221,194 @@ pub fn style_pill(window: Hwnd) {
     }
 }
 
+/// The id of the main window's subclass (`SetWindowSubclass`).
+const FRAME_SUBCLASS: usize = 0x5343_5246;
+
+/// Whether this is Windows 11 or later (build 22000), where a frameless
+/// window keeps a one-pixel top border for its shadow and rounded corners.
+fn windows_11() -> bool {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        // SAFETY: OSVERSIONINFOW is plain data, valid when zeroed; its size
+        // is set before the call, which fills it.
+        unsafe {
+            let mut info: windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW =
+                std::mem::zeroed();
+            info.dwOSVersionInfoSize = size_of_val(&info) as u32;
+            if windows_sys::Wdk::System::SystemServices::RtlGetVersion(&raw mut info) == 0 {
+                info.dwBuildNumber
+            } else {
+                0
+            }
+        }
+    }) >= 22000
+}
+
+/// The invisible borders a frameless window with a shadow keeps around its
+/// client area at `dpi`, as an ordinary window has them (left, top, right,
+/// bottom): the resize frame on three sides, and on Windows 11 one pixel
+/// (at 100%) on top, which Windows draws its border in. Tauri's tao does
+/// the same (`calculate_insets_for_dpi`).
+pub fn frame_insets(dpi: u32) -> (i32, i32, i32, i32) {
+    use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CXSIZEFRAME};
+    // SAFETY: these take numbers and read system settings.
+    let frame = unsafe {
+        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    };
+    let top = if windows_11() {
+        (dpi as f32 / 96.0).round() as i32
+    } else {
+        0
+    };
+    (frame, top, frame, frame)
+}
+
+/// The main monitor's DPI.
+pub fn primary_dpi() -> u32 {
+    // SAFETY: takes a point by value.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: `monitor` came from Windows; both outputs outlive the call.
+    let ok =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
+    if ok == 0 && dpi_x > 0 { dpi_x } else { 96 }
+}
+
+/// Whether a taskbar that hides itself sits on `edge` (`ABE_*`) of the
+/// screen.
+fn autohide_taskbar_on(edge: u32) -> bool {
+    use windows_sys::Win32::UI::Shell::{ABM_GETAUTOHIDEBAR, APPBARDATA, SHAppBarMessage};
+    // SAFETY: APPBARDATA is plain data, valid when zeroed; the call reads
+    // its size and edge.
+    unsafe {
+        let mut data: APPBARDATA = std::mem::zeroed();
+        data.cbSize = size_of::<APPBARDATA>() as u32;
+        data.uEdge = edge;
+        SHAppBarMessage(ABM_GETAUTOHIDEBAR, &raw mut data) != 0
+    }
+}
+
+/// The main window's frame: its client area is the window less invisible
+/// borders (`frame_insets`), so Windows draws the shadow, the rounded
+/// corners and the resize edges around it and every row and column of the
+/// frame is shown; maximized, the client area is the monitor's work area,
+/// one pixel short of a taskbar that hides itself so that it can still be
+/// called up. This replaces winit's own handling of a frameless window with
+/// a shadow, which moves the client area one pixel down and cuts its
+/// bottom row off (the Stage 3 look proof saw the desktop show through
+/// there). The minimum size is widened by the borders, since winit sizes
+/// a frameless window as if it had none.
+unsafe extern "system" fn frame_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MINMAXINFO, NCCALCSIZE_PARAMS, WM_GETMINMAXINFO, WM_NCCALCSIZE,
+    };
+    match message {
+        WM_NCCALCSIZE => {
+            // SAFETY: for WM_NCCALCSIZE, `lparam` is a RECT when `wparam` is
+            // 0 and an NCCALCSIZE_PARAMS otherwise; its first rectangle is
+            // the window's, to be made the client area's.
+            let rect = unsafe {
+                if wparam == 0 {
+                    &mut *(lparam as *mut RECT)
+                } else {
+                    &mut (*(lparam as *mut NCCALCSIZE_PARAMS)).rgrc[0]
+                }
+            };
+            // SAFETY: as `show_inactive`; `rect` outlives the call.
+            let monitor_work = unsafe {
+                if IsZoomed(hwnd) != 0 {
+                    work_area(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST))
+                } else {
+                    None
+                }
+            };
+            if let Some(work) = monitor_work {
+                rect.left = work.x;
+                rect.top = work.y;
+                rect.right = work.x + work.w;
+                rect.bottom = work.y + work.h;
+                if autohide_taskbar_on(ABE_BOTTOM) {
+                    rect.bottom -= 1;
+                }
+                if autohide_taskbar_on(ABE_TOP) {
+                    rect.top += 1;
+                }
+                if autohide_taskbar_on(ABE_LEFT) {
+                    rect.left += 1;
+                }
+                if autohide_taskbar_on(ABE_RIGHT) {
+                    rect.right -= 1;
+                }
+            } else {
+                // SAFETY: as `show_inactive`.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let (left, top, right, bottom) = frame_insets(if dpi == 0 { 96 } else { dpi });
+                rect.left += left;
+                rect.top += top;
+                rect.right -= right;
+                rect.bottom -= bottom;
+            }
+            0
+        }
+        WM_GETMINMAXINFO => {
+            // SAFETY: passes the message on; winit fills the minimum size.
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            // SAFETY: as `show_inactive`.
+            if unsafe { IsZoomed(hwnd) } == 0 {
+                // SAFETY: as `show_inactive`.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let (left, top, right, bottom) = frame_insets(if dpi == 0 { 96 } else { dpi });
+                // SAFETY: for WM_GETMINMAXINFO, `lparam` points to the
+                // MINMAXINFO Windows reads once this returns.
+                let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+                info.ptMinTrackSize.x += left + right;
+                info.ptMinTrackSize.y += top + bottom;
+            }
+            result
+        }
+        _ => {
+            if message == WM_NCDESTROY {
+                // SAFETY: the subclass was set on this window with this procedure and id.
+                unsafe { RemoveWindowSubclass(hwnd, Some(frame_proc), FRAME_SUBCLASS) };
+            }
+            // SAFETY: passes the message on to the window's own procedure.
+            unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        }
+    }
+}
+
+/// Gives the main window its frame (`frame_proc`) and has Windows work its
+/// client area out again.
+pub fn frame_window(window: Hwnd) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+    // SAFETY: the handle is a live window of this process's UI thread, on
+    // which this runs; the subclass procedure lives as long as the program.
+    unsafe {
+        if SetWindowSubclass(window.raw(), Some(frame_proc), FRAME_SUBCLASS, 0) == 0 {
+            log::warn!("The main window's frame could not be set: it was not subclassed");
+            return;
+        }
+        SetWindowPos(
+            window.raw(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// The window's extended style, for the log.
 pub fn ex_style(window: Hwnd) -> isize {
     // SAFETY: as `show_inactive`.
@@ -335,6 +523,118 @@ pub fn monitors() -> Vec<Rect> {
         );
     }
     list
+}
+
+fn work_area(monitor: HMONITOR) -> Option<Rect> {
+    // SAFETY: MONITORINFO is plain data, valid when zeroed.
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: `monitor` came from Windows; `info` is sized and outlives the call.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    let r = info.rcWork;
+    Some(Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    })
+}
+
+/// Every monitor's work area: the screen less the taskbar (physical pixels).
+pub fn work_areas() -> Vec<Rect> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `Vec` below, alive and not otherwise borrowed
+        // while Windows calls back during `EnumDisplayMonitors`.
+        let list = unsafe { &mut *(data as *mut Vec<Rect>) };
+        if let Some(r) = work_area(monitor) {
+            list.push(r);
+        }
+        1
+    }
+    let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: the callback only runs during this call, while `list` lives.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(each),
+            (&raw mut list) as LPARAM,
+        );
+    }
+    list
+}
+
+/// The main monitor's work area and its scale (1.0 at 96 DPI).
+pub fn primary_work_area() -> Option<(Rect, f32)> {
+    // SAFETY: takes a point by value.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    let area = work_area(monitor)?;
+    let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: `monitor` came from Windows; both outputs outlive the call.
+    let ok =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
+    let scale = if ok == 0 && dpi_x > 0 {
+        dpi_x as f32 / 96.0
+    } else {
+        1.0
+    };
+    Some((area, scale))
+}
+
+/// The user's double click: the most time between the two presses, and how
+/// far apart (physical pixels) they may be.
+pub fn double_click() -> (std::time::Duration, i32, i32) {
+    // SAFETY: these take nothing and only read system settings.
+    unsafe {
+        let ms = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime();
+        let w = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CXDOUBLECLK,
+        );
+        let h = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CYDOUBLECLK,
+        );
+        (std::time::Duration::from_millis(u64::from(ms)), w, h)
+    }
+}
+
+/// Whether the window is maximized.
+pub fn is_maximized(window: Hwnd) -> bool {
+    // SAFETY: as `show_inactive`.
+    unsafe { IsZoomed(window.raw()) != 0 }
+}
+
+/// Where the window is when it is neither maximized nor minimized, in
+/// screen pixels: its rectangle now, or the one it goes back to.
+pub fn normal_bounds(window: Hwnd) -> Rect {
+    // SAFETY: as `show_inactive`.
+    let resting = unsafe { IsZoomed(window.raw()) == 0 && IsIconic(window.raw()) == 0 };
+    if resting {
+        return bounds(window);
+    }
+    // SAFETY: WINDOWPLACEMENT is plain data, valid when zeroed.
+    let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    // SAFETY: as `show_inactive`; `placement` is sized and outlives the call.
+    if unsafe { GetWindowPlacement(window.raw(), &raw mut placement) } == 0 {
+        return bounds(window);
+    }
+    let r = placement.rcNormalPosition;
+    // `rcNormalPosition` is in workspace coordinates: the work area of the
+    // window's monitor starts at 0, 0 there.
+    // SAFETY: takes a handle and a flag.
+    let monitor = unsafe { MonitorFromWindow(window.raw(), MONITOR_DEFAULTTONEAREST) };
+    let (dx, dy) = match (monitor_rect(monitor), work_area(monitor)) {
+        (Some(full), Some(work)) => (work.x - full.x, work.y - full.y),
+        _ => (0, 0),
+    };
+    Rect {
+        x: r.left + dx,
+        y: r.top + dy,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    }
 }
 
 /// The primary monitor's rectangle (`currentMonitor` for a window that was

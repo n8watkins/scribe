@@ -236,6 +236,8 @@ export component SettingsSearch {
     in-out property <string> text;
     in property <string> placeholder: "Search";
     in property <string> hint: "Ctrl K";
+    // What a screen reader calls it (today's `aria-label`).
+    in property <string> label: root.placeholder;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
     callback key(KeyEvent) -> EventResult;
@@ -269,7 +271,7 @@ export component SettingsSearch {
         height: parent.height;
         text <=> root.text;
         placeholder: root.placeholder;
-        label: root.placeholder;
+        label: root.label;
         font-size: Theme.text-button;
         edited(t) => {
             root.edited(t);

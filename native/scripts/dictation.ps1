@@ -726,7 +726,7 @@ try {
   }
   Try-Check "T" "open" "Open Scribe from the tray menu shows the window in front" {
     Invoke-TrayItem "Open Scribe"
-    $w = Wait-Until "the window" { $h = [W]::Find([uint32]$script:proc.Id, "Scribe Dev (native shell)"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 15
+    $w = Wait-Until "the window" { $h = [W]::Find([uint32]$script:proc.Id, "Scribe Dev"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 15
     $front = ([W]::GetForegroundWindow() -eq $w)
     Check "T" "open" "Open Scribe from the tray menu shows the window in front" (Verdict $front) "window 0x$('{0:x}' -f $w.ToInt64()) visible; in front: $front"
   }
