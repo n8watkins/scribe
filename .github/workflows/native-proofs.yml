@@ -346,3 +346,114 @@ jobs:
           path: proofs-look/
           retention-days: 30
           if-no-files-found: ignore
+
+  # Stage 5: the update screens drawn by the native shell's own components
+  # (golden-picture fonts, Linux, no window system) beside today's screens
+  # from the real frontend in headless Chromium, fed the same engine state
+  # (native/gallery/web/update-compare.mjs). A comparison with its measured
+  # differences, not a gate: the gate is the golden pictures
+  # (native/tests/update_pictures.rs, in the native shell's job).
+  update-compare:
+    name: Native proofs, update screens beside today's (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_VERSION: "1.60.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-update-compare
+          workspaces: native
+          cache-on-failure: true
+
+      # Slint's font loader links fontconfig on Linux.
+      - name: Install fontconfig
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+
+      - name: Install application dependencies
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild
+
+      - name: Install Playwright and its browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Draw the native screens and write the scenes
+        run: |
+          mkdir -p "$RUNNER_TEMP/update"
+          SCRIBE_UPDATE_PICTURES="$RUNNER_TEMP/update/native" SCRIBE_UPDATE_SCENES="$RUNNER_TEMP/update/scenes.json" \
+            cargo test --manifest-path native/Cargo.toml --locked --test update_pictures
+
+      - name: Draw today's screens and compare
+        run: |
+          node native/gallery/web/update-compare.mjs --scenes "$RUNNER_TEMP/update/scenes.json" --native "$RUNNER_TEMP/update/native" --out "$GITHUB_WORKSPACE/proofs-update-compare"
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-update-compare
+          path: proofs-update-compare/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 5: the update screens in real windows of the real backend on the
+  # hosted Windows runner, in the fonts Windows has, from the fixtures (no
+  # engine, no network): one picture per state.
+  update-windows:
+    name: Native proofs, update screens (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-update-windows
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the proof program
+        run: cargo build --manifest-path native/Cargo.toml --locked --release --bin scribe-update-proof
+
+      - name: Draw every state in a real window
+        shell: pwsh
+        run: |
+          foreach ($theme in @("midnight", "daylight")) {
+            native/target/release/scribe-update-proof.exe --out "proofs-update-windows/$theme" --theme $theme
+            if ($LASTEXITCODE -ne 0) { throw "Drawing the update screens failed ($theme)" }
+          }
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-update-windows
+          path: proofs-update-windows/
+          retention-days: 30
+          if-no-files-found: ignore

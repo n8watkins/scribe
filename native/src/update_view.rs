@@ -481,6 +481,27 @@ impl UpdateModel {
         Self::default()
     }
 
+    /// What today's web view has to be fed to show the same state, for the
+    /// side-by-side comparison (`native/gallery/web/update-compare.mjs`): the
+    /// engine's snapshot, the switches, and what the card itself holds (a
+    /// manual check's answer or refusal, a check under way, a click on
+    /// Install, the pending "What's new" version).
+    pub fn describe(&self) -> serde_json::Value {
+        serde_json::json!({
+            "snapshot": self.snapshot,
+            "settings": {
+                "autoUpdateCheckEnabled": self.settings.auto_check,
+                "autoInstallUpdates": self.settings.auto_install,
+                "betaUpdates": self.settings.beta,
+            },
+            "checked": self.checked,
+            "error": self.error,
+            "checking": self.checking,
+            "clickedDuring": self.clicked_during,
+            "whatsNewVersion": self.whats_new.as_ref().map(|(v, _)| v),
+        })
+    }
+
     /// The zone "last checked" is shown in. Without one it is the system's.
     pub fn set_utc_offset(&mut self, offset: FixedOffset) {
         self.offset = Some(offset);

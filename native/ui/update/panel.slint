@@ -59,6 +59,75 @@ component SwitchRow {
     }
 }
 
+// The buttons under the status: Install (or Download) when an update is on
+// offer, Check for updates and View releases, each at least 140 px wide and
+// 12 px apart, wrapping onto a new row when the card is too narrow
+// (`.about-block-actions`: `display: flex; flex-wrap: wrap; gap: 12px`).
+// A flexbox layout cannot say how tall it is at a width, so the wrap is
+// worked out here for the three.
+component ActionRow {
+    in property <PanelState> state;
+    callback install;
+    callback download;
+    callback check;
+    callback view-releases;
+    property <bool> has-first: root.state.action != UpdateAction.none;
+    property <length> w1: root.has-first ? max(140px, first.preferred-width) : 0px;
+    property <length> w2: max(140px, second.preferred-width);
+    property <length> w3: max(140px, third.preferred-width);
+    property <bool> wrap2: root.has-first && root.w1 + 12px + root.w2 > root.width;
+    property <length> x2: root.wrap2 || !root.has-first ? 0px : root.w1 + 12px;
+    property <int> row2: root.wrap2 ? 1 : 0;
+    property <bool> wrap3: root.x2 + root.w2 + 12px + root.w3 > root.width;
+    property <length> x3: root.wrap3 ? 0px : root.x2 + root.w2 + 12px;
+    property <int> row3: root.row2 + (root.wrap3 ? 1 : 0);
+    min-height: 28px + root.row3 * 40px;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+
+    first := Button {
+        visible: root.has-first;
+        x: 0;
+        y: 0;
+        width: root.w1;
+        kind: ButtonKind.primary;
+        icon: IconName.download;
+        icon-size: 15px;
+        text: root.state.action-text;
+        enabled: root.has-first && !root.state.action-busy;
+        clicked => {
+            if root.state.action == UpdateAction.install {
+                root.install();
+            } else {
+                root.download();
+            }
+        }
+    }
+    second := Button {
+        x: root.x2;
+        y: root.row2 * 40px;
+        width: root.w2;
+        kind: ButtonKind.secondary;
+        text: root.state.check-text;
+        enabled: !root.state.checking;
+        clicked => {
+            root.check();
+        }
+    }
+    third := Button {
+        x: root.x3;
+        y: root.row3 * 40px;
+        width: root.w3;
+        kind: ButtonKind.ghost;
+        icon: IconName.external-link;
+        icon-size: 15px;
+        text: "View releases";
+        clicked => {
+            root.view-releases();
+        }
+    }
+}
+
 export component UpdatesPanel {
     in property <PanelState> state;
     callback check;
@@ -110,47 +179,25 @@ export component UpdatesPanel {
                     WrapText {
                         text: root.state.poll;
                         font-size: Theme.text-compact;
+                        line-height: 1.4;
                         color: Theme.p.text-muted;
                     }
                 }
                 VerticalLayout {
                     padding-top: 6px;
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: start;
-                        if root.state.action != UpdateAction.none: Button {
-                            kind: ButtonKind.primary;
-                            icon: IconName.download;
-                            icon-size: 15px;
-                            text: root.state.action-text;
-                            enabled: !root.state.action-busy;
-                            min-width: max(140px, self.preferred-width);
-                            clicked => {
-                                if root.state.action == UpdateAction.install {
-                                    root.install();
-                                } else {
-                                    root.download();
-                                }
-                            }
+                    ActionRow {
+                        state: root.state;
+                        install => {
+                            root.install();
                         }
-                        Button {
-                            kind: ButtonKind.secondary;
-                            text: root.state.check-text;
-                            enabled: !root.state.checking;
-                            min-width: max(140px, self.preferred-width);
-                            clicked => {
-                                root.check();
-                            }
+                        download => {
+                            root.download();
                         }
-                        Button {
-                            kind: ButtonKind.ghost;
-                            icon: IconName.external-link;
-                            icon-size: 15px;
-                            text: "View releases";
-                            min-width: max(140px, self.preferred-width);
-                            clicked => {
-                                root.view-releases();
-                            }
+                        check => {
+                            root.check();
+                        }
+                        view-releases => {
+                            root.view-releases();
                         }
                     }
                 }
@@ -190,6 +237,7 @@ export component UpdatesPanel {
                     WrapText {
                         text: root.state.hint;
                         font-size: Theme.text-compact;
+                        line-height: 1.4;
                         color: Theme.p.text-muted;
                     }
                 }
@@ -209,6 +257,7 @@ export component UpdatesPanel {
                     WrapText {
                         text: root.state.beta-hint;
                         font-size: Theme.text-compact;
+                        line-height: 1.4;
                         color: Theme.p.text-muted;
                     }
                 }
@@ -217,6 +266,7 @@ export component UpdatesPanel {
                     WrapText {
                         text: root.state.manual-hint;
                         font-size: Theme.text-compact;
+                        line-height: 1.4;
                         color: Theme.p.text-muted;
                     }
                 }

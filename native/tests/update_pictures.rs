@@ -32,8 +32,8 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 /// The width of the Updates card in General at today's default window, in
 /// CSS pixels (measured by `update-compare.mjs`), and the window it draws in.
-pub const PANEL_WIDTH: f32 = 700.0;
-const OVERLAY_SIZE: (u32, u32) = (960, 680);
+pub const PANEL_WIDTH: f32 = 445.0;
+const OVERLAY_SIZE: (u32, u32) = (1120, 760);
 /// How far into its loops the overlay is drawn: the logo's pulse and the
 /// bar's sweep are pinned to the same instant in both screens.
 const OVERLAY_CLOCK: Duration = Duration::from_millis(625);
@@ -344,4 +344,29 @@ fn no_golden_picture_is_left_over() {
         }
     }
     assert!(stray.is_empty(), "left over: {stray:?}");
+}
+
+/// Writes every scene as JSON (`SCRIBE_UPDATE_SCENES=<file>`), for the
+/// comparison with today's screens: the web view is fed the same engine
+/// state (`native/gallery/web/update-compare.mjs`).
+#[test]
+fn the_scenes_are_written_for_the_web_comparison() {
+    let Some(file) = std::env::var_os("SCRIBE_UPDATE_SCENES") else {
+        return;
+    };
+    let scenes: Vec<_> = fixtures::scenes()
+        .into_iter()
+        .map(|scene| {
+            serde_json::json!({
+                "name": scene.name,
+                "kind": match scene.kind {
+                    Kind::Panel => "panel",
+                    Kind::Overlay => "overlay",
+                    Kind::Banner => "banner",
+                },
+                "state": scene.model.describe(),
+            })
+        })
+        .collect();
+    std::fs::write(file, serde_json::to_string_pretty(&scenes).unwrap()).unwrap();
 }

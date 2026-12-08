@@ -272,6 +272,27 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     assert_eq!(take(&log), ["dismiss whats new"]);
     ui.hide().unwrap();
 
+    // ---- a narrow card wraps its buttons onto a second row, as today's do -------------------
+    let (ui, _) = window("panel-available");
+    ui.window().set_size(slint::PhysicalSize::new(465, 600));
+    slint::platform::update_timers_and_animations();
+    let install = named(&ui, "Install v0.20.0", AccessibleRole::Button);
+    let check = named(&ui, "Check for updates", AccessibleRole::Button);
+    let releases = named(&ui, "View releases", AccessibleRole::Button);
+    for e in [&install, &check, &releases] {
+        assert!(
+            e.absolute_position().x + e.size().width <= 455.0,
+            "a button stays inside the card"
+        );
+    }
+    assert_eq!(install.absolute_position().y, check.absolute_position().y);
+    assert_eq!(
+        releases.absolute_position().y,
+        install.absolute_position().y + 40.0,
+        "the third button goes to a second row, 12 px under the first"
+    );
+    ui.hide().unwrap();
+
     // ---- every state has a name and no scene is empty ------------------------------------------------
     for scene in fixtures::scenes() {
         let ui = UpdateProofWindow::new().unwrap();
