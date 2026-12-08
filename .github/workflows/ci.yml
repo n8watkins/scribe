@@ -2,6 +2,13 @@ name: CI
 
 # The app's checks. The native shell's (native/) are in native-proofs.yml,
 # where its release build is made once and shared with its proofs.
+#
+# A pull request that changes only native/ (and the native workflow and
+# documents) cannot affect these jobs, so the `changes` job skips them; the
+# Rust audit still runs when native/Cargo.lock changes. A job skipped by its
+# `if:` counts as passed for a required check, so the pull request stays
+# mergeable. Should `changes` itself fail, every job runs. Pushes to main and
+# manual runs always run everything.
 on:
   push:
     branches: [main]
@@ -16,8 +23,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: What the change can affect
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the pull request's changed files
+    outputs:
+      app: ${{ steps.changes.outputs.app }}
+      rust_audit: ${{ steps.changes.outputs.rust_audit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Test the rules
+        run: node --test .github/scripts/native-ci.test.mjs
+
+      - name: List the changed files and decide
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/native-ci.mjs changes
+
   desktop-backend:
     name: Desktop backend (Windows)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +88,8 @@ jobs:
 
   desktop-frontend:
     name: Desktop frontend
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,6 +137,8 @@ jobs:
 
   cli:
     name: CLI
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +166,8 @@ jobs:
 
   mcp-server:
     name: MCP server
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +201,8 @@ jobs:
   # same way here so a change that empties the SBOM fails on its pull request.
   release-sbom:
     name: Release SBOM
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,14 +229,37 @@ jobs:
 
   rust-security:
     name: Rust dependency audit
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust_audit == 'true') }}
     runs-on: ubuntu-latest
+    env:
+      CARGO_AUDIT_VERSION: 0.22.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.2 --locked
+      # The built tool, kept between runs: compiling it took two minutes.
+      - name: Restore cargo-audit
+        id: cargo-audit
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
+      - name: Install cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+
+      - name: Save cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ steps.cargo-audit.outputs.cache-primary-key }}
+
+      # Every lock file of what this repository builds, the native shell's
+      # included (its own workspace, native/Cargo.lock).
       - name: Audit Rust dependencies
         run: |
           cargo audit --file Cargo.lock
           cargo audit --file cli/Cargo.lock
+          cargo audit --file native/Cargo.lock
