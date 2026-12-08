@@ -24,6 +24,11 @@ pub struct Args {
     /// that cannot be read): nobody is at the keyboard, so the shell must
     /// never wait on a message box.
     pub unattended: bool,
+    /// `--proof-screen`: the Stage 1c proof screen (`proof`) is this copy's
+    /// window instead of the status window, and closing it destroys it
+    /// without ending the shell. For the Windows proofs CI runs
+    /// (`scripts/proofs.ps1`).
+    pub proof_screen: bool,
     /// The program name and every argument the shell does not know, in
     /// order: what the engine's remote commands and the sign-in flag are
     /// read from.
@@ -46,6 +51,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
             parsed.data_dir = Some(OsString::from(value));
         } else if text == "--hotkeys" {
             parsed.hotkeys = true;
+        } else if text == "--proof-screen" {
+            parsed.proof_screen = true;
         } else if text == "--no-dialog" {
             parsed.unattended = true;
         } else if text == "--exit-after-ms" {
@@ -135,6 +142,15 @@ mod tests {
     fn hotkeys_are_off_unless_asked_for() {
         assert!(!parse_line("scribe-native --data-dir /tmp/a").hotkeys);
         assert!(parse_line("scribe-native --hotkeys --data-dir /tmp/a").hotkeys);
+    }
+
+    #[test]
+    fn the_proof_screen_is_only_on_request() {
+        assert!(!parse_line("scribe-native --data-dir /tmp/a").proof_screen);
+        let args = parse_line("scribe-native --proof-screen --data-dir /tmp/a show");
+        assert!(args.proof_screen);
+        // The flag is the shell's own, not a remote command.
+        assert_eq!(args.rest, ["scribe-native", "show"]);
     }
 
     #[test]
