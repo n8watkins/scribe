@@ -712,6 +712,12 @@ export component HistoryPage {
                 }
             }
         }
+        // The two cards (`.view-grid`): 8 px apart, 6 px in Compact
+        // (`.view-grid { gap: 6px }` there; the tabs keep their 8 px, which
+        // `.view-history > .stack` sets).
+        VerticalLayout {
+        vertical-stretch: 1;
+        spacing: root.compact ? 6px : 8px;
         // The search and the filters.
         Panel {
             vertical-stretch: 0;
@@ -958,6 +964,7 @@ export component HistoryPage {
             if HistoryData.rows.length == 0: Rectangle {
                 vertical-stretch: 1;
             }
+        }
         }
     }
 }

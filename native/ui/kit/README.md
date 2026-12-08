@@ -12,6 +12,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 - Text goes through `Label` (one line) and `WrapLabel` (wrapping): they put the baseline where Chromium does and measure widths exactly.
   A paragraph with a link after its last word is a `FlowText` (give it the words; Slint cannot say where a text's last line ends).
 - Keyboard focus shows Chromium's ring (`FocusRing`) only when it came from the keyboard, as `:focus-visible` does; fields show the accent border and ring (`FieldRing`).
+- A 1 px border is `Theme.hairline`, and a size or padding that counts the border counts `Theme.hairline` (`8px + Theme.hairline`, not `9px`): WebView2 draws a 1 CSS px border as one whole device pixel at 125% and 150% (0.8 and 0.67 px), so every bordered box is that much smaller there (measured on History in Stage 4). The shell sets `Theme.device-scale`; at 100% and 200% `hairline` is 1 px, so the golden pictures do not change.
 - A disabled control is drawn in opaque colors already faded toward `Theme.under` (`Theme.dim`), because Slint's software renderer fades each shape on its own; set `Theme.under` to what is behind a region when it is not a card.
 - Options of a group (segmented control, tabs, radios) are one Tab stop with the arrow keys inside, as Traybay's kit does.
 - Approved differences from today: the backdrop blur of the sidebar and the dialog scrim is a flat color; the color picker is `ColorField` (a swatch, a palette and the hex code); the drop-down list and the date filter's calendar are the kit's own.

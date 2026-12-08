@@ -141,6 +141,11 @@ component MonthView {
         accessible-role: button;
         accessible-label: (i + 1) + " " + Calendar.month-name(root.month) + " " + root.year;
         accessible-enabled: !self.off;
+        accessible-action-default => {
+            if !self.off {
+                root.picked({ year: root.year, month: root.month, day: i + 1 });
+            }
+        }
         Label {
             y: (parent.height - self.height) / 2;
             width: 100%;

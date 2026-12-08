@@ -231,10 +231,16 @@ fn draw_all() -> Vec<(String, Picture)> {
             let window = windows.borrow_mut().pop().expect("the window's adapter");
             let ui = main.window().unwrap();
             let t = ui.global::<Theme>();
-            t.set_font_family("Inter".into());
-            t.set_ascent(1984.0 / 2048.0);
-            t.set_descent(494.0 / 2048.0);
-            t.set_static_weights(false);
+            // `SCRIBE_HISTORY_FONT=system`: the shell's own font (Segoe UI
+            // on Windows), for the boxes beside today's real app
+            // (`scripts/history.ps1 -Look`); otherwise the bundled Inter,
+            // beside today's in headless Chromium.
+            if std::env::var("SCRIBE_HISTORY_FONT").map_or(true, |f| f != "system") {
+                t.set_font_family("Inter".into());
+                t.set_ascent(1984.0 / 2048.0);
+                t.set_descent(494.0 / 2048.0);
+                t.set_static_weights(false);
+            }
             window.dispatch_event(WindowEvent::ScaleFactorChanged {
                 scale_factor: scale,
             });

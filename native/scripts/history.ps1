@@ -38,6 +38,9 @@ param(
   [string]$Scale = "1",
   [int]$Width = 1120,
   [int]$Height = 760,
+  # With -Look: the native page's exact boxes (tests/history_pictures.rs
+  # with SCRIBE_HISTORY_PICTURES and SCRIBE_HISTORY_FONT=system).
+  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 2400
 )
@@ -191,8 +194,19 @@ function Run-Proofs {
     $after = Find-Anywhere $h "$([math]::Min(28, $now.Day + 1)) $lastMonth $y" "Button"
     $firstOn = $first -and $first.Current.IsEnabled
     $afterOff = ($now.Day -ge 28) -or ($after -and -not $after.Current.IsEnabled)
+    $firstRect = if ($first) { Rect-Text (Rect-Of $first) } else { "none" }
+    Shot-Client $h "history-calendar" | ForEach-Object { $_.Dispose() }
     Click-El $first; Start-Sleep -Milliseconds 400
     $from = (Describe (Find-El $h "Filter from date" "Edit")).value
+    $how = "a click"
+    if (-not $from) {
+      # The click on the place UI Automation gives the day missed (the
+      # calendar is a pop-up); the day's own action picks it.
+      $first = Find-Anywhere $h "1 $lastMonth $y" "Button"
+      $p = $null; if ($first -and $first.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); Start-Sleep -Milliseconds 400 }
+      $from = (Describe (Find-El $h "Filter from date" "Edit")).value
+      $how = "the click missed (see history-calendar.png); UI Automation's Invoke"
+    }
     # To's calendar (on To's month) now offers nothing before From: the
     # month before shows none.
     Click-El (Find-El $h "Filter to date" "Edit"); Press "F4"; Start-Sleep -Milliseconds 600
@@ -203,7 +217,7 @@ function Run-Proofs {
     $beforeOff = $beforeFrom -and -not $beforeFrom.Current.IsEnabled
     # A click outside closes the calendar.
     Click-At ($client.x + 500) ($client.y + 55); Start-Sleep -Milliseconds 300
-    Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" (Verdict ($todayOff -and $stillEmpty -and $firstOn -and $afterOff -and $from -match '^\d\d/01/\d{4}$' -and $beforeOff)) "To set to '$to'; in From's calendar today ($($now.Day) $month $($now.Year)) is off: $todayOff, and a click on it left From empty: $stillEmpty; twelve months back the 1st is offered: $firstOn and the day after To is not: $afterOff; a click on the 1st set From to '$from'; in To's calendar a day before From (15 $prevMonth $yb) is off: $beforeOff"
+    Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" (Verdict ($todayOff -and $stillEmpty -and $firstOn -and $afterOff -and $from -match '^\d\d/01/\d{4}$' -and $beforeOff)) "To set to '$to'; in From's calendar today ($($now.Day) $month $($now.Year)) is off: $todayOff, and a click on it left From empty: $stillEmpty; twelve months back the 1st is offered: $firstOn and the day after To is not: $afterOff; $how on the 1st (at $firstRect; the window's client area at $(Rect-Text (Client $h)), its windows $([W]::Windows([uint32]$script:proc.Id) -join ', ')) set From to '$from'; in To's calendar a day before From (15 $prevMonth $yb) is off: $beforeOff"
   }
 
   Try-Check "H" "sort" "Sort by keyboard: Oldest puts the oldest first" {
@@ -514,7 +528,37 @@ function Run-Look {
           $pair.boxes[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
         }
         $pair.boxesWorst = $worst; $pair.boxesUnmeasured = $unmeasured
-        $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; unmeasured = $unmeasured; parts = $pair.boxes }
+        # UI Automation gives the native boxes in whole pixels, so these are
+        # only good to about a pixel; the exact ones follow.
+        $report.look["uiaBoxes$pct"] = [ordered]@{ worstDevicePx = $worst; unmeasured = $unmeasured; parts = $pair.boxes }
+        # The same page's boxes as Slint lays them out (logical floats), in
+        # the shell's own font at this scale and window size
+        # (`tests/history_pictures.rs`, `SCRIBE_HISTORY_FONT=system`).
+        $geoFile = Join-Path $NativeGeometry "filled-geometry-$pct.json"
+        if ($NativeGeometry -and (Test-Path $geoFile)) {
+          $ng = Get-Content -Raw $geoFile | ConvertFrom-Json
+          $search = $null; foreach ($p in $ng.PSObject.Properties) { if ($p.Name -like "SearchField*" -and $p.Value[0] -gt 190) { $search = $p.Value } }
+          $exact = [ordered]@{
+            tabStrip = @($ng.'Tabs 0', $g.tabs); tab = @($ng.'Dictations (Tab)', $g.tab); toolbarCard = @($ng.'Panel 0', $g.toolbar)
+            searchField = @($search, $g.search); clearAll = @($ng.'Clear all (Button)', $g.clear); settings = @($ng.'Settings (Button)', $g.settings)
+            from = @($ng.'DateFilter 0', $g.filters[0]); to = @($ng.'DateFilter 1', $g.filters[1]); sort = @($ng.'SortField 0', $g.filters[2])
+            sortSelect = @($ng.'Sort transcripts (Combobox)', $g.sortSelect); combine = @($ng.'Combine (0) (Button)', $g.combine)
+            archiveCard = @($ng.'Panel 1', $g.archive); selectAll = @($ng.'SelectAll 0', $g.selectAll); list = @($ng.'Transcript archive (List)', $g.list)
+            firstRow = @($ng.'row 0', $(if ($g.rows) { $g.rows[0] })); secondRow = @($ng.'row 1', $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] }))
+            previous = @($ng.'Previous (Button)', $g.previous)
+          }
+          $eb = [ordered]@{}; $eworst = 0.0; $emissing = @()
+          foreach ($k in $exact.Keys) {
+            $nb2 = $exact[$k][0]; $t = $exact[$k][1]
+            if (-not $nb2 -or -not $t) { $emissing += $k; continue }
+            $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
+            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
+            $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
+            foreach ($a in $apart) { $eworst = [math]::Max($eworst, [math]::Abs($a)) }
+            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
+          }
+          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; unmeasured = $emissing; parts = $eb }
+        }
       }
       $nb.Dispose()
       if ($scene -eq "delete") { Press "Escape" }

@@ -614,7 +614,7 @@ Not part of the screens: the shell's side of an install, which takes the verifie
 
 Pull request #224.
 The History page is built in the native main window: today's `HistoryPage` (`app/src/views/pages.tsx`) with its Dictations and Notes tabs and `HistoryView` (`views/History.tsx`, `components/transcript.tsx`), on the real engine through a trait (`HistoryEngine`; `CoreHistory` runs the bodies of the Tauri commands it stands for), with a fixture engine for the proofs.
-`docs/PARITY.md`, "History, behavior by behavior", lists every behavior of today's page and what the native page does: all are done except two left out ("Sync to GitHub", until the shell's GitHub credential is its own; From and To limiting each other's calendar) and four that differ (clips play through the shell's own player, the date fields take keys rather than typed digits, the combine preview keeps the keyboard, dates are always en-US).
+`docs/PARITY.md`, "History, behavior by behavior", lists every behavior of today's page and what the native page does: all are done except one left out ("Sync to GitHub", until the shell's GitHub credential is its own) and four that differ (clips play through the shell's own player, the date fields take keys rather than typed digits, the combine preview keeps the keyboard, dates are always en-US).
 
 ### What today's page is, read from the code
 

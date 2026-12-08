@@ -296,6 +296,81 @@ fn the_history_page_works_on_the_fixture_engine() {
     // search filters nothing out unless the Notes tab asks for notes).
     assert_eq!(records(&ui), "1-3 of 3 local records");
 
+    // ---- From's calendar offers no day after To ----
+    {
+        let data = ui.global::<scribe_native::ui::HistoryData>();
+        data.set_to(scribe_native::ui::Day {
+            year: 2026,
+            month: 12,
+            day: 5,
+        });
+        let today = data.get_today();
+        let shows = all(&ui, "Show calendar");
+        shows[0].mock_single_click(slint::platform::PointerEventButton::Left);
+        // The calendar opens on today's month (From is empty); go to
+        // December 2026 whatever today is.
+        let months = (today.year - 2026) * 12 + (today.month - 12);
+        let arrow = if months > 0 {
+            "Previous month"
+        } else {
+            "Next month"
+        };
+        for _ in 0..months.abs() {
+            find(&ui, arrow)
+                .unwrap()
+                .mock_single_click(slint::platform::PointerEventButton::Left);
+        }
+        let after = find(&ui, "6 December 2026").expect("the calendar shows December 2026");
+        assert_eq!(
+            after.accessible_enabled(),
+            Some(false),
+            "a day after To is off"
+        );
+        let before = find(&ui, "4 December 2026").unwrap();
+        assert_eq!(before.accessible_enabled(), Some(true));
+        after.mock_single_click(slint::platform::PointerEventButton::Left);
+        assert_eq!(data.get_from().year, 0, "a day that is off is not picked");
+        find(&ui, "4 December 2026")
+            .unwrap()
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        assert_eq!(
+            (
+                data.get_from().year,
+                data.get_from().month,
+                data.get_from().day
+            ),
+            (2026, 12, 4),
+            "a day before To is picked"
+        );
+        pump(&main);
+        // To's calendar now offers nothing before the 4th.
+        all(&ui, "Show calendar")[1].mock_single_click(slint::platform::PointerEventButton::Left);
+        assert_eq!(
+            find(&ui, "3 December 2026").unwrap().accessible_enabled(),
+            Some(false)
+        );
+        assert_eq!(
+            find(&ui, "5 December 2026").unwrap().accessible_enabled(),
+            Some(true)
+        );
+        find(&ui, "5 December 2026")
+            .unwrap()
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        data.set_from(scribe_native::ui::Day {
+            year: 0,
+            month: 0,
+            day: 0,
+        });
+        data.set_to(scribe_native::ui::Day {
+            year: 0,
+            month: 0,
+            day: 0,
+        });
+        data.invoke_from_changed(data.get_from());
+        data.invoke_to_changed(data.get_to());
+        pump_search(&main);
+    }
+
     // ---- the Notes tab: the notes stayed ----
     with_role(&ui, "Notes", AccessibleRole::Tab)
         .unwrap()

@@ -381,6 +381,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Writing the update states failed" }
           "UPDATE_STATES=$states" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The native History page's boxes as Slint lays them out, in Segoe UI,
+      # at the scales and sizes of its look (history.ps1 -NativeGeometry).
+      - name: The native History page's boxes
+        shell: pwsh
+        run: |
+          $dir = "$env:LOOK\history\native-geometry"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $env:SCRIBE_HISTORY_PICTURES = $dir
+          $env:SCRIBE_HISTORY_FONT = "system"
+          cargo test --manifest-path native/Cargo.toml --locked --test history_pictures
+          if ($LASTEXITCODE -ne 0) { throw "Writing the native History page's boxes failed" }
+          "NATIVE_GEOMETRY=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # The History page's invented transcripts (the native proof's fixture
       # engine), for today's frontend.
       - name: Write the History fixtures
@@ -413,7 +426,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
           # Stage 4: the History page in each pictured state beside today's.
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100" -ReportOnly
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\history\100" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
           if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       # Every control and state from today's app, then the same from the
@@ -481,7 +494,7 @@ jobs:
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150" -ReportOnly
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\history\150" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
           if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       # Stage 4: the History page at 125 percent too (today's app built once
@@ -513,7 +526,7 @@ jobs:
             Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
             Start-Sleep -Seconds 3
           }
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.25 -Width 1120 -Height 760 -Out "$env:LOOK\history\125" -ReportOnly
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.25 -Width 1120 -Height 760 -Out "$env:LOOK\history\125" -NativeGeometry $env:NATIVE_GEOMETRY -ReportOnly
           if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed" }
 
       - name: Measure every pair
