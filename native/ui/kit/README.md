@@ -12,6 +12,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 - Text goes through `Label` (one line) and `WrapLabel` (wrapping): they put the baseline where Chromium does and measure widths exactly.
   A paragraph with a link after its last word is a `FlowText` (give it the words; Slint cannot say where a text's last line ends).
 - Keyboard focus shows Chromium's ring (`FocusRing`) only when it came from the keyboard, as `:focus-visible` does; fields show the accent border and ring (`FieldRing`).
+- A 1 px border is `Theme.hairline`, and a size or padding that counts the border counts `Theme.hairline` (`8px + Theme.hairline`, not `9px`): WebView2 draws a 1 CSS px border as one whole device pixel at 125% and 150% (0.8 and 0.67 px), so every bordered box is that much smaller there (measured on History in Stage 4). The shell sets `Theme.device-scale`; at 100% and 200% `hairline` is 1 px, so the golden pictures do not change.
 - A disabled control is drawn in opaque colors already faded toward `Theme.under` (`Theme.dim`), because Slint's software renderer fades each shape on its own; set `Theme.under` to what is behind a region when it is not a card.
 - Options of a group (segmented control, tabs, radios) are one Tab stop with the arrow keys inside, as Traybay's kit does.
 - Approved differences from today: the backdrop blur of the sidebar and the dialog scrim is a flat color; the color picker is `ColorField` (a swatch, a palette and the hex code); the drop-down list and the date filter's calendar are the kit's own.
@@ -35,7 +36,12 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | `scroll.slint` | `ScrollArea` |
 
 `kit.slint` exports them all.
+
+History (Stage 4) added what a list page needs, with no change to how any control looked: six icons (`archive`, `layers`, `list-checks`, `square-check-big`, `settings`, `save`), `has-focus` on `IconButton`, `TextButton` and `Checkbox` (a list scrolls the focused row into view), a `controlled` `Checkbox` whose `checked` stays bound to a row, tooltips that open below (`tip-below`, a list's first row), `Editor`'s `font-size` and `line-height`, `DateFilter`'s `caption` apart from its accessible `label`, and `TextButton`'s default action (a screen reader's "click").
+`WrapLabel` with `max-lines` measures one line high; give it its height from the same text measured without `max-lines` (History's clamp), and give a text with line breaks one `WrapLabel` per line.
 The window puts one `TooltipLayer` last, so tooltips draw above everything.
+
+General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
 ## Pictures
 

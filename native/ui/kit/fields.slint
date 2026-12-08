@@ -11,6 +11,7 @@ component FieldText {
     in-out property <string> text;
     in property <string> placeholder;
     in property <length> font-size: Theme.text-body;
+    in property <float> line-height: Theme.line-height;
     in property <bool> enabled: true;
     in property <bool> read-only;
     in property <bool> multi-line;
@@ -20,7 +21,7 @@ component FieldText {
     out property <length> content-height: input.preferred-height;
     callback edited(string);
     callback accepted(string);
-    property <length> line: root.font-size * Theme.line-height;
+    property <length> line: root.font-size * root.line-height;
     forward-focus: input;
     public function focus-now() {
         input.focus();
@@ -36,7 +37,7 @@ component FieldText {
         color: Theme.placeholder;
         overflow: elide;
         wrap: root.multi-line ? word-wrap : no-wrap;
-        line-height-factor: root.multi-line ? Theme.line-height / (Theme.ascent + Theme.descent) : 1;
+        line-height-factor: root.multi-line ? root.line-height / (Theme.ascent + Theme.descent) : 1;
         vertical-alignment: top;
         accessible-role: none;
     }
@@ -53,7 +54,7 @@ component FieldText {
         selection-foreground-color: Theme.selection-text;
         single-line: !root.multi-line;
         wrap: root.multi-line ? word-wrap : no-wrap;
-        line-height-factor: root.multi-line ? Theme.line-height / (Theme.ascent + Theme.descent) : 1;
+        line-height-factor: root.multi-line ? root.line-height / (Theme.ascent + Theme.descent) : 1;
         vertical-alignment: top;
         enabled: root.enabled;
         read-only: root.read-only;
@@ -97,15 +98,15 @@ export component TextField {
         shown: field.has-focus;
     }
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: field.has-focus ? Theme.p.accent : Theme.p.border;
         background: Theme.p.bg-elevated;
         animate border-color { duration: Theme.quick; easing: ease; }
     }
     field := FieldText {
-        x: 9px;
-        width: parent.width - 18px;
+        x: 8px + Theme.hairline;
+        width: parent.width - 16px - 2 * Theme.hairline;
         height: parent.height;
         text <=> root.text;
         placeholder: root.placeholder;
@@ -139,6 +140,10 @@ export component Editor {
     in property <string> label;
     in property <bool> enabled: true;
     in property <bool> read-only;
+    // `textarea` is 13 px at the window's 1.45; History's combine preview
+    // is 12 px at 1.5.
+    in property <length> font-size: Theme.text-body;
+    in property <float> line-height: Theme.line-height;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
     min-height: 40px;
@@ -147,16 +152,16 @@ export component Editor {
     preferred-width: 300px;
     forward-focus: field;
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.p.border;
         background: Theme.p.bg-elevated;
     }
     flick := Flickable {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: parent.height - 2px;
+        x: Theme.hairline;
+        y: Theme.hairline;
+        width: parent.width - 2 * Theme.hairline;
+        height: parent.height - 2 * Theme.hairline;
         content-height: max(field.content-height + 14px, self.height);
         field := FieldText {
             x: 8px;
@@ -166,6 +171,8 @@ export component Editor {
             text <=> root.text;
             placeholder: root.placeholder;
             label: root.label;
+            font-size: root.font-size;
+            line-height: root.line-height;
             multi-line: true;
             enabled: root.enabled;
             read-only: root.read-only;
@@ -199,27 +206,28 @@ export component SearchField {
     in property <string> label: root.placeholder;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
-    min-height: 30px;
-    preferred-height: 30px;
+    // The input's 28 px and the field's two borders.
+    min-height: Theme.control-height + 2 * Theme.hairline;
+    preferred-height: self.min-height;
     min-width: 200px;
     preferred-width: 300px;
     forward-focus: field;
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.line(0.18);
         background: Theme.inset(0.4);
     }
     Icon {
-        x: 10px;
+        x: 9px + Theme.hairline;
         y: (parent.height - self.height) / 2;
         name: IconName.search;
         size: 16px;
         colorize: Theme.p.text-faint;
     }
     field := FieldText {
-        x: 10px + 16px + 7px;
-        width: parent.width - self.x - 10px;
+        x: 9px + Theme.hairline + 16px + 7px;
+        width: parent.width - self.x - 9px - Theme.hairline;
         height: parent.height;
         text <=> root.text;
         placeholder: root.placeholder;

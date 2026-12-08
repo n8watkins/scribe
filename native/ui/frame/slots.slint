@@ -18,7 +18,7 @@
 // main window. Each slot is empty and takes no room while it has nothing
 // to show.
 import { Button, ButtonKind, IconName } from "../kit/kit.slint";
-import { BannerState, OverlayState, OverlayPhase } from "../update/types.slint";
+import { BannerState, OverlayState, OverlayPhase, PanelState } from "../update/types.slint";
 import { WhatsNewBanner } from "../update/banner.slint";
 import { UpdateOverlay as UpdateScreen } from "../update/overlay.slint";
 
@@ -51,6 +51,17 @@ export global FrameSlots {
     // The pointer went down on the screen's background: the window is
     // dragged from there, as from the title bar.
     callback drag-window();
+
+    // The "Updates" card, which the General page places
+    // (`pages/general.slint`), and its buttons and switches.
+    in-out property <PanelState> panel-state;
+    callback check();
+    callback install();
+    callback download();
+    callback view-releases();
+    callback toggle-auto-check(bool);
+    callback toggle-auto-install(bool);
+    callback toggle-beta(bool);
 }
 
 export component TopbarBanner {

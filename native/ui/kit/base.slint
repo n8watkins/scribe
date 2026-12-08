@@ -10,6 +10,7 @@ export enum IconName {
     sparkles, x, minus, play, info, chevron-down, calendar, plus, refresh, folder-open,
     gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
     palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
+    archive, layers, list-checks, square-check-big, settings, save,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -65,6 +66,12 @@ export component Icon {
         : root.name == IconName.notebook-pen ? @image-url("icons/notebook-pen.svg")
         : root.name == IconName.eraser ? @image-url("icons/eraser.svg")
         : root.name == IconName.download ? @image-url("icons/download.svg")
+        : root.name == IconName.archive ? @image-url("icons/archive.svg")
+        : root.name == IconName.layers ? @image-url("icons/layers.svg")
+        : root.name == IconName.list-checks ? @image-url("icons/list-checks.svg")
+        : root.name == IconName.square-check-big ? @image-url("icons/square-check-big.svg")
+        : root.name == IconName.settings ? @image-url("icons/settings.svg")
+        : root.name == IconName.save ? @image-url("icons/save.svg")
         : @image-url("icons/circle-check.svg");
     }
 }
@@ -229,6 +236,11 @@ export global Tip {
     in-out property <length> top;
     // Open leftward from the control's right edge (`.icon-button:last-child`).
     in-out property <bool> leftward;
+    // Open under the control instead of above it, 7 px below its bottom
+    // edge (`bottom`): History's first row, whose tooltips would be cut off
+    // by the list's top edge (history.css).
+    in-out property <bool> below;
+    in-out property <length> bottom;
     in-out property <bool> shown;
 }
 
@@ -240,7 +252,7 @@ export component TooltipLayer {
     if Tip.shown && Tip.text != "": Rectangle {
         property <length> w: label.preferred-width + 16px + 2px;
         x: Tip.leftward ? Tip.right - self.w : Tip.center-x - self.w / 2;
-        y: Tip.top - 7px - self.height;
+        y: Tip.below ? Tip.bottom + 7px : Tip.top - 7px - self.height;
         width: self.w;
         height: Theme.text-pill * Theme.line-height + 6px + 2px;
         background: Theme.p.surface-raised;

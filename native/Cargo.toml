@@ -60,6 +60,13 @@ dirs = "7"
 # "Last checked" in the user's zone (src/update_view.rs), and engine events
 # with a time in them (src/pill.rs tests); the engine's major.
 chrono = "0.4"
+# History's clip playback (src/pages/history/player.rs): the sound library
+# and the WAV reader the engine uses, at its versions.
+cpal = "0.15"
+hound = "3.5"
+# History's combine preview Copy, an ordinary clipboard write, as the web
+# view's `navigator.clipboard`; the engine's clipboard library.
+arboard = "3.4"
 # Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
 # the winit backend with the software renderer only: no Skia (Traybay's D41).
 slint = { version = "=1.19.1", default-features = false, features = [

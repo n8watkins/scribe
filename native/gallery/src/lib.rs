@@ -534,6 +534,8 @@ pub fn render_cell(
         None => theme.get_p().bg_elevated,
     };
     theme.set_under(under);
+    // Borders are whole device pixels, as Chromium draws them.
+    theme.set_device_scale(scale);
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
     });

@@ -48,8 +48,8 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Log file | scribe-desktop | Same | Not started | `scribe-desktop/src/logging.rs`. |
 | Start-failure guard and safe mode | scribe-desktop | Unverified | Not started | `start.rs`, `session.rs`; the session-end handling is described for Windows (`docs/NATIVE-PHASE2.md`); behavior on macOS and Linux is not stated. |
 | Update check, download, verify, install | shared core, panel in web UI | Differs | Not started | `scribe-core/src/updates.rs`: Windows installs in-app (plugin fallback in `update_fallback.rs`); MSI installs link to the release; macOS and Linux update by manual download. The Slint screens for it are built (last row of this group); what is still open is the shell side of an install, which hands the setup over on exit (`updates::launch_pending`) and is not part of Stage 5. |
-| Beta versions ("Get beta versions" in General, Updates; the beta feed) | shared core, switch in web UI | Differs | Built | The switch and its two sentences are in the native Updates card (`native/ui/update/panel.slint`), shown only when the engine offers it (`UpdateSnapshot::beta_channel`); not yet placed in General (Stage 4). `scribe-core/src/updates.rs` (`beta_channel_offered`, `choose`), `components/UpdatesPanel.tsx`, `docs/BETA.md`. Windows setup installs only: the beta release carries only the Windows setup, so MSI, macOS and Linux copies hide the switch and never read the beta feed. |
-| Update screens: Updates card (General), full-window update screen, "What's new" line | web UI only | Differs | Built | `UpdatesPanel.tsx`, `UpdateOverlay.tsx`, `ReleaseNotes.tsx`; macOS and Linux show the manual-download wording. Native: `native/ui/update/`, `native/src/update_view.rs`; every state and theme has a golden picture, the keyboard path is tested, and `docs/NATIVE-PHASE3.md` "Stage 5 results" lists what differs: the notes show **bold**, `code` and links as plain text (Slint 1.19's `StyledText` has no line height, so this needs a per-word styled flow, not yet built); a heading is capitalized in Rust; "last checked" is in the 12-hour en-US form; the logo pulse and the sweep are linear loops. In the main window ("Update screens in the frame" in that document): the "What's new" line, the "Update v…" button and the full-window screen are shown on the real engine's state; the full-window screen keeps the keyboard inside it (Tab and Shift+Tab stay on its one stop, Ctrl+K does not reach the search) where today's `aria-modal` screen lets Tab and Ctrl+K reach the page behind it; Escape does nothing and one Tab reaches Continue, as today. The button's `title` is its accessible description, with no tooltip drawn. Today's in-app toast for a new version ("Scribe … is available. Open General to install it.") has no native counterpart yet (the native window has no toasts). The card is not placed yet: it belongs to General (Stage 4), which the web view calls "General, Updates" (not About). |
+| Beta versions ("Get beta versions" in General, Updates; the beta feed) | shared core, switch in web UI | Differs | Built | The switch and its two sentences are in the native Updates card (`native/ui/update/panel.slint`), shown only when the engine offers it (`UpdateSnapshot::beta_channel`); placed in General (Stage 4). `scribe-core/src/updates.rs` (`beta_channel_offered`, `choose`), `components/UpdatesPanel.tsx`, `docs/BETA.md`. Windows setup installs only: the beta release carries only the Windows setup, so MSI, macOS and Linux copies hide the switch and never read the beta feed. |
+| Update screens: Updates card (General), full-window update screen, "What's new" line | web UI only | Differs | Built | `UpdatesPanel.tsx`, `UpdateOverlay.tsx`, `ReleaseNotes.tsx`; macOS and Linux show the manual-download wording. Native: `native/ui/update/`, `native/src/update_view.rs`; every state and theme has a golden picture, the keyboard path is tested, and `docs/NATIVE-PHASE3.md` "Stage 5 results" lists what differs: the notes show **bold**, `code` and links as plain text (Slint 1.19's `StyledText` has no line height, so this needs a per-word styled flow, not yet built); a heading is capitalized in Rust; "last checked" is in the 12-hour en-US form; the logo pulse and the sweep are linear loops. In the main window ("Update screens in the frame" in that document): the "What's new" line, the "Update v…" button and the full-window screen are shown on the real engine's state; the full-window screen keeps the keyboard inside it (Tab and Shift+Tab stay on its one stop, Ctrl+K does not reach the search) where today's `aria-modal` screen lets Tab and Ctrl+K reach the page behind it; Escape does nothing and one Tab reaches Continue, as today. The button's `title` is its accessible description, with no tooltip drawn. Today's in-app toast for a new version ("Scribe … is available. Open General to install it.") has no native counterpart yet (the native window has no toasts). The card is placed in General (Stage 4), beside the App card. |
 | Moving a Tauri install onto the Slint build | updater and installer | N/A | Not started | Windows only; proven only by a spike (`spikes/bundle-bridge/RESULTS.md`). |
 | Main window: custom title bar, sidebar of 14 pages | web UI only | Differs | Built (Stage 3: the frame; every page an empty, titled placeholder until Stage 4) | `app/src/App.tsx`, `lib/navigation.ts`; Windows adds native title bar styling (`style_native_titlebar`, `cfg(windows)` in `lib.rs`). Slint `native/ui/frame/`, `native/src/window.rs`, `nav.rs` (checked against `navigation.ts` by a test). Slint differences: the window title is "Scribe" on a stable build where today's is empty ("Scribe Dev" on both Dev builds); the title bar's mark has no glow (`drop-shadow` on an image); the sidebar's entries are tab items to a screen reader where today's are buttons with "current page"; the sidebar and the dialog scrim are flat colors (approved: no backdrop blur); text is drawn unhinted, with a fraction-of-a-pixel stroke on regular-weight text to match today's weight. See `docs/NATIVE-PHASE3.md`, "Stage 3 results", for the measured look. |
 | Settings search (sidebar, Ctrl+K) | web UI only | Same | Built (Stage 3) | `components/SettingsSearch.tsx`, `lib/settingsSearch.ts`; Slint `native/ui/frame/search.slint`, `native/src/settings_search.rs` (the index and ranking, checked against `settingsSearch.ts` by a test). Slint difference until Stage 4: a result opens its page and says the setting it went to, but cannot scroll to the setting or flash it, since the pages are empty. |
@@ -57,7 +57,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Minimize to tray on close, saved window size | web UI only | Unverified | Built (Stage 3) | `lib.rs` (CloseRequested), `window_size.rs`; same code on all three, tray behavior on Linux desktops without a tray host is not checked. Slint `native/src/window.rs`, `placement.rs`. Slint difference: closing destroys the window (its memory goes back) where today's hides it; the native window remembers its place, size, maximized state and page itself while the shell runs, and opens in the middle of the main monitor when its place is on no monitor any more (today's stays where Windows left it). A new start opens at the Appearance size, centered, as today. |
 | Home: status, setup strip, fix links | web UI only | Same | Not started | `views/Dashboard.tsx`, `components/SetupStrip.tsx`. |
 | First run | web UI only | Same | Not started | No wizard; Home prompts "Download a model" (`SETTINGS-MAP.md`). |
-| History page (search, date filter, sort, expand, combine, editor) | web UI only | Same | Spike only (2,000-row list, editor) | `views/History.tsx`; spike `ui/main.slint`. |
+| History page (tabs, search, date filter, sort, expand, combine, row actions, clip playback) | web UI only | Same | Built (Stage 4, the pathfinder) | `views/pages.tsx` (`HistoryPage`), `views/History.tsx`, `components/transcript.tsx`, `views/history.css`; Slint `native/ui/pages/history.slint`, `native/src/pages/history*` on the real engine (`CoreHistory`), proven on the fixture engine (`docs/NATIVE-PHASE3.md`, "Stage 4, History"; every behavior and how it compares is in "History, behavior by behavior" below). Today's page has no in-app editor (editing is "Open in external editor") and no date grouping. Slint differences: "Sync to GitHub" on the Notes tab is left out until the shell's GitHub credential is its own (`native/README.md`, "Known gaps"); clips play through the shell's own player on the engine's sound library (the engine plays only its cues); the date fields take the arrow keys, Delete and the calendar, not typed digits; the combine preview keeps the keyboard inside it; dates are always the en-US form. |
 | Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
@@ -68,7 +68,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
 | Appearance (themes, custom colors) | web UI only | Same | Not started | `views/Themes.tsx`, `lib/customTheme.ts`. |
-| General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Not started | `views/Settings.tsx`. |
+| General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless only (no Windows run, no comparison with today's window); every behavior and how it compares is in "General, behavior by behavior" below. |
 | About, release history | web UI only | Same | Not started | `views/About.tsx`, `ReleaseNotes.tsx`. |
 | Developer page | web UI only | Same | Not started | `views/Developer.tsx`; opt-in. |
 | Floating pill (dot, bar, text; states; drag; colors; takes no focus) | web UI only | Differs | Built (Stage 2: all 13 states on engine events, real dictation on a runner) | `app/src/PillApp.tsx`, `pill.css`; Slint `native/ui/pill.slint`, `native/src/pill.rs`, `pill_window.rs`. `docs/install/linux.md` says the see-through background may draw solid on Linux. Slint differences: no hover tooltip (the words are its accessible description); the position is saved after a drag only, where Tauri also saves its own grow-upward moves; a failed engine copy is only logged (Tauri falls back to the web clipboard). Not checked by a person: transparency over a real desktop, a drag between monitors with different scales, Narrator (`docs/NATIVE-PHASE3.md`, "Stage 2 results"). |
@@ -76,6 +76,78 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Platform wording in copy | web UI only | Differs | Not needed | `app/src/lib/platform.ts` (`forPlatform`); Slint is Windows only. |
 | Error messages shown to the user | shared core text, web UI copy | Unverified | Not started | Core codes and messages (`error.rs`, `MicOff`) plus frontend strings (`components/feedback.tsx`, `lib/*`). Listing every frontend-written string would settle what Slint must copy. |
 | Accessibility: screen reader, input methods | web UI only | Unverified | Spike only (not hand-tested) | `RESULTS.md` lists these as not yet tried by a person in Slint; the browser engine's behavior on all three systems is also unchecked here. |
+
+## History, behavior by behavior
+
+Every behavior of today's History page (`HistoryPage` in `views/pages.tsx`, `HistoryView` in `views/History.tsx`, `TranscriptRow` in `components/transcript.tsx`, `views/history.css` and `App.css`), and what the native page does.
+"Proof" names where it is checked: `H`, `K`, `P`, `M` are the Windows proof's groups (`native/scripts/history.ps1`), "headless" is `native/tests/history.rs`, "unit" is `native/src/pages/history/tests.rs`, "engine" is `native/tests/history_engine.rs`.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Dictations and Notes tabs, one Tab stop, the arrow keys between them; a tab change starts the view over | Done | H notes, headless |
+| 25 entries a page, newest first; each with its date, its text clamped to three lines with "…", and "12 words \| model \| 4.6s audio" ("Note \|" first for a note) | Done | H list, unit |
+| "1-25 of N local records" | Done | H list, unit |
+| Previous and Next, off at the ends and while loading | Done | P long, unit |
+| A page past the end (rows deleted elsewhere) shows the page before | Done | not checked by a proof |
+| Search as you type, after a 180 ms pause; case-insensitive "contains" | Done | H search, unit |
+| From and To dates: local days, From inclusive, To through its end | Done | H date-filter, unit |
+| Typing the date's digits into the field | Different: the kit's field takes the arrow keys, Delete and its calendar, not typed digits | H date-filter |
+| From and To limit each other's calendar (`min`, `max`): days after To and before From are shown but cannot be picked | Done (the kit's `DateFilter` takes `earliest` and `latest`); as in Chromium, they limit the calendar only, so a range typed (here: stepped) to end before it starts finds nothing | H date-limits |
+| Sort: Newest, Oldest, Longest | Done | H sort, unit |
+| Any filter change clears the selection | Done | unit |
+| A check box per row; Select all and Deselect all for the page | Done | H combine, headless |
+| Combine (n), on from two; the preview with "n selected, oldest first", Save as new entry, Copy (then "Copied"), Cancel, a click outside closes it | Done | H combine, H save-combined, headless |
+| The preview and the keyboard | Different: Tab stays inside the preview (today's lets it walk to the page behind); nothing is focused until the first Tab, as today | H combine |
+| See more and See less (a line break, or over 200 characters); open, six lines and then it scrolls inside | Done | H open, unit |
+| A note's analysis under its text (model in small capitals) | Done | headless, pictures |
+| Analyze with local LLM (Notes, analysis on), Re-run notes analysis, Analyzing... | Done | H notes, unit |
+| Play recording and Stop playback; back to Play when the clip ends or fails | Different: the clip plays through the shell's own player on cpal, the library of the engine's sound cues (the engine has no clip player; today's uses the browser's); not heard on a runner, whose player is the fixture's | H playback, unit (decoding) |
+| Copy to clipboard (the row leaves the selection) | Done | H row-buttons |
+| Open in external editor | Done | H row-buttons, engine (the copy's file is the engine's) |
+| Insert into focused app | Done; as today, a clipboard that could not be put back is said and then cleared by the reload that follows | H row-buttons |
+| Delete with its dialog ("Delete this transcript?" or "…note?", the clip named when there is one), Working… until done | Done | H delete, headless, engine |
+| Clear all (Dictations), off with nothing listed, its dialog; notes are kept | Done | H clear-all, headless, engine |
+| Notes tab: "Dictate notes: hold ~ and tap Q", no Clear all | Done | H notes |
+| Sync to GitHub (Notes, with GitHub backup on) | Left out: the GitHub credential is shared with an installed Scribe (`native/README.md`, "Known gaps"), and nothing in the shell starts a GitHub action before that is solved | |
+| Settings opens Your data (Dictations) or Local AI (Notes) | Done | H settings, headless |
+| The error line with Refresh | Done | H error, headless |
+| "History is disabled…" when saving history is off | Done | unit (view), pictures not taken |
+| "Loading transcript history..." on the first load only | Done | unit |
+| Empty: "No local transcript records match this view yet." or the Notes wording | Done | H search, headless, pictures |
+| A new dictation reloads the page shown | Done (the engine's `DictationTranscribed`) | not checked on a runner |
+| A reload keeps the list where it was scrolled and the control that had the focus | Done (rows are updated in place) | not checked by a proof |
+| The list fills its card; a few rows grow, each by the same amount | Done | pictures (geometry within 0.05 px) |
+| Icon buttons' tooltips; the first row's open below, the last button's leftward | Done | pictures not taken |
+| Every control a Tab stop in page order; a control reached in the list is scrolled into view | Done | K tab-order |
+| Dates in the user's locale (`Intl.DateTimeFormat`) | Different: always the en-US form ("Dec 8, 2026, 5:39 AM"), in the computer's time zone | unit |
+| The page starts fresh each time it opens | Done | H settings |
+| Date groups in the list, an in-app editor | Not in today's page | |
+
+## General, behavior by behavior
+
+Every behavior of today's General page (`GeneralPage` in `views/pages.tsx`, `AppBehaviorSettings` in `views/Settings.tsx`, `UpdatesPanel.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`), and what the native page does.
+Built in one pass (2026-12-08) without the Windows proof or the comparison with today's window that History had.
+"Proof" names where it is checked: "headless" is `native/tests/general.rs`, "unit" is `native/src/pages/general/tests.rs`, "pictures" is `native/tests/general_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux).
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Two cards side by side, "App" and "Updates", 8 px apart (6 px in Compact), as tall as the taller one | Done | pictures |
+| One column in a window 880 px wide or less | Done | pictures (`narrow`) |
+| The page scrolls when the cards do not fit, with the bar in the 10 px gutter | Different: the page scrolls under a fixed top bar, where today's whole main column (the top bar too) scrolls | pictures (`narrow`) |
+| The Compact window's tighter cards and rows | Done (the kit's `Card` and `SettingRow` take `compact`) | pictures (`compact`) |
+| Six switches with today's names and sentences: Launch at startup (the Windows sentence), Minimize to tray, Open Scribe hotkey hides it, Notifications, Sounds, Developer settings | Done | headless, pictures |
+| A flip shows at once and saves only that setting (`patch_settings`) | Done | headless (each switch reaches the engine with its own key), unit |
+| Every switch waits while a save runs | Done | unit |
+| A refused save puts the switch back and shows the error line with Refresh; the line stays until the next save | Done | headless, unit, pictures (`error`) |
+| The error line's place | Different: on the page, above the cards; today's sits under the top bar for every page and stays when you leave General | pictures |
+| Refresh reads the settings again | Done (it reads the settings; today's reloads everything the window shows) | headless |
+| A change made elsewhere (the tray's "Launch at startup", Windows' Startup apps switch, another window) moves the switch | Done (the engine's `SettingsChanged`) | headless, unit |
+| Launch at startup writes the sign-in entry | Different until the switch to the native build: the native shell refuses to write the entry (`NativeHost::set_launch_at_login`), so turning it on is refused and shows the error line, as the tray's tick goes back | not checked on the real engine |
+| Minimize to tray and Developer settings take effect in the window (close to tray, the Developer page in the sidebar) | Done (the frame follows `SettingsChanged`) | not checked by a proof (the fixture engine sends no event) |
+| Notifications, Sounds, Open Scribe hotkey hides it take effect in dictation and the hotkey | The engine's, as today | not checked |
+| Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
+| Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
+| Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
 
 ## Known gaps
 
