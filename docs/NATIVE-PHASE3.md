@@ -103,6 +103,8 @@ Status: built in one lane (pull request #217) and proven on a hosted Windows run
 - It starts after 1b and Stage 2.
 - The owner sees side-by-side pictures of the empty frame in each theme, and the window-open memory figure.
 
+Status: built in one lane (pull request #221) and proven on a hosted Windows runner; see "Stage 3 results".
+
 ### Stage 4: the 14 pages
 
 One lane per page.
