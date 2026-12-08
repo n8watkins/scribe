@@ -67,7 +67,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
 | Appearance (themes, custom colors) | web UI only | Same | Not started | `views/Themes.tsx`, `lib/customTheme.ts`. |
-| General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless only (no Windows run, no comparison with today's window); every behavior and how it compares is in "General, behavior by behavior" below. |
+| General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless and on a Windows runner by keyboard and mouse (`native/scripts/general.ps1`), and every box within one device pixel of today's window at 100, 125 and 150 percent; every behavior and how it compares is in "General, behavior by behavior" below. |
 | About, release history | web UI only | Same | Not started | `views/About.tsx`, `ReleaseNotes.tsx`. |
 | Developer page | web UI only | Same | Not started | `views/Developer.tsx`; opt-in. |
 | Floating pill (dot, bar, text; states; drag; colors; takes no focus) | web UI only | Differs | Built (Stage 2: all 13 states on engine events, real dictation on a runner) | `app/src/PillApp.tsx`, `pill.css`; Slint `native/ui/pill.slint`, `native/src/pill.rs`, `pill_window.rs`. `docs/install/linux.md` says the see-through background may draw solid on Linux. Slint differences: no hover tooltip (the words are its accessible description); the position is saved after a drag only, where Tauri also saves its own grow-upward moves; a failed engine copy is only logged (Tauri falls back to the web clipboard). Not checked by a person: transparency over a real desktop, a drag between monitors with different scales, Narrator (`docs/NATIVE-PHASE3.md`, "Stage 2 results"). |
@@ -125,29 +125,32 @@ Every behavior of today's History page (`HistoryPage` in `views/pages.tsx`, `His
 ## General, behavior by behavior
 
 Every behavior of today's General page (`GeneralPage` in `views/pages.tsx`, `AppBehaviorSettings` in `views/Settings.tsx`, `UpdatesPanel.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`), and what the native page does.
-Built in one pass (2026-12-08) without the Windows proof or the comparison with today's window that History had.
-"Proof" names where it is checked: "headless" is `native/tests/general.rs`, "unit" is `native/src/pages/general/tests.rs`, "pictures" is `native/tests/general_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux).
+Built in one pass (2026-12-08); its Windows proof and the measured comparison with today's window came after (pull request #235).
+"Proof" names where it is checked: "headless" is `native/tests/general.rs`, "unit" is `native/src/pages/general/tests.rs`, "pictures" is `native/tests/general_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), and a letter and name such as "G error" is a check of `native/scripts/general.ps1` on a hosted Windows runner, with real keys and mouse on the fixture engines.
+"L boxes" is that script's `-Look`: in each of the five pictured states (default, update, error, compact, narrow), every box of the page (both cards, the six rows and their switches, the error line and Refresh, the Updates card's buttons and switches) laid out in Segoe UI beside today's real window, at 100, 125 and 150 percent; the check fails when an edge is more than one device pixel off.
+The worst edge is 0.11 device px at 100 percent, 0.57 at 125 and 0.18 at 150.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
-| Two cards side by side, "App" and "Updates", 8 px apart (6 px in Compact), as tall as the taller one | Done | pictures |
-| One column in a window 880 px wide or less | Done | pictures (`narrow`) |
+| Two cards side by side, "App" and "Updates", 8 px apart (6 px in Compact), as tall as the taller one | Done | pictures, L boxes, G cards |
+| One column in a window 880 px wide or less | Done | pictures (`narrow`), L boxes |
 | The page scrolls when the cards do not fit, with the bar in the 10 px gutter | Different: the page scrolls under a fixed top bar, where today's whole main column (the top bar too) scrolls | pictures (`narrow`) |
-| The Compact window's tighter cards and rows | Done (the kit's `Card` and `SettingRow` take `compact`) | pictures (`compact`) |
-| Six switches with today's names and sentences: Launch at startup (the Windows sentence), Minimize to tray, Open Scribe hotkey hides it, Notifications, Sounds, Developer settings | Done | headless, pictures |
-| A flip shows at once and saves only that setting (`patch_settings`) | Done | headless (each switch reaches the engine with its own key), unit |
+| The Compact window's tighter cards and rows | Done (the kit's `Card` and `SettingRow` take `compact`) | pictures (`compact`), L boxes |
+| Six switches with today's names and sentences: Launch at startup (the Windows sentence), Minimize to tray, Open Scribe hotkey hides it, Notifications, Sounds, Developer settings | Done | headless, pictures, G cards |
+| A flip shows at once and saves only that setting (`patch_settings`) | Done | headless (each switch reaches the engine with its own key), unit, G switches-mouse (a click on each), G switches-keyboard (Space on each, reached by Tab) |
 | Every switch waits while a save runs | Done | unit |
-| A refused save puts the switch back and shows the error line with Refresh; the line stays until the next save | Done | headless, unit, pictures (`error`) |
-| The error line's place | Different: on the page, above the cards; today's sits under the top bar for every page and stays when you leave General | pictures |
-| Refresh reads the settings again | Done (it reads the settings; today's reloads everything the window shows) | headless |
+| A refused save puts the switch back and shows the error line with Refresh; the line stays until the next save | Done | headless, unit, pictures (`error`), G error (a real click refused, the line, the next save clearing it) |
+| The error line's place | On General the line and the cards under it are where today's are (L boxes, `error`); different: today's sits under the top bar for every page and stays when you leave General, the native one is General's own | pictures, L boxes |
+| Refresh reads the settings again | Done (it reads the settings; today's reloads everything the window shows) | headless, G error (by mouse, and by Enter: it is the Tab stop before the first switch) |
 | A change made elsewhere (the tray's "Launch at startup", Windows' Startup apps switch, another window) moves the switch | Done (the engine's `SettingsChanged`) | headless, unit |
-| Launch at startup writes the sign-in entry | Different until the switch to the native build: the native shell refuses to write the entry (`NativeHost::set_launch_at_login`), so turning it on is refused and shows the error line, as the tray's tick goes back | not checked on the real engine |
+| Launch at startup writes the sign-in entry | Different until the switch to the native build (still open, on purpose): the native shell refuses to write the entry (`NativeHost::set_launch_at_login`), so turning it on is refused and shows the error line, as the tray's tick goes back | not checked on the real engine |
 | Minimize to tray and Developer settings take effect in the window (close to tray, the Developer page in the sidebar) | Done (the frame follows `SettingsChanged`) | not checked by a proof (the fixture engine sends no event) |
 | Notifications, Sounds, Open Scribe hotkey hides it take effect in dictation and the hotkey | The engine's, as today | not checked |
-| Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
-| Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
-| Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
-
+| Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`), L boxes, U updates-mouse, U updates-keyboard (Check, View releases, Install updates automatically, Install) |
+| Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it (still open, as on every page) | not checked |
+| Tab through the page in order | Done: after the top bar's Start, the six switches, then Check for updates, View releases and the two switches, then the window's Minimize; with an update on offer, the notes box (one stop when its notes scroll, as a scrollable region in the browser; not compared with today's window) and Install come before Check for updates | K tab-order |
+| A control Tab reaches below the fold is scrolled into view | Different (still open): in a window too short for the page, a control Tab reaches below the fold is not scrolled into view; at today's sizes everything is in view | K tab-order (in view at 1120 x 760) |
+| Every control named for a screen reader | Done | K names |
 ## Known gaps
 
 These are the rows where Windows, macOS and Linux differ or are unchecked in today's app.
