@@ -4947,6 +4947,7 @@ dependencies = [
  "slint-build",
  "tempfile",
  "tray-icon",
+ "unicode-linebreak",
  "windows-sys 0.61.2",
 ]
 
