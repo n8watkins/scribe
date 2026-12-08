@@ -4,6 +4,12 @@
 # -PasteDelayMs makes it a slow app: its UI thread is busy for that long when
 # Ctrl+V arrives and only then reads the clipboard, like a loaded PC or a large
 # Electron app. -PasteDelayMs -1 ignores Ctrl+V entirely.
+# -Game makes it a stand-in for a full-screen game: borderless, topmost, the
+# size of the primary screen, and, like a game in exclusive full screen, it
+# minimizes itself as soon as it loses activation. Every activation change is
+# appended to "<InfoPath>.events" ("activated" or "deactivated"), so the test
+# can tell if anything took the focus from it, however briefly, and so is
+# every mouse button press it gets ("mouse down").
 # Run with Windows PowerShell in STA mode:
 #   powershell -NoProfile -STA -ExecutionPolicy Bypass -File target.ps1 -Title T -InfoPath p -Left 20 -Top 20
 param(
@@ -11,7 +17,8 @@ param(
   [Parameter(Mandatory = $true)][string]$InfoPath,
   [int]$Left = 20,
   [int]$Top = 20,
-  [int]$PasteDelayMs = 0
+  [int]$PasteDelayMs = 0,
+  [switch]$Game
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -32,6 +39,24 @@ $box.Dock = [System.Windows.Forms.DockStyle]::Fill
 $box.Font = New-Object System.Drawing.Font("Segoe UI", 11)
 $box.HideSelection = $false
 $form.Controls.Add($box)
+
+if ($Game) {
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $form.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $form.BackColor = [System.Drawing.Color]::FromArgb(16, 40, 24)
+  $box.Dock = [System.Windows.Forms.DockStyle]::Bottom
+  $box.Height = 120
+  $events = "$InfoPath.events"
+  Set-Content -Path $events -Value $null -Encoding ascii
+  $form.Add_Activated({ Add-Content -Path $events -Value "activated" -Encoding ascii })
+  # A click or drag that reaches the game rather than a window over it.
+  $form.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
+  $box.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
+  $form.Add_Deactivate({
+    Add-Content -Path $events -Value "deactivated" -Encoding ascii
+    $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+  })
+}
 
 if ($PasteDelayMs -ne 0) {
   $box.Add_KeyDown({

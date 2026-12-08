@@ -16,13 +16,31 @@ use crate::ui::StatusWindow;
 type Size = Arc<Mutex<Option<(u32, u32)>>>;
 
 /// The winit backend with the software renderer, the only one this build
-/// links (Traybay's D41). Windows are created without the focus.
+/// links (Traybay's D41). Windows are created without the focus; the pill's
+/// also off screen, frameless and see-through (`pill_window`).
 pub fn select_backend() -> Result<(), slint::PlatformError> {
+    WINIT.store(true, std::sync::atomic::Ordering::SeqCst);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|attributes| attributes.with_active(false))
+        .with_winit_window_attributes_hook(|attributes| {
+            if crate::pill_window::creating() {
+                crate::pill_window::window_attributes(attributes)
+            } else {
+                attributes.with_active(false)
+            }
+        })
         .select()
+}
+
+/// Set once the shell chose the winit backend: its windows are native
+/// windows, which the Windows calls (`win`) reach. Never set in tests on
+/// Slint's headless platform.
+static WINIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the shell's windows are winit's (see [`select_backend`]).
+pub fn on_winit() -> bool {
+    WINIT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// What the window says about the copy it belongs to.

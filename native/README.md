@@ -4,9 +4,9 @@ Scribe's Windows interface is moving from the Tauri web view to a native Slint a
 This folder is that app's shell: a binary that implements the engine's `Host` (`crates/scribe-core/src/host.rs`), starts the real engine with the desktop pieces of `crates/scribe-desktop`, and opens a Slint window.
 There is no Tauri and no web view in it.
 
-This is Stage 1a of Phase 3 (`docs/NATIVE-PHASE2.md` names the phases): the proof that the engine runs under a native shell.
-It has one window that shows live engine state and nothing else.
-The pill, the tray, the main window and every page are later stages.
+Stage 1a of Phase 3 (`docs/NATIVE-PHASE2.md` names the phases) made it: the proof that the engine runs under a native shell, with one window that shows live engine state.
+Stage 2 added the floating pill and the tray icon with its menu, both on the real engine (`docs/NATIVE-PHASE3.md`, "Stage 2 results").
+The main window and every page are later stages.
 Nothing here ships to users, and `release.yml` does not build it.
 
 macOS and Linux keep the Tauri app.
@@ -23,11 +23,15 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
 | `src/state.rs` | What the window shows, kept up to date from engine events. |
-| `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it without taking the focus. |
+| `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it (and the pill) without taking the focus; the subclass that keeps the pill's tool window style when winit rewrites it. |
+| `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
+| `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
+| `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
 | `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
 | `ui/status.slint` | The Stage 1a window. |
 | `ui/proofs.slint`, `src/proof.rs` | The Stage 1c proof screen (`--proof-screen`): a History-like list, a search field and an editor on fixture rows, built from the kit. See "The Windows proofs" below. |
-| `ui/shell.slint` | Exports both windows: a build script compiles one Slint file into the crate. |
+| `ui/shell.slint` | Exports every window: a build script compiles one Slint file into the crate. |
+| `scripts/dictation.ps1` | CI's hands-off dictation through the pill and the tray, with the test-only audio input (`--features e2e-audio`). It refuses to run anywhere but a GitHub-hosted runner. See "The Windows proofs" below. |
 | `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
 | `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
@@ -64,8 +68,8 @@ Each of these would act on the installed Scribe or the user's system instead of 
 - **The pre-rebrand data migration** is not run: it reads the real data folder.
 
 Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
-The window can start neither a dictation nor a GitHub action.
-Only `--hotkeys` or a remote command (`toggle`) sent to the running copy starts a dictation.
+Nothing in the shell starts a GitHub action.
+A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
 
 ## The 19 `Host` calls
 
@@ -78,9 +82,9 @@ Stub means a clearly named function that does nothing or refuses.
 | 1 | `emit` | Real | Every event goes to the shell's state (`state.rs`), which the window follows. Later screens read the same events. |
 | 2 | `paths` | Real | This copy's folders, all under the data folder. |
 | 3 | `flavor` | Real | Fixed at build time: Dev unless `SCRIBE_NATIVE_FLAVOR=stable`. |
-| 4 | `update_tray_status` | Partial | The status word is shown in the window. The tray is Stage 2. |
-| 5 | `update_engine_summary` | Partial | The speech-model line is shown in the window. The tray is Stage 2. |
-| 6 | `sync_settings` | Stub (`sync_settings_stub`) | There is no tray menu yet, so there is no "Launch at startup" tick to set. |
+| 4 | `update_tray_status` | Real | The tray tooltip's status word ("Scribe Dev - Recording"), also shown in the window. |
+| 5 | `update_engine_summary` | Real | The tray tooltip's speech-model line, also shown in the window. |
+| 6 | `sync_settings` | Real | The tray menu's "Launch at startup" check mark follows the stored setting. |
 | 7 | `open_dashboard` | Partial | Brings the one window to the front. The route is ignored: there are no pages yet. |
 | 8 | `toggle_dashboard` | Partial | Hides the one window when it is in front, else brings it to the front. |
 | 9 | `main_window_logical_size` | Real | The window's inner size, kept up to date by the window itself. |
@@ -95,7 +99,7 @@ Stub means a clearly named function that does nothing or refuses.
 | 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
 | 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
 
-Twelve are real (three of them only with `--hotkeys`), four are partial and three are stubs.
+Fifteen are real (three of them only with `--hotkeys`), two are partial and two are stubs.
 
 ## Known gaps
 
@@ -111,7 +115,16 @@ Twelve are real (three of them only with `--hotkeys`), four are partial and thre
   The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
-- Closing the window quits the shell, because there is no tray to go to yet.
+- Closing the status window still quits the shell, though the tray is there now: closing to the tray comes with the main window frame (Stage 3).
+- The tray's "Open History" and "Settings" bring the one window forward; the route is ignored until there are pages.
+- Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
+  The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
+- The pill saves its position after a drag only.
+  The Tauri pill also saves it after it moved itself to grow upward (Tauri reports those moves too), so the two can start a later run a few pixels apart.
+- The pill has no hover tooltip ("Click to stop - drag to move"): a Slint window has none of its own. The words are the pill's accessible description instead.
+- When the engine cannot copy a transcript, the Tauri pill writes the text with the web view's clipboard; this one logs the failure.
+- While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
+  Today's app was not checked for the same.
 - The exe has no icon, version details or manifest of its own yet.
 - An update's setup is never started.
   If the engine ever hands one over, the shell logs an error and exits with a failure.
@@ -151,13 +164,18 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 ## The Windows proofs
 
 Stage 1c (`docs/NATIVE-PHASE3.md`) proves on a hosted Windows runner what the Slint trial left open.
-The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with two jobs.
+The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with three jobs; the third, Dictation, is Stage 2's.
 
 - **Window** builds the release exe and runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
   It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
 - **Look** builds today's app with WebView2's debugging port, attaches the gallery's capture to its real window, draws the kit in the fonts WebView2 drew, and measures every pair (`gallery/web/capture.mjs --cdp`, `measure.mjs`); the artifact is `native-proofs-look`.
   It is a comparison, not a gate: the fonts come from the runner's Windows image, so its pictures are not golden pictures.
   The golden pictures stay the Linux ones, drawn in bundled fonts.
+- **Dictation** builds the release exe with the test-only audio input (`--features e2e-audio`, as the Windows end-to-end job builds the Tauri app), puts the CPU build of whisper.cpp beside it and the default speech model in `SCRIBE_MODEL_DIR`, and runs `scripts/dictation.ps1`: the shell starts as at sign-in, the tray icon and its menu are read through Windows and UI Automation, dictations run from a second launch's `toggle` and from the tray menu with a WAV clip in place of the microphone, the pill is watched, clicked, copied from and dragged with real mouse input while a stand-in app (`app/e2e/windows/target.ps1`) keeps the focus and receives the pasted words, and the shell's memory is sampled at idle, while the pill animates, and idle again after.
+  It writes `report.json`, pictures of the pill, the tray icon and its menu, the pill's accessibility tree and the logs as the `native-proofs-dictation` artifact, and fails when a check fails.
+  The icon is found where a person finds it: on the taskbar, or under "Show Hidden Icons", which the run opens with a click (Windows puts a new app's icon there, and reports that arrow's place for it, so `Shell_NotifyIconGetRect` cannot be clicked on).
+  It is right-clicked there and the menu's items are clicked; the menu is read through Windows (`MN_GETHMENU`).
+  Only when the taskbar shows no button for the icon is the menu opened with the message Windows sends the icon's window for a right click, and the report says so; the first menu check accepts only a real right-click.
 
 `gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
 
@@ -174,6 +192,7 @@ To have the open proof window told its scale changed, as a move to another monit
 | `--hotkeys` | Registers the global hotkeys. |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
+| `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
 | `--proof-screen` | The Stage 1c proof screen is this copy's window. Closing it destroys the window and leaves the shell running; `show` from a second launch opens it again; with `--minimized` it starts closed. |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 
