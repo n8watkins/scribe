@@ -63,29 +63,45 @@ fn font_from(
         // (`probe` in the fonts file). The same width here means the same
         // font, also when it is the font Slint falls back to (Segoe UI on
         // Windows), which a family that does not exist is drawn in too.
-        let today = entry
-            .get("probe")
-            .and_then(|p| p.get(family))
-            .and_then(|w| w.get(0))
-            .and_then(serde_json::Value::as_f64);
+        let today_at = |weight: &str| {
+            entry
+                .get("probe")
+                .and_then(|p| p.get(family))
+                .and_then(|w| w.get(weight))
+                .and_then(serde_json::Value::as_f64)
+        };
+        let today = today_at("400");
         let same_width = today.is_some_and(|w| (w - f64::from(probe.widths[0])).abs() <= 1.5);
+        // Today's window draws 760 exactly as wide as 700: the family has
+        // fixed weights, and the nearest one is drawn (`Theme.static-weights`).
+        let fixed_weights = match (today_at("700"), today_at("760")) {
+            (Some(bold), Some(between)) => (bold - between).abs() < 0.25,
+            _ => false,
+        };
         tried.push(serde_json::json!({
             "family": family,
             "differsFromFallback": probe.differs_from_fallback,
             "todayWidthAt400": today,
+            "todayWidthAt700": today_at("700"),
+            "todayWidthAt760": today_at("760"),
+            "todayWidthAt800": today_at("800"),
             "sameWidthAsToday": same_width,
+            "fixedWeights": fixed_weights,
             "widthAt400": probe.widths[0],
             "widthAt700": probe.widths[1],
             "widthAt800": probe.widths[2],
         }));
         if chosen.is_none() && (same_width || (today.is_none() && probe.differs_from_fallback)) {
-            chosen = Some(family.clone());
+            chosen = Some((family.clone(), fixed_weights));
         }
     }
+    let static_weights = chosen.as_ref().is_some_and(|(_, fixed)| *fixed);
+    let chosen = chosen.map(|(family, _)| family);
     report.insert(
         key.to_owned(),
         serde_json::json!({
             "chosen": chosen,
+            "staticWeights": static_weights,
             "ascent": ascent / units,
             "descent": descent / units,
             "tried": tried,
@@ -100,6 +116,7 @@ fn font_from(
         family,
         ascent: (ascent / units) as f32,
         descent: (descent / units) as f32,
+        static_weights,
     })
 }
 

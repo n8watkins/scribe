@@ -189,17 +189,19 @@ export async function drawnFont(page, selector) {
     return { css: style.fontFamily, weight: style.fontWeight, size: style.fontSize, ascent: m.fontBoundingBoxAscent, descent: m.fontBoundingBoxDescent };
   });
   // How wide the gallery's probe text is in each of those families here, at
-  // 40 px and weights 400, 700 and 800 (`FontProbe` in ui/gallery.slint):
-  // Slint finding the same widths is how the gallery knows it drew the same
-  // font, also when that font is the one it falls back to.
+  // 40 px, by weight (`FontProbe` in ui/gallery.slint). Slint finding the
+  // same width at 400 is how the gallery knows it drew the same font, also
+  // when that font is the one it falls back to; 760 as wide as 700 says
+  // the family has fixed weights and the nearest one is drawn.
   const probe = await page.evaluate((families) => {
     const g = document.createElement("canvas").getContext("2d");
     const out = {};
     for (const family of families) {
-      out[family] = [400, 700, 800].map((weight) => {
+      out[family] = {};
+      for (const weight of [400, 650, 700, 750, 760, 780, 800]) {
         g.font = `${weight} 40px "${family}"`;
-        return g.measureText("Handgloves 0123 Qq").width;
-      });
+        out[family][weight] = g.measureText("Handgloves 0123 Qq").width;
+      }
     }
     return out;
   }, [...new Set(fonts.map((f) => f.familyName))]);

@@ -411,6 +411,9 @@ pub struct Font {
     pub family: String,
     pub ascent: f32,
     pub descent: f32,
+    /// The family has fixed weights only (`Theme.static-weights`). Read for
+    /// the interface font.
+    pub static_weights: bool,
 }
 
 /// The fonts the cells are drawn in: the interface font and the key caps'.
@@ -429,12 +432,14 @@ impl Default for Fonts {
                 family: "Inter".into(),
                 ascent: 1984.0 / 2048.0,
                 descent: 494.0 / 2048.0,
+                static_weights: false,
             },
             // DejaVu Sans Mono's (`hhea`): 1901 and 483 of 2048.
             mono: Font {
                 family: "DejaVu Sans Mono".into(),
                 ascent: 1901.0 / 2048.0,
                 descent: 483.0 / 2048.0,
+                static_weights: false,
             },
         }
     }
@@ -512,6 +517,7 @@ pub fn render_cell(
     theme.set_font_family(fonts.ui.family.as_str().into());
     theme.set_ascent(fonts.ui.ascent);
     theme.set_descent(fonts.ui.descent);
+    theme.set_static_weights(fonts.ui.static_weights);
     theme.set_mono_family(fonts.mono.family.as_str().into());
     theme.set_mono_ascent(fonts.mono.ascent);
     theme.set_mono_descent(fonts.mono.descent);
