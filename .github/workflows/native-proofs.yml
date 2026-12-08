@@ -355,7 +355,8 @@ jobs:
   # (native/tests/update_pictures.rs, in the native shell's job).
   update-compare:
     name: Native proofs, update screens beside today's (Linux)
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       PLAYWRIGHT_VERSION: "1.60.0"
