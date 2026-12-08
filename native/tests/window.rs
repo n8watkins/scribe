@@ -325,8 +325,8 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(line.absolute_position().y, heading.absolute_position().y);
     let gap = line.absolute_position().x - (heading.absolute_position().x + heading.size().width);
     assert!(
-        (gap - 16.0).abs() < 0.01,
-        "16 px after the page's name: {gap}"
+        (gap - 28.0).abs() < 0.01,
+        "the top bar's 12 px gap and the line's 16 px margin after the page's name: {gap}"
     );
     assert!(line.absolute_position().x + line.size().width < update.absolute_position().x);
     button("Dismiss what's new")

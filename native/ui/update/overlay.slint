@@ -33,8 +33,11 @@ export component UpdateOverlay {
     // The logo's pulse and the sweep of an unsized bar, each a 0 to 1 loop.
     property <float> pulse;
     property <float> sweep;
-    // `34ch`: 34 times the width of a zero in the detail's font.
-    property <length> measure: zero.preferred-width * 34;
+    // `34ch`: 34 times the width of a zero in the detail's font. The zero
+    // is measured at 8 times its size: Slint rounds a text's width up to a
+    // whole pixel, which times 34 made the line up to 34 px wider than
+    // today's (the Windows look proof saw 3 lines where today has 4).
+    property <length> measure: zero.preferred-width * 34 / 8;
     // The card: 440 px at most, 32 px from the window's edges.
     property <length> card-width: min(440px, root.width - 64px);
     accessible-role: groupbox;
@@ -83,7 +86,7 @@ export component UpdateOverlay {
         visible: false;
         width: 0px;
         text: "0";
-        font-size: Theme.text-body;
+        font-size: Theme.text-body * 8;
     }
 
     VerticalLayout {

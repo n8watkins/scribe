@@ -199,7 +199,10 @@ export component ScribeWindow inherits Window {
                         alignment: stretch;
                         HorizontalLayout {
                             horizontal-stretch: 1;
-                            spacing: 16px;
+                            // The "What's new" line's `margin-left: 16px`
+                            // after the top bar's own 12 px gap (the look
+                            // proof measured it 12 px short at 16).
+                            spacing: 28px;
                             alignment: LayoutAlignment.start;
                             // `.topbar h1`: 15.5 px at 780 (Bold where the
                             // font has fixed weights), 1.2 lines.
