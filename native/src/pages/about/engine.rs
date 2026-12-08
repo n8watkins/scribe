@@ -63,7 +63,9 @@ impl AboutEngine for CoreAbout {
     fn open_url(&self, url: &str) -> Result<(), CommandError> {
         // Today's `open_release_page` opens Scribe's own pages only; the
         // native page also opens Slint's site from its attribution.
-        if !url.starts_with("https://github.com/n8watkins/scribe/") && url != super::model::SLINT_URL {
+        if !url.starts_with("https://github.com/n8watkins/scribe/")
+            && url != super::model::SLINT_URL
+        {
             return Err(CommandError::new(
                 "invalid_url",
                 "Refusing to open a non-release URL.",

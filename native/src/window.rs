@@ -34,9 +34,7 @@ use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
     self,
-    about::{
-        AboutController, engine::AboutEngine, fixtures::FixtureAbout, model::Tab as AboutTab,
-    },
+    about::{AboutController, engine::AboutEngine, fixtures::FixtureAbout, model::Tab as AboutTab},
     general::{
         GeneralController, WeakGeneral,
         engine::{CoreGeneral, GeneralEngine},
@@ -816,7 +814,8 @@ impl Inner {
             };
             let controller = AboutController::new(engine);
             controller.set_tab(self.about_tab.take().unwrap_or_default());
-            let navigate: Rc<dyn Fn(Page)> = Rc::new(|page| with_frame(|inner| inner.navigate(page)));
+            let navigate: Rc<dyn Fn(Page)> =
+                Rc::new(|page| with_frame(|inner| inner.navigate(page)));
             pages::about::show::bind(ui, &controller, navigate);
             *self.about.borrow_mut() = Some(controller.clone());
             controller.start();

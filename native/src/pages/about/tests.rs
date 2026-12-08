@@ -110,7 +110,10 @@ fn a_failed_copy_says_why_until_the_next_one() {
         )),
     );
     assert_eq!(model.copy, CopyState::Idle);
-    assert_eq!(model.error.as_deref(), Some("Could not write the clipboard."));
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Could not write the clipboard.")
+    );
     model.begin_copy().unwrap();
     assert!(model.error.is_none());
     // A message-less error says its code, as `commandErrorMessage`.

@@ -123,7 +123,10 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         tab(&ui, name);
     }
     assert_eq!(tab(&ui, "App details").accessible_checked(), Some(true));
-    assert!(says(&ui, "Scribe is a Windows tray utility for private speech-to-text."));
+    assert!(says(
+        &ui,
+        "Scribe is a Windows tray utility for private speech-to-text."
+    ));
     assert!(says(&ui, "v0.8.0"), "the version");
     for block in ["Version", "Updates", "Privacy", "Diagnostics"] {
         assert!(
@@ -197,7 +200,10 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     press(&ui, Key::Return);
     pump(&main);
     assert_eq!(ui.get_page_title(), "General");
-    assert!(main.about().is_none(), "the page's state goes with the page");
+    assert!(
+        main.about().is_none(),
+        "the page's state goes with the page"
+    );
 
     // ---- Open General by mouse; the page opens fresh ----
     main.navigate(Page::About);
@@ -216,7 +222,10 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     press(&ui, Key::LeftArrow);
     pump(&main);
     assert_eq!(open_tab(&main), Tab::Features);
-    assert_eq!(tab(&ui, "What Scribe does").accessible_checked(), Some(true));
+    assert_eq!(
+        tab(&ui, "What Scribe does").accessible_checked(),
+        Some(true)
+    );
     for feature in [
         "Dictate anywhere",
         "Runs on your computer",
@@ -249,11 +258,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         assert_eq!(ui.get_page_title(), page, "{name}");
     }
     // Tab from the Setup tab reaches the steps' buttons in order.
-    for (tabs, page) in [
-        (1, "Models & language"),
-        (2, "Microphone"),
-        (3, "Hotkeys"),
-    ] {
+    for (tabs, page) in [(1, "Models & language"), (2, "Microphone"), (3, "Hotkeys")] {
         fresh(&main);
         click(&tab(&ui, "Setup"));
         pump(&main);
@@ -284,7 +289,12 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
             .starts_with("Dictating into a terminal keeps the cursor where it was.")
     );
     assert!(
-        with_role(&ui, "0.8.0, Nov 3, 2026, Installed", AccessibleRole::ListItem).is_some(),
+        with_role(
+            &ui,
+            "0.8.0, Nov 3, 2026, Installed",
+            AccessibleRole::ListItem
+        )
+        .is_some(),
         "the running version is marked"
     );
     assert!(says(&ui, "Installed"));
@@ -342,8 +352,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     press(&ui, Key::Home);
     pump(&main);
     assert!(newest(&ui), "Home back to the newest");
-    let list =
-        with_role(&ui, "Release notes", AccessibleRole::List).expect("the release list");
+    let list = with_role(&ui, "Release notes", AccessibleRole::List).expect("the release list");
     for _ in 0..400 {
         list.scroll(0.0, -400.0);
     }
