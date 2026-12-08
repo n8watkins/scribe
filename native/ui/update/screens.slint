@@ -22,6 +22,7 @@ export component UpdateProofWindow inherits Window {
     out property <length> pad: 10px;
     // What the screens need at the width the window has.
     out property <length> content-height: column.preferred-height;
+    out property <length> content-width: column.preferred-width;
 
     callback check;
     callback install;
@@ -51,6 +52,21 @@ export component UpdateProofWindow inherits Window {
         root.resized(root.width, root.height);
     }
 
+    // Drawn over everything (`z`). Slint orders focus as it draws, so a
+    // failed screen's "Continue" takes the focus itself when it shows
+    // (`overlay.slint`); today's takes one Tab, being first in the page.
+    if root.show-overlay: UpdateOverlay {
+        z: 100;
+        width: 100%;
+        height: 100%;
+        state: root.overlay-state;
+        dismiss => {
+            root.dismiss-overlay();
+        }
+        drag-window => {
+            root.drag-window();
+        }
+    }
     column := VerticalLayout {
         padding: root.pad;
         spacing: 10px;
@@ -90,17 +106,6 @@ export component UpdateProofWindow inherits Window {
             toggle-beta(value) => {
                 root.toggle-beta(value);
             }
-        }
-    }
-    if root.show-overlay: UpdateOverlay {
-        width: 100%;
-        height: 100%;
-        state: root.overlay-state;
-        dismiss => {
-            root.dismiss-overlay();
-        }
-        drag-window => {
-            root.drag-window();
         }
     }
 }

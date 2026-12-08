@@ -7,8 +7,9 @@
 // today's inline pieces would need one text per word), and a heading arrives
 // already in capitals (`text-transform: uppercase`), which Slint has no
 // property for.
-import { Theme, WrapLabel, FocusRing, Pressable, ScrollArea } from "../kit/kit.slint";
+import { Theme, FocusRing, Pressable, ScrollArea } from "../kit/kit.slint";
 import { NoteKind, NoteLine } from "types.slint";
+import { WrapText } from "text.slint";
 
 // `.release-notes`: blocks 8 px apart, a list's items 4 px apart, 13 px at
 // 1.5 lines; a heading is 12 px at 600 in capitals with 4 px more above it.
@@ -25,34 +26,35 @@ export component ReleaseNotes {
                 : line.kind == NoteKind.bullet && root.lines[i - 1].kind == NoteKind.bullet ? 4px
                 : line.kind == NoteKind.heading ? 12px
                 : 8px;
-            if line.kind == NoteKind.heading: WrapLabel {
+            if line.kind == NoteKind.heading: WrapText {
                 text: line.text;
                 font-size: 12px;
                 font-weight: 600;
                 line-height: 1.5;
                 color: Theme.p.text-muted;
             }
-            if line.kind == NoteKind.paragraph: WrapLabel {
+            if line.kind == NoteKind.paragraph: WrapText {
                 text: line.text;
                 font-size: root.text-size;
                 line-height: 1.5;
                 color: Theme.p.text-secondary;
             }
-            if line.kind == NoteKind.bullet: Rectangle {
-                height: item.preferred-height;
-                // The list's own padding (`padding-left: 18px`), and the
-                // disc in front of the first line.
+            // The list's own padding (`padding-left: 18px`), with the disc
+            // in it in front of the first line.
+            if line.kind == NoteKind.bullet: HorizontalLayout {
+                spacing: 0px;
                 Rectangle {
-                    x: 6.5px;
-                    y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
-                    width: 5px;
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: Theme.p.text-secondary;
+                    width: 18px;
+                    Rectangle {
+                        x: 6.5px;
+                        y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: Theme.p.text-secondary;
+                    }
                 }
-                item := WrapLabel {
-                    x: 18px;
-                    width: parent.width - 18px;
+                WrapText {
                     text: line.text;
                     font-size: root.text-size;
                     line-height: 1.5;
@@ -134,6 +136,9 @@ export component NotesBox {
             x: 14px;
             y: 12px;
             width: area.width - Theme.scrollbar - 28px;
+            // All of its height, so the lines are never squeezed to fit the
+            // visible part.
+            height: self.preferred-height;
             lines: root.lines;
         }
     }

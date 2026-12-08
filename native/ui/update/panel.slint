@@ -7,8 +7,9 @@
 // margins add to the gap, so each item here carries its gap and margin as
 // the padding above it.
 import {
-    Theme, Label, WrapLabel, IconName, Button, ButtonKind, Toggle, Card,
+    Theme, Label, IconName, Button, ButtonKind, Toggle, Card,
 } from "../kit/kit.slint";
+import { WrapText } from "text.slint";
 import { PanelState, UpdateAction } from "types.slint";
 import { NotesBox } from "notes.slint";
 
@@ -72,6 +73,9 @@ export component UpdatesPanel {
     preferred-height: root.content-height;
 
     card := Card {
+        // The card's width is the panel's, not what its longest line would
+        // like.
+        width: root.width;
         title: "Updates";
         icon: IconName.refresh;
         Rectangle {
@@ -88,7 +92,7 @@ export component UpdatesPanel {
                 padding-left: 11px;
                 padding-right: 11px;
                 spacing: 0px;
-                WrapLabel {
+                WrapText {
                     text: root.state.status;
                     font-size: Theme.text-body;
                     font-weight: Theme.weight-strong;
@@ -103,7 +107,7 @@ export component UpdatesPanel {
                 }
                 VerticalLayout {
                     padding-top: 8px;
-                    WrapLabel {
+                    WrapText {
                         text: root.state.poll;
                         font-size: Theme.text-compact;
                         color: Theme.p.text-muted;
@@ -174,7 +178,7 @@ export component UpdatesPanel {
                 }
                 if root.state.in-app && root.state.blocked != "": VerticalLayout {
                     padding-top: 9px;
-                    WrapLabel {
+                    WrapText {
                         text: root.state.blocked;
                         font-size: 12px;
                         line-height: 1.35;
@@ -183,7 +187,7 @@ export component UpdatesPanel {
                 }
                 if root.state.in-app && root.state.blocked == "": VerticalLayout {
                     padding-top: 11px;
-                    WrapLabel {
+                    WrapText {
                         text: root.state.hint;
                         font-size: Theme.text-compact;
                         color: Theme.p.text-muted;
@@ -202,7 +206,7 @@ export component UpdatesPanel {
                 }
                 if root.state.in-app && root.state.beta-offered: VerticalLayout {
                     padding-top: 11px;
-                    WrapLabel {
+                    WrapText {
                         text: root.state.beta-hint;
                         font-size: Theme.text-compact;
                         color: Theme.p.text-muted;
@@ -210,7 +214,7 @@ export component UpdatesPanel {
                 }
                 if !root.state.in-app && root.state.manual-hint != "": VerticalLayout {
                     padding-top: 11px;
-                    WrapLabel {
+                    WrapText {
                         text: root.state.manual-hint;
                         font-size: Theme.text-compact;
                         color: Theme.p.text-muted;

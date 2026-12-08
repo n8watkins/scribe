@@ -9,8 +9,9 @@
 // frame owns that call). The keyboard is not trapped, as today's is not:
 // there is no Escape and no autofocus; the only control is "Continue" on a
 // failure, reached with Tab.
-import { Theme, Label, WrapLabel, Button, ButtonKind } from "../kit/kit.slint";
+import { Theme, Label, Button, ButtonKind } from "../kit/kit.slint";
 import { OverlayState, OverlayPhase } from "types.slint";
+import { WrapText } from "text.slint";
 import { NotesBox } from "notes.slint";
 
 export component UpdateOverlay {
@@ -132,7 +133,7 @@ export component UpdateOverlay {
                     }
                     HorizontalLayout {
                         alignment: center;
-                        WrapLabel {
+                        WrapText {
                             width: min(root.measure, stack.width - 66px);
                             text: root.state.detail;
                             font-size: Theme.text-body;
@@ -177,7 +178,7 @@ export component UpdateOverlay {
                     }
                     if !root.failed && root.state.notes.length > 0: VerticalLayout {
                         spacing: 8px;
-                        WrapLabel {
+                        WrapText {
                             text: root.state.notes-title;
                             font-size: Theme.text-body;
                             font-weight: Theme.weight-strong;
@@ -190,7 +191,7 @@ export component UpdateOverlay {
                     }
                     if !root.failed: VerticalLayout {
                         padding-top: 2px;
-                        WrapLabel {
+                        WrapText {
                             text: root.state.hint;
                             font-size: 11.5px;
                             color: Theme.p.text-faint;
@@ -205,6 +206,14 @@ export component UpdateOverlay {
                                 kind: ButtonKind.primary;
                                 text: "Continue";
                                 min-width: 132px;
+                                // Today's screen is the first thing in the
+                                // page, so one Tab reaches "Continue". Slint
+                                // orders focus by where an element is drawn
+                                // (the screen is over the page, so last), so
+                                // the button takes the focus when it shows.
+                                init => {
+                                    self.focus();
+                                }
                                 clicked => {
                                     root.dismiss();
                                 }
