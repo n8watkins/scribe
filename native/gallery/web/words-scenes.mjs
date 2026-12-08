@@ -13,6 +13,9 @@
 
 // The scenes, in the order the native proofs draw them.
 export const SCENES = ["default", "busy", "parakeet", "paste", "format", "compact", "narrow"];
+// The scenes the Windows look pictures, at its own window sizes (the
+// golden pictures' `compact` and `narrow` are `default` at other sizes).
+export const LOOK_SCENES = ["default", "busy", "parakeet", "paste", "format"];
 
 /** The fixture of `scene` from the fixtures file. */
 export function sceneOf(fixtures, scene) {

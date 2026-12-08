@@ -35,14 +35,24 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --words (the native Words page's fixtures, from
+// `scribe-words-fixtures`), also the Words page in Midnight and Daylight, in
+// each scene the native look pictures (native/scripts/words.ps1 -Look), at
+// this capture's size:
+//
+//   <out>/words/<scene>-<theme>.png     default, busy, parakeet, paste, format;
+//   <out>/words/geometry.json           where the page's parts are, in CSS
+//                                       pixels.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]]
+//          [--history <file> [--only-history]] [--words <file>]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -53,6 +63,7 @@ const HEIGHT = Number(arg("--height") ?? 760);
 const SCALE = Number(arg("--scale") ?? 1);
 const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
+const WORDS = arg("--words");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
@@ -251,5 +262,32 @@ if (HISTORY) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
+}
+
+if (WORDS) {
+  const fixtures = JSON.parse(readFileSync(WORDS, "utf8"));
+  const dir = path.join(OUT, "words");
+  mkdirSync(dir, { recursive: true });
+  const wordsGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of WORDS_SCENES) {
+      const fixture = wordsSceneOf(fixtures, scene);
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${answerWords(fixture)}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageWords(page, fixture, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") wordsGeometry[scene] = await wordsGeometryOf(page);
+      console.log(`today's Words, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(wordsGeometry, null, 2));
 }
 await browser.close().catch(() => {});
