@@ -43,7 +43,9 @@ fn the_cards_are_todays() {
     let keys: Vec<_> = THEMES.iter().map(|t| t.key).collect();
     assert_eq!(
         keys,
-        ["midnight", "ocean", "slate", "emerald", "violet", "daylight"]
+        [
+            "midnight", "ocean", "slate", "emerald", "violet", "daylight"
+        ]
     );
     assert_eq!(THEMES[5].name, "Pewter");
     // Every swatch is a color the window can draw.
@@ -149,9 +151,7 @@ fn a_color_field_saves_what_it_is_typed_once_it_is_a_color() {
     model.saved(save, Ok(stored));
     assert_eq!(model.field(field).text, "#12AB34");
     // A swatch replaces the typed text.
-    let save = model
-        .pick_color(field, "#38bdf8".into())
-        .expect("a save");
+    let save = model.pick_color(field, "#38bdf8".into()).expect("a save");
     assert_eq!(model.field(field).text, "#38bdf8");
     let stored = model.settings.clone();
     model.saved(save, Ok(stored));
@@ -291,7 +291,11 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     assert!(engine.calls().contains(&"window-size 1000x700".to_string()));
     let stored = engine.stored();
     assert_eq!(
-        (stored.window_width, stored.window_height, stored.window_size_logical),
+        (
+            stored.window_width,
+            stored.window_height,
+            stored.window_size_logical
+        ),
         (Some(1000), Some(700), true)
     );
     let preset = page.preset("compact").unwrap();

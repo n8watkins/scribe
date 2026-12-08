@@ -86,7 +86,11 @@ pub fn custom_swatches(custom: &CustomTheme) -> [String; 5] {
 /// stored (today's `settings.theme || "midnight"`). An unknown key marks no
 /// card, as today.
 pub fn active_theme(stored: &str) -> &str {
-    if stored.is_empty() { "midnight" } else { stored }
+    if stored.is_empty() {
+        "midnight"
+    } else {
+        stored
+    }
 }
 
 /// A window size preset (`WINDOW_PRESETS` in `DataPrivacy.tsx`), in logical
@@ -122,9 +126,9 @@ pub const WINDOW_PRESETS: [WindowPreset; 3] = [
 
 /// The preset the window is at, within 2 px each way, as today's.
 pub fn active_preset(size: (u32, u32)) -> Option<WindowPreset> {
-    WINDOW_PRESETS.into_iter().find(|p| {
-        p.width.abs_diff(size.0) <= 2 && p.height.abs_diff(size.1) <= 2
-    })
+    WINDOW_PRESETS
+        .into_iter()
+        .find(|p| p.width.abs_diff(size.0) <= 2 && p.height.abs_diff(size.1) <= 2)
 }
 
 /// The line over the presets.
@@ -300,9 +304,7 @@ impl AppearanceModel {
         let undo = match &change {
             Change::Theme(_) => Change::Theme(self.settings.theme.clone()),
             Change::Custom(_) => Change::Custom(self.settings.custom.clone()),
-            Change::Pill(color, _) => {
-                Change::Pill(*color, self.settings.pill(*color).to_string())
-            }
+            Change::Pill(color, _) => Change::Pill(*color, self.settings.pill(*color).to_string()),
         };
         self.error = None;
         self.saving += 1;

@@ -99,15 +99,51 @@ export global AppearanceData {
     callback resized(int, int);
 }
 
+// A muted paragraph (`p.muted`), read by a screen reader as today's is.
+component Hint inherits WrapLabel {
+    color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// The code beside a custom color (`.custom-theme-field-input code`): the
+// global `code` chip (7 x 9 px padding, the accent-soft border) in 12 px
+// monospace capitals, on one line.
+component CodeChip {
+    in property <string> text;
+    property <length> line: 12px * Theme.line-height;
+    preferred-height: 2 * (7px + Theme.hairline) + self.line;
+    preferred-width: 2 * (9px + Theme.hairline) + code.preferred-width;
+    min-width: self.preferred-width;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 6px;
+        border-color: Theme.p.accent-soft;
+        background: Theme.inset(0.45);
+    }
+    code := Text {
+        x: 9px + Theme.hairline;
+        y: (parent.height - self.height) / 2;
+        height: root.line;
+        vertical-alignment: center;
+        text: root.text.to-uppercase();
+        font-family: Theme.mono-family;
+        font-size: 12px;
+        letter-spacing: 0.3px;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+}
+
 // One of the custom theme's colors (`.custom-theme-field`): its name over
-// the color field, in a bordered box.
+// the color field and its code, in a bordered box.
 component CustomField {
     in property <string> label;
     in property <AppearanceField> field;
     in property <color> value;
     in-out property <string> hex;
     in property <bool> invalid;
-    preferred-height: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + Theme.control-height;
+    preferred-height: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + 2 * (7px + Theme.hairline) + 12px * Theme.line-height;
     Rectangle {
         border-width: Theme.hairline;
         border-radius: 8px;
@@ -123,11 +159,15 @@ component CustomField {
             font-weight: 600;
             color: Theme.p.text-secondary;
         }
-        // The field at its own width, at the left (today's color input and
-        // its code side by side).
+        // Today's color input and its code side by side, 8 px apart, the
+        // input taking the rest of the width.
         HorizontalLayout {
-            alignment: start;
+            spacing: 8px;
             ColorField {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                boxed: true;
                 label: root.label + " color";
                 value: root.value;
                 hex <=> root.hex;
@@ -138,6 +178,9 @@ component CustomField {
                 picked(c) => {
                     AppearanceData.color-picked(root.field, c);
                 }
+            }
+            CodeChip {
+                text: root.hex;
             }
         }
     }
@@ -151,6 +194,7 @@ component PillSetting inherits SettingRow {
     in-out property <string> hex;
     in property <bool> invalid;
     ColorField {
+        boxed: true;
         label: root.field-label;
         value: root.value;
         hex <=> root.hex;
@@ -234,13 +278,12 @@ component ThemeCardList inherits Card {
     icon: IconName.palette;
     icon-size: 15px;
     VerticalLayout {
-        WrapLabel {
+        Hint {
             text: "For this window. The floating pill has its own colors below.";
-            color: Theme.p.text-muted;
         }
-        // The line's 2 px margin and the grid's 6 px.
+        // The line's 2 px margin and the grid's 6 px, which collapse to 6.
         Rectangle {
-            height: 8px;
+            height: 6px;
         }
         grid := Rectangle {
             property <int> columns: max(1, floor((self.width + 6px) / 171px));
@@ -270,16 +313,15 @@ component ThemeCardList inherits Card {
             // The hint's margin: 8 px above, 4 px under it.
             padding-top: 8px;
             spacing: 4px;
-            WrapLabel {
+            Hint {
                 text: "Pick a background, surface, accent, text, and muted-text color. The rest of the palette (borders, secondary text, glows) is derived to match.";
-                color: Theme.p.text-muted;
             }
             // `repeat(auto-fit, minmax(160px, 1fr))`, 8 px apart: as many
             // columns as fit, at most five.
             fields := Rectangle {
                 property <int> columns: max(1, min(5, floor((self.width + 8px) / 168px)));
                 property <length> column: (self.width - (self.columns - 1) * 8px) / self.columns;
-                property <length> field: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + Theme.control-height;
+                property <length> field: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + 2 * (7px + Theme.hairline) + 12px * Theme.line-height;
                 property <int> rows: ceil(5 / self.columns);
                 height: self.rows * self.field + (self.rows - 1) * 8px;
                 CustomField {
@@ -380,9 +422,8 @@ component PillCard inherits Card {
 component WindowSizeCard inherits Card {
     title: "Window size";
     icon: IconName.maximize;
-    WrapLabel {
+    Hint {
         text: AppearanceData.size-hint;
-        color: Theme.p.text-muted;
     }
     // Three columns, 6 px apart; a preset's 7 px of padding, its name on a
     // 13 px line of 1.45, a 1 px gap and its numbers on an 11.5 px line.
