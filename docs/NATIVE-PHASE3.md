@@ -637,8 +637,8 @@ The History page is built in the native main window: today's `HistoryPage` (`app
 
 ### Proofs
 
-- **Windows, real keys and mouse** ("Native proofs, History", `native/scripts/history.ps1`), run 48090810612: 18 of 18 checks passed.
-  Every behavior by keyboard or mouse (list, search, date filter, sort, See more, selection and combine with Save and Copy, Copy, Open, Insert, playback with its end, delete and Clear all with their dialogs, the error line, the Notes tab and Analyze, Settings), every control and row named for a screen reader, and Tab through the whole page: 74 stops in today's order (the tabs, the search, Clear all, Settings, From, To, Sort, Select all, then each row's check box, See more, Play, Copy, Open, Insert and Delete), each row's control inside the list's view when it had the focus, and the last Tab leaving the page.
+- **Windows, real keys and mouse** ("Native proofs, History", `native/scripts/history.ps1`), run 48121370055: 19 of 19 checks passed.
+  Every behavior by keyboard or mouse (list, search, date filter, From and To limiting each other's calendar, sort, See more, selection and combine with Save and Copy, Copy, Open, Insert, playback with its end, delete and Clear all with their dialogs, the error line, the Notes tab and Analyze, Settings), every control and row named for a screen reader, and Tab through the whole page: 74 stops in today's order (the tabs, the search, Clear all, Settings, From, To, Sort, Select all, then each row's check box, See more, Play, Copy, Open, Insert and Delete), each row's control inside the list's view when it had the focus, and the last Tab leaving the page.
 - **Headless**: `native/tests/history.rs` (the page in the main window on the testing platform, through the accessibility tree and keys), `native/tests/history_engine.rs` (`CoreHistory` on the real engine in a temporary folder: search with its filters and paging, the clip, combine and save, delete, clearing notes and history), 15 unit tests (`src/pages/history/tests.rs`), and 14 golden pictures (`native/tests/history_pictures.rs`, `tests/history-goldens/`).
 - **5,000 entries** (the fixture engine, the same run): History opened on "1-25 of 5000" in 748 ms and each Next in 484 to 500 ms, both counted from the click and including about 440 ms of the script's own pauses around a click; 30 wheel notches scrolled the list in 958 ms; "kite workshop" typed key by key found 996 entries, shown 19 ms after the last key's pause; the window answered every one of 48 messages sent while it paged, scrolled and searched within 0 ms (none waited); the engine's 53 searches took at most 1 ms.
 
@@ -664,23 +664,29 @@ The same run, the shell's own process, private working set (Task Manager's "Memo
 
 ### The look beside today's
 
-The Look job draws the page in each pictured state beside today's real app in WebView2 fed the same invented transcripts (`frame-capture.mjs --history`, `history.ps1 -Look`), in Midnight and Pewter, at 100 percent (1120 x 760) and 150 percent (960 x 660, the Compact size, whose tighter cards the page follows).
-Share of pixels more than 24 of 255 apart in a channel, run 48090810612, the range over the two themes:
+The Look job draws the page in each pictured state beside today's real app in WebView2 fed the same invented transcripts (`frame-capture.mjs --history`, `history.ps1 -Look`), in Midnight and Pewter, at 100 percent (1120 x 760), 125 percent (1120 x 760) and 150 percent (960 x 660, the Compact size, whose tighter cards the page follows).
+Both windows are the same size at every scale (at 150 percent 1440 x 990 device pixels each).
+Share of pixels more than 24 of 255 apart in a channel, run 48115047542, the range over the two themes:
 
-| State | Whole, 100% | Page, 100% | First row, 100% | Whole, 150% | Page, 150% |
+| State | Whole, 100% | Whole, 125% | Whole, 150% | First row, 100% | First row, 150% |
 | --- | --- | --- | --- | --- | --- |
-| Empty | 1.23% | 0.92 to 0.93% | | 3.17 to 3.38% | 3.26 to 3.56% |
-| Filled | 3.98 to 4.01% | 4.38 to 4.43% | 6.56 to 6.78% | 6.36 to 6.54% | 7.46 to 7.67% |
-| Search, two found | 2.28 to 2.29% | 2.24 to 2.26% | 2.85 to 2.87% | 4.85 to 4.89% | 5.47 to 5.54% |
-| Search, none | 1.23 to 1.24% | 0.94% | | 3.17 to 3.37% | 3.26 to 3.56% |
-| An entry open | 1.66 to 1.67% | 1.47 to 1.49% | 1.32 to 1.35% | 3.80 to 3.87% | 4.09 to 4.20% |
-| Combine preview | 2.43 to 2.97% | 2.47 to 3.08% | 2.82 to 6.18% | 3.16 to 3.63% | 3.29 to 3.77% |
-| Delete dialog | 2.74 to 2.80% | 2.91 to 2.95% | 2.30 to 2.31% | 3.11 to 3.14% | 3.34 to 3.37% |
+| Empty | 1.23% | 1.39 to 1.42% | 1.53 to 1.56% | | |
+| Filled | 3.98 to 4.01% | 3.95 to 4.02% | 2.61 to 2.97% | 6.56 to 6.78% | 3.50 to 4.65% |
+| Search, two found | 2.28 to 2.29% | 2.49 to 2.51% | 2.75 to 2.76% | 2.85 to 2.87% | 3.23 to 3.36% |
+| Search, none | 1.23 to 1.24% | 1.40 to 1.43% | 1.54 to 1.57% | | |
+| An entry open | 1.66 to 1.67% | 1.80 to 1.81% | 1.78 to 1.86% | 1.32 to 1.35% | 0.93 to 1.22% |
+| Combine preview | 2.43 to 2.97% | 2.65 to 2.99% | 2.51 to 2.74% | 2.82 to 6.18% | 2.93 to 3.41% |
+| Delete dialog | 2.74 to 2.80% | 2.54 to 2.57% | 2.77 to 2.85% | 2.30 to 2.31% | 4.94 to 5.12% |
 
-- At 100 percent every part measured is within a pixel of today's: the list and its first row at 217,270 against 217,270.94, Clear all and Settings within 0.9 px, Select all within 0.03 px.
-  What differs is the letters (unhinted and gray-edged here, ClearType there, as in Stage 3), the date field's calendar glyph (Chromium draws Windows' own), and under the preview and the dialog the scrim, which is a flat color where today's blurs (approved).
-- At 150 percent the toolbar card ends about 2.7 px lower than today's and the list starts 4.7 px lower (256.67 against 251.95), so the rows' text is a few pixels off; WebView2 snaps the toolbar's fractional heights at 1.5 differently.
-  Not closed in this pull request.
+- **Every box within a device pixel.** The Look job also lays the page out headless in the shell's own font (Segoe UI) at each scale and window size (`tests/history_pictures.rs`, `SCRIBE_HISTORY_FONT=system`) and compares 17 boxes with today's, edge by edge in device pixels: the tab strip, the open tab, both cards, the search field, Clear all, Settings, From, To, Sort and its drop-down, Combine, Select all, the list, the first two rows and Previous.
+  The worst edge is 0.24 device px at 100 percent, 1.00 at 125 (the rows' right edge) and 0.39 at 150; the check fails above one device pixel.
+  UI Automation's boxes (whole pixels) are kept beside them in the report.
+- **What was wrong at 150 percent, and why.** WebView2 draws a 1 CSS px border as one whole device pixel at 125 and 150 percent (0.8 and 0.67 px), so every box that counts its border is smaller: today's tab strip is 39.33 px tall where the native one was 40, its toolbar card 82.67 where the native one was 84, its search field 29.33 where it was 30, and every button 0.67 px narrower.
+  On top of that the Compact window puts today's two cards 6 px apart (`.view-grid { gap: 6px }`), where the native page kept 8.
+  Before (run 48090810612, the reviewed pull request): Select all was 4 px and the list 4.7 px lower than today's at 150 percent, the toolbar card about 2.7 px taller, Clear all and Settings up to 2.3 device px off.
+  The kit now draws a border as `Theme.hairline` (one device pixel, at least one; 1 px at 100 and 200 percent, so no golden picture changed) and counts it in every size and padding that includes a border (`Button`, `IconButton`, `TextField`, `Editor`, `SearchField`, `DateFilter`, `DropDown`, `Tabs`, `Card`, `SettingRow`, `SettingBlock`, `ListRow`, `InlineNotice`), and the page's own cards, rows, chip and preview do the same; the shell sets `Theme.device-scale`.
+  In headless Chromium the same borders are not snapped (its 125 and 150 percent are emulated), which is why the Linux comparison stays at 100 percent.
+- What still differs: the letters (unhinted and gray-edged here, ClearType there, as in Stage 3), the date field's calendar glyph (Chromium draws Windows' own), and under the preview and the dialog the scrim, which is a flat color where today's blurs (approved).
 - In headless Chromium with the same font on both sides (Inter; `native/gallery/web/history-compare.mjs`, the job "Native proofs, History beside today's (Linux)") the whole window differs in 0.54 to 2.13% of its pixels, every state and theme, and the boxes are within 0.05 px.
 
 What the comparisons found and this pull request fixed: the list's rows centered one pixel right (a Slint element with a width and no `x` is centered), a row's text at its top where today's centers it beside its buttons, rows that did not grow to fill the list as today's grid does, the note's model label on its own line height instead of the row's 13 px line, a text with line breaks measured one line high and a clamped text measured one line high (both now drawn per line), the combine preview's scrim cut to the page's box, the Compact window's tighter cards and the frame's 8 px under the top bar there, and the kit's `TextButton`, which a screen reader could not click.
@@ -692,9 +698,14 @@ What the comparisons found and this pull request fixed: the list's rows centered
 - **Engine behind a trait, one module**: `src/pages/<page>/engine.rs` with the real engine's answers copying the Tauri command bodies, a fixture engine in `fixtures.rs` that writes what it hears to a journal, invented data only.
 - **A model with no toolkit** (`model.rs`) holding today's words and rules, unit-tested; a controller with one engine thread per open page, dropped when the page closes; `show.rs` updates list models in place.
 - **Kit first**: a control the page needs goes in the kit with its README line; page-only pieces (History's select-all chip, its rows) stay in the page's file.
+- **Borders are whole device pixels**: draw a 1 px border with `Theme.hairline` and count `Theme.hairline` in any size or padding that includes the border, never a literal `1px`; check every page at 125 and 150 percent, not only 100.
 - **Known Slint traps**: give an element in a layout or flickable its `x` and `y`; a component's own layout caps its height (set `max-height` to let a list row stretch); `WrapLabel` with `max-lines` and a text with line breaks measure one line high; nothing is drawn outside a parent's box.
 - **Proofs per page**: headless (`tests/<page>.rs`), the real engine (`tests/<page>_engine.rs`), golden pictures (`tests/<page>_pictures.rs`), a Windows script on `scripts/proof-kit.ps1` with requests through `--frame-proof`, and the pictures beside today's: `gallery/web/<page>-scenes.mjs` reaches each state in today's app for both the Windows capture and the headless comparison.
 - **Measure, then look**: dump the native boxes (`SCRIBE_HISTORY_PICTURES` writes them) beside today's geometry before reading pictures; most of History's differences were found as numbers first.
+
+### Found, not fixed
+
+- UI Automation places the days of a date field's calendar as if the pop-up sat at the window's top left corner: Slint leaves the pop-up's offset out of its children's bounds (the month arrows, oddly, are placed right). A screen reader's "where is this" and a click on those bounds miss; the proof clicks where the days are drawn. This is Slint's to fix, and it will touch every page with a pop-up.
 
 ### Not checked
 
