@@ -83,8 +83,13 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 }
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
+  # Each page's fixtures are written beside History's (the build job's
+  # `scribe-<page>-fixtures` programs).
+  $pages = @()
+  $words = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
+  if (Test-Path $words) { $pages += @("--words", $words) }
   With-App $exe {
-    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @extra
+    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @pages @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }
 }
