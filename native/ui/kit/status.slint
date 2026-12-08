@@ -1,0 +1,211 @@
+// Things that report: badges (`.pill`), the status dot, key caps (`kbd`),
+// the progress bar and the level meter, and the inline notices
+// (`.inline-error`, `.empty-state`, `.pending-panel`).
+import { Theme } from "theme.slint";
+import { Label, Icon, IconName } from "base.slint";
+
+export enum BadgeKind { ready, idle, recording, selected, preserve, pending, error }
+
+// `.pill`: an 18 px capsule, 10.5 px at 750, in one of today's variants;
+// an optional 11 px icon before the text (the models' "Active").
+export component Badge {
+    in property <string> text;
+    in property <BadgeKind> kind: BadgeKind.idle;
+    in property <IconName> icon: IconName.none;
+    property <color> ink: root.kind == BadgeKind.ready ? Theme.p.success
+        : root.kind == BadgeKind.recording || root.kind == BadgeKind.pending ? Theme.p.warning
+        : root.kind == BadgeKind.selected ? Theme.p.info
+        : root.kind == BadgeKind.preserve ? Theme.p.accent-bright
+        : root.kind == BadgeKind.error ? Theme.p.danger
+        : Theme.p.text-secondary;
+    height: 18px;
+    preferred-width: 16px + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
+    min-width: self.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: root.height / 2;
+        border-color: root.kind == BadgeKind.ready ? Theme.green(0.22)
+            : root.kind == BadgeKind.recording ? Theme.amber(0.28)
+            : root.kind == BadgeKind.pending ? Theme.amber(0.24)
+            : root.kind == BadgeKind.selected ? Theme.blue(0.24)
+            : root.kind == BadgeKind.preserve ? Theme.p.accent-soft
+            : root.kind == BadgeKind.error ? Theme.red(0.26)
+            : Theme.line(0.18);
+        background: root.kind == BadgeKind.ready ? Theme.green(0.14)
+            : root.kind == BadgeKind.recording ? Theme.amber(0.14)
+            : root.kind == BadgeKind.pending ? Theme.amber(0.12)
+            : root.kind == BadgeKind.selected ? Theme.blue(0.16)
+            : root.kind == BadgeKind.preserve ? Theme.p.accent-ring
+            : root.kind == BadgeKind.error ? Theme.red(0.12)
+            : rgba(100, 116, 139, 0.12);
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 3px;
+        if root.icon != IconName.none: Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: 11px;
+            colorize: root.ink;
+        }
+        label := Label {
+            y: (parent.height - self.height) / 2;
+            text: root.text;
+            font-size: Theme.text-pill;
+            font-weight: Theme.weight-pill;
+            color: root.ink;
+            overflow: clip;
+        }
+    }
+}
+
+export enum DotKind { neutral, success, warning }
+
+// `.status-dot`: 8 px, with a soft glow when it says something.
+export component StatusDot {
+    in property <DotKind> kind: DotKind.neutral;
+    width: 8px;
+    height: 8px;
+    accessible-role: none;
+    Rectangle {
+        border-radius: 4px;
+        background: root.kind == DotKind.success ? #22c55e : root.kind == DotKind.warning ? #f59e0b : #64748b;
+        drop-shadow-blur: root.kind == DotKind.neutral ? 0px : 12px;
+        drop-shadow-color: root.kind == DotKind.success ? Theme.green(0.45) : root.kind == DotKind.warning ? Theme.amber(0.45) : transparent;
+    }
+}
+
+// `kbd`: a key cap, 11 px at 800 in the monospace font (the browser's
+// `kbd` style), with a heavier bottom edge. `small` is the settings
+// search's hint (9.5 px at 700, 15 px line, 3 px corners, faint).
+export component Kbd {
+    in property <string> text;
+    in property <bool> small;
+    property <length> size: root.small ? 9.5px : Theme.text-kbd;
+    property <length> line: root.small ? 15px : root.size * Theme.line-height;
+    height: root.line + (root.small ? 0px : 6px) + 2px;
+    preferred-width: label.preferred-width + (root.small ? 8px : 12px) + 2px;
+    min-width: self.preferred-width;
+    accessible-role: none;
+
+    Rectangle {
+        border-radius: root.small ? 3px : 5px;
+        border-width: 1px;
+        border-color: Theme.line(0.22);
+        background: Theme.p.surface-kbd;
+    }
+    // `border-bottom-color: rgba(148, 163, 184, 0.36)`.
+    Rectangle {
+        y: parent.height - 1px;
+        x: root.small ? 3px : 5px;
+        width: parent.width - 2 * self.x;
+        height: 1px;
+        background: Theme.over(Theme.line(0.36), Theme.p.surface-kbd);
+    }
+    label := Text {
+        x: (parent.width - self.preferred-width) / 2;
+        y: 1px + (root.small ? 0px : 3px) + Theme.css-baseline(root.size, root.line) - root.size * Theme.mono-ascent;
+        text: root.text;
+        font-family: Theme.mono-family;
+        font-size: root.size;
+        font-weight: root.small ? 700 : Theme.weight-heavy;
+        color: root.small ? Theme.p.text-faint : Theme.p.text;
+        vertical-alignment: top;
+        accessible-role: none;
+    }
+}
+
+// `.progress-track`: a 4 px bar, the accent fading to blue.
+export component ProgressBar {
+    in property <float> progress;
+    in property <string> label;
+    height: 4px;
+    min-width: 40px;
+    preferred-width: 200px;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(root.progress * 100) + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    Rectangle {
+        border-radius: 2px;
+        background: Theme.line(0.12);
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.progress, 0, 1);
+            border-radius: 2px;
+            background: @linear-gradient(90deg, Theme.p.accent 0%, #3b82f6 100%);
+        }
+    }
+}
+
+// `.meter`: the microphone level, 8 px, green fading to cyan.
+export component Meter {
+    in property <float> level;
+    height: 8px;
+    min-width: 40px;
+    preferred-width: 200px;
+    accessible-role: progress-indicator;
+    accessible-label: "Microphone level";
+    accessible-value: round(root.level * 100) + "%";
+    Rectangle {
+        border-radius: 4px;
+        background: Theme.line(0.12);
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.level, 0, 1);
+            border-radius: 4px;
+            background: @linear-gradient(90deg, #22c55e 0%, #22d3ee 100%);
+        }
+    }
+}
+
+export enum NoticeKind { error, empty, pending }
+
+// `.inline-error`, `.empty-state`, `.pending-panel`: a bordered line with
+// an accent icon and 12 px text, and room at the end for one action
+// (put a compact `Button` as the child).
+export component InlineNotice {
+    in property <NoticeKind> kind: NoticeKind.error;
+    in property <string> text;
+    in property <IconName> icon: root.kind == NoticeKind.error ? IconName.circle-alert : IconName.info;
+    property <bool> error: root.kind == NoticeKind.error;
+    min-height: root.error ? 0px : 38px;
+    preferred-width: 300px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: root.error ? Theme.red(0.24) : Theme.line(0.14);
+        background: root.error ? Theme.deep-red(0.14) : Theme.inset(0.32);
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: root.error ? 8px : 9px;
+        padding-bottom: root.error ? 8px : 9px;
+        spacing: 8px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: 16px;
+            colorize: Theme.p.accent;
+        }
+        Label {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            text: root.text;
+            font-size: Theme.text-button;
+            color: root.error ? Theme.p.danger : Theme.p.text-secondary;
+        }
+        @children
+    }
+}

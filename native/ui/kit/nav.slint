@@ -1,0 +1,294 @@
+// Getting around: the sidebar's entries and group labels (`.nav-item`,
+// `.nav-group-label`), the pill tabs (`.settings-tabs`, `.settings-tab`)
+// and the theme picker's cards (`.theme-card`).
+import { Theme } from "theme.slint";
+import { Label, Icon, IconName, FocusRing } from "base.slint";
+import { Pressable } from "buttons.slint";
+
+// `.nav-item`: a 24 px entry with a 15 px icon; under the mouse or when it
+// is the open page, the soft accent face (and a glow when open).
+export component SidebarItem {
+    in property <string> text;
+    in property <IconName> icon;
+    in property <bool> active;
+    callback clicked <=> press.clicked;
+    property <bool> lit: root.active || press.hovered;
+    height: 24px;
+    min-width: 100px;
+    preferred-width: 170px;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.text;
+    accessible-checked: root.active;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            border-width: 1px;
+            border-radius: Theme.radius-control;
+            border-color: root.lit ? Theme.p.accent-soft : transparent;
+            background: root.lit ? Theme.p.accent-soft : transparent;
+            drop-shadow-blur: root.active ? 18px : 0px;
+            drop-shadow-color: root.active ? Theme.p.accent-glow : transparent;
+            animate background, border-color { duration: 160ms; easing: ease; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    size: 15px;
+                    colorize: root.lit ? Theme.p.accent : Theme.p.text-faint;
+                }
+                Label {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    text: root.text;
+                    font-size: Theme.text-nav;
+                    color: root.lit ? Theme.p.text : Theme.p.text-secondary;
+                }
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+// `.nav-group-label`: 10 px at 700, upper case, spaced out, faint.
+export component SidebarGroupLabel {
+    in property <string> text;
+    height: 16px;
+    accessible-role: none;
+    Label {
+        x: 9px;
+        y: 0px;
+        width: parent.width - 18px;
+        text: root.text;
+        font-size: Theme.text-group;
+        font-weight: Theme.weight-bold;
+        line-height: 1.4;
+        letter-spacing: 0.8px;
+        color: Theme.p.text-faint;
+    }
+}
+
+// One tab of a `Tabs` bar.
+export struct TabItem {
+    id: string,
+    title: string,
+    icon: IconName,
+}
+
+// `.settings-tabs`: a framed bar of pill tabs, 6 px apart; the open one in
+// the accent with its glow, the others muted until the mouse is on them.
+// Tab reaches the open tab; the arrow keys move between tabs.
+export component Tabs {
+    in property <[TabItem]> tabs;
+    // The open tab's index; `tabs[current].id` is its id.
+    in-out property <int> current;
+    callback changed-to(int);
+    accessible-role: tab-list;
+    property <int> count: root.tabs.length;
+    function step(by: int) {
+        root.current = Math.mod(root.current + by + root.count, root.count);
+        root.changed-to(root.current);
+    }
+
+    // The card face, then its border over it (a child drawn last would
+    // cover the border).
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+    }
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.card-gradient;
+    }
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-card;
+        border-color: Theme.p.border;
+    }
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 6px;
+        alignment: start;
+        for tab[i] in root.tabs: tb := Rectangle {
+            property <bool> on: i == root.current;
+            height: 28px;
+            width: row.preferred-width;
+            accessible-role: AccessibleRole.tab;
+            accessible-label: tab.title;
+            accessible-checked: self.on;
+            accessible-action-default => { press.clicked(); }
+            press := Pressable {
+                width: 100%;
+                height: 100%;
+                tab-stop: tb.on;
+                clicked => {
+                    root.current = i;
+                    root.changed-to(i);
+                }
+                key(event) => {
+                    if event.text == Key.RightArrow {
+                        root.step(1);
+                        return accept;
+                    }
+                    if event.text == Key.LeftArrow {
+                        root.step(-1);
+                        return accept;
+                    }
+                    return reject;
+                }
+                Rectangle {
+                    border-width: 1px;
+                    border-radius: Theme.radius-control;
+                    border-color: tb.on ? Theme.p.accent : press.hovered ? Theme.p.accent-soft : transparent;
+                    background: tb.on ? Theme.p.accent : transparent;
+                    drop-shadow-offset-y: tb.on ? 8px : 0px;
+                    drop-shadow-blur: tb.on ? 20px : 0px;
+                    drop-shadow-color: tb.on ? Theme.p.accent-soft : transparent;
+                    animate background, border-color { duration: Theme.quick; easing: ease; }
+                    row := HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: tab.icon;
+                            size: 15px;
+                            colorize: label.color;
+                        }
+                        label := Label {
+                            y: (parent.height - self.height) / 2;
+                            text: tab.title;
+                            font-size: Theme.text-button;
+                            font-weight: Theme.weight-button;
+                            color: tb.on ? Theme.p.accent-on : press.hovered ? Theme.p.text : Theme.p.text-muted;
+                        }
+                    }
+                }
+                FocusRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: press.focus-visible;
+                }
+            }
+        }
+    }
+}
+
+// `.theme-card`: a theme's palette strip, its name and a line about it;
+// the chosen card has the accent outline, glow and check.
+export component ThemeCard {
+    in property <string> name;
+    in property <string> description;
+    in property <[color]> swatches;
+    in property <bool> active;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    property <bool> lifted: press.hovered && root.enabled;
+    min-height: 73px;
+    preferred-width: 175px;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checked: root.active;
+    accessible-checkable: true;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        face := Rectangle {
+            y: root.lifted ? -1px : 0px;
+            width: 100%;
+            height: 100%;
+            animate y { duration: Theme.quick; easing: ease; }
+            // `box-shadow: 0 0 0 1px var(--scribe-accent), 0 0 18px glow`.
+            if root.active: Rectangle {
+                x: -1px;
+                y: -1px;
+                width: parent.width + 2px;
+                height: parent.height + 2px;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: Theme.p.accent;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.p.accent-glow;
+            }
+            Rectangle {
+                border-width: 1px;
+                border-radius: 8px;
+                border-color: Theme.dim(root.active ? Theme.p.accent : root.lifted ? Theme.p.accent-soft : Theme.p.border, root.enabled);
+                background: Theme.inset(0.32);
+            }
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 7px;
+                Rectangle {
+                    height: 12px;
+                    border-radius: 4px;
+                    clip: true;
+                    HorizontalLayout {
+                        padding: 1px;
+                        for swatch in root.swatches: Rectangle {
+                            horizontal-stretch: 1;
+                            background: swatch;
+                        }
+                    }
+                    Rectangle {
+                        border-width: 1px;
+                        border-radius: 4px;
+                        border-color: Theme.line(0.28);
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Label {
+                        text: root.name;
+                        font-weight: Theme.weight-strong;
+                        color: Theme.p.text;
+                    }
+                    Label {
+                        text: root.description;
+                        font-size: 11.5px;
+                        line-height: 1.35;
+                        color: Theme.p.text-muted;
+                    }
+                }
+            }
+            if root.active: Rectangle {
+                x: parent.width - 1px - 8px - 16px;
+                // `top: 26px` from inside the 1 px border.
+                y: 27px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: Theme.p.accent;
+                Icon {
+                    x: 1.5px;
+                    y: 2px;
+                    name: IconName.check;
+                    size: 13px;
+                    colorize: Theme.p.accent-on;
+                }
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+                radius: 8px;
+            }
+        }
+    }
+}

@@ -1,0 +1,178 @@
+// The drop-down (`select`): today's closed control to the pixel, and the
+// open list Chromium draws for it (its colors from App.css's `option`
+// rules: the elevated face, the chosen row in the strong accent).
+import { Theme } from "theme.slint";
+import { Label, FieldRing } from "base.slint";
+import { Pressable } from "buttons.slint";
+
+export component DropDown {
+    in property <[string]> options;
+    in-out property <int> current;
+    in property <bool> enabled <=> press.enabled;
+    in property <string> label;
+    out property <bool> has-focus: press.has-focus;
+    out property <bool> open: popup-shown;
+    callback selected(int);
+    property <bool> popup-shown;
+    property <int> hovered: -1;
+    // Chromium's list rows: the text's line box and 2 px above and below.
+    property <length> row-height: Theme.text-body * Theme.line-height + 4px;
+    min-height: Theme.control-height;
+    preferred-height: Theme.control-height;
+    // `select` sizes to its longest option, plus its padding.
+    preferred-width: longest.preferred-width + 8px + 26px + 2px;
+    min-width: 60px;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.options[root.current];
+    accessible-enabled: root.enabled;
+    accessible-expanded: root.popup-shown;
+    accessible-action-default => { root.show-list(); }
+    forward-focus: press;
+
+    public function show-list() {
+        if root.enabled {
+            root.hovered = root.current;
+            root.popup-shown = true;
+            popup.show();
+        }
+    }
+    function choose(i: int) {
+        if i >= 0 && i < root.options.length && i != root.current {
+            root.current = i;
+            root.selected(i);
+        }
+    }
+
+    // The longest option sets the width.
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        longest := VerticalLayout {
+            for option in root.options: Text {
+                text: option;
+                font-family: Theme.font-family;
+                font-size: Theme.text-body;
+            }
+        }
+    }
+
+    property <float> keep: root.enabled ? 1 : 0.7;
+    FieldRing {
+        width: 100%;
+        height: 100%;
+        shown: press.has-focus;
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.show-list();
+        }
+        key(event) => {
+            if event.text == Key.DownArrow && event.modifiers.alt {
+                root.show-list();
+                return accept;
+            }
+            if event.text == Key.DownArrow || event.text == Key.RightArrow {
+                root.choose(min(root.current + 1, root.options.length - 1));
+                return accept;
+            }
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow {
+                root.choose(max(root.current - 1, 0));
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            border-width: 1px;
+            border-radius: Theme.radius-control;
+            border-color: Theme.fade(press.has-focus ? Theme.p.accent : Theme.p.border, root.keep);
+            background: Theme.fade(Theme.p.bg-elevated, root.keep);
+            Label {
+                x: 9px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - 9px - 27px;
+                text: root.options[root.current];
+                color: Theme.fade(Theme.p.text, root.keep);
+            }
+            // The chevron App.css draws with two 5 px gradients: a small
+            // triangle 10 to 19 px from the right edge.
+            Path {
+                x: parent.width - 19px;
+                y: (parent.height - 5px) / 2;
+                width: 9px;
+                height: 5px;
+                viewbox-width: 9;
+                viewbox-height: 5;
+                commands: "M 0 0 L 9 0 L 4.5 4.5 Z";
+                fill: Theme.fade(Theme.p.text-muted, root.keep);
+                accessible-role: none;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 1px;
+        width: root.width;
+        height: root.options.length * root.row-height + 2px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.p.light ? #767676 : #858585;
+            background: Theme.p.bg-elevated;
+            VerticalLayout {
+                padding: 1px;
+                for option[i] in root.options: Rectangle {
+                    height: root.row-height;
+                    background: i == root.hovered ? Theme.p.accent-strong : transparent;
+                    accessible-role: list-item;
+                    accessible-label: option;
+                    Label {
+                        x: 8px;
+                        y: 2px;
+                        width: parent.width - 16px;
+                        text: option;
+                        color: i == root.hovered ? Theme.p.accent-on : Theme.p.text;
+                    }
+                    TouchArea {
+                        moved => {
+                            root.hovered = i;
+                        }
+                        clicked => {
+                            root.choose(i);
+                            root.popup-shown = false;
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.hovered = min(root.hovered + 1, root.options.length - 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.hovered = max(root.hovered - 1, 0);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.choose(root.hovered);
+                    root.popup-shown = false;
+                    popup.close();
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    root.popup-shown = false;
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}

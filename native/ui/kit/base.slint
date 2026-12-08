@@ -1,0 +1,248 @@
+// The pieces every kit widget is made of: text in CSS line boxes, icons,
+// the focus ring Chromium draws, and tooltips.
+import { Theme } from "theme.slint";
+
+// The Lucide icons today's window uses (native/ui/kit/icons, written from
+// lucide-react by native/gallery/web/icons.mjs). Decorative: a control that
+// shows one has its own accessible label.
+export enum IconName {
+    none, mic, square, copy, external-link, clipboard-paste, trash, search, check, alert,
+    sparkles, x, minus, play, info, chevron-down, calendar, plus, refresh, folder-open,
+    gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
+    palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen,
+}
+
+// An icon at `size` (Lucide's `size` prop), drawn in `color`.
+export component Icon inherits Image {
+    in property <IconName> name;
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+    visible: root.name != IconName.none;
+    source: root.name == IconName.mic ? @image-url("icons/mic.svg")
+        : root.name == IconName.square ? @image-url("icons/square.svg")
+        : root.name == IconName.copy ? @image-url("icons/copy.svg")
+        : root.name == IconName.external-link ? @image-url("icons/external-link.svg")
+        : root.name == IconName.clipboard-paste ? @image-url("icons/clipboard-paste.svg")
+        : root.name == IconName.trash ? @image-url("icons/trash-2.svg")
+        : root.name == IconName.search ? @image-url("icons/search.svg")
+        : root.name == IconName.check ? @image-url("icons/check.svg")
+        : root.name == IconName.alert ? @image-url("icons/triangle-alert.svg")
+        : root.name == IconName.sparkles ? @image-url("icons/sparkles.svg")
+        : root.name == IconName.x ? @image-url("icons/x.svg")
+        : root.name == IconName.minus ? @image-url("icons/minus.svg")
+        : root.name == IconName.play ? @image-url("icons/play.svg")
+        : root.name == IconName.info ? @image-url("icons/info.svg")
+        : root.name == IconName.chevron-down ? @image-url("icons/chevron-down.svg")
+        : root.name == IconName.calendar ? @image-url("icons/calendar.svg")
+        : root.name == IconName.plus ? @image-url("icons/plus.svg")
+        : root.name == IconName.refresh ? @image-url("icons/refresh-cw.svg")
+        : root.name == IconName.folder-open ? @image-url("icons/folder-open.svg")
+        : root.name == IconName.gauge ? @image-url("icons/gauge.svg")
+        : root.name == IconName.history ? @image-url("icons/history.svg")
+        : root.name == IconName.file-audio ? @image-url("icons/file-audio.svg")
+        : root.name == IconName.book-open ? @image-url("icons/book-open.svg")
+        : root.name == IconName.radio ? @image-url("icons/radio.svg")
+        : root.name == IconName.database ? @image-url("icons/database.svg")
+        : root.name == IconName.keyboard ? @image-url("icons/keyboard.svg")
+        : root.name == IconName.cloud ? @image-url("icons/cloud.svg")
+        : root.name == IconName.shield-check ? @image-url("icons/shield-check.svg")
+        : root.name == IconName.palette ? @image-url("icons/palette.svg")
+        : root.name == IconName.sliders ? @image-url("icons/sliders-horizontal.svg")
+        : root.name == IconName.monitor-cog ? @image-url("icons/monitor-cog.svg")
+        : root.name == IconName.circle-alert ? @image-url("icons/circle-alert.svg")
+        : root.name == IconName.repeat ? @image-url("icons/repeat-2.svg")
+        : root.name == IconName.notebook-pen ? @image-url("icons/notebook-pen.svg")
+        : @image-url("icons/circle-check.svg");
+    colorize: Theme.p.text-muted;
+}
+
+// One line of text in a CSS line box (font size x `line-height`), elided at
+// the end (`white-space: nowrap; text-overflow: ellipsis`). Its baseline is
+// where Chromium draws it (`Theme.css-baseline`), not where Slint would
+// center the font's own line, up to a pixel lower.
+export component Label {
+    in property <string> text;
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
+    in property <brush> color: Theme.p.text;
+    in property <length> letter-spacing;
+    in property <bool> italic;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <TextOverflow> overflow: elide;
+    in property <float> line-height: Theme.line-height;
+    property <length> line: root.font-size * root.line-height;
+    height: root.line;
+    min-width: min(t.min-width, root.preferred-width);
+    // Measured at 8 times the size: Slint rounds a text's width up to a
+    // whole pixel, so a row of labels and buttons came out up to a pixel
+    // wider per text than Chromium lays it out (Traybay D37).
+    preferred-width: measure.preferred-width / 8;
+    accessible-role: none;
+    // The baseline in the line box (Chromium's rule).
+    property <length> baseline: (root.height - root.line) / 2 + Theme.css-baseline(root.font-size, root.line);
+
+    measure := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size * 8;
+        font-weight: root.font-weight;
+        font-italic: root.italic;
+        letter-spacing: root.letter-spacing * 8;
+        accessible-role: none;
+    }
+    t := Text {
+        x: 0;
+        y: root.baseline - root.font-size * Theme.ascent;
+        // The drawn text keeps the pixel Slint rounds up to, so the exact
+        // width never elides it.
+        width: root.horizontal-alignment == TextHorizontalAlignment.left ? root.width + 1px : root.width;
+        height: root.font-size * (Theme.ascent + Theme.descent);
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        font-italic: root.italic;
+        color: root.color;
+        letter-spacing: root.letter-spacing;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: top;
+        overflow: root.overflow;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+}
+
+// Text that wraps (`white-space: normal`), up to `max-lines` lines (0: no
+// limit; `-webkit-line-clamp` with an ellipsis), in CSS line boxes. Its
+// first baseline is Chromium's and its lines keep their exact pitch.
+export component WrapLabel {
+    in property <string> text;
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
+    in property <brush> color: Theme.p.text;
+    in property <bool> italic;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <TextWrap> wrap: word-wrap;
+    in property <int> max-lines;
+    in property <float> line-height: Theme.line-height;
+    property <length> line: root.font-size * root.line-height;
+    min-width: t.min-width;
+    preferred-width: t.preferred-width;
+    min-height: root.line;
+    preferred-height: floor(t.preferred-height / root.line + 0.01) * root.line;
+    accessible-role: none;
+
+    t := Text {
+        x: 0;
+        y: Theme.baseline-shift(root.font-size, root.line);
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        font-italic: root.italic;
+        color: root.color;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: top;
+        line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
+        overflow: elide;
+        wrap: root.wrap;
+        max-lines: root.max-lines;
+        accessible-role: none;
+    }
+}
+
+// The ring Chromium draws for `:focus-visible` on a control the CSS leaves
+// alone (`outline: auto`), measured on today's buttons: a 2 px ring just
+// inside the border box and a 1 px halo just outside it, following its
+// radius. Give it the control's size and put it last, so it draws over the
+// content.
+export component FocusRing {
+    in property <bool> shown;
+    in property <length> radius: Theme.radius-control;
+    accessible-role: none;
+    if root.shown: Rectangle {
+        x: -Theme.focus-halo-width;
+        y: -Theme.focus-halo-width;
+        width: root.width + 2 * Theme.focus-halo-width;
+        height: root.height + 2 * Theme.focus-halo-width;
+        border-width: Theme.focus-halo-width;
+        border-color: Theme.focus-halo;
+        border-radius: root.radius + Theme.focus-halo-width;
+        Rectangle {
+            x: Theme.focus-halo-width;
+            y: Theme.focus-halo-width;
+            width: root.width;
+            height: root.height;
+            border-width: Theme.focus-ring-width;
+            border-color: Theme.focus-ring;
+            border-radius: root.radius;
+        }
+    }
+}
+
+// The text field's ring (`box-shadow: 0 0 0 2px var(--scribe-accent-ring)`):
+// a spread shadow outside the border box.
+export component FieldRing {
+    in property <bool> shown;
+    in property <length> radius: Theme.radius-control;
+    accessible-role: none;
+    if root.shown: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-width: 2px;
+        border-color: Theme.p.accent-ring;
+        border-radius: root.radius + 2px;
+    }
+}
+
+// The window's one tooltip, set by a hovered control after the pause and
+// drawn by the window's `TooltipLayer` above everything else.
+export global Tip {
+    in-out property <string> text;
+    // The control's center and top, in window coordinates.
+    in-out property <length> center-x;
+    in-out property <length> right;
+    in-out property <length> top;
+    // Open leftward from the control's right edge (`.icon-button:last-child`).
+    in-out property <bool> leftward;
+    in-out property <bool> shown;
+}
+
+// `.icon-button::after`: 7 px above the control, 3 x 8 px padding, 10.5 px
+// at 650. Put one at the end of the window.
+export component TooltipLayer {
+    width: 100%;
+    height: 100%;
+    if Tip.shown && Tip.text != "": Rectangle {
+        property <length> w: label.preferred-width + 16px + 2px;
+        x: Tip.leftward ? Tip.right - self.w : Tip.center-x - self.w / 2;
+        y: Tip.top - 7px - self.height;
+        width: self.w;
+        height: Theme.text-pill * Theme.line-height + 6px + 2px;
+        background: Theme.p.surface-raised;
+        border-width: 1px;
+        border-color: Theme.p.border;
+        border-radius: 5px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 22px;
+        drop-shadow-color: rgba(0, 0, 0, 0.4);
+        label := Label {
+            x: 9px;
+            y: 4px;
+            width: parent.width - 18px;
+            text: Tip.text;
+            font-size: Theme.text-pill;
+            font-weight: 650;
+            color: Theme.p.text;
+        }
+    }
+}
