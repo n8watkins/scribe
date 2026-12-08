@@ -21,6 +21,7 @@ import argparse
 import base64
 import ctypes
 import json
+import math
 import os
 import re
 import shutil
@@ -2226,6 +2227,65 @@ class Run:
                 press("discardDictation")
             self.name_microphone(None)
 
+    def nothing_said(self) -> None:
+        """The owner's report: a working microphone, nothing said, the key
+        pressed twice. The speech model would type "Thank you." for that;
+        Scribe must type nothing, save nothing, and say "Nothing heard"
+        quietly (no microphone-off message: the microphone is fine)."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before saying nothing")
+        rate, frames = 16_000, bytearray()
+        state = 0x12345678
+
+        def sample() -> float:
+            nonlocal state
+            state ^= (state << 13) & 0xFFFFFFFF
+            state ^= state >> 17
+            state ^= (state << 5) & 0xFFFFFFFF
+            return state / 0xFFFFFFFF * 2.0 - 1.0
+
+        def room(seconds: float) -> None:
+            for _ in range(int(rate * seconds)):
+                frames.extend(int(sample() * 30).to_bytes(2, "little", signed=True))
+
+        def key_click() -> None:
+            length = int(rate * 0.04)
+            for index in range(length):
+                value = sample() * 0.6 * math.exp(-index / length * 12.0)
+                frames.extend(int(value * 32767).to_bytes(2, "little", signed=True))
+
+        room(0.15)
+        key_click()
+        room(2.5)
+        key_click()
+        room(0.2)
+        path = self.work / "nothing-said.wav"
+        with wave.open(str(path), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(rate)
+            writer.writeframes(bytes(frames))
+        shutil.copyfile(path, self.clip_path)
+        previous, count, played = last_transcript(), transcript_count(), clips_finished()
+        mic_off, no_voice = len(log_lines(MIC_OFF_LOG)), len(log_lines("No voice in session"))
+        try:
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            press("toggleDictation")
+            wait_until("Scribe to skip the dictation with no voice", lambda: len(log_lines("No voice in session")) > no_voice, 30)
+            wait_idle(30)
+            stays(
+                "nothing transcribed when nothing was said",
+                lambda: status() in ("Idle", "Ready") and transcript_count() == count,
+            )
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was typed: {target.text!r}")
+        check(len(log_lines(MIC_OFF_LOG)) == mic_off, "Scribe said the microphone was off")
+
     def microphone_unplugged_mid_dictation(self) -> None:
         """The microphone is unplugged while recording: the recording ends at
         once with the error cue and a "lost your microphone" notification,
@@ -3174,6 +3234,7 @@ class Run:
                     ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
                     ("A learned microphone's mute switch: the recording ends by itself at the press", self.mute_switch_at_the_press),
                     ("A microphone unplugged mid-dictation: ends at once, what was said is kept", self.microphone_unplugged_mid_dictation),
+                    ("Nothing said with a working microphone: nothing typed, no speech model", self.nothing_said),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)

@@ -131,9 +131,7 @@ fn transcribe_recording_checked(
     // was already told (`audio::finish_lost_microphone`). With no speech
     // before that there is nothing to keep, and "Nothing heard" on top would
     // be a second message for one event.
-    if recording.disconnected
-        && (recording.digital_silence || !crate::audio::wav_has_speech(&wav_path))
-    {
+    if recording.disconnected && (recording.digital_silence || recording.no_voice) {
         log::info!(
             "Session {} lost its microphone before any speech; nothing to transcribe",
             recording.session_id
@@ -143,6 +141,26 @@ fn transcribe_recording_checked(
         }
         cleanup.remove();
         transition_after_empty(Parts::of(core));
+        return Ok(None);
+    }
+
+    // A working microphone that heard no voice (the room, the key's click,
+    // a breath): the speech model would write its usual words for silence
+    // ("Thank you.", "Thanks for watching!"), so it never sees this audio,
+    // and live segments transcribed while it ran are dropped. Quietly: the
+    // stop cue already played, and "Nothing heard" says why.
+    if recording.no_voice {
+        log::info!(
+            "No voice in session {} ({} ms); not transcribing it",
+            recording.session_id,
+            recording.duration_ms
+        );
+        if let Some(handle) = incremental {
+            handle.cancel();
+        }
+        cleanup.remove();
+        transition_after_empty(Parts::of(core));
+        nothing_heard(Parts::of(core));
         return Ok(None);
     }
 
@@ -918,6 +936,7 @@ mod engine_tests {
             is_transform: false,
             disconnected: false,
             digital_silence: false,
+            no_voice: false,
         }
     }
 

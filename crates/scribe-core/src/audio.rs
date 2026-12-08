@@ -141,6 +141,12 @@ pub struct RecordingResult {
     /// the mute switch. Engine-side only, not sent to the windows.
     #[serde(skip)]
     pub digital_silence: bool,
+    /// No voice anywhere in the recording ([`crate::voice::has_voice`]): a
+    /// working microphone that only heard the room, a key click or a
+    /// breath. Not transcribed, so the speech model can't write "Thank you."
+    /// for it. Engine-side only; false (transcribe) when not known.
+    #[serde(skip)]
+    pub no_voice: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1444,6 +1450,17 @@ fn finalize_recording(
     // sent nothing but exact zeros (a mute switch, a blocked device) from
     // start to stop. Leading zeros followed by any sound are not this.
     let digital_silence = mic_check::is_digital_silence(&samples);
+    // Also over the whole recording, at the microphone's own rate.
+    let no_voice = !digital_silence && {
+        let voiced = crate::voice::voiced(&samples, source_sample_rate);
+        log::info!(
+            "Session {}: {:?} of voice in {} ms of audio",
+            info.session_id,
+            voiced,
+            duration_ms
+        );
+        voiced < crate::voice::MIN_VOICE
+    };
     let samples = trim_silence(samples, source_sample_rate, silence_trim_enabled);
     let normalized = normalize_to_whisper_wav_samples(samples, source_sample_rate);
     let wav_path = temp_dir.join(format!("{}.wav", info.session_id));
@@ -1466,6 +1483,7 @@ fn finalize_recording(
         disconnected,
     );
     result.digital_silence = digital_silence;
+    result.no_voice = no_voice;
     Ok(result)
 }
 
@@ -1496,6 +1514,7 @@ fn recording_result(
         is_transform: info.is_transform,
         disconnected,
         digital_silence: false,
+        no_voice: false,
     }
 }
 
@@ -2249,6 +2268,29 @@ mod tests {
             is_transform: false,
             microphone_fallback: false,
         }
+    }
+
+    #[test]
+    fn a_recording_with_a_voice_is_transcribed_and_one_without_is_not() {
+        let mut reader =
+            hound::WavReader::open("../../app/src-tauri/tests/fixtures/jfk.wav").unwrap();
+        let jfk: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|sample| sample.unwrap() as f32 / i16::MAX as f32)
+            .collect();
+        assert!(!finalized(jfk).no_voice);
+        // A quiet room with a loud click: once at speech level, no voice.
+        let mut room: Vec<f32> = (0..16_000 * 2)
+            .map(|index| ((index * 7919 % 200) as f32 - 100.0) * 2e-5)
+            .collect();
+        for (offset, sample) in room[8_000..8_640].iter_mut().enumerate() {
+            *sample +=
+                0.6 * (-(offset as f32) / 50.0).exp() * if offset % 2 == 0 { 1.0 } else { -1.0 };
+        }
+        let result = finalized(room);
+        assert!(result.no_voice && !result.digital_silence);
+        // All zeros is the mute switch's case, not this one.
+        assert!(!finalized(vec![0.0; 16_000]).no_voice);
     }
 
     fn finalized(samples: Vec<f32>) -> RecordingResult {
@@ -3148,6 +3190,68 @@ mod live_check_end_to_end {
         );
         assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
         // Nothing was said before the mute: nothing is saved.
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+    }
+
+    /// The key's click at the press, then the room, then the click of the
+    /// second press: what a working microphone hears when nothing is said.
+    fn nothing_said(ms: usize) -> Vec<f32> {
+        let mut audio = room_noise(150);
+        audio.extend(key_click(1));
+        audio.extend(room_noise(ms));
+        audio.extend(key_click(2));
+        audio.extend(room_noise(200));
+        audio
+    }
+
+    fn key_click(seed: u32) -> Vec<f32> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9).max(1);
+        let length = RATE as usize * 40 / 1_000;
+        (0..length)
+            .map(|index| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let decay = (-(index as f32) / length as f32 * 12.0).exp();
+                (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * 0.6 * decay
+            })
+            .collect()
+    }
+
+    /// The owner's report: a working microphone, nothing said, the key
+    /// pressed twice. Scribe must type nothing: no speech model runs, the
+    /// app goes back to Idle with "Nothing heard", and the only sounds are
+    /// the start and stop cues (no error cue: the microphone is fine).
+    #[test]
+    fn nothing_said_types_nothing_and_never_reaches_the_speech_model() {
+        let mut bench = Bench::new();
+        bench.microphone(&nothing_said(1_500), None);
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(2_000));
+        bench.press(Intent::Toggle);
+        bench.wait_idle(5_000);
+
+        let events = bench.events();
+        assert!(
+            events.contains(&"scribe:dictation-empty"),
+            "no \"Nothing heard\": {events:?}"
+        );
+        assert!(
+            !events.contains(&"audio://recording-error"),
+            "the speech model was asked: {events:?}"
+        );
+        assert_eq!(bench.status(), AppStatus::Idle);
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
+        assert!(bench.notifications().is_empty());
         assert!(bench
             .test
             .core
