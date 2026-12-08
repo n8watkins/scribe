@@ -87,7 +87,20 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
                 })
                 .unwrap_or(false);
             log::info!("Tray menu: {}", action.label());
-            perform(action, &host, checked);
+            if let Some(writing) = perform(action, &host, checked) {
+                // The menu flipped the tick itself. Once the setting is
+                // written or refused, the tick shows the stored value again:
+                // a refusal stores nothing, so the view does not change and
+                // nothing else would put the tick back.
+                let _ = std::thread::Builder::new()
+                    .name("launch-at-startup-tick".into())
+                    .spawn(move || {
+                        let _ = writing.join();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            follow(&host.state().view());
+                        });
+                    });
+            }
         });
     })));
     // A left click opens Scribe; the menu stays on the right button. (The

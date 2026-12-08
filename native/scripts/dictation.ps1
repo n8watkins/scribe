@@ -49,6 +49,8 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $dataDir = Join-Path $work "data"
 $started = Get-Date
 $PILL_TITLE = "Scribe Pill"
+# The flavor's name, which starts the tray icon's tooltip.
+$script:appName = "Scribe Dev"
 # What the clip says (app/e2e/windows/run.py, JFK_WORDS).
 $JFK_WORDS = @("fellow", "americans", "ask", "country", "can", "do", "for", "you")
 # The tray menu, top to bottom (app/src-tauri/src/tray.rs).
@@ -330,15 +332,33 @@ function Tray-Rect {
   $v = $rect.Split(",") | ForEach-Object { [int]$_ }
   [ordered]@{ x = $v[0]; y = $v[1]; w = $v[2]; h = $v[3] }
 }
+# The icon as the taskbar draws it: its button in the taskbar's UI
+# Automation tree, named after the icon's tooltip ("Scribe Dev - Idle...").
+# On this Windows (Server 2025, build 26100) the place Shell_NotifyIconGetRect
+# reports is one icon to the left of the drawn one, over the "Show hidden
+# icons" arrow, so a click goes where the taskbar drew the icon.
+function Tray-Button {
+  $bar = [W]::FindWindow("Shell_TrayWnd", $null)
+  if ($bar -eq [IntPtr]::Zero) { return $null }
+  foreach ($e in (All-Els $bar)) {
+    try {
+      if ($e.Current.Name.StartsWith("$($script:appName) - ")) {
+        $b = $e.Current.BoundingRectangle
+        if ($b.Width -gt 0) { return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height; name = $e.Current.Name; type = $e.Current.ControlType.ProgrammaticName } }
+      }
+    } catch {}
+  }
+  $null
+}
 function Menu-Window { [W]::FindClass([uint32]$script:proc.Id, "#32768", $true) }
 # Opens the icon's menu as a person does: a real right-click on the icon.
-# When the icon cannot be clicked (Windows reports no place for it), the
+# When the icon cannot be clicked (the taskbar shows no button for it), the
 # menu is opened with what Windows sends the icon's window for a right
 # click, and the report says so.
 function Open-TrayMenu([bool]$allowMessage = $true) {
   $tray = Tray-Window
   if ($tray -eq [IntPtr]::Zero) { throw "the shell has no tray window" }
-  $r = Tray-Rect
+  $r = Tray-Button
   if ($r) {
     $cx = $r.x + [int]($r.w / 2); $cy = $r.y + [int]($r.h / 2)
     # Come over the icon as a hand does, rest, then press and release.
@@ -363,7 +383,17 @@ function Menu-Items($menu) {
     [ordered]@{ name = $p[0]; checked = ($p[1] -eq "1"); x = $v[0]; y = $v[1]; w = $v[2]; h = $v[3] }
   })
 }
-function Close-Menu { if ((Menu-Window) -ne [IntPtr]::Zero) { Press-Key 0x1B; Start-Sleep -Milliseconds 200 } }
+# Esc reaches the menu only when the shell was let into the foreground; a
+# menu left open holds the shell's UI thread in its loop (the pill cannot
+# show), so it is then ended with WM_CANCELMODE to the icon's window.
+function Close-Menu {
+  if ((Menu-Window) -eq [IntPtr]::Zero) { return }
+  Press-Key 0x1B; Start-Sleep -Milliseconds 300
+  if ((Menu-Window) -ne [IntPtr]::Zero) {
+    [void][W]::PostMessage((Tray-Window), 0x001F, [IntPtr]::Zero, [IntPtr]::Zero)
+    try { Wait-Until "the menu to close" { (Menu-Window) -eq [IntPtr]::Zero } 5 | Out-Null } catch { Note "the tray menu could not be closed" }
+  }
+}
 # Chooses an item with a real click on it.
 function Invoke-TrayItem([string]$name) {
   $menu = Open-TrayMenu
@@ -478,17 +508,20 @@ try {
     $script:trayId = if ($tray -ne [IntPtr]::Zero) { Tray-Id $tray } else { 0 }
     $r = Tray-Rect
     $bar = New-Object W+RECT; [void][W]::GetWindowRect([W]::FindWindow("Shell_TrayWnd", $null), [ref]$bar)
-    $inBar = $r -and $r.x -ge $bar.L -and $r.y -ge $bar.T -and ($r.x + $r.w) -le $bar.R -and ($r.y + $r.h) -le $bar.B
-    $report.tray = [ordered]@{ window = $tray.ToInt64(); id = $script:trayId; rect = $r; taskbar = "$($bar.L),$($bar.T),$($bar.R - $bar.L),$($bar.B - $bar.T)"; inTaskbar = [bool]$inBar; shellSays = $script:trayLine }
+    $button = Tray-Button
+    $taskbarTree = foreach ($e in (All-Els ([W]::FindWindow("Shell_TrayWnd", $null)))) { try { $b = $e.Current.BoundingRectangle; "{0} | '{1}' | {2},{3} {4}x{5}" -f $e.Current.ControlType.ProgrammaticName, ($e.Current.Name -replace "`r?`n", ' / '), $b.X, $b.Y, $b.Width, $b.Height } catch {} }
+    Set-Content (Join-Path $out "taskbar-tree.txt") $taskbarTree -Encoding utf8
+    $inBar = $button -and $button.x -ge $bar.L -and $button.y -ge $bar.T -and ($button.x + $button.w) -le $bar.R -and ($button.y + $button.h) -le $bar.B
+    $report.tray = [ordered]@{ window = $tray.ToInt64(); id = $script:trayId; windowsRect = $r; button = $button; taskbar = "$($bar.L),$($bar.T),$($bar.R - $bar.L),$($bar.B - $bar.T)"; buttonInTaskbar = [bool]$inBar; shellSays = $script:trayLine }
     $evidence = "tray window 0x$('{0:x}' -f $tray.ToInt64()); Windows knows icon number $($script:trayId) of it"
-    if ($r) {
-      # The notification area around the icon, as a person sees it.
-      $gx = [math]::Max(0, $r.x - 120); $gy = [math]::Max(0, $r.y - 8)
-      $bmp = [Px]::Grab($gx, $gy, 240 + $r.w, $r.h + 16)
+    $evidence += if ($r) { " and says it is at $($r.x),$($r.y) ($($r.w)x$($r.h))" } else { ", but not where it is" }
+    if ($button) {
+      # The notification area around the drawn icon, as a person sees it.
+      $bmp = [Px]::Grab([math]::Max(0, $button.x - 120), [math]::Max(0, $button.y - 8), 240 + $button.w, $button.h + 16)
       $bmp.Save((Join-Path $out "tray-icon.png"), [Drawing.Imaging.ImageFormat]::Png)
       $bmp.Dispose()
-      $evidence += " at $($r.x),$($r.y) ($($r.w)x$($r.h)), inside the taskbar: $([bool]$inBar)"
-    } else { $evidence += ": none" }
+      $evidence += "; the taskbar draws it as $($button.type) '$($button.name -replace "`r?`n", ' / ')' at $($button.x),$($button.y) ($($button.w)x$($button.h)), inside the taskbar: $([bool]$inBar)"
+    } else { $evidence += "; the taskbar has no button named '$($script:appName) - ...'" }
     Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" (Verdict ($r -and $inBar -and $script:trayLine.StartsWith("The tray icon is in place at"))) "$evidence; the shell's log: '$($script:trayLine)'"
   }
   Try-Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" {
@@ -665,7 +698,7 @@ try {
 
   Try-Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" {
     $tray = Tray-Window
-    $at = Tray-Rect
+    $at = Tray-Button
     Invoke-TrayItem "Quit"
     if (-not $script:proc.WaitForExit(30000)) { throw "the shell did not exit within 30 s" }
     $code = $script:proc.ExitCode
@@ -676,8 +709,10 @@ try {
       $bmp = [Px]::Grab([math]::Max(0, $at.x - 120), [math]::Max(0, $at.y - 8), 240 + $at.w, $at.h + 16)
       $bmp.Save((Join-Path $out "tray-after-quit.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     }
-    $ok = ($code -eq 0) -and $text.Contains("The tray icon is removed") -and $text.Contains("The native shell exited (0)") -and $gone -and -not $text.Contains("PANIC")
-    Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; Windows still knows icon number $($script:trayId): $(-not $gone); the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)')) (pictures: tray-icon.png before, tray-after-quit.png after)"
+    $buttonGone = $true
+    try { Wait-Until "the icon's button to leave the taskbar" { -not (Tray-Button) } 10 | Out-Null } catch { $buttonGone = $false }
+    $ok = ($code -eq 0) -and $text.Contains("The tray icon is removed") -and $text.Contains("The native shell exited (0)") -and $gone -and $buttonGone -and -not $text.Contains("PANIC")
+    Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; Windows still knows icon number $($script:trayId): $(-not $gone); the taskbar still draws it: $(-not $buttonGone); the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)')) (pictures: tray-icon.png before, tray-after-quit.png after)"
   }
   if ($script:proc -and -not $script:proc.HasExited) {
     Note "the shell was still running after the Quit check; it was ended so the next start is a fresh one"
