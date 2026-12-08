@@ -111,6 +111,7 @@ fn transcribe_recording_checked(
 
     // The microphone sent nothing but exact zeros from start to stop: there
     // is nothing to transcribe, and "Nothing heard" would hide the cause.
+    // This is the only "heard nothing" case that plays the error cue.
     // (A disconnect mid-recording already told the user what happened.)
     if recording.digital_silence && !recording.disconnected {
         log::warn!(
@@ -703,12 +704,12 @@ pub(crate) fn emit_dictation_empty(parts: Parts) {
         }));
 }
 
-/// A dictation was transcribed and heard nothing: "Nothing heard", plus the
-/// error cue (the player waits for the stop cue to finish first), so it never
-/// passes in silence.
+/// A dictation from a working microphone heard no speech (the detector found
+/// none, or the transcript came back empty): the gentle "Nothing heard"
+/// notice and the stop cue that already played, no error cue. The error cue
+/// is reserved for a microphone that is really off (see `finish_silent_recording`).
 fn nothing_heard(parts: Parts) {
     emit_dictation_empty(parts);
-    crate::sounds::play(parts.backend, crate::sounds::Cue::Error);
 }
 
 /// A dictation that was digital silence from start to stop: back to Idle
@@ -932,9 +933,11 @@ mod engine_tests {
     }
 
     #[test]
-    fn a_dictation_that_heard_nothing_plays_the_error_cue() {
+    fn a_dictation_that_heard_nothing_plays_only_the_stop_cue() {
         let fixture = Fixture::new();
         crate::sounds::tests::take_played();
+        // Every recording end plays the stop cue first.
+        crate::sounds::play(&fixture.backend, crate::sounds::Cue::Stop);
         nothing_heard(fixture.parts());
         assert_eq!(
             fixture.sent(),
@@ -945,7 +948,8 @@ mod engine_tests {
         );
         assert_eq!(
             crate::sounds::tests::take_played(),
-            [crate::sounds::Cue::Error]
+            [crate::sounds::Cue::Stop],
+            "a working microphone that heard no speech must not sound like a fault"
         );
     }
 
