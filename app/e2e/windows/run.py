@@ -123,6 +123,9 @@ SLOW_APP_PASTE_DELAY_MS = 1000
 TRANSFORM_SOURCE = "scribe turns this selection into capitals"
 
 BUSY = {"Recording", "Stopping", "Transcribing", "Pasting"}
+# Logged each time the pill's activation guard refuses an activation
+# (app/src-tauri/src/pill_window.rs).
+PILL_REFUSED_LOG = "Kept the pill from being activated"
 
 # --------------------------------------------------------------------------
 # Win32
@@ -2368,6 +2371,13 @@ class Run:
     # exclusive full screen, so the stand-in reproduces its reaction to a lost
     # activation, not the display mode itself.
 
+    def mark(self, what: str) -> None:
+        """Notes a runner action in the focus timeline, to tell what a fault
+        followed."""
+        watch = getattr(self, "watch", None)
+        if watch:
+            watch._note(f"runner: {what}")
+
     def scribe_thread(self) -> int:
         """The thread that owns Scribe's windows (the dashboard and the pill)."""
         return user32.GetWindowThreadProcessId(self.dashboard, None)
@@ -2399,16 +2409,21 @@ class Run:
             wait_until("the pill of the last dictation to hide", lambda: not self.pill_window(), 15)
             stays("the stand-in game to keep the foreground", lambda: user32.GetForegroundWindow() == game.form, 0.5)
             events_before = len(game.activation_events())
+            refused_before = len(log_lines(PILL_REFUSED_LOG))
             watch = FocusWatch(self.app.process.pid, self.scribe_thread(), game.form)
+            self.watch = watch
             try:
                 dictate(game)
             finally:
                 watch.stop()
+                self.watch = None
             print(f"Focus timeline, {describe}:")
             for line in watch.timeline:
                 print(f"  {line}")
             events = game.activation_events()[events_before:]
             print(f"  the stand-in game's own activation events: {events or 'none'}")
+            refused = log_lines(PILL_REFUSED_LOG)[refused_before:]
+            print(f"  activations of the pill Scribe refused: {refused or 'none'}")
             faults = list(watch.faults)
             if "deactivated" in events:
                 faults.append(f"the stand-in game lost activation and minimized itself (its events: {events})")
@@ -2429,10 +2444,13 @@ class Run:
             shutil.copyfile(self.faint_noise_clip(), self.clip_path)
             count, played = transcript_count(), clips_finished()
             empties = log_text().count("Transcription empty")
+            self.mark("start the dictation")
             start()
             wait_recording()
             wait_clip_played(played)
+            self.mark("stop the dictation")
             stop()
+            self.mark("stop sent")
             wait_until(
                 "Scribe to hear nothing and go back to Idle",
                 lambda: log_text().count("Transcription empty") > empties,
@@ -2506,7 +2524,9 @@ class Run:
             pill = wait_until("the pill to show", self.pill_window, 10)
             rect = wintypes.RECT()
             user32.GetWindowRect(pill, ctypes.byref(rect))
+            self.mark("the runner clicks the pill")
             click((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+            self.mark("the runner's click is sent")
 
         self.in_front_of_a_game(
             "a click on the pill to stop",
@@ -2527,6 +2547,7 @@ class Run:
             user32.SetCursorPos(x, y)
             down = INPUT(type=INPUT_MOUSE)
             down.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)
+            self.mark("the runner presses the mouse on the pill and drags")
             send_inputs([down])
             try:
                 # Past the pill's drag threshold, then on while the system's
@@ -3488,8 +3509,10 @@ class Run:
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),
                     ("Over a full-screen game: the open dashboard never comes forward", self.dashboard_open_keeps_the_game_in_front),
-                    ("Over a full-screen game: a click on the pill stops without taking the foreground", self.pill_click_keeps_the_game_in_front),
+                    # The drag first: a pill a failed click left active in
+                    # Scribe's own thread would hide an activation by the drag.
                     ("Over a full-screen game: dragging the pill moves it without taking the foreground", self.pill_drag_keeps_the_game_in_front),
+                    ("Over a full-screen game: a click on the pill stops without taking the foreground", self.pill_click_keeps_the_game_in_front),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
