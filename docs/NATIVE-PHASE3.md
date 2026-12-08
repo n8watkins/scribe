@@ -759,7 +759,7 @@ The Look job draws the line and the button (`topbar`) and each phase of the scre
 
 - The line, the button and Continue are within 0.7 logical px of today's places (at 150 percent today's line is 25.33 px tall, the native one 26).
 - The first run found the line 12 px left of today's (the top bar's own 12 px gap was missing) and the failure message on 3 lines where today has 4 (the `34ch` measure was rounded up per character); both are fixed.
-- What remains: glyphs (unhinted, as in Stage 3); the title is Segoe UI Bold where today's 600 is Segoe UI Semibold; the logo pulses on its own clock (today's is stopped at the start of its loop for the picture) and has no glow; the notes show inline marks as plain text.
+- What remains: glyphs (unhinted, as in Stage 3); the title is Segoe UI Bold where today's 600 is Segoe UI Semibold; the logo pulses on its own clock (today's is stopped at the start of its loop for the picture) and has no glow. (The notes showed inline marks as plain text at the time; they show bold, code and links since "Rich release notes" below.)
 
 ### Memory
 
@@ -806,7 +806,7 @@ The release notes in the Updates card (General and on its own) and on the full-w
   Tab reaches each link after the notes box (in reading order), Enter and Space open it, and a focused link is scrolled into the box's view.
   The `NoteLinks` global carries the press to the shell, so the General page needed no change.
 - The notes box's border is `Theme.hairline` now (it was 1 logical px).
-- Today's: a `code` piece in the notes was drawn as a block on its own line, a full-width box, because the global `code` rule in `App.css` sets `display: block`; `release-notes.css` now keeps it in the line (`display: inline`), as the notes' own rule meant (a 1 x 5 px padded chip), and both shells show it so.
+- Today's: a `code` piece in the notes was drawn as a block on its own line, a full-width box, because the global `code` rule in `App.css` sets `display: block`; `release-notes.css` now keeps it in the line (`display: inline`), as the notes' own rule meant (a 1 x 5 px padded chip), and both shells show it so (the Tauri change landed on its own in pull request #230).
 
 ### Proofs
 
@@ -831,6 +831,7 @@ Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 
 - **A word wider than a whole line** (the 64-character checksum) wraps across lines as today's does, at the same places, but the words after it start on a new line; today's go on after it on its last line (`overflow-wrap: anywhere`).
   A Slint text cannot say where its last line ends, so the flow cannot put the next word there.
   It needs an unbroken word of about 45 characters or more at today's width; the notes of every release so far have none.
+  Accepted difference (2026-12-08): closing it would mean per-character items for such a word, a redesign of the flow that is not worth it for notes that never have one.
 - **Contextual forms across words.** Inter draws an asterisk between digits wider in a line shaped as a whole ("2 * 3 * 4"); the native flow shapes each word alone, so the words after it on that line sit 1.5 to 2.6 device px to the left.
   Only that line of the paragraph fixture shows it; Segoe UI, the shell's font on Windows, was not checked for such forms.
 - A space between two words is the line's own (a regular space), also inside bold (today's: a bold space, about 0.1 px wider).
