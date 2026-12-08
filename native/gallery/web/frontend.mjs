@@ -22,11 +22,14 @@ function playwright() {
 
 /** Starts Vite on `port` and resolves once it answers. */
 export async function serve(port) {
-  const vite = spawn(path.join(app, "node_modules/.bin/vite"), ["--port", String(port), "--strictPort"], {
+  // On the address the pages are opened at: where `localhost` is IPv6
+  // first, Vite's default would not answer on 127.0.0.1.
+  const vite = spawn(path.join(app, "node_modules/.bin/vite"), ["--port", String(port), "--strictPort", "--host", "127.0.0.1"], {
     cwd: app,
     stdio: "ignore",
   });
-  for (let i = 0; i < 200; i++) {
+  // A first start on a runner bundles the app's dependencies: up to 90 s.
+  for (let i = 0; i < 600; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/`);
       if (res.ok) return vite;

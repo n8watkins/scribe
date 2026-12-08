@@ -181,17 +181,24 @@ function Run-Proofs {
   }
 
   Try-Check "H" "open" "See more opens an entry, See less closes it, by mouse and by keyboard" {
+    # The entry with line breaks, alone in the list: open, its three lines
+    # show where the clamp ran them into one.
     Fresh-History $h
-    $more = Btn $h "See more"; $row = (Rows $h) | Where-Object { $_.Current.Name -like "*reading circle*" } | Select-Object -First 1
-    $before = (Rect-Of $row).h
+    Click-El (Search-Field $h); Type-Keys "Recipe"; [void](Wait-Records $h "1-1 of 1 local records"); Mouse-Away
+    # A lone row fills the list (today's grid stretches it), so what moves
+    # is its content, centered in it: the details line with See more goes
+    # down by half of what the text grew.
+    $more = Btn $h "See more"
+    $before = (Rect-Of $more).y
     Click-El $more; Start-Sleep -Milliseconds 500
     $less = Btn $h "See less"
-    $row = (Rows $h) | Where-Object { $_.Current.Name -like "*reading circle*" } | Select-Object -First 1
-    $after = if ($row) { (Rect-Of $row).h } else { 0 }
+    $after = if ($less) { (Rect-Of $less).y } else { 0 }
     Shot-Client $h "history-open" | ForEach-Object { $_.Dispose() }
     Press "Space"; Start-Sleep -Milliseconds 500
     $closed = [bool](Btn $h "See more") -and -not (Btn $h "See less")
-    Check "H" "open" "See more opens an entry, See less closes it, by mouse and by keyboard" (Verdict ([bool]$less -and $after -gt $before -and $closed)) "a click on See more gave See less and the row grew from $before to $after px; Space on it (it kept the focus) closed it again: $closed"
+    $back = if ($closed) { (Rect-Of (Btn $h "See more")).y } else { 0 }
+    Clear-Search $h
+    Check "H" "open" "See more opens an entry, See less closes it, by mouse and by keyboard" (Verdict ([bool]$less -and $after -gt ($before + 5) -and $closed -and [math]::Abs($back - $before) -le 1)) "the entry with line breaks, searched for: a click on See more gave See less and its details line moved from y $before to $after (the text opened from one clamped line to its three); Space on it (it kept the focus) closed it again: $closed (back at y $back)"
   }
 
   Try-Check "H" "combine" "Select two by mouse, Combine, the preview keeps the keyboard, Copy, a click outside closes it" {
@@ -325,7 +332,8 @@ function Run-Proofs {
     # Type a search over all 5,000, the window answering after every key.
     Click-El (Search-Field $h)
     $keys = Timed { foreach ($ch in "kite workshop".ToCharArray()) { Type-Keys ([string]$ch); [void]$slow.Add([W]::Answers($h, 2000)) } }
-    $found = ""; $searchMs = Timed { $found = Wait-Until "the search's answer" { $r = Records $h; if ($r -like "1-25 of * local records" -and $r -ne "1-25 of 5000 local records") { $r } } 20 }
+    $searchMs = Timed { Wait-Until "the search's answer" { $r = Records $h; if ($r -like "1-25 of * local records" -and $r -ne "1-25 of 5000 local records") { $r } } 20 }
+    $found = Records $h; if ($found -eq "1-25 of 5000 local records") { $found = "" }
     $logs = Join-Path $script:dataDir "logs"
     $engineMs = @(Get-ChildItem $logs -Filter *.log | Get-Content | Select-String "History: \d+ found, the page from \d+ shown, searched in (\d+) ms" | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
     $worst = ($slow | Measure-Object -Maximum).Maximum; $hung = @($slow | Where-Object { $_ -lt 0 }).Count
@@ -347,17 +355,23 @@ function Run-Proofs {
     Second-Launch
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     $m1 = Sample "window open on Home"
-    Request "history fifty"
+    # The fixture engine keeps its invented transcripts in this process (a
+    # real history stays in the database file): each is sampled loaded,
+    # with History closed, so the page's own cost is the step after it.
+    Request "history fifty"; Start-Sleep -Seconds 2
+    $m2 = Sample "Home, the 50-entry fixture loaded"
     Open-Page $hm "History"; [void](Wait-Records $hm "1-25 of 50 local records"); Mouse-Away; Start-Sleep -Seconds 2
-    $m2 = Sample "History open, 50 entries"
-    Open-Page $hm "Home"; Request "history long"; Open-Page $hm "History"; [void](Wait-Records $hm "1-25 of 5000 local records"); Mouse-Away; Start-Sleep -Seconds 2
-    $m3 = Sample "History open, 5,000 entries"
+    $m3 = Sample "History open, 50 entries"
+    Open-Page $hm "Home"; Request "history long"; Mouse-Away; Start-Sleep -Seconds 2
+    $m4 = Sample "Home, the 5,000-entry fixture loaded (History left)"
+    Open-Page $hm "History"; [void](Wait-Records $hm "1-25 of 5000 local records"); Mouse-Away; Start-Sleep -Seconds 2
+    $m5 = Sample "History open, 5,000 entries"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
-    $m4 = Sample "after leaving History (Home open)"
+    $m6 = Sample "after leaving History again (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
-    $m5 = Sample "window closed, 5 s after"
-    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5)) { [void]$report.memory.Add($m) }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists
+    $m7 = Sample "window closed, 5 s after"
+    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5, $m6, $m7)) { [void]$report.memory.Add($m) }
+    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m7.windowExists -and $m5.windowExists
     Check "M" "memory" "Memory: never opened, History with 50 and 5,000 entries, after leaving it, after closing" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
     Stop-Shell
   }

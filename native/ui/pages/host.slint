@@ -20,9 +20,13 @@ export enum PageKind { none, history }
 
 export component PageHost {
     in property <PageKind> kind;
+    // A window 660 px tall or less (today's `@media (max-height: 660px)`,
+    // the Compact size): tighter cards.
+    in property <bool> compact;
     if root.kind == PageKind.history: HistoryPage {
         width: 100%;
         height: 100%;
+        compact: root.compact;
     }
 }
 

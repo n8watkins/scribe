@@ -129,6 +129,8 @@ export global HistoryData {
 // `.panel-card`: the card face, 10 px in. No role of its own: the page's
 // parts are named by what is in them.
 component Panel {
+    // `@media (max-height: 660px)`: 8 px of padding top and bottom.
+    in property <bool> compact;
     Rectangle {
         border-radius: Theme.radius-card;
         background: Theme.p.bg-elevated;
@@ -143,7 +145,10 @@ component Panel {
         background: Theme.card-gradient;
     }
     VerticalLayout {
-        padding: 11px;
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: root.compact ? 9px : 11px;
+        padding-bottom: root.compact ? 9px : 11px;
         @children
     }
 }
@@ -685,6 +690,8 @@ export component CombinePreview {
 // it (`PageOverlays` in `host.slint`): Slint draws nothing of an element
 // outside its parent's box.
 export component HistoryPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
     property <length> row-gap: 6px;
 
     VerticalLayout {
@@ -707,6 +714,7 @@ export component HistoryPage {
         // The search and the filters.
         Panel {
             vertical-stretch: 0;
+            compact: root.compact;
             HorizontalLayout {
                 spacing: 8px;
                 SearchField {
@@ -798,6 +806,7 @@ export component HistoryPage {
         // The archive: its heading, the notices, the list and the pages.
         Panel {
             vertical-stretch: 1;
+            compact: root.compact;
             HorizontalLayout {
                 spacing: 10px;
                 // `margin-right: 4px` on the chip.
@@ -847,8 +856,9 @@ export component HistoryPage {
                     accessible-label: self.text;
                 }
             }
+            // `.section-heading { margin-bottom: 8px }`, 6 px in Compact.
             Rectangle {
-                height: 8px;
+                height: root.compact ? 6px : 8px;
             }
             if HistoryData.error != "": VerticalLayout {
                 padding-bottom: 8px;
