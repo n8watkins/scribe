@@ -31,8 +31,6 @@ export component FlowText {
     min-height: root.lines-height;
     preferred-height: root.lines-height;
     max-height: root.lines-height;
-    accessible-role: none;
-
     // The paragraph and its link as one text, wrapped at this width: its
     // height is the flow's.
     whole := Text {
@@ -150,7 +148,6 @@ export component SectionHeading {
     in property <length> font-size: 13px;
     height: root.font-size * 1.25;
     preferred-width: (root.icon == IconName.none ? 0px : 22px) + label.preferred-width;
-    accessible-role: none;
     HorizontalLayout {
         spacing: 6px;
         if root.icon != IconName.none: Icon {

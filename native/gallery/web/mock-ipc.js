@@ -270,7 +270,54 @@
   const listeners = new Map();
   const callbacks = new Map();
   let nextId = 1;
-  window.__TAURI_INTERNALS__ = {
+  // What the backend answers to a command.
+  const invoke = async (cmd, args) => {
+    if (cmd === "plugin:event|listen") {
+      if (!listeners.has(args.event)) listeners.set(args.event, []);
+      listeners.get(args.event).push(args.handler);
+      return args.handler;
+    }
+    if (cmd === "plugin:event|unlisten") {
+      const l = listeners.get(args.event) || [];
+      const i = l.indexOf(args.eventId);
+      if (i !== -1) l.splice(i, 1);
+      return null;
+    }
+    if (cmd === "plugin:event|emit") return null;
+    if (cmd in handlers) return handlers[cmd](args || {});
+    if (cmd.startsWith("plugin:")) return null;
+    (window.__SCRIBE_UNMOCKED = window.__SCRIBE_UNMOCKED || new Set()).add(cmd);
+    return null;
+  };
+  // Inside the real app (`realShell`: WebView2 in Scribe's own window, driven
+  // through its debugging port) Tauri's own internals are already there and
+  // cannot be replaced. Every command they send goes through `fetch` to
+  // `ipc.localhost`, so the fixture answers there instead, in Tauri's own
+  // reply format, and the real backend hears nothing from this page.
+  const realShell = !!S.realShell;
+  if (realShell) {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || String(input);
+      let target = null;
+      try {
+        target = new URL(url, location.href);
+      } catch (e) {}
+      if (!target || target.hostname !== "ipc.localhost") return realFetch(input, init);
+      const cmd = decodeURIComponent(target.pathname.slice(1));
+      let args = {};
+      try {
+        if (init && typeof init.body === "string") args = JSON.parse(init.body);
+      } catch (e) {}
+      const result = await invoke(cmd, args);
+      (window.__SCRIBE_ANSWERED = window.__SCRIBE_ANSWERED || []).push(cmd);
+      return new Response(JSON.stringify(result === undefined ? null : result), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Tauri-Response": "ok" },
+      });
+    };
+  }
+  if (!realShell) window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
     plugins: {},
     transformCallback(cb, once) {
@@ -290,26 +337,9 @@
     },
     callbacks,
     convertFileSrc: (p) => p,
-    async invoke(cmd, args) {
-      if (cmd === "plugin:event|listen") {
-        if (!listeners.has(args.event)) listeners.set(args.event, []);
-        listeners.get(args.event).push(args.handler);
-        return args.handler;
-      }
-      if (cmd === "plugin:event|unlisten") {
-        const l = listeners.get(args.event) || [];
-        const i = l.indexOf(args.eventId);
-        if (i !== -1) l.splice(i, 1);
-        return null;
-      }
-      if (cmd === "plugin:event|emit") return null;
-      if (cmd in handlers) return handlers[cmd](args || {});
-      if (cmd.startsWith("plugin:")) return null;
-      (window.__SCRIBE_UNMOCKED = window.__SCRIBE_UNMOCKED || new Set()).add(cmd);
-      return null;
-    },
+    invoke,
   };
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+  if (!realShell) window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(event, id) {
       const l = listeners.get(event) || [];
       const i = l.indexOf(id);
@@ -319,6 +349,8 @@
   };
   window.__SCRIBE_EMIT = (event, payload) => {
     for (const h of listeners.get(event) || []) {
+      // In the real app the callbacks are Tauri's own.
+      if (realShell) window.__TAURI_INTERNALS__.runCallback(h, { event, id: h, payload });
       const cb = callbacks.get(h);
       if (cb) cb({ event, id: h, payload });
     }

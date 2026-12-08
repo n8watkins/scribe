@@ -6,10 +6,11 @@
 //! The only module of the crate that may use unsafe code.
 #![allow(unsafe_code)]
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
-    MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow,
+    GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SendMessageW,
+    SetForegroundWindow, ShowWindow, WM_DPICHANGED,
 };
 
 /// Says `text` in a message box and waits for the user to close it. A
@@ -81,6 +82,36 @@ pub fn hide(window: Hwnd) {
     // SAFETY: as `show_inactive`.
     unsafe {
         ShowWindow(window.raw(), SW_HIDE);
+    }
+}
+
+/// Sends the window the message Windows sends when it lands on a monitor
+/// with another scale (`WM_DPICHANGED`, with the window's own rectangle as
+/// the suggested one), so a proof run on a one-monitor CI runner exercises
+/// the toolkit's handling of a mixed-scale move. Only the proof screen
+/// calls it (`proof`). It must be sent from inside the process: the message
+/// carries a pointer.
+pub fn send_dpi_changed(window: Hwnd, dpi: u32) {
+    let mut suggested = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: the handle is a live window of this process's UI thread, which
+    // this runs on; `suggested` is a valid RECT that outlives both calls, and
+    // the message is handled before `SendMessageW` returns.
+    unsafe {
+        if GetWindowRect(window.raw(), &mut suggested) == 0 {
+            return;
+        }
+        let both = ((dpi & 0xffff) | ((dpi & 0xffff) << 16)) as usize;
+        SendMessageW(
+            window.raw(),
+            WM_DPICHANGED,
+            both,
+            std::ptr::from_ref(&suggested) as isize,
+        );
     }
 }
 

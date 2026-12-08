@@ -1,0 +1,213 @@
+name: Native proofs (Windows)
+
+# Stage 1c of the native Windows interface (docs/NATIVE-PHASE3.md): what the
+# Slint trial left open, proven on a hosted Windows runner with the fonts
+# Windows really has. Nothing here ships, and nothing here runs on a PC
+# someone is using: both jobs take the keyboard, the mouse and the screen.
+#
+#   window  the proof screen of the native shell (native/ui/proofs.slint),
+#           driven with real keys and read through UI Automation: keyboard
+#           reach of the list, text entry in the editor, scaling from 100 to
+#           200 percent, and memory with the window open and closed
+#           (native/scripts/proofs.ps1).
+#   look    every kit control in every state, from today's app in WebView2
+#           and from the kit drawn by Slint's software renderer in Segoe UI
+#           Variable, at 100 and 150 percent, with the pixel and position
+#           checks of the comparison page (native/gallery/web).
+#
+# The pictures and results are artifacts; native/gallery/web/proofs-page.mjs
+# builds the owner's comparison page from them.
+on:
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/native-proofs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-proofs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  window:
+    name: Native proofs, window (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs
+          workspaces: native
+          cache-on-failure: true
+
+      # As ci.yml's native shell job: a release bumps the engine crate's
+      # version, which native/Cargo.lock records.
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the release exe
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+
+      # Windows PowerShell: its UI Automation and clipboard assemblies are
+      # the ones the script loads.
+      - name: Keyboard, text entry, scaling and memory
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proofs.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-window
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-window
+          path: proofs-window/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  look:
+    name: Native proofs, look (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      LOOK: ${{ github.workspace }}\proofs-look
+      WEBVIEW2_DEBUG_PORT: "9222"
+      # The Playwright the capture scripts drive WebView2 and Edge with: the
+      # library only, with the browsers the runner already has.
+      PLAYWRIGHT_VERSION: "1.60.0"
+      PLAYWRIGHT_CHANNEL: msedge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs-look
+          workspaces: |
+            . -> target
+            native
+          cache-on-failure: true
+
+      # Same install as the release build: scripts off, esbuild's run on its own.
+      - name: Install application dependencies
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm rebuild esbuild
+          if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
+
+      # Today's app: a release build of the Dev flavor (its own data
+      # folders) with WebView2's debugging port open, as the end-to-end job
+      # builds it (e2e-windows.yml), without the test audio input. Its
+      # updater points at a local address nothing answers on, so this copy
+      # never looks for a real update.
+      - name: Build today's app with its debugging port
+        working-directory: app
+        shell: pwsh
+        run: |
+          $debugConfig = "$env:RUNNER_TEMP\tauri.webview-debug.conf.json"
+          python e2e/windows/webview_debug_config.py --conf src-tauri/tauri.conf.json --cargo-lock ../Cargo.lock --port $env:WEBVIEW2_DEBUG_PORT --out $debugConfig
+          if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" }
+          npm run tauri -- build --no-bundle `
+            --config src-tauri/tauri.dev-flavor.conf.json `
+            --config src-tauri/tauri.e2e.conf.json `
+            --config $debugConfig
+          if ($LASTEXITCODE -ne 0) { throw "The build of today's app failed" }
+          $exe = Get-Item "../target/release/Scribe Dev.exe"
+          "SCRIBE_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DEBUG_CONFIG=$debugConfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the kit's gallery
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native-gallery
+
+      - name: Install Playwright's library
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\playwright"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          npm install --prefix $dir --ignore-scripts --no-audit --no-fund "playwright-core@$env:PLAYWRIGHT_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
+          "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Every control and state from today's app, then the same from the
+      # kit over the same backdrops and in the fonts WebView2 drew, in the
+      # default theme and Pewter: at 100%, the runner's own display scale,
+      # and at 150%. A real window's WebView2 draws at its display's scale
+      # whatever a debugger asks, so for 150% the app is built again with
+      # WebView2 told to draw at 1.5 (`--force-device-scale-factor`), which
+      # is what it does on a display set to 150%.
+      - name: Capture today's app and the kit
+        shell: pwsh
+        run: |
+          $gallery = "native\target\release\scribe-native-gallery.exe"
+          function Capture([string]$percent, [string]$scale) {
+            $web = "$env:LOOK\web\$percent"; $kit = "$env:LOOK\kit\$percent"
+            $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+            try {
+              foreach ($theme in @("midnight", "daylight")) {
+                node native/gallery/web/capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $web --scale $scale --theme $theme
+                if ($LASTEXITCODE -ne 0) { throw "Capturing today's app failed ($percent%, $theme)" }
+              }
+            }
+            finally {
+              if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+              Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep -Seconds 3
+            }
+            foreach ($theme in @("midnight", "daylight")) {
+              & $gallery --out $kit --scale $scale --theme $theme --backdrops "$web\backdrops.json" --fonts "$web\fonts.json"
+              if ($LASTEXITCODE -ne 0) { throw "Drawing the kit failed ($percent%, $theme)" }
+            }
+          }
+          Capture "100" "1"
+
+          $overlay = Get-Content $env:DEBUG_CONFIG -Raw | ConvertFrom-Json
+          foreach ($window in $overlay.app.windows) { $window.additionalBrowserArgs += " --force-device-scale-factor=1.5" }
+          $scaledConfig = "$env:RUNNER_TEMP\tauri.webview-debug-150.conf.json"
+          $overlay | ConvertTo-Json -Depth 20 | Set-Content $scaledConfig -Encoding utf8
+          Push-Location app
+          try {
+            npm run tauri -- build --no-bundle `
+              --config src-tauri/tauri.dev-flavor.conf.json `
+              --config src-tauri/tauri.e2e.conf.json `
+              --config $scaledConfig
+            if ($LASTEXITCODE -ne 0) { throw "The build of today's app at 150% failed" }
+          }
+          finally { Pop-Location }
+          Capture "150" "1.5"
+
+      - name: Measure every pair
+        shell: pwsh
+        run: |
+          node native/gallery/web/measure.mjs --root $env:LOOK --out "$env:LOOK\results.json"
+          if ($LASTEXITCODE -ne 0) { throw "Measuring the pairs failed" }
+          $fonts = "$env:WINDIR\Fonts"
+          @{ segoeUiVariable = (Test-Path "$fonts\SegUIVar.ttf"); segoeUi = (Test-Path "$fonts\segoeui.ttf"); consolas = (Test-Path "$fonts\consola.ttf"); inter = [bool](Get-ChildItem $fonts -Filter "Inter*" -ErrorAction SilentlyContinue); os = (Get-CimInstance Win32_OperatingSystem).Caption + " " + (Get-CimInstance Win32_OperatingSystem).Version } |
+            ConvertTo-Json | Set-Content "$env:LOOK\machine.json" -Encoding utf8
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-look
+          path: proofs-look/
+          retention-days: 30
+          if-no-files-found: ignore

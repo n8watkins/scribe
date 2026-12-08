@@ -19,8 +19,9 @@ use scribe_native::{
     args::{self, Args},
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
-    host::{APP_VERSION, NativeHost, built_flavor},
+    host::{APP_VERSION, NativeHost, WindowPort, built_flavor},
     instance_identifier,
+    proof::ProofScreen,
     shutdown::EngineShutdown,
     state::ShellState,
     window::{self, About, MainWindow},
@@ -87,6 +88,14 @@ fn main() {
     std::process::exit(code);
 }
 
+/// What this copy shows.
+enum Screen {
+    /// The Stage 1a status window.
+    Status(MainWindow),
+    /// The Stage 1c proof screen (`--proof-screen`).
+    Proofs(ProofScreen),
+}
+
 /// Everything between the single-copy guard and the process's end: the
 /// window, the engine, the event loop on this, the main thread (the engine
 /// tells the main thread by its name, `docs/CORE-SPLIT.md`), and the exit
@@ -98,26 +107,32 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         return 1;
     }
     let data_folder = folders.root().display().to_string();
-    let main_window = match MainWindow::new(&About {
-        app_name: flavor.display_name(),
-        version: APP_VERSION,
-        data_folder: &data_folder,
-    }) {
-        Ok(window) => window,
-        Err(error) => {
-            log::error!("The window could not be created: {error}");
-            return 1;
+    // The status window, or with `--proof-screen` the Stage 1c proof screen,
+    // whose window exists only while it is open.
+    let screen = if args.proof_screen {
+        Screen::Proofs(ProofScreen::new(folders.root()))
+    } else {
+        match MainWindow::new(&About {
+            app_name: flavor.display_name(),
+            version: APP_VERSION,
+            data_folder: &data_folder,
+        }) {
+            Ok(window) => Screen::Status(window),
+            Err(error) => {
+                log::error!("The window could not be created: {error}");
+                return 1;
+            }
         }
     };
     let state = Arc::new(ShellState::new());
-    main_window.follow(&state);
-    let host = match NativeHost::new(
-        paths,
-        flavor,
-        state,
-        Box::new(main_window.port()),
-        args.hotkeys,
-    ) {
+    let port: Box<dyn WindowPort> = match &screen {
+        Screen::Status(window) => {
+            window.follow(&state);
+            Box::new(window.port())
+        }
+        Screen::Proofs(proofs) => Box::new(proofs.port()),
+    };
+    let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
         Ok(host) => Arc::new(host),
         Err(error) => {
             log::error!("The host could not start: {error}");
@@ -138,9 +153,11 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         move || core.shutdown()
     });
 
-    {
+    // Closing the status window ends the shell (there is no tray to go to
+    // yet). Closing the proof screen destroys its window and nothing else.
+    if let Screen::Status(window) = &screen {
         let host = host.clone();
-        main_window.on_close(move || host.exit(0));
+        window.on_close(move || host.exit(0));
     }
     // An installer closing the app (Restart Manager) ends it through the
     // usual exit, which stops the engine; a sign-out ends the process itself.
@@ -164,7 +181,10 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     // (This shell writes no such entry; the flag is honored for parity.)
     if autostart::launched_at_sign_in(&args.rest) {
         log::info!("Started at sign-in; the window stays hidden");
-    } else if let Err(error) = main_window.show_without_focus() {
+    } else if let Err(error) = match &screen {
+        Screen::Status(window) => window.show_without_focus(),
+        Screen::Proofs(proofs) => proofs.open(),
+    } {
         log::error!("The window could not be shown: {error}");
         shutdown.run("the window could not be shown");
         return 1;

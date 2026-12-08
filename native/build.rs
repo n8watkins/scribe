@@ -6,7 +6,7 @@ fn main() {
     // window test reads (`tests/window.rs`); release builds do not.
     let debug = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
-    slint_build::compile_with_config("ui/status.slint", config).expect("ui/status.slint compiles");
+    slint_build::compile_with_config("ui/shell.slint", config).expect("ui/shell.slint compiles");
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
 

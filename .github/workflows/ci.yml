@@ -208,7 +208,9 @@ jobs:
     # The native Windows interface's widget kit (native/ui/kit): every
     # control in every state and theme drawn headless with the software
     # renderer and the bundled fonts, against the committed golden pictures.
-    # Linux only: the pictures need no window system.
+    # Linux only: the pictures need no window system. The gallery is a member
+    # of the shell's workspace (native/), so it shares its lock file; a
+    # command run in native/gallery builds the gallery alone.
     name: Native kit golden pictures
     runs-on: ubuntu-latest
     steps:
@@ -220,11 +222,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          workspaces: native/gallery
+          key: gallery
+          workspaces: native
 
       # Slint's font loader links fontconfig on Linux.
       - name: Install fontconfig
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+
+      # As the native shell's job: a release bumps the engine crate's
+      # version, which the shared lock records, and `--locked` would refuse.
+      # This brings only the workspace's own path entries up to date, and
+      # downloads nothing.
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo update --manifest-path native/Cargo.toml --workspace
 
       - name: Check formatting
         working-directory: native/gallery
@@ -243,7 +253,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: native-golden-diffs
-          path: native/gallery/target/golden-diffs
+          path: native/target/golden-diffs
           if-no-files-found: ignore
 
   mcp-server:

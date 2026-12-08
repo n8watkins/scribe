@@ -16,7 +16,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 
 | Path | What |
 |---|---|
-| `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. |
+| `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
 | `build.rs` | Compiles `ui/status.slint`, and fixes the version and flavor the shell reports. |
 | `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
@@ -26,7 +26,10 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it without taking the focus. |
 | `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
 | `ui/status.slint` | The Stage 1a window. |
-| `ui/kit/`, `gallery/` | The widget kit and its gallery, owned by another lane. |
+| `ui/proofs.slint`, `src/proof.rs` | The Stage 1c proof screen (`--proof-screen`): a History-like list, a search field and an editor on fixture rows, built from the kit. See "The Windows proofs" below. |
+| `ui/shell.slint` | Exports both windows: a build script compiles one Slint file into the crate. |
+| `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
+| `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
 
 ## It runs only in a data folder of its own
@@ -145,6 +148,24 @@ cargo.exe build --release --locked --manifest-path <\\wsl.localhost\...\native\C
 
 Never start the built exe on the owner's desktop outside a hands-off window.
 
+## The Windows proofs
+
+Stage 1c (`docs/NATIVE-PHASE3.md`) proves on a hosted Windows runner what the Slint trial left open.
+The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with two jobs.
+
+- **Window** builds the release exe and runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
+  It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
+- **Look** builds today's app with WebView2's debugging port, attaches the gallery's capture to its real window, draws the kit in the fonts WebView2 drew, and measures every pair (`gallery/web/capture.mjs --cdp`, `measure.mjs`); the artifact is `native-proofs-look`.
+  It is a comparison, not a gate: the fonts come from the runner's Windows image, so its pictures are not golden pictures.
+  The golden pictures stay the Linux ones, drawn in bundled fonts.
+
+`gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
+
+The proof screen's keyboard path is also tested headless on every platform (`tests/proof.rs`).
+`tests/proof_picture.rs` writes a picture of the screen from the real backend; it needs a display, so it is ignored unless asked for, and on Linux it runs on a virtual display (`xvfb-run`), never on a desktop someone is using.
+
+To have the open proof window told its scale changed, as a move to another monitor tells it, write the new DPI (`144` for 150%) to `proof-dpi.txt` in the data folder; the window reads and deletes the file.
+
 ## Options
 
 | Option | What it does |
@@ -153,6 +174,7 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 | `--hotkeys` | Registers the global hotkeys. |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
+| `--proof-screen` | The Stage 1c proof screen is this copy's window. Closing it destroys the window and leaves the shell running; `show` from a second launch opens it again; with `--minimized` it starts closed. |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 
 Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATIVE_VERSION` (a Dev build's own version).

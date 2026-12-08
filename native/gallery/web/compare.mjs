@@ -8,9 +8,10 @@
 // Usage: node compare.mjs --web <folder> --slint <folder> --thumbs-web <folder>
 //          --thumbs-slint <folder> --out <file.html> [--report <file.json>]
 // The full-size folders hold 2x pictures, the thumbnail folders 1x.
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { launch } from "./frontend.mjs";
+import { openPairer } from "./pairs.mjs";
 import { CONTROLS } from "./controls.mjs";
 import { NOTES, TITLES, ORDER, FINDINGS, NOT_CHECKED, VISIBLE, PAGE_TITLE } from "./notes.mjs";
 
@@ -26,52 +27,9 @@ const THEMES = ["midnight", "ocean", "slate", "emerald", "violet", "daylight", "
 const THEME_NAMES = { midnight: "Midnight", ocean: "Ocean", slate: "Slate", emerald: "Emerald", violet: "Violet", daylight: "Pewter", custom: "Custom" };
 
 const browser = await launch();
-const page = await browser.newPage();
-await page.addScriptTag({ path: new URL("./geometry.js", import.meta.url).pathname });
-
-// Re-encodes a PNG as lossless WebP (smaller in the page) and, for a pair,
-// measures the difference.
-async function load(file) {
-  if (!file || !existsSync(file)) return null;
-  return `data:image/png;base64,${readFileSync(file).toString("base64")}`;
-}
-
-async function pair(webFile, slintFile) {
-  const [a, b] = [await load(webFile), await load(slintFile)];
-  return page.evaluate(async ([a, b]) => {
-    const decode = async (src) => {
-      if (!src) return null;
-      const img = new Image();
-      img.src = src;
-      await img.decode();
-      const c = document.createElement("canvas");
-      c.width = img.width;
-      c.height = img.height;
-      const g = c.getContext("2d");
-      g.drawImage(img, 0, 0);
-      return { c, w: img.width, h: img.height, data: g.getImageData(0, 0, img.width, img.height).data };
-    };
-    const [wa, sb] = [await decode(a), await decode(b)];
-    const webp = (x) => (x ? x.c.toDataURL("image/webp", 1) : null);
-    let diff = null;
-    if (wa && sb) {
-      const w = Math.min(wa.w, sb.w);
-      const h = Math.min(wa.h, sb.h);
-      let n = 0;
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * wa.w + x) * 4;
-          const j = (y * sb.w + x) * 4;
-          if (Math.abs(wa.data[i] - sb.data[j]) > 24 || Math.abs(wa.data[i + 1] - sb.data[j + 1]) > 24 || Math.abs(wa.data[i + 2] - sb.data[j + 2]) > 24) n++;
-        }
-      }
-      // Pixels outside the shared area count as different.
-      const total = Math.max(wa.w, sb.w) * Math.max(wa.h, sb.h);
-      diff = { share: (n + total - w * h) / total, web: [wa.w, wa.h], slint: [sb.w, sb.h], position: window.kitGeometry.compare(window.kitGeometry.measure(wa), window.kitGeometry.measure(sb)) };
-    }
-    return { web: webp(wa), slint: webp(sb), diff };
-  }, [a, b]);
-}
+// Re-encodes each PNG as lossless WebP (smaller in the page) and measures
+// each pair (pairs.mjs).
+const { pair } = await openPairer(browser);
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const pct = (d) => (d ? `${(d.share * 100).toFixed(1)}%` : "n/a");

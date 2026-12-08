@@ -10,13 +10,15 @@ pub mod args;
 pub mod data_folder;
 pub mod engine;
 pub mod host;
+pub mod proof;
 pub mod shutdown;
 pub mod state;
 #[cfg(windows)]
 pub mod win;
 pub mod window;
 
-/// Slint's generated code for `ui/status.slint`, in a module of its own.
+/// Slint's generated code for `ui/shell.slint` (the status window and the
+/// Stage 1c proof screen), in a module of its own.
 pub mod ui {
     slint::include_modules!();
 }

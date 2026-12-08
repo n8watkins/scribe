@@ -1,0 +1,310 @@
+// The Stage 1c proof screen (docs/NATIVE-PHASE3.md): the smallest real
+// screen that exercises what the Slint trial left open. A History-like
+// list of rows inside the kit's ScrollArea, a search field and a switch
+// above it, and an editor beside it, on fixture rows (`src/proof.rs`), not
+// the engine. `scripts/proofs.ps1` drives it on a CI runner with real keys
+// and reads it back through UI Automation.
+//
+// The list is one Tab stop: Tab lands on its current row, the arrow keys,
+// Home and End move between rows, Enter or Space opens a row in the editor,
+// and Tab leaves the list. It is not History's design; the History page
+// (Stage 4) builds its list on the same pieces.
+import {
+    Theme, Label, WrapLabel, SearchField, Toggle, Button, ButtonKind, IconName,
+    Editor, ScrollArea, ListRow, Pressable, FocusRing, TooltipLayer,
+} from "kit/kit.slint";
+
+export struct ProofRow {
+    title: string,
+    when: string,
+    text: string,
+    note: bool,
+}
+
+// One row: a list item that takes the keyboard focus itself.
+component ProofItem {
+    in property <ProofRow> item;
+    in property <int> index;
+    in property <int> count;
+    // The list's one Tab stop.
+    in property <bool> is-current;
+    // Shown in the editor.
+    in property <bool> is-opened;
+    // The list asks this row to take the focus (an arrow key moved here).
+    in property <bool> wants-focus;
+    out property <bool> has-focus: press.has-focus;
+    callback activate;
+    callback move-to(int);
+    callback took-focus;
+    callback pressed-on;
+    accessible-role: list-item;
+    accessible-label: root.item.title + ", " + root.item.when + ". " + root.item.text;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.is-opened;
+    accessible-action-default => { root.activate(); }
+    forward-focus: press;
+
+    changed wants-focus => {
+        if self.wants-focus {
+            press.focus-now();
+            root.took-focus();
+        }
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        tab-stop: root.is-current;
+        clicked => {
+            root.pressed-on();
+            root.activate();
+        }
+        key(event) => {
+            if event.text == Key.DownArrow {
+                root.move-to(root.index + 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.move-to(root.index - 1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.move-to(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.move-to(root.count - 1);
+                return accept;
+            }
+            return reject;
+        }
+        ListRow {
+            width: 100%;
+            height: 100%;
+            selected: root.is-opened;
+            // The row above carries the role.
+            accessible-role: none;
+            VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label {
+                        text: root.item.title;
+                        font-size: Theme.text-button;
+                        font-weight: Theme.weight-bold;
+                        color: Theme.p.text;
+                    }
+                    Label {
+                        horizontal-stretch: 1;
+                        text: root.item.when;
+                        font-size: Theme.text-compact;
+                        color: Theme.p.text-faint;
+                        horizontal-alignment: right;
+                    }
+                }
+                Label {
+                    text: root.item.text;
+                    font-size: Theme.text-small;
+                    color: Theme.p.text-secondary;
+                }
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+export component ProofWindow inherits Window {
+    in property <[ProofRow]> rows;
+    in-out property <string> query;
+    in-out property <bool> notes-only;
+    in-out property <string> editor-text;
+    // The row shown in the editor, as a sentence ("Opened 3 of 24: ...").
+    in property <string> opened: "Nothing opened";
+    in-out property <int> opened-row: -1;
+    // The list's one Tab stop.
+    in-out property <int> current: 0;
+    // The row asked to take the focus, or -1.
+    property <int> pending: -1;
+    in property <string> scale-text;
+    // The inner size in logical pixels, each time it changes.
+    callback resized(width: length, height: length);
+    callback search(query: string, notes-only: bool);
+    callback open-row(index: int);
+
+    property <length> row-height: 58px;
+    property <length> row-gap: 6px;
+
+    title: "Scribe native proofs";
+    background: Theme.p.bg;
+    // Small enough that twice the size fits a 1920 x 1080 CI display.
+    preferred-width: 720px;
+    preferred-height: 460px;
+    min-width: 560px;
+    min-height: 360px;
+
+    changed width => {
+        root.resized(root.width, root.height);
+    }
+    changed height => {
+        root.resized(root.width, root.height);
+    }
+
+    function move(index: int) {
+        if index >= 0 && index < root.rows.length {
+            root.current = index;
+            root.pending = index;
+        }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Label {
+                y: (parent.height - self.height) / 2;
+                text: "History";
+                font-size: 18px;
+                font-weight: Theme.weight-bold;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                text: root.scale-text;
+                font-size: Theme.text-compact;
+                color: Theme.p.text-faint;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            SearchField {
+                horizontal-stretch: 1;
+                text <=> root.query;
+                placeholder: "Search transcripts";
+                label: "Search transcripts";
+                edited(text) => {
+                    root.search(text, root.notes-only);
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    label: "Notes only";
+                    checked <=> root.notes-only;
+                    toggled(on) => {
+                        root.search(root.query, on);
+                    }
+                }
+                Label {
+                    y: (parent.height - self.height) / 2;
+                    text: "Notes only";
+                    font-size: Theme.text-button;
+                    color: Theme.p.text-secondary;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Clear search";
+                    icon: IconName.x;
+                    kind: ButtonKind.secondary;
+                    clicked => {
+                        root.query = "";
+                        root.search("", root.notes-only);
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            // The list: one Tab stop, the arrow keys inside.
+            Rectangle {
+                horizontal-stretch: 3;
+                min-width: 260px;
+                border-width: 1px;
+                border-radius: Theme.radius-card;
+                border-color: Theme.p.border;
+                background: Theme.p.bg-elevated;
+                accessible-role: list;
+                accessible-label: "Transcripts";
+                accessible-item-count: root.rows.length;
+
+                ScrollArea {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 12px;
+                    height: parent.height - 16px;
+                    content-height: root.rows.length * (root.row-height + root.row-gap) - root.row-gap;
+                    for row[i] in root.rows: ProofItem {
+                        x: 0;
+                        y: i * (root.row-height + root.row-gap);
+                        // The scroll bar's gutter and a gap before it.
+                        width: parent.width - Theme.scrollbar - 4px;
+                        height: root.row-height;
+                        item: row;
+                        index: i;
+                        count: root.rows.length;
+                        is-current: i == root.current;
+                        is-opened: i == root.opened-row;
+                        wants-focus: i == root.pending;
+                        activate => {
+                            root.open-row(i);
+                        }
+                        move-to(index) => {
+                            root.move(index);
+                        }
+                        took-focus => {
+                            root.pending = -1;
+                        }
+                        pressed-on => {
+                            root.current = i;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 4;
+                spacing: 6px;
+                Label {
+                    text: "Transcript";
+                    font-size: Theme.text-button;
+                    font-weight: Theme.weight-bold;
+                    color: Theme.p.text-secondary;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                Editor {
+                    vertical-stretch: 1;
+                    label: "Transcript";
+                    text <=> root.editor-text;
+                }
+                Label {
+                    text: root.opened;
+                    font-size: Theme.text-compact;
+                    color: Theme.p.text-faint;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+        }
+    }
+    TooltipLayer { }
+}

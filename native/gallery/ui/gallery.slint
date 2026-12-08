@@ -397,3 +397,23 @@ export component Cell inherits Window {
     }
     TooltipLayer { }
 }
+
+// One line of text in a font family, for asking whether Slint finds that
+// family on this machine (`font_resolves` in src/lib.rs): a family it does
+// not find is drawn in its fallback font, as a family that does not exist
+// is.
+export component FontProbe inherits Window {
+    in property <string> family;
+    in property <int> weight: 400;
+    out property <length> text-width: probe.preferred-width;
+    background: white;
+    probe := Text {
+        x: 4px;
+        y: 4px;
+        text: "Handgloves 0123 Qq";
+        font-family: root.family;
+        font-size: 40px;
+        font-weight: root.weight;
+        color: black;
+    }
+}

@@ -13,8 +13,6 @@ export component ScrollArea {
     property <length> thumb-height: max(20px, flick.height * flick.height / max(1px, root.content-height));
     property <length> travel: flick.height - root.thumb-height;
     property <float> share: root.scrolls ? -flick.content-y / (root.content-height - flick.height) : 0;
-    accessible-role: none;
-
     flick := Flickable {
         x: 0;
         y: 0;

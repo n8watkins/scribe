@@ -217,3 +217,110 @@ What keeping two interfaces costs afterwards:
 - How many of the 84 commands the native shell needs.
 - Font weights 650 to 800, which the web view uses and Slint may not match.
 - The owner's earlier plan page was not readable when this plan was drafted, so any Phase 3 wording there is unchecked against this file.
+
+## Stage 1c results (2026-12-08)
+
+The three proofs the trial left open, and a look comparison, were run on a GitHub-hosted Windows runner (Windows Server 2025, build 26100), never on the owner's PC.
+The workflow is "Native proofs (Windows)" (`.github/workflows/native-proofs.yml`); `native/README.md`, "The Windows proofs", says how it works.
+Each run uploads two artifacts, `native-proofs-window` and `native-proofs-look`, and `native/gallery/web/proofs-page.mjs` builds the owner's page from them.
+The figures below are from the runs of pull request #214; the page has every check with its evidence.
+
+### B. Keyboard: pass (11 of 11 checks)
+
+The trial's failure was that the History list could not take keyboard focus at all.
+In the native shell's real window, with real synthesized keys (SendInput) and UI Automation reading the result:
+
+- Tab reaches the list in one stop, after the search field, the switch and the button, and lands on its current row.
+- The arrow keys, Home and End move between rows, and a row reached this way scrolls into view (End reached row 24 of 24).
+- Enter and Space open the focused row in the editor, and the focus stays on the row.
+- The focused row shows the kit's focus ring.
+- Tab leaves the list in one step for the editor, and Shift+Tab returns to the row it left.
+- UI Automation names the list ("Transcripts", list), its rows (list items with their text, selectable), the search field and the editor (edit), the switch (button with a toggle state) and the button.
+
+How it is built: the list is one Tab stop, each row is a kit `Pressable` that is a Tab stop only while it is the current row, and an arrow key makes the next row take the focus (`native/ui/proofs.slint`).
+The trial used Slint's own `ListView`, which is not in the Tab order.
+
+What does not work as one would wish, in Slint as shipped (1.19):
+
+- Rows scrolled out of view are not in the accessibility tree; the list gives its item count and each row its index instead.
+- A switch reports that it cannot take keyboard focus until it has it, though Tab reaches it.
+- Every use of a component whose root sets `accessible-role: none` became a nameless "region" in the tree: 31 of the window's 46 elements at first.
+  The kit no longer does that (`native/ui/kit/README.md`, "Accessibility"), the tree has 15 named elements, and the proof fails if a nameless one comes back.
+
+### C. Text entry: pass (12 of 12 checks)
+
+In the kit's editor, with real keys: typing with Shift for capitals; Shift+arrows, Shift+End and Ctrl+A select; Ctrl+C and Ctrl+V go through the real clipboard; Ctrl+Z undoes and Ctrl+Y redoes; Enter starts a line; a double-click selects a word; the caret is drawn (1 px wide, blinking) and so is the selection.
+Dead keys work: on the US-International layout the apostrophe key and then E gave "é".
+Accented and Chinese characters sent as key events arrive and are drawn.
+
+One difference from Windows' own text boxes: Ctrl+Right stops at the end of a word, where Windows stops at the start of the next one.
+Input methods for Chinese, Japanese and Korean cannot be tested on a runner and stay the accepted limit.
+
+### D. Scaling: pass (7 of 7 checks)
+
+The window was started at 100, 125, 150 and 200 percent (Slint told the scale; the runner's display stays at 100%).
+At each scale the client area is exactly the logical size times the scale, every measured part lies inside it, the layout in logical pixels is within 0.7 px of the 100% layout, and the list's 1 px border is drawn on whole device pixels in one flat color (1 px wide at 100, 125 and 150%, 2 px at 200%).
+The process is per-monitor DPI aware, version 2.
+A change of scale while the window is open also works: the shell sent its own window the message Windows sends when a window lands on a monitor with another scale (`WM_DPICHANGED`), for 125, 150, 200 and back to 100 percent, and each time the window laid out again at the same size as a window started at that scale and kept its keyboard focus.
+
+A runner has one monitor, so a real drag between two monitors with different scales was not done; that stays a hands-on check.
+
+### Memory
+
+Private working set is Task Manager's "Memory" column; private bytes (commit) is larger.
+On the runner, with the real engine started and no speech model loaded:
+
+| When | Private working set | Private bytes (commit) |
+| --- | --- | --- |
+| Started as at sign-in, window never opened | about 2.2 MB | about 3.3 MB |
+| Proof window open | about 6.3 MB | about 7.5 MB |
+| Window closed (destroyed) | 4.1 to 4.6 MB | 5.3 to 6.0 MB |
+
+Opening the window costs about 4 MB and closing it gives about 2 MB back; three open and close cycles did not grow it.
+The window is destroyed on close (no window of that title is left in the process).
+The proof window is smaller than the main window will be, and these are a runner's figures, not the owner's PC's.
+
+### A. The look on Windows
+
+Every kit control and state was captured from today's real app in WebView2 and from the kit drawn by Slint's software renderer, at 100% and 150%, in Midnight and Pewter: 420 pairs, none missing.
+Today's side is the real Scribe Dev program with its debugging port open; its backend's answers are replaced by the gallery's fixture so every state exists, and hover and focus are put on each control as DevTools' "force state" does.
+For 150% the app is built a second time with WebView2 told to draw at 1.5.
+
+What the runs found:
+
+- **Today's app is drawn in Segoe UI on Windows, not Segoe UI Variable.**
+  The style asks for `Inter, "Segoe UI Variable", "Segoe UI"`, but the variable font's family names are "Segoe UI Variable Text", "Display" and "Small", so Chromium does not find it and takes Segoe UI.
+  A PC with Inter installed shows Inter.
+  The comparison draws the kit in Segoe UI too; the kit's default font is still "Segoe UI Variable Text".
+- **Bold weights.** Segoe UI has fixed weights.
+  For the kit's 750 to 780, DirectWrite takes Bold and Slint takes Black, which made the kit's buttons, segments and badges heavier and several pixels wider.
+  `Theme.static-weights` now makes the kit ask for the weight DirectWrite takes.
+- **Text position, the open question from Linux.** On Linux 28 to 39 pairs had a whole line of text one pixel off.
+  On Windows it is 13 of 159 comparable pairs at 100% (12 lower in the kit, 1 higher) and 10 of 159 at 150%, none by more than one pixel.
+  At 100% they are the text field, the drop-down, the icon buttons and the "More" link.
+- **Boxes.** At 100%, 131 of 204 pairs have their outer box exactly on today's, 44 more are within a pixel and 29 are further off.
+  At 150%, 47 are exact, 77 within a device pixel and 80 further off, mostly by 2 to 4 device pixels on the right edge.
+- **Today's keyboard focus ring cannot be seen in the dark theme on Windows.**
+  WebView2 draws it in #101010 on a page that is #070b14 (measured), where Linux Chromium draws it white; the kit draws it white.
+  Those "focused" pairs are 10 of the 29; the date field is 8 more and the search field 4.
+  This is a finding about today's app.
+- **Widths.** Today's date field is 11 px narrower than the kit's at 100%, and History's search field 7 px wider.
+- **Letters.** WebView2 draws text with DirectWrite and ClearType (colored edges, a little heavier); Slint draws the same font with gray edges, a little lighter.
+  The median pair differs in about 5% of its pixels at 100% and about 7% at 150%.
+
+By the page's bars (no box and no text line more than a pixel from today's) the two box checks fail and the other four pass.
+
+### How Windows rendering is pinned
+
+The golden pictures stay the Linux ones: bundled fonts, the same on every machine, and they gate every pull request.
+The Windows pictures are a comparison, not goldens: Segoe UI and Consolas come from the runner's Windows image, cannot be bundled, and would change under the pictures when the image changes.
+The window job is a gate (it fails when a keyboard, text entry, scaling or memory check fails); the look job fails only when a pair is missing a picture or the kit could not be drawn in today's font.
+
+### Also changed in the kit
+
+- The check mark is today's size (it was two thirds): Slint's software renderer cuts a stroked path off at the path's own bounds, so the mark is drawn as a filled outline.
+- `native/gallery` joined the `native/` workspace: one lock file.
+
+### Not checked
+
+Narrator or NVDA by ear; Asian input methods; a real move between monitors with different scales, and a real 125, 150 or 200 percent display; a list with thousands of rows (History needs one that builds only the rows in view) and rows with their own buttons; which font today's app shows on the owner's PC; memory on the owner's PC and with a model loaded; the five other themes on Windows.

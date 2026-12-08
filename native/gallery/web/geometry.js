@@ -97,5 +97,22 @@
     return out;
   }
 
-  window.kitGeometry = { measure, compare };
+  // The same differences as numbers (Kit minus Today, picture pixels), for a
+  // results file: the outer box's and the face's four edges, and each text
+  // line's. `shift` is set for a line whose top and bottom moved by the same
+  // amount: the whole line sits that many pixels lower (+) or higher (-).
+  function detail(a, b) {
+    if (!a || !b) return null;
+    const edges = (x, y) => (x && y ? Object.fromEntries(sides.map((k) => [k, y[k] - x[k]])) : null);
+    const lines =
+      a.lines.length === b.lines.length
+        ? a.lines.map((l, i) => {
+            const d = edges(l, b.lines[i]);
+            return { ...d, shift: d.top === d.bottom ? d.top : null };
+          })
+        : null;
+    return { box: edges(a.box, b.box), face: edges(a.face, b.face), linesToday: a.lines.length, linesKit: b.lines.length, lines };
+  }
+
+  window.kitGeometry = { measure, compare, detail };
 })();

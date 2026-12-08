@@ -2,10 +2,8 @@
 # the kit (native/ui/kit) in every state, drawn headless by Slint's software
 # renderer, and the golden-picture test that guards them.
 #
-# A workspace of its own with its own Cargo.lock for now, so it depends on
-# neither the root workspace nor the shell's (native/); it joins the shell's
-# workspace once both have merged.
-[workspace]
+# A member of the shell's workspace (native/Cargo.toml): one lock file and
+# one target folder (native/target) for both.
 
 [package]
 name = "scribe-native-gallery"

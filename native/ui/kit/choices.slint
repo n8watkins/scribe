@@ -101,15 +101,20 @@ export component Checkbox {
             background: root.checked ? Theme.fade(Theme.p.accent, root.enabled ? 1 : 0.5) : Theme.native-fill;
         }
         if root.checked: Path {
-            // Chromium's check mark, in a 15 px box.
+            // Chromium's check mark (`NativeThemeBase::PaintCheckbox`): from a
+            // fifth in at mid height, a fifth down and right, then up to a
+            // fifth from the top right ("M 3 7.5 L 6 10.5 L 12 3" in a 15 px
+            // box), with a stroke of 0.16 of the box, flat ends and a
+            // pointed corner. Drawn as that stroke's outline, filled: the
+            // software renderer cuts a stroke off at the path's own
+            // bounds, which made the mark two thirds of today's size.
             width: 100%;
             height: 100%;
             viewbox-width: 15;
             viewbox-height: 15;
-            commands: "M 3.4 7.6 L 6.1 10.3 L 11.6 4.6";
-            stroke: Theme.native-check;
-            stroke-width: 2px;
-            fill: transparent;
+            commands: "M 3.85 6.65 L 5.9 8.7 L 11.06 2.25 L 12.94 3.75 L 6.1 12.3 L 2.15 8.35 Z";
+            fill: Theme.native-check;
+            stroke-width: 0px;
         }
     }
 }

@@ -13,14 +13,23 @@ export enum IconName {
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
-export component Icon inherits Image {
+export component Icon {
     in property <IconName> name;
     in property <length> size: 16px;
+    in property <brush> colorize: Theme.p.text-muted;
     width: root.size;
     height: root.size;
-    accessible-role: none;
     visible: root.name != IconName.none;
-    source: root.name == IconName.mic ? @image-url("icons/mic.svg")
+    // The picture is inside, so that it can say it is no part of the
+    // accessibility tree: a built-in `Image` is an "image" there, and a
+    // component that is itself the `Image` cannot say otherwise (see the
+    // kit's README, "Accessibility").
+    Image {
+        width: 100%;
+        height: 100%;
+        accessible-role: none;
+        colorize: root.colorize;
+        source: root.name == IconName.mic ? @image-url("icons/mic.svg")
         : root.name == IconName.square ? @image-url("icons/square.svg")
         : root.name == IconName.copy ? @image-url("icons/copy.svg")
         : root.name == IconName.external-link ? @image-url("icons/external-link.svg")
@@ -55,7 +64,7 @@ export component Icon inherits Image {
         : root.name == IconName.repeat ? @image-url("icons/repeat-2.svg")
         : root.name == IconName.notebook-pen ? @image-url("icons/notebook-pen.svg")
         : @image-url("icons/circle-check.svg");
-    colorize: Theme.p.text-muted;
+    }
 }
 
 // One line of text in a CSS line box (font size x `line-height`), elided at
@@ -79,7 +88,6 @@ export component Label {
     // whole pixel, so a row of labels and buttons came out up to a pixel
     // wider per text than Chromium lays it out (Traybay D37).
     preferred-width: measure.preferred-width / 8;
-    accessible-role: none;
     // The baseline in the line box (Chromium's rule).
     property <length> baseline: (root.height - root.line) / 2 + Theme.css-baseline(root.font-size, root.line);
 
@@ -135,8 +143,6 @@ export component WrapLabel {
     preferred-width: t.preferred-width;
     min-height: root.line;
     preferred-height: floor(t.preferred-height / root.line + 0.01) * root.line;
-    accessible-role: none;
-
     t := Text {
         x: 0;
         y: Theme.baseline-shift(root.font-size, root.line);
@@ -166,7 +172,6 @@ export component WrapLabel {
 export component FocusRing {
     in property <bool> shown;
     in property <length> radius: Theme.radius-control;
-    accessible-role: none;
     if root.shown: Rectangle {
         x: -Theme.focus-halo-width;
         y: -Theme.focus-halo-width;
@@ -192,7 +197,6 @@ export component FocusRing {
 export component FieldRing {
     in property <bool> shown;
     in property <length> radius: Theme.radius-control;
-    accessible-role: none;
     if root.shown: Rectangle {
         x: -2px;
         y: -2px;

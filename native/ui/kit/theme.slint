@@ -348,9 +348,18 @@ export global Theme {
     // sets Inter's for the pictures.
     in-out property <float> ascent: 2210 / 2048;
     in-out property <float> descent: 514 / 2048;
+    // Set when `font-family` has fixed weights only and no weight axis, as
+    // Segoe UI has (400, 600, 700 and 900). Asked for a weight between two
+    // of them, DirectWrite, which draws today's window, takes the nearest
+    // (760 is drawn as 700, Bold) and Slint takes the next heavier (760 is
+    // drawn as 900, Black), which made the kit's buttons heavier and
+    // several pixels wider than today's on Windows. With this set the kit
+    // asks for the weight DirectWrite would take (measured on Windows,
+    // Stage 1c).
+    in-out property <bool> static-weights;
     // The browser's monospace font (`kbd`, `code`): Consolas on Windows,
-    // with its Windows ascent and descent (1884 and 514 of 2048; not yet
-    // checked against Edge); the gallery sets DejaVu Sans Mono, which
+    // with its Windows ascent and descent (1884 and 514 of 2048, which
+    // WebView2 measures too); the gallery sets DejaVu Sans Mono, which
     // Chromium uses on Linux.
     in-out property <string> mono-family: "Consolas";
     in-out property <float> mono-ascent: 1884 / 2048;
@@ -474,10 +483,12 @@ export global Theme {
     out property <length> text-small: 12.5px;
     out property <length> text-pill: 10.5px;
     out property <length> text-kbd: 11px;
-    out property <int> weight-button: 760;
-    out property <int> weight-segment: 780;
-    out property <int> weight-heavy: 800;
-    out property <int> weight-pill: 750;
+    // With fixed weights (`static-weights`): the nearest of 700 and 900,
+    // the heavier on a tie, as DirectWrite takes it.
+    out property <int> weight-button: root.static-weights ? 700 : 760;
+    out property <int> weight-segment: root.static-weights ? 700 : 780;
+    out property <int> weight-heavy: root.static-weights ? 900 : 800;
+    out property <int> weight-pill: root.static-weights ? 700 : 750;
     out property <int> weight-bold: 700;
     // `<strong>` and `<h2>`: Chromium's `font-weight: bold` is 700.
     out property <int> weight-strong: 700;
