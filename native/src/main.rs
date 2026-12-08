@@ -159,6 +159,8 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     // screen destroys its window and nothing else.
     if let Screen::Main(window) = &screen {
         window.refresh_settings();
+        // The update screens in the window's frame (Stage 5's screens).
+        window.start_updates(core.clone());
         let host = host.clone();
         window.on_quit(move || host.exit(0));
     }

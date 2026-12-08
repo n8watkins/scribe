@@ -84,6 +84,13 @@ export component NotesBox {
     accessible-label: root.label;
     forward-focus: stop;
 
+    // Takes the focus when it is a Tab stop (it scrolls); else nothing.
+    public function focus-if-scrolling() {
+        if root.scrolls {
+            stop.focus();
+        }
+    }
+
     Rectangle {
         border-width: 1px;
         border-radius: 10px;

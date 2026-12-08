@@ -52,9 +52,10 @@ export component UpdateProofWindow inherits Window {
         root.resized(root.width, root.height);
     }
 
-    // Drawn over everything (`z`). Slint orders focus as it draws, so a
-    // failed screen's "Continue" takes the focus itself when it shows
-    // (`overlay.slint`); today's takes one Tab, being first in the page.
+    // Drawn over everything (`z`), and first in the Tab order, as today's
+    // screen is first in its page: one Tab reaches a failed screen's
+    // "Continue". The main window also keeps the keyboard inside it
+    // (`ui/frame/slots.slint`); this proof window does not.
     if root.show-overlay: UpdateOverlay {
         z: 100;
         width: 100%;

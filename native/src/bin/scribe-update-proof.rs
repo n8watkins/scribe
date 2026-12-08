@@ -11,6 +11,10 @@
 //!
 //! It writes `<folder>/<scene>.png`. The windows are created without the
 //! focus (`window::select_backend`).
+//!
+//! `scribe-update-proof --states <file>` opens no window: it writes the
+//! engine states the main window's proofs show (`fixtures::engine_state`)
+//! as JSON, for today's frontend beside them.
 
 #[cfg(not(windows))]
 fn main() {
@@ -46,6 +50,17 @@ fn run() -> Result<(), String> {
             "--out" => out = args.next().map(PathBuf::from),
             "--scene" => only = args.next(),
             "--theme" => theme = args.next().ok_or("--theme needs a name")?,
+            // The engine states the main window's proofs show, for today's
+            // frontend (`frame-capture.mjs`); no window is opened.
+            "--states" => {
+                let file = args
+                    .next()
+                    .map(PathBuf::from)
+                    .ok_or("--states needs a file")?;
+                let json = serde_json::to_string_pretty(&fixtures::engine_states_json())
+                    .map_err(|e| e.to_string())?;
+                return std::fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()));
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }

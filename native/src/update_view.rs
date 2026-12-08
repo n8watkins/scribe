@@ -15,8 +15,13 @@
 //! * [`UpdateScreens`], the model with an [`UpdateEngine`] behind it (the
 //!   engine's commands, faked in tests) and the user's actions, which run
 //!   off the interface thread and tell the screens when something changed;
-//! * [`bind`], which hands a window's three screens their state and
-//!   forwards its callbacks to [`UpdateScreens`].
+//! * [`show_in_frame`], which hands the main window's update slots their
+//!   state (`window.rs` forwards their callbacks), and [`bind`], the same
+//!   for the window that shows the screens on their own.
+//!
+//! The real engine is [`CoreUpdates`]; the proofs drive the main window
+//! with [`fixtures::FixtureEngine`] instead (`--frame-proof`), which needs
+//! no network.
 //!
 //! Nothing here starts a check or an install by itself, and nothing takes
 //! the foreground: the screens are drawn into the window the frame gives
@@ -32,6 +37,7 @@ use scribe_core::events::CoreEvent;
 use scribe_core::updates::{self, ManualReason, UpdateActivity, UpdateCheckResult, UpdateSnapshot};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+use crate::ui::{FrameSlots, ScribeWindow};
 use crate::update_ui::{
     BannerState, NoteKind, NoteLine, OverlayPhase, OverlayState, PanelState, UpdateAction,
     UpdateProofWindow,
@@ -295,6 +301,14 @@ pub struct OverlayView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BannerView {
     pub text: String,
+}
+
+/// The top bar's "Update v…" button (`.update-available-button`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopbarView {
+    pub text: String,
+    /// Today's `title`: what the button does.
+    pub hint: String,
 }
 
 /// The three switches of the Updates card, as the settings store names them.
@@ -778,6 +792,25 @@ impl UpdateModel {
         overlay_for(&snapshot.activity, notes)
     }
 
+    /// The top bar's "Update v…" button, while the engine knows of a newer
+    /// release (`updateInfoFrom`: the engine's offer, whatever the card's
+    /// own check found).
+    pub fn topbar(&self) -> Option<TopbarView> {
+        let snapshot = self.snapshot.as_ref()?;
+        let version = &snapshot.available.as_ref()?.version;
+        Some(TopbarView {
+            text: format!("Update v{version}"),
+            hint: format!(
+                "Scribe v{version} is available. Open General to {} it",
+                if snapshot.install_in_app {
+                    "install"
+                } else {
+                    "download"
+                }
+            ),
+        })
+    }
+
     /// The "What's new" line, while its card is pending.
     pub fn banner(&self) -> Option<BannerView> {
         let (version, _) = self.whats_new.as_ref()?;
@@ -1189,6 +1222,37 @@ pub fn show(ui: &UpdateProofWindow, model: &UpdateModel) {
             ui.set_show_overlay(true);
         }
         None => ui.set_show_overlay(false),
+    }
+}
+
+/// Hands the main window's update slots (`FrameSlots`, `ui/frame/slots.slint`)
+/// what they show: the "What's new" line, the top bar's update button and the
+/// full-window screen, each only while there is one.
+pub fn show_in_frame(ui: &ScribeWindow, model: &UpdateModel) {
+    let slots = ui.global::<FrameSlots>();
+    match model.banner() {
+        Some(banner) => {
+            slots.set_banner_state(BannerState {
+                text: banner.text.as_str().into(),
+            });
+            slots.set_banner_shown(true);
+        }
+        None => slots.set_banner_shown(false),
+    }
+    match model.topbar() {
+        Some(topbar) => {
+            slots.set_update_text(topbar.text.as_str().into());
+            slots.set_update_hint(topbar.hint.as_str().into());
+            slots.set_update_shown(true);
+        }
+        None => slots.set_update_shown(false),
+    }
+    match model.overlay() {
+        Some(overlay) => {
+            slots.set_overlay_state(overlay_state(&overlay));
+            slots.set_overlay_shown(true);
+        }
+        None => slots.set_overlay_shown(false),
     }
 }
 

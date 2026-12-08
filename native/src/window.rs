@@ -38,17 +38,24 @@ use crate::ui::{
     CustomColors, DialogSpec, Dictation, FrameSlots, IconName, NavEntry, NavGroup, ScribeWindow,
     SearchHit, Theme, ThemeName,
 };
+use crate::update_view::fixtures::{self, FixtureEngine};
+use crate::update_view::{self, CoreUpdates, UpdateEngine, UpdateScreens};
 
 type Size = Arc<Mutex<Option<(u32, u32)>>>;
 
 /// The file a Stage 3 proof run writes requests into (`--frame-proof`),
 /// one per line, in the data folder: `theme <name>`, `custom <five hex
 /// colors>`, `developer on|off`, `dialog confirm|danger|info`, `size <w>
-/// <h>`, `page <name>`. Read and deleted by the shell. A dialog's answer is
-/// written to [`ANSWER_FILE`].
+/// <h>`, `page <name>`, and for the update screens `update <state>` (a
+/// name [`fixtures::engine_state`] knows) and `whats-new on|off`. Read and
+/// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
+/// A proof run's update engine is [`FixtureEngine`], never the network.
 pub const REQUEST_FILE: &str = "frame-request.txt";
 /// Where a proof run's dialog answer goes: `confirm` or `cancel`.
 pub const ANSWER_FILE: &str = "frame-answer.txt";
+/// Where a proof run's update engine ([`FixtureEngine`]) writes each command
+/// it hears, one per line, in the data folder.
+pub const UPDATE_CALLS_FILE: &str = "update-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -302,6 +309,12 @@ struct Inner {
     /// `--frame-proof`: the request file, and the timer that reads it.
     requests: Option<PathBuf>,
     watch: slint::Timer,
+    /// The update screens' state and the engine behind it, once the engine
+    /// runs ([`MainWindow::start_updates`]); kept while the window is
+    /// closed, so it opens on the screen that was showing.
+    updates: RefCell<Option<UpdateScreens>>,
+    /// A proof run's update engine, which its requests drive.
+    fixture: RefCell<Option<Arc<FixtureEngine>>>,
 }
 
 thread_local! {
@@ -342,6 +355,8 @@ impl MainWindow {
             title_press: Cell::new(None),
             requests: proof_folder.map(|folder| folder.join(REQUEST_FILE)),
             watch: slint::Timer::default(),
+            updates: RefCell::new(None),
+            fixture: RefCell::new(None),
         });
         FRAME.with(|frame| *frame.borrow_mut() = Some(inner.clone()));
         // The settings and the dictation state arrive on engine threads and
@@ -383,6 +398,58 @@ impl MainWindow {
     /// on, found through `cell` once it runs.
     pub fn attach(&self, cell: CoreCell) {
         *self.inner.cell.borrow_mut() = Some(cell);
+    }
+
+    /// Starts the update screens on the running engine: the real one, or
+    /// for a proof run (`--frame-proof`) a [`FixtureEngine`] that the
+    /// requests drive and that writes what it hears to
+    /// [`UPDATE_CALLS_FILE`]. What they start from (the switches, a pending
+    /// "What's new" card) is read off the interface thread.
+    pub fn start_updates(&self, core: scribe_core::core::Core) {
+        let engine: Arc<dyn UpdateEngine> = match &self.inner.requests {
+            Some(requests) => {
+                let fixture = Arc::new(FixtureEngine::new(Some(
+                    requests.with_file_name(UPDATE_CALLS_FILE),
+                )));
+                *self.inner.fixture.borrow_mut() = Some(fixture.clone());
+                fixture
+            }
+            None => Arc::new(CoreUpdates(core)),
+        };
+        let screens = UpdateScreens::new(engine);
+        self.attach_updates(screens.clone());
+        let spawned = std::thread::Builder::new()
+            .name("update-screens".into())
+            .spawn(move || screens.load());
+        if let Err(error) = spawned {
+            log::warn!("The update screens' state could not be read: {error}");
+        }
+    }
+
+    /// Shows `screens` in the window's update slots from now on, follows
+    /// the engine's update events, and sends the slots' buttons to them.
+    /// [`Self::start_updates`] calls it; a test gives its own engine.
+    pub fn attach_updates(&self, screens: UpdateScreens) {
+        screens.on_change(|| {
+            // On the interface thread (a button) at once; from an engine
+            // thread through the event loop.
+            if FRAME.with(|frame| frame.borrow().is_some()) {
+                with_frame(|inner| inner.show_updates());
+            } else {
+                let _ = slint::invoke_from_event_loop(|| with_frame(|inner| inner.show_updates()));
+            }
+        });
+        let events = screens.clone();
+        self.inner
+            .state
+            .on_event(move |event| events.on_event(event));
+        *self.inner.updates.borrow_mut() = Some(screens);
+        self.inner.show_updates();
+    }
+
+    /// The update screens' state, once they started.
+    pub fn updates(&self) -> Option<UpdateScreens> {
+        self.inner.updates.borrow().clone()
     }
 
     /// What ends the shell, for a close with "Minimize to tray" off.
@@ -495,6 +562,28 @@ impl Inner {
         }
     }
 
+    /// The update slots of the open window show the update screens' state.
+    fn show_updates(&self) {
+        if let Some(ui) = self.window.borrow().as_ref() {
+            self.show_updates_on(ui);
+        }
+    }
+
+    fn show_updates_on(&self, ui: &ScribeWindow) {
+        if let Some(screens) = self.updates.borrow().as_ref() {
+            update_view::show_in_frame(ui, &screens.model());
+        }
+    }
+
+    /// The window came to the front: the engine checks for updates, as
+    /// today's window does on its `focus` event (the engine honors
+    /// "Automatically check for updates").
+    fn focus_check(&self) {
+        if let Some(screens) = self.updates.borrow().as_ref() {
+            screens.focus_check();
+        }
+    }
+
     fn show_page(&self, ui: &ScribeWindow) {
         let page = self.page.get();
         ui.set_page(page.index() as i32);
@@ -570,9 +659,10 @@ impl Inner {
         let (dictation, can_start) = dictation_of(&self.state.view().status);
         ui.set_dictation(dictation);
         ui.set_can_start(can_start);
+        self.show_updates_on(&ui);
         let maximize = self.place(&ui, &look);
         if on_winit() {
-            watch_ctrl_k(&ui);
+            watch_window_events(&ui);
         }
         // Made unseen (`select_backend`): it is shown once it has its frame.
         // Slint makes the native window after `show` returns, so the hook
@@ -792,6 +882,30 @@ impl Inner {
         ui.global::<FrameSlots>().on_open_general(move || {
             if let Some(inner) = get() {
                 inner.navigate(Page::General);
+            }
+        });
+        let get = me.clone();
+        ui.global::<FrameSlots>().on_dismiss_whats_new(move || {
+            let screens = get().and_then(|inner| inner.updates.borrow().clone());
+            if let Some(screens) = screens {
+                screens.dismiss_whats_new();
+            }
+        });
+        let get = me.clone();
+        ui.global::<FrameSlots>().on_dismiss_overlay(move || {
+            let screens = get().and_then(|inner| inner.updates.borrow().clone());
+            if let Some(screens) = screens {
+                screens.dismiss_overlay();
+            }
+        });
+        // The update screen's background drags the window, as the title
+        // bar does (a double click maximizes it too, as on today's drag
+        // region).
+        let get = me.clone();
+        let window = ui.as_weak();
+        ui.global::<FrameSlots>().on_drag_window(move || {
+            if let (Some(inner), Some(ui)) = (get(), window.upgrade()) {
+                inner.title_pressed(&ui);
             }
         });
         let get = me;
@@ -1021,6 +1135,29 @@ impl Inner {
                         set_seen_size(ui, w, h);
                     }
                 }
+                // The update engine's state, as an engine event brings it.
+                ("update", [name]) => {
+                    let fixture = self.fixture.borrow().clone();
+                    let screens = self.updates.borrow().clone();
+                    match (fixture, screens, fixtures::engine_state(name)) {
+                        (Some(fixture), Some(screens), Some(snapshot)) => {
+                            fixture.set_snapshot(snapshot.clone());
+                            screens.on_event(&CoreEvent::UpdateState(snapshot));
+                        }
+                        _ => log::warn!("Proof run: no update state {name}"),
+                    }
+                }
+                // A "What's new" card pending for the version the fixtures
+                // run (the bundled CHANGELOG has its notes), or none; read
+                // again as at a start.
+                ("whats-new", [on]) => {
+                    let fixture = self.fixture.borrow().clone();
+                    let screens = self.updates.borrow().clone();
+                    if let (Some(fixture), Some(screens)) = (fixture, screens) {
+                        fixture.set_whats_new((*on == "on").then(|| fixtures::CURRENT.to_string()));
+                        screens.load();
+                    }
+                }
                 ("dialog", [kind]) => {
                     let dialog = match *kind {
                         "danger" => Dialog {
@@ -1062,11 +1199,13 @@ impl Inner {
     }
 }
 
-/// Ctrl+K goes to the settings search wherever the focus is, or when
-/// nothing in the window has it (a removed entry, a window just clicked
-/// on), which Slint's key handlers never hear. The window's own handler
-/// (`frame.slint`) covers Slint's test platform.
-fn watch_ctrl_k(ui: &ScribeWindow) {
+/// What the window hears from winit before Slint does. Ctrl+K goes to the
+/// settings search wherever the focus is, or when nothing in the window has
+/// it (a removed entry, a window just clicked on), which Slint's key
+/// handlers never hear; the window's own handler (`frame.slint`) covers
+/// Slint's test platform. And the window coming to the front asks the
+/// engine for an update check, as today's `focus` event does.
+fn watch_window_events(ui: &ScribeWindow) {
     use slint::winit_030::winit::event::{ElementState, WindowEvent};
     use slint::winit_030::winit::keyboard::{Key, ModifiersState};
     use slint::winit_030::{EventResult, WinitWindowAccessor};
@@ -1075,6 +1214,7 @@ fn watch_ctrl_k(ui: &ScribeWindow) {
     ui.window().on_winit_window_event(move |_, event| {
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
+            WindowEvent::Focused(true) => with_frame(|inner| inner.focus_check()),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && modifiers.control_key()

@@ -254,7 +254,10 @@
         : null,
     get_hotkey_status: () => ({ bindings, noteChordActive: true, holdReleaseVerificationRequired: false }),
     check_for_update: () => ({ currentVersion: "0.8.0", latestVersion: S.update ? "0.9.0" : "0.8.0", updateAvailable: !!S.update, releaseUrl: "https://github.com/n8watkins/scribe/releases" }),
-    whats_new_pending: () => (S.whatsNew ? "0.8.0" : null),
+    // A version string names the version whose card is pending.
+    whats_new_pending: () => (typeof S.whatsNew === "string" ? S.whatsNew : S.whatsNew ? "0.8.0" : null),
+    // The engine's update state (`UpdateSnapshot`), when the scenario gives one.
+    ...(S.updateState ? { update_state: () => S.updateState } : {}),
     dismiss_whats_new: () => null,
     collect_diagnostics: () => "Scribe diagnostics\nApp: Scribe 0.8.0 (com.natkins.scribe)\n",
     "plugin:app|version": () => "0.8.0",

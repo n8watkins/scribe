@@ -6,15 +6,13 @@ fn main() {
     // window test reads (`tests/window.rs`); release builds do not.
     let debug = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let config = || slint_build::CompilerConfiguration::new().with_debug_info(debug);
-    // The update screens (Stage 5) are a compile unit of their own, included
-    // by hand (`update_ui` in src/lib.rs): `shell.slint` belongs to the
-    // window frame's lane, and Slint's build step names only the last unit it
-    // compiled to `include_modules!`, so this one goes first.
-    slint_build::compile_with_config("ui/update/screens.slint", config())
-        .expect("ui/update/screens.slint compiles");
-    // The golden pictures' bundled fonts: the tests turn this feature on
-    // for themselves (Cargo.toml, dev-dependencies); the shipped shell
-    // carries no font.
+    // The update screens (Stage 5) are in `shell.slint`'s unit: the frame
+    // places them, so they share its types (`update_ui` in src/lib.rs names
+    // them). The golden pictures' bundled fonts are a unit of their own,
+    // included by hand (`update_fonts`): Slint's build step names only the
+    // last unit it compiled to `include_modules!`, so it goes first. The
+    // tests turn its feature on for themselves (Cargo.toml,
+    // dev-dependencies); the shipped shell carries no font.
     if std::env::var_os("CARGO_FEATURE_UPDATE_PICTURES").is_some() {
         slint_build::compile_with_config("ui/update/fonts.slint", config())
             .expect("ui/update/fonts.slint compiles");
