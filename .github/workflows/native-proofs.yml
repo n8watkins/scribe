@@ -51,6 +51,8 @@ name: Native proofs (Windows)
 # builds the owner's comparison page from them.
 on:
   pull_request:
+    # A draft runs the shell's jobs only; marking it ready runs the proofs.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:

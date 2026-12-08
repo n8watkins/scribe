@@ -51,6 +51,7 @@ on:
       - "!crates/scribe-core/src/platform/windows/**"
       - "!crates/scribe-desktop/src/hotkeys/windows.rs"
       - "!crates/scribe-desktop/src/instance/windows.rs"
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -69,7 +70,7 @@ jobs:
   # is otherwise never compiled, linted or tested in CI.
   backend-linux:
     name: Desktop backend (Linux)
-    if: ${{ !inputs.release }}
+    if: ${{ (!inputs.release) && github.event.pull_request.draft != true }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -133,6 +134,7 @@ jobs:
   build-linux:
     name: Build Linux bundles
     # The oldest supported runner, so the AppImage runs on older glibc too.
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:

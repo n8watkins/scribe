@@ -213,6 +213,9 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
   Markdown under `native/` runs no proof.
 - On main: everything, after any change to `native/` or `crates/`; the runs on main are never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
   A push to main that touches neither runs the shell's jobs and refreshes today's app's pictures.
+- A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs, the looks and the comparisons run once it is marked ready for review, and on every push after that.
+  The other heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles) skip drafts the same way.
+  Open a pull request as a draft while work is in progress, and mark it ready when you want the full checks.
 - In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
 
 Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.

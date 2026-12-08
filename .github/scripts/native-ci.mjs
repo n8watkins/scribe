@@ -143,7 +143,12 @@ function changes() {
   const files = event === "pull_request" || event === "push" ? changedFiles(event, payload, repo) : null;
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
   let result;
-  if (event === "pull_request") result = classify(files, { pages });
+  if (event === "pull_request" && payload.pull_request?.draft) {
+    // A draft runs the quick checks only (the shell's jobs, which always
+    // run); the proofs run once it is marked ready for review.
+    console.log("A draft pull request: the proofs wait until it is marked ready for review");
+    result = { ...classify(files, { pages }), shared: false, pages: [], allThemes: false };
+  } else if (event === "pull_request") result = classify(files, { pages });
   else if (event === "push" && files && !files.some(touchesNative)) {
     // A push to main that changes nothing the native checks build from:
     // the native shell's own jobs and the app's run, the proofs do not
