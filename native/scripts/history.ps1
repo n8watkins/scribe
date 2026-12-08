@@ -99,6 +99,16 @@ function Fresh-History($h, [string]$scene = "filled", [string]$want = "1-12 of 1
 }
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 function Timed([scriptblock]$body) { $w = [Diagnostics.Stopwatch]::StartNew(); [void](& $body); $w.ElapsedMilliseconds }
+# Where a day of a date field's open calendar is drawn, on the screen: the
+# kit's month grid (ui/kit/date.slint, MonthView) 4 px under the 132 px
+# field at the date filter's right end, its days 28 px apart from 8 px in
+# and 52 px down, Sunday first. At 100 percent (the proof's scale).
+function Day-Point($fieldEdit, [int]$year, [int]$month, [int]$day) {
+  $r = Rect-Of $fieldEdit
+  $px = $r.x + $r.w - 132; $py = $r.y + $r.h + 4
+  $slot = [int]([DateTime]::new($year, $month, 1).DayOfWeek) + $day - 1
+  @(($px + 8 + ($slot % 7) * 28 + 2 + 12), ($py + 52 + [math]::Floor($slot / 7) * 28 + 2 + 12))
+}
 function Search-Field($h) { Find-El $h "Search transcripts" "Edit" }
 function Clear-Search($h) { Click-El (Search-Field $h); Press "A" @("Ctrl"); Press "Back"; Start-Sleep -Milliseconds 400 }
 
@@ -183,7 +193,12 @@ function Run-Proofs {
     $month = (Get-Culture).DateTimeFormat.GetMonthName($now.Month)
     $todayDay = Find-Anywhere $h "$($now.Day) $month $($now.Year)" "Button"
     $todayOff = $todayDay -and -not $todayDay.Current.IsEnabled
-    Click-El $todayDay; Start-Sleep -Milliseconds 400
+    # UI Automation places the calendar's days as if the pop-up sat at the
+    # window's corner (a Slint pop-up's offset is left out), so a day is
+    # clicked where it is drawn: the kit's month grid under the field.
+    $fromEdit = Find-El $h "Filter from date" "Edit"
+    $p0 = Day-Point $fromEdit $now.Year $now.Month $now.Day
+    Click-At $p0[0] $p0[1]; Start-Sleep -Milliseconds 400
     $stillEmpty = -not (Describe (Find-El $h "Filter from date" "Edit")).value
     # Twelve months back, To's month: the days up to To are offered, the
     # ones after it are not; a click on the first sets From.
@@ -194,19 +209,10 @@ function Run-Proofs {
     $after = Find-Anywhere $h "$([math]::Min(28, $now.Day + 1)) $lastMonth $y" "Button"
     $firstOn = $first -and $first.Current.IsEnabled
     $afterOff = ($now.Day -ge 28) -or ($after -and -not $after.Current.IsEnabled)
-    $firstRect = if ($first) { Rect-Text (Rect-Of $first) } else { "none" }
     Shot-Client $h "history-calendar" | ForEach-Object { $_.Dispose() }
-    Click-El $first; Start-Sleep -Milliseconds 400
+    $p1 = Day-Point $fromEdit $y $now.Month 1
+    Click-At $p1[0] $p1[1]; Start-Sleep -Milliseconds 400
     $from = (Describe (Find-El $h "Filter from date" "Edit")).value
-    $how = "a click"
-    if (-not $from) {
-      # The click on the place UI Automation gives the day missed (the
-      # calendar is a pop-up); the day's own action picks it.
-      $first = Find-Anywhere $h "1 $lastMonth $y" "Button"
-      $p = $null; if ($first -and $first.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); Start-Sleep -Milliseconds 400 }
-      $from = (Describe (Find-El $h "Filter from date" "Edit")).value
-      $how = "the click missed (see history-calendar.png); UI Automation's Invoke"
-    }
     # To's calendar (on To's month) now offers nothing before From: the
     # month before shows none.
     Click-El (Find-El $h "Filter to date" "Edit"); Press "F4"; Start-Sleep -Milliseconds 600
@@ -215,9 +221,15 @@ function Run-Proofs {
     $yb = if ($now.Month -eq 1) { $y - 1 } else { $y }
     $beforeFrom = Find-Anywhere $h "15 $prevMonth $yb" "Button"
     $beforeOff = $beforeFrom -and -not $beforeFrom.Current.IsEnabled
-    # A click outside closes the calendar.
+    Shot-Client $h "history-calendar-to" | ForEach-Object { $_.Dispose() }
+    # A click on that day picks nothing; a click outside closes the calendar.
+    $toEdit = Find-El $h "Filter to date" "Edit"
+    $p2 = Day-Point $toEdit $yb ((($now.Month + 10) % 12) + 1) 15
+    Click-At $p2[0] $p2[1]; Start-Sleep -Milliseconds 400
+    $toKept = (Describe $toEdit).value -eq $to
     Click-At ($client.x + 500) ($client.y + 55); Start-Sleep -Milliseconds 300
-    Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" (Verdict ($todayOff -and $stillEmpty -and $firstOn -and $afterOff -and $from -match '^\d\d/01/\d{4}$' -and $beforeOff)) "To set to '$to'; in From's calendar today ($($now.Day) $month $($now.Year)) is off: $todayOff, and a click on it left From empty: $stillEmpty; twelve months back the 1st is offered: $firstOn and the day after To is not: $afterOff; $how on the 1st (at $firstRect; the window's client area at $(Rect-Text (Client $h)), its windows $([W]::Windows([uint32]$script:proc.Id) -join ', ')) set From to '$from'; in To's calendar a day before From (15 $prevMonth $yb) is off: $beforeOff"
+    $how = "a click"; $firstRect = "($($p1 -join ','))"
+    Check "H" "date-limits" "From's calendar offers no day after To (and To's none before From)" (Verdict ($todayOff -and $stillEmpty -and $firstOn -and $afterOff -and $from -match '^\d\d/01/\d{4}$' -and $beforeOff -and $toKept)) "To set to '$to'; in From's calendar today ($($now.Day) $month $($now.Year)) is off: $todayOff, and a click on it left From empty: $stillEmpty; twelve months back the 1st is offered: $firstOn and the day after To is not: $afterOff; $how on the 1st (at $firstRect) set From to '$from'; in To's calendar a day before From (15 $prevMonth $yb) is off: $beforeOff, and a click on it left To at '$to': $toKept"
   }
 
   Try-Check "H" "sort" "Sort by keyboard: Oldest puts the oldest first" {
