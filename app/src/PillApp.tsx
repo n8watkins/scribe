@@ -12,6 +12,7 @@ import {
   copyTranscript,
   getAppState,
   getSettings,
+  setPillVisible,
   SETTINGS_CHANGED_EVENT,
   stopDictation,
   updateSettings,
@@ -490,9 +491,11 @@ function PillApp() {
       showPill &&
       (confirming || (status !== null && VISIBLE_STATUSES.has(status)));
 
+    // Shown and hidden through setPillVisible, never pillWindow.show(): the
+    // pill must never take the foreground from the app being dictated into.
     if (!visible) {
       setPartial(null);
-      queueWindowOp(() => pillWindow.hide());
+      queueWindowOp(() => setPillVisible(false));
       return;
     }
 
@@ -546,7 +549,7 @@ function PillApp() {
             }
           }
         }
-        await pillWindow.show();
+        await setPillVisible(true);
       } catch {
         // Window management is unavailable outside Tauri.
       }
@@ -557,7 +560,7 @@ function PillApp() {
     if (status === "Ready" && !confirming) {
       hideTimer = window.setTimeout(() => {
         setPartial(null);
-        queueWindowOp(() => pillWindow.hide());
+        queueWindowOp(() => setPillVisible(false));
       }, READY_HIDE_DELAY_MS);
     }
 

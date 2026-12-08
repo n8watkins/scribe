@@ -60,8 +60,10 @@ tauri = { version = "2", features = ["tray-icon", "test"] }
 # picker commands error elsewhere. xdg-portal feature disabled so no
 # GTK/portal system libs are pulled in.
 rfd = { version = "0.15", default-features = false }
-# Colors the native title bar (style_native_titlebar in src/lib.rs).
+# Colors the native title bar (style_native_titlebar in src/lib.rs), and
+# shows the pill without activating it (src/pill_window.rs).
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
 ] }

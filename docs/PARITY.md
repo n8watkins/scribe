@@ -91,6 +91,9 @@ Differs between systems:
 - Start at sign-in differs per OS; the Startup apps switch sync is Windows only.
 - Notification sender rules differ per OS.
 - The pill may draw solid on Linux.
+- The pill never takes the foreground. On Windows it is a no-activate topmost tool window (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, no `WS_EX_APPWINDOW`), shown and hidden with `SetWindowPos` and `SWP_NOACTIVATE` (`app/src-tauri/src/pill_window.rs`), because a plain show activates it and a game in full screen minimizes when it loses activation. macOS and Linux keep Tauri's show and hide; whether those can take the focus there has no recorded check.
+  The Slint shell's pill must match: never activated when shown, by a click or by a drag, and not in the taskbar or Alt+Tab.
+  The Windows end-to-end scenarios "Over a full-screen game" check it.
 - The selection transform's capture depends on per-OS permissions.
 
 Unverified (cannot tell from the code):
