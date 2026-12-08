@@ -250,7 +250,8 @@ impl FixtureMicrophone {
         self.player.clone()
     }
 
-    /// Sets a scene of [`SCENES`]; false for a name it does not know.
+    /// Sets a scene of [`SCENES`], the settings back to [`settings`]; false
+    /// for a name it does not know.
     pub fn set_scene(&self, scene: &str) -> bool {
         let (devices, selected) = match scene {
             "ready" => (Ok(devices()), None),
@@ -261,7 +262,10 @@ impl FixtureMicrophone {
             _ => return false,
         };
         *lock(&self.devices) = devices;
-        lock(&self.settings).selected_mic_id = selected;
+        *lock(&self.settings) = MicSettings {
+            selected_mic_id: selected,
+            ..settings()
+        };
         true
     }
 
