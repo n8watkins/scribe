@@ -19,6 +19,8 @@ const NAMES = [
   "eraser", "download",
   // History (Stage 4).
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
+  // Your data (Stage 4).
+  "hard-drive", "upload", "file-json",
 ];
 
 mkdirSync(out, { recursive: true });

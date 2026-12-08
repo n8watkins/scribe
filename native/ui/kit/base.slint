@@ -11,6 +11,7 @@ export enum IconName {
     gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
     palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
     archive, layers, list-checks, square-check-big, settings, save,
+    hard-drive, upload, file-json,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -72,6 +73,9 @@ export component Icon {
         : root.name == IconName.square-check-big ? @image-url("icons/square-check-big.svg")
         : root.name == IconName.settings ? @image-url("icons/settings.svg")
         : root.name == IconName.save ? @image-url("icons/save.svg")
+        : root.name == IconName.hard-drive ? @image-url("icons/hard-drive.svg")
+        : root.name == IconName.upload ? @image-url("icons/upload.svg")
+        : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
         : @image-url("icons/circle-check.svg");
     }
 }

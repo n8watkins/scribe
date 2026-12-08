@@ -1,0 +1,765 @@
+// The Your data page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `YourDataPage` (app/src/views/pages.tsx), a two-column grid
+// (`.view-grid.data-grid`) of `DataPrivacyView`'s "History" and "On this
+// device" cards (views/DataPrivacy.tsx, dataprivacy.css) and the "Export to
+// a file" and "Restore from a backup" cards of `SyncView part="files"`
+// (views/Sync.tsx, sync.css) placed between them, built from the kit.
+//
+// The page draws what `YourDataData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/your_data/show.rs`, `window.rs`) fills it. "All history" asks
+// through the frame's danger dialog; the restore dialog, which holds more
+// than a message, is the page's own (`RestoreDialog`), drawn over the whole
+// window by the frame (`PageOverlays` in `host.slint`).
+//
+// The cards of a row are as tall as the taller one, 8 px apart (6 px in
+// Compact); a window 880 px wide or less puts them one under the other
+// (`@media (max-width: 880px)`). The export and restore cards' result line
+// takes the next cell, 2 px up (`.sync-status-line`). When it does not
+// fit, the page scrolls with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Card, SettingRow, Toggle, DropDown, InlineNotice, NoticeKind, Button,
+    ButtonKind, IconButton, Label, WrapLabel, ScrollArea, Icon, Checkbox,
+} from "../kit/kit.slint";
+
+export global YourDataData {
+    // The History card's settings. A control sets its own value when used
+    // (at once, as today's); a refused save sets it back from Rust.
+    in-out property <bool> keep-history;
+    // Rows of the retention drop-downs: 7, 30, 90, 365 days, Forever.
+    in-out property <int> keep-dictations;
+    in-out property <int> keep-notes;
+    in-out property <bool> save-clips;
+    // A save is running: every setting waits (`savingSettings`).
+    in property <bool> saving;
+    // The window's error line (today's `saveError`), with Refresh.
+    in property <string> error;
+    // "On this device"'s own error line (`dataError`), with Refresh.
+    in property <string> data-error;
+    // The four folders' paths (data, models, logs, failed recordings), ""
+    // while unknown: the row's copy button waits.
+    in property <[string]> paths: ["", "", "", ""];
+    in property <bool> clearing-last;
+    in property <bool> clearing-history;
+    // The export card's two drop-downs: Markdown, CSV, JSON; All
+    // transcripts, Notes only, Dictation only.
+    in-out property <int> export-format;
+    in-out property <int> export-scope;
+    in property <bool> exporting;
+    // A backup is being read or restored.
+    in property <bool> importing;
+    // The export and restore cards' last result, and their error.
+    in property <string> notice;
+    in property <string> sync-error;
+    // The restore dialog: open while a chosen backup waits for an answer.
+    in property <bool> restore-open;
+    in property <string> restore-message;
+    in property <int> restore-notes;
+    in property <int> restore-dictations;
+    in property <int> restore-conflicts;
+    in-out property <bool> replace;
+
+    callback keep-history-changed(bool);
+    callback keep-dictations-changed(int);
+    callback keep-notes-changed(int);
+    callback save-clips-changed(bool);
+    callback retry();
+    // A folder by its row: 0 data, 1 models, 2 logs, 3 failed recordings.
+    callback open-folder(int);
+    // Its path to the clipboard; true when it went there.
+    callback copy-path(int) -> bool;
+    callback clear-last();
+    callback clear-history();
+    callback export-format-changed(int);
+    callback export-scope-changed(int);
+    callback export();
+    callback choose-backup();
+    callback replace-changed(bool);
+    callback restore();
+    callback cancel-restore();
+}
+
+// The History card (`DataPrivacyView`'s first `SectionPanel`).
+component HistoryCard inherits Card {
+    title: "History";
+    icon: IconName.shield-check;
+    // "More" after "Save audio clips"'s sentence was clicked.
+    property <bool> more-open;
+    property <string> blocked: YourDataData.keep-history ? "" : "Keep history is off: new dictations aren't saved, notes still are.";
+    SettingRow {
+        compact: root.compact;
+        label: "Keep history";
+        description: "Save each dictation so you can search it in History.";
+        Toggle {
+            label: "Keep history";
+            checked <=> YourDataData.keep-history;
+            enabled: !YourDataData.saving;
+            toggled(on) => {
+                YourDataData.keep-history-changed(on);
+            }
+        }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Keep dictations for";
+        description: "Older dictations and their audio are deleted.";
+        blocked: root.blocked;
+        DropDown {
+            label: "Keep dictations for";
+            options: ["7 days", "30 days", "90 days", "365 days", "Forever"];
+            current <=> YourDataData.keep-dictations;
+            enabled: !YourDataData.saving;
+            selected(i) => {
+                YourDataData.keep-dictations-changed(i);
+            }
+        }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Keep notes for";
+        description: "Notes stay until you delete them, unless you set a limit.";
+        DropDown {
+            label: "Keep notes for";
+            options: ["7 days", "30 days", "90 days", "365 days", "Forever"];
+            current <=> YourDataData.keep-notes;
+            enabled: !YourDataData.saving;
+            selected(i) => {
+                YourDataData.keep-notes-changed(i);
+            }
+        }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Save audio clips";
+        description: root.more-open ? "Keep recordings so you can play them back. Clips go when their dictation does." : "Keep recordings so you can play them back.";
+        description-words: root.more-open ? [] : ["Keep", "recordings", "so", "you", "can", "play", "them", "back."];
+        more: root.more-open ? "" : "More";
+        blocked: root.blocked;
+        more-clicked => {
+            root.more-open = true;
+        }
+        Toggle {
+            label: "Save audio clips";
+            checked <=> YourDataData.save-clips;
+            enabled: !YourDataData.saving;
+            toggled(on) => {
+                YourDataData.save-clips-changed(on);
+            }
+        }
+    }
+}
+
+// One folder of "On this device" (`FolderRow`): its name and what it
+// holds, then open and copy; a faint line under it. The full path is the
+// row's accessible description (today's `title` tooltip).
+component FolderRow {
+    in property <int> index;
+    in property <string> label;
+    in property <string> note;
+    in property <string> path;
+    // The copy button's check, for 1.6 s after a copy.
+    property <bool> copied;
+    min-height: 40px;
+    preferred-height: 40px;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    accessible-description: root.path;
+
+    Rectangle {
+        y: root.height - Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line(0.1);
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px + Theme.hairline;
+        spacing: 10px;
+        // The name and what it holds, on one baseline.
+        Rectangle {
+            horizontal-stretch: 1;
+            name := Label {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.label;
+                font-size: 12.5px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text;
+            }
+            Label {
+                x: name.width + 8px;
+                // The note's baseline on the name's.
+                y: name.y + Theme.css-baseline(12.5px, 12.5px * Theme.line-height) - Theme.css-baseline(11.5px, 11.5px * Theme.line-height);
+                width: max(0px, parent.width - self.x);
+                text: root.note;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 6px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: IconName.folder-open;
+                    label: "Open " + (root.index == 3 ? "failed recordings" : root.index == 2 ? "logs" : root.index == 1 ? "models" : "data");
+                    clicked => {
+                        YourDataData.open-folder(root.index);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: root.copied ? IconName.check : IconName.copy;
+                    label: root.copied ? "Path copied" : "Copy path";
+                    active: root.copied;
+                    enabled: root.path != "";
+                    tip-leftward: true;
+                    clicked => {
+                        if YourDataData.copy-path(root.index) {
+                            root.copied = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 1600ms;
+        running: root.copied;
+        triggered => {
+            root.copied = false;
+        }
+    }
+}
+
+// The "On this device" card: the error line, the folders, and the deletes
+// at the card's bottom (`margin-top: auto`).
+component DeviceCard inherits Card {
+    title: "On this device";
+    icon: IconName.hard-drive;
+    if YourDataData.data-error != "": VerticalLayout {
+        // `.inline-error`'s 8 px under it.
+        padding-bottom: 8px;
+        InlineNotice {
+            kind: NoticeKind.error;
+            text: YourDataData.data-error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    YourDataData.retry();
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 0px;
+        FolderRow {
+            index: 0;
+            label: "Data";
+            note: "Database and audio clips";
+            path: YourDataData.paths[0];
+        }
+        FolderRow {
+            index: 1;
+            label: "Models";
+            note: "Downloaded speech models";
+            path: YourDataData.paths[1];
+        }
+        FolderRow {
+            index: 2;
+            label: "Logs";
+            note: "For bug reports";
+            path: YourDataData.paths[2];
+        }
+        FolderRow {
+            index: 3;
+            label: "Failed recordings";
+            note: "Up to 20, kept so you can retry";
+            path: YourDataData.paths[3];
+        }
+    }
+    VerticalLayout {
+        vertical-stretch: 1;
+        alignment: end;
+        padding-top: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                text: "Delete";
+                font-size: 12.5px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text-secondary;
+            }
+            HorizontalLayout {
+                spacing: 7px;
+                horizontal-stretch: 0;
+                Button {
+                    text: YourDataData.clearing-last ? "Clearing..." : "Last transcript";
+                    icon: IconName.eraser;
+                    icon-size: 15px;
+                    kind: ButtonKind.secondary;
+                    enabled: !YourDataData.clearing-last;
+                    clicked => {
+                        YourDataData.clear-last();
+                    }
+                }
+                Button {
+                    text: YourDataData.clearing-history ? "Clearing..." : "All history";
+                    icon: IconName.trash;
+                    icon-size: 15px;
+                    kind: ButtonKind.ghost-danger;
+                    enabled: !YourDataData.clearing-history;
+                    clicked => {
+                        YourDataData.clear-history();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A card's first line of help (`p.muted.vocab-hint`: 13 px, muted).
+component Hint inherits WrapLabel {
+    font-size: 13px;
+    color: Theme.p.text-muted;
+}
+
+// `.export-row`: the two drop-downs share what the button leaves (120 px
+// each at least, 190 px at most); when the three do not fit on one line,
+// the button goes under them, 8 px down.
+component ExportRow {
+    property <length> button-width: export.preferred-width;
+    property <bool> wraps: 2 * 120px + 16px + root.button-width > root.width;
+    property <length> select-width: root.wraps ? min(190px, (root.width - 8px) / 2) : min(190px, (root.width - 16px - root.button-width) / 2);
+    min-height: root.wraps ? 2 * Theme.control-height + 8px : Theme.control-height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    DropDown {
+        x: 0;
+        y: 0;
+        width: root.select-width;
+        height: Theme.control-height;
+        label: "Export format";
+        options: ["Markdown", "CSV", "JSON"];
+        current <=> YourDataData.export-format;
+        enabled: !YourDataData.exporting;
+        selected(i) => {
+            YourDataData.export-format-changed(i);
+        }
+    }
+    DropDown {
+        x: root.select-width + 8px;
+        y: 0;
+        width: root.select-width;
+        height: Theme.control-height;
+        label: "What to export";
+        options: ["All transcripts", "Notes only", "Dictation only"];
+        current <=> YourDataData.export-scope;
+        enabled: !YourDataData.exporting;
+        selected(i) => {
+            YourDataData.export-scope-changed(i);
+        }
+    }
+    export := Button {
+        x: root.wraps ? 0px : 2 * root.select-width + 16px;
+        y: root.wraps ? Theme.control-height + 8px : 0px;
+        width: self.preferred-width;
+        height: Theme.control-height;
+        text: YourDataData.exporting ? "Exporting…" : "Export…";
+        icon: IconName.download;
+        icon-size: 15px;
+        kind: ButtonKind.secondary;
+        enabled: !YourDataData.exporting;
+        clicked => {
+            YourDataData.export();
+        }
+    }
+}
+
+component ExportCard inherits Card {
+    title: "Export to a file";
+    icon: IconName.download;
+    Hint {
+        text: "Save your transcripts to a file in a folder you pick. Markdown reads well, CSV opens in a spreadsheet, JSON keeps everything.";
+    }
+    ExportRow { }
+}
+
+component RestoreCard inherits Card {
+    title: "Restore from a backup";
+    icon: IconName.upload;
+    Hint {
+        text: "Pick a JSON file Scribe exported. You see what it adds before anything changes; transcripts you already have are skipped.";
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: YourDataData.importing && !YourDataData.restore-open ? "Checking…" : "Choose backup…";
+            icon: IconName.file-json;
+            icon-size: 15px;
+            kind: ButtonKind.secondary;
+            enabled: !YourDataData.importing;
+            clicked => {
+                YourDataData.choose-backup();
+            }
+        }
+    }
+}
+
+// `.sync-status-line`: the export or restore result (or error), 13 px
+// muted after a 2 px accent line (red for an error), 10 px in.
+component StatusLine {
+    in property <string> text;
+    in property <bool> alert;
+    min-height: words.preferred-height;
+    preferred-height: words.preferred-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    Rectangle {
+        x: 0;
+        width: 2px;
+        background: root.alert ? Theme.red(0.4) : Theme.p.accent-soft;
+    }
+    words := WrapLabel {
+        x: 12px;
+        y: 0;
+        width: root.width - 12px;
+        text: root.text;
+        font-size: 13px;
+        color: Theme.p.text-muted;
+    }
+}
+
+// One count of the restore dialog (`.sync-import-preview span`).
+component Count {
+    in property <int> value;
+    in property <string> what;
+    min-height: column.preferred-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 7px;
+        border-color: Theme.p.border;
+        background: Theme.inset(0.34);
+    }
+    column := VerticalLayout {
+        padding: 8px + Theme.hairline;
+        spacing: 2px;
+        Label {
+            text: root.value;
+            font-size: 13px;
+            font-weight: Theme.weight-strong;
+            color: Theme.p.text;
+            horizontal-alignment: center;
+        }
+        Label {
+            text: root.what;
+            font-size: 10.5px;
+            color: Theme.p.text-faint;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// The restore dialog (today's `ConfirmDialog` "Restore Scribe backup?" with
+// the backup's counts and, when it holds transcripts already here, the
+// "Replace existing transcript data" choice). As the frame's dialogs: the
+// confirm button takes the focus as it opens, Tab and Shift+Tab stay
+// inside, Escape and a click beside it cancel, and it shows "Working…"
+// while the restore runs.
+export component RestoreDialog {
+    property <bool> busy: YourDataData.importing;
+    property <bool> conflicts: YourDataData.restore-conflicts > 0;
+    init => {
+        confirm.focus();
+    }
+    // `.modal-overlay`: the scrim over the whole window (its 2 px backdrop
+    // blur a flat color, approved), the panel in its middle, 24 px from the
+    // edges at least.
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !root.busy {
+                YourDataData.cancel-restore();
+            }
+        }
+    }
+    panel := Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(420px, root.width - 48px);
+            height: layout.preferred-height;
+            accessible-role: groupbox;
+            accessible-label: "Restore Scribe backup?";
+            accessible-description: YourDataData.restore-message;
+            Rectangle {
+                border-radius: Theme.radius-dialog;
+                background: Theme.p.bg-elevated;
+                drop-shadow-offset-y: 24px;
+                drop-shadow-blur: 60px;
+                drop-shadow-color: rgba(0, 0, 0, 0.5);
+            }
+            Rectangle {
+                border-radius: Theme.radius-dialog;
+                border-width: Theme.hairline;
+                border-color: Theme.p.accent-soft;
+                background: Theme.card-gradient;
+            }
+            // A click on the panel is the panel's.
+            TouchArea { }
+            trap := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        if !root.busy {
+                            YourDataData.cancel-restore();
+                        }
+                        return accept;
+                    }
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        let back = event.text == Key.Backtab || event.modifiers.shift;
+                        let stops = root.conflicts ? 3 : 2;
+                        let at = cancel.has-focus ? 0 : confirm.has-focus ? 1 : 2;
+                        let to = back ? Math.mod(at + stops - 1, stops) : Math.mod(at + 1, stops);
+                        if to == 0 {
+                            cancel.focus();
+                        } else if to == 1 {
+                            confirm.focus();
+                        } else {
+                            replace.focus();
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+                layout := VerticalLayout {
+                    padding: 16px + Theme.hairline;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 9px;
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 7px;
+                            border-width: Theme.hairline;
+                            border-color: Theme.p.accent-soft;
+                            background: Theme.p.accent-ring;
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: IconName.alert;
+                                size: 16px;
+                                colorize: Theme.p.accent-bright;
+                            }
+                        }
+                        Label {
+                            y: (parent.height - self.height) / 2;
+                            horizontal-stretch: 1;
+                            text: "Restore Scribe backup?";
+                            font-size: 14px;
+                            font-weight: Theme.weight-strong;
+                            line-height: 1.25;
+                            color: Theme.p.text;
+                        }
+                    }
+                    WrapLabel {
+                        text: YourDataData.restore-message;
+                        font-size: Theme.text-small;
+                        line-height: 1.55;
+                        color: Theme.p.text-secondary;
+                    }
+                    // The counts, and the replace choice when the backup
+                    // holds transcripts already here.
+                    VerticalLayout {
+                        spacing: root.conflicts ? 12px : 0px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Count {
+                                width: (parent.width - 16px) / 3;
+                                value: YourDataData.restore-notes;
+                                what: "notes";
+                            }
+                            Count {
+                                width: (parent.width - 16px) / 3;
+                                value: YourDataData.restore-dictations;
+                                what: "dictations";
+                            }
+                            Count {
+                                width: (parent.width - 16px) / 3;
+                                value: YourDataData.restore-conflicts;
+                                what: "existing";
+                            }
+                        }
+                        // `.sync-replace-option`: an amber box with the check
+                        // box and its two lines.
+                        Rectangle {
+                            visible: root.conflicts;
+                            max-height: root.conflicts ? 1000px : 0px;
+                            border-width: Theme.hairline;
+                            border-radius: 7px;
+                            border-color: rgba(251, 191, 36, 0.28);
+                            background: rgba(251, 191, 36, 0.07);
+                            TouchArea {
+                                enabled: root.conflicts && !root.busy;
+                                clicked => {
+                                    YourDataData.replace = !YourDataData.replace;
+                                    YourDataData.replace-changed(YourDataData.replace);
+                                }
+                            }
+                            HorizontalLayout {
+                                padding: 10px + Theme.hairline;
+                                spacing: 9px;
+                                VerticalLayout {
+                                    padding-top: 2px;
+                                    alignment: start;
+                                    replace := Checkbox {
+                                        size: 13px;
+                                        label: "Replace existing transcript data";
+                                        checked <=> YourDataData.replace;
+                                        enabled: root.conflicts && !root.busy;
+                                        toggled(on) => {
+                                            YourDataData.replace-changed(on);
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Label {
+                                        text: "Replace existing transcript data";
+                                        font-size: 11.5px;
+                                        font-weight: Theme.weight-strong;
+                                        color: Theme.p.warning;
+                                    }
+                                    Label {
+                                        text: "Local audio attachments are preserved.";
+                                        font-size: 10.5px;
+                                        color: Theme.p.text-faint;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        cancel := Button {
+                            text: "Cancel";
+                            kind: ButtonKind.ghost;
+                            enabled: !root.busy;
+                            clicked => {
+                                YourDataData.cancel-restore();
+                            }
+                        }
+                        confirm := Button {
+                            text: root.busy ? "Working…" : YourDataData.replace ? "Restore and replace" : "Restore";
+                            kind: ButtonKind.primary;
+                            enabled: !root.busy;
+                            clicked => {
+                                YourDataData.restore();
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+
+export component YourDataPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: YourDataData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> card-width: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <length> second-x: root.narrow ? 0px : root.card-width + root.gap;
+    property <length> row1: max(history.preferred-height, device.preferred-height);
+    property <length> row2: max(export.preferred-height, restore.preferred-height);
+    // Where each card starts, under the error line.
+    property <length> history-y: root.top;
+    property <length> device-y: root.narrow ? root.history-y + history.preferred-height + root.gap : root.top;
+    property <length> export-y: root.narrow ? root.device-y + device.preferred-height + root.gap : root.top + root.row1 + root.gap;
+    property <length> restore-y: root.narrow ? root.export-y + export.preferred-height + root.gap : root.export-y;
+    property <length> cards-end: root.narrow ? root.restore-y + restore.preferred-height : root.export-y + root.row2;
+    property <string> line: YourDataData.sync-error != "" ? YourDataData.sync-error : YourDataData.notice;
+    property <length> content: root.line != "" ? root.cards-end + root.gap - 2px + status.preferred-height : root.cards-end;
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding, so the cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: YourDataData.error != "";
+            kind: NoticeKind.error;
+            text: YourDataData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    YourDataData.retry();
+                }
+            }
+        }
+        history := HistoryCard {
+            x: root.left;
+            y: root.above + root.history-y;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row1;
+            compact: root.compact;
+        }
+        device := DeviceCard {
+            x: root.left + root.second-x;
+            y: root.above + root.device-y;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row1;
+            compact: root.compact;
+        }
+        export := ExportCard {
+            x: root.left;
+            y: root.above + root.export-y;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row2;
+            compact: root.compact;
+        }
+        restore := RestoreCard {
+            x: root.left + root.second-x;
+            y: root.above + root.restore-y;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row2;
+            compact: root.compact;
+        }
+        status := StatusLine {
+            x: root.left;
+            y: root.above + root.cards-end + root.gap - 2px;
+            width: root.card-width;
+            visible: root.line != "";
+            text: root.line;
+            alert: YourDataData.sync-error != "";
+        }
+    }
+}

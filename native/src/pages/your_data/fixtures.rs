@@ -1,0 +1,233 @@
+//! A fixture engine for the Your data page's proofs and tests: settings and
+//! folders kept in memory, never the real ones, and nothing opened, copied,
+//! cleared, exported or restored for real. A proof run (`--frame-proof`)
+//! gets it instead of the real engine; every command it hears is written,
+//! one per line, to its journal (`your-data-calls.txt` in the data folder),
+//! so a proof can tell that a control reached the engine. Its folders and
+//! backup are the ones today's fixture answers give (mock-ipc.js), so the
+//! two pages show the same words.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use scribe_core::error::CommandError;
+use scribe_core::import::{ImportReport, TranscriptImportPreview};
+
+use super::engine::{
+    Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine, default_export_name,
+};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub const DATA_DIR: &str = "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe";
+pub const LOGS_DIR: &str = "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\logs";
+pub const FAILED_DIR: &str =
+    "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\failed-recordings";
+/// Where the fixture's save dialog "saves" an export.
+pub const EXPORT_FOLDER: &str = "C:\\Users\\you\\Documents";
+
+/// The backup the fixture's open dialog "picks": twelve transcripts, two of
+/// them already here.
+pub fn backup() -> TranscriptImportPreview {
+    TranscriptImportPreview {
+        path: "C:\\Users\\you\\Documents\\scribe-export-2026-12-01.json".into(),
+        file_name: "scribe-export-2026-12-01.json".into(),
+        total: 12,
+        notes: 3,
+        dictations: 9,
+        conflicts: 2,
+        audio_paths_removed: 0,
+        metadata_corrected: 0,
+        fingerprint: "fixture-fingerprint".into(),
+    }
+}
+
+/// What the fixture's dialogs answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialogs {
+    /// A file is chosen.
+    #[default]
+    Choose,
+    /// The dialog is cancelled.
+    Cancel,
+}
+
+pub struct FixtureYourData {
+    settings: Mutex<DataSettings>,
+    dialogs: Mutex<Dialogs>,
+    /// The backup has no transcript that is already here.
+    no_conflicts: Mutex<bool>,
+    /// The next command fails with this message.
+    fail_next: Mutex<Option<String>>,
+    calls: Mutex<Vec<String>>,
+    journal: Option<PathBuf>,
+}
+
+impl FixtureYourData {
+    /// Today's defaults: history kept, dictations 30 days, notes forever,
+    /// clips saved.
+    pub fn new(journal: Option<PathBuf>) -> Self {
+        Self {
+            settings: Mutex::new(DataSettings {
+                keep_history: true,
+                keep_dictations: Some(30),
+                keep_notes: None,
+                save_clips: true,
+            }),
+            dialogs: Mutex::new(Dialogs::Choose),
+            no_conflicts: Mutex::new(false),
+            fail_next: Mutex::new(None),
+            calls: Mutex::new(Vec::new()),
+            journal,
+        }
+    }
+
+    pub fn set_settings(&self, settings: DataSettings) {
+        *lock(&self.settings) = settings;
+    }
+
+    pub fn stored(&self) -> DataSettings {
+        *lock(&self.settings)
+    }
+
+    pub fn set_dialogs(&self, dialogs: Dialogs) {
+        *lock(&self.dialogs) = dialogs;
+    }
+
+    pub fn set_no_conflicts(&self, none: bool) {
+        *lock(&self.no_conflicts) = none;
+    }
+
+    /// The next command fails with `message`.
+    pub fn fail_next(&self, message: &str) {
+        *lock(&self.fail_next) = Some(message.to_string());
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+
+    fn record(&self, call: String) -> Result<(), CommandError> {
+        log::info!("Fixture Your data engine: {call}");
+        if let Some(path) = &self.journal {
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{call}"));
+            if let Err(error) = written {
+                log::warn!(
+                    "The fixture Your data engine could not write {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        lock(&self.calls).push(call);
+        match lock(&self.fail_next).take() {
+            Some(message) => Err(CommandError::new("fixture_failure", message)),
+            None => Ok(()),
+        }
+    }
+
+    fn chosen(&self) -> bool {
+        *lock(&self.dialogs) == Dialogs::Choose
+    }
+}
+
+impl YourDataEngine for FixtureYourData {
+    fn settings(&self) -> Result<DataSettings, CommandError> {
+        self.record("settings".into())?;
+        Ok(self.stored())
+    }
+
+    fn set(&self, change: Change) -> Result<DataSettings, CommandError> {
+        let (key, value) = change.patch();
+        self.record(format!("set {key}={value}"))?;
+        let mut settings = lock(&self.settings);
+        settings.apply(change);
+        Ok(*settings)
+    }
+
+    fn data_dir(&self) -> Result<String, CommandError> {
+        self.record("data-dir".into())?;
+        Ok(DATA_DIR.into())
+    }
+
+    fn logs_dir(&self) -> Result<String, CommandError> {
+        Ok(LOGS_DIR.into())
+    }
+
+    fn failed_dir(&self) -> Result<String, CommandError> {
+        Ok(FAILED_DIR.into())
+    }
+
+    fn open(&self, folder: Folder) -> Result<(), CommandError> {
+        self.record(format!("open {}", folder.key()))
+    }
+
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.record(format!("copy {text}"))
+    }
+
+    fn clear_last_transcript(&self) -> Result<(), CommandError> {
+        self.record("clear-last".into())
+    }
+
+    fn clear_history(&self) -> Result<(), CommandError> {
+        self.record("clear-history".into())
+    }
+
+    fn export(
+        &self,
+        scope: ExportScope,
+        format: ExportFormat,
+    ) -> Result<Option<String>, CommandError> {
+        self.record(format!("export {} {}", scope.key(), format.key()))?;
+        if !self.chosen() {
+            return Ok(None);
+        }
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).expect("a day");
+        Ok(Some(format!(
+            "{EXPORT_FOLDER}\\{}",
+            default_export_name(format, day)
+        )))
+    }
+
+    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
+        self.record("preview-import".into())?;
+        if !self.chosen() {
+            return Ok(None);
+        }
+        let mut preview = backup();
+        if *lock(&self.no_conflicts) {
+            preview.conflicts = 0;
+        }
+        Ok(Some(preview))
+    }
+
+    fn restore(
+        &self,
+        path: &str,
+        replace_existing: bool,
+        fingerprint: &str,
+    ) -> Result<ImportReport, CommandError> {
+        self.record(format!("restore {path} replace={replace_existing} {fingerprint}"))?;
+        let conflicts = if *lock(&self.no_conflicts) { 0 } else { 2 };
+        Ok(if replace_existing {
+            ImportReport {
+                imported: 12 - conflicts,
+                skipped: 0,
+                replaced: conflicts,
+            }
+        } else {
+            ImportReport {
+                imported: 12 - conflicts,
+                skipped: conflicts,
+                replaced: 0,
+            }
+        })
+    }
+}
