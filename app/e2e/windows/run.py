@@ -1004,6 +1004,7 @@ user32.IsIconic.argtypes = [wintypes.HWND]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+winmm = ctypes.WinDLL("winmm")
 
 
 def ex_style(hwnd: int) -> int:
@@ -1059,6 +1060,9 @@ class FocusWatch:
         self._hooks = threading.Thread(target=self._hook_loop, daemon=True)
         self._hooks.start()
         self._ready.wait(5)
+        # A 1 ms timer resolution, so the 2 ms sampling sleep is not the
+        # default 15.6 ms tick.
+        winmm.timeBeginPeriod(1)
         self._sampler = threading.Thread(target=self._sample, daemon=True)
         self._sampler.start()
 
@@ -1140,6 +1144,7 @@ class FocusWatch:
     def stop(self) -> None:
         self._stop.set()
         self._sampler.join(5)
+        winmm.timeEndPeriod(1)
         if self.hook_thread_id:
             user32.PostThreadMessageW(self.hook_thread_id, WM_QUIT, 0, 0)
         self._hooks.join(5)
@@ -2403,6 +2408,7 @@ class Run:
             for line in watch.timeline:
                 print(f"  {line}")
             events = game.activation_events()[events_before:]
+            print(f"  the stand-in game's own activation events: {events or 'none'}")
             faults = list(watch.faults)
             if "deactivated" in events:
                 faults.append(f"the stand-in game lost activation and minimized itself (its events: {events})")
