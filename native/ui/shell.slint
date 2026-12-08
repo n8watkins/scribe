@@ -13,5 +13,6 @@ export { Theme, ThemeName, CustomColors, IconName } from "kit/kit.slint";
 // the Windows proof. The frame places the same components itself
 // (`frame/slots.slint`), so they are one compile unit with it and share its
 // types; `src/lib.rs` names them `update_ui`.
-export { NoteKind, NoteLine, UpdateAction, PanelState, OverlayPhase, OverlayState, BannerState } from "update/types.slint";
+export { NoteLinks } from "update/flow.slint";
+export { NoteKind, NoteLine, NoteRun, NoteRunKind, NoteWord, UpdateAction, PanelState, OverlayPhase, OverlayState, BannerState } from "update/types.slint";
 export { UpdateProofWindow } from "update/screens.slint";
