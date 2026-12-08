@@ -158,11 +158,14 @@ export component ScribeWindow inherits Window {
                     }
                 }
                 // `.dashboard`: 14 px of padding top and bottom, 16 px on
+                // (the media rule below aside)
                 // the left, and on the right 6 px plus the scroll bar's
                 // always-kept 10 px.
+                // A window 660 px tall or less (Compact) has 10 px instead
+                // (`@media (max-height: 660px)`).
                 main := VerticalLayout {
-                    padding-top: 14px;
-                    padding-bottom: 14px;
+                    padding-top: root.height <= 660px ? 10px : 14px;
+                    padding-bottom: root.height <= 660px ? 10px : 14px;
                     padding-left: 16px;
                     padding-right: 16px;
                     spacing: 10px;
