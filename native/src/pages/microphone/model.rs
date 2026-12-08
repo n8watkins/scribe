@@ -318,9 +318,10 @@ impl Bars {
 
     /// Drawn at rest from the start (what the first frames reach).
     pub fn at_rest() -> Self {
-        let mut bars = Self::default();
-        bars.display = [BAR_MIN_SCALE; BAR_COUNT];
-        bars
+        Self {
+            display: [BAR_MIN_SCALE; BAR_COUNT],
+            ..Self::default()
+        }
     }
 }
 
