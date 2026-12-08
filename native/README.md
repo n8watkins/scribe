@@ -23,7 +23,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
 | `src/state.rs` | What the window shows, kept up to date from engine events. |
-| `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it (and the pill) without taking the focus. |
+| `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it (and the pill) without taking the focus; the subclass that keeps the pill's tool window style when winit rewrites it. |
 | `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
 | `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
 | `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
@@ -123,6 +123,8 @@ Fifteen are real (three of them only with `--hotkeys`), two are partial and two 
   The Tauri pill also saves it after it moved itself to grow upward (Tauri reports those moves too), so the two can start a later run a few pixels apart.
 - The pill has no hover tooltip ("Click to stop - drag to move"): a Slint window has none of its own. The words are the pill's accessible description instead.
 - When the engine cannot copy a transcript, the Tauri pill writes the text with the web view's clipboard; this one logs the failure.
+- While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
+  Today's app was not checked for the same.
 - The exe has no icon, version details or manifest of its own yet.
 - An update's setup is never started.
   If the engine ever hands one over, the shell logs an error and exits with a failure.
@@ -170,8 +172,10 @@ The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"
   It is a comparison, not a gate: the fonts come from the runner's Windows image, so its pictures are not golden pictures.
   The golden pictures stay the Linux ones, drawn in bundled fonts.
 - **Dictation** builds the release exe with the test-only audio input (`--features e2e-audio`, as the Windows end-to-end job builds the Tauri app), puts the CPU build of whisper.cpp beside it and the default speech model in `SCRIBE_MODEL_DIR`, and runs `scripts/dictation.ps1`: the shell starts as at sign-in, the tray icon and its menu are read through Windows and UI Automation, dictations run from a second launch's `toggle` and from the tray menu with a WAV clip in place of the microphone, the pill is watched, clicked, copied from and dragged with real mouse input while a stand-in app (`app/e2e/windows/target.ps1`) keeps the focus and receives the pasted words, and the shell's memory is sampled at idle, while the pill animates, and idle again after.
-  It writes `report.json`, pictures of the pill and the tray menu, the pill's accessibility tree and the logs as the `native-proofs-dictation` artifact, and fails when a check fails.
-  The tray menu is opened by sending the icon's window what Windows sends it for a right click (`tray-icon`'s callback message), since a runner's tray may hide the icon in its overflow.
+  It writes `report.json`, pictures of the pill, the tray icon and its menu, the pill's accessibility tree and the logs as the `native-proofs-dictation` artifact, and fails when a check fails.
+  The icon is found where a person finds it: on the taskbar, or under "Show Hidden Icons", which the run opens with a click (Windows puts a new app's icon there, and reports that arrow's place for it, so `Shell_NotifyIconGetRect` cannot be clicked on).
+  It is right-clicked there and the menu's items are clicked; the menu is read through Windows (`MN_GETHMENU`).
+  Only when the taskbar shows no button for the icon is the menu opened with the message Windows sends the icon's window for a right click, and the report says so; the first menu check accepts only a real right-click.
 
 `gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
 
