@@ -115,18 +115,24 @@ export component GeneralPage {
     property <length> row-height: max(app.preferred-height, updates.content-height);
     property <length> content: root.top + (root.narrow ? app.preferred-height + root.gap + updates.content-height : root.row-height);
 
-    // The page and the scroll bar in the frame's 10 px gutter right of it
-    // (`.dashboard { scrollbar-gutter: stable }`), drawn only when the cards
-    // do not fit.
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding: the scroll area does too (16 px left
+    // and right, the scroll bar in the right padding's 10 px gutter,
+    // `scrollbar-gutter: stable`; to the window's bottom; and up to the top
+    // bar), so the cards' shadows are cut where today's are, not at the
+    // page's own box.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
     ScrollArea {
-        x: 0;
-        y: 0;
-        width: root.width + Theme.scrollbar;
-        height: root.height;
-        content-height: root.content;
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
         notice := InlineNotice {
-            x: 0;
-            y: 0;
+            x: root.left;
+            y: root.above;
             width: root.width;
             visible: GeneralData.error != "";
             kind: NoticeKind.error;
@@ -140,15 +146,15 @@ export component GeneralPage {
             }
         }
         app := AppCard {
-            x: 0;
-            y: root.top;
+            x: root.left;
+            y: root.above + root.top;
             width: root.card-width;
             height: root.narrow ? self.preferred-height : root.row-height;
             compact: root.compact;
         }
         updates := UpdatesPanel {
-            x: root.narrow ? 0px : root.card-width + root.gap;
-            y: root.top + (root.narrow ? app.preferred-height + root.gap : 0px);
+            x: root.left + (root.narrow ? 0px : root.card-width + root.gap);
+            y: root.above + root.top + (root.narrow ? app.preferred-height + root.gap : 0px);
             width: root.card-width;
             height: root.narrow ? self.content-height : root.row-height;
             compact: root.compact;

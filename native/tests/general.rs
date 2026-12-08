@@ -77,7 +77,10 @@ fn the_general_page_works_on_the_fixture_engines() {
     screens.load();
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
-    assert!(main.general().is_none(), "no page state before General opens");
+    assert!(
+        main.general().is_none(),
+        "no page state before General opens"
+    );
     main.navigate(Page::General);
     pump(&main);
     assert!(main.general().is_some());
@@ -104,7 +107,11 @@ fn the_general_page_works_on_the_fixture_engines() {
     for s in Switch::ALL {
         let before = engine.stored().get(s);
         let control = switch(&ui, s.label());
-        assert_eq!(control.accessible_checked(), Some(before), "{s:?} shows the stored value");
+        assert_eq!(
+            control.accessible_checked(),
+            Some(before),
+            "{s:?} shows the stored value"
+        );
         control.invoke_accessible_default_action();
         pump(&main);
         let call = format!("set {}={}", s.key(), !before);
@@ -137,15 +144,21 @@ fn the_general_page_works_on_the_fixture_engines() {
     let before = reads(&engine);
     refresh.invoke_accessible_default_action();
     pump(&main);
-    assert_eq!(reads(&engine), before + 1, "Refresh reads the settings again");
+    assert_eq!(
+        reads(&engine),
+        before + 1,
+        "Refresh reads the settings again"
+    );
     // The next save clears the line.
     switch(&ui, "Sounds").invoke_accessible_default_action();
     pump(&main);
     assert!(!says(&ui, "Could not change launch at startup."));
 
     // ---- the engine's settings events move the switches ----
-    let mut settings = AppSettings::default();
-    settings.notifications_enabled = !engine.stored().notifications;
+    let settings = AppSettings {
+        notifications_enabled: !engine.stored().notifications,
+        ..AppSettings::default()
+    };
     let expected = settings.notifications_enabled;
     main.general()
         .unwrap()
@@ -175,7 +188,10 @@ fn the_general_page_works_on_the_fixture_engines() {
         .expect("View releases")
         .invoke_accessible_default_action();
     assert!(
-        heard(&updates, "open https://github.com/n8watkins/scribe/releases"),
+        heard(
+            &updates,
+            "open https://github.com/n8watkins/scribe/releases"
+        ),
         "{:?}",
         updates.calls()
     );

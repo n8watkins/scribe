@@ -15,7 +15,10 @@ fn every_switch_names_a_stored_setting() {
         patch.insert(switch.key().into(), true.into());
         let merged = scribe_core::settings_store::merge_patch(&AppSettings::default(), &patch)
             .unwrap_or_else(|e| panic!("{}: {}", switch.key(), e.message));
-        assert!(GeneralSettings::from_settings(&merged).get(switch), "{switch:?}");
+        assert!(
+            GeneralSettings::from_settings(&merged).get(switch),
+            "{switch:?}"
+        );
     }
 }
 
@@ -28,7 +31,11 @@ fn a_flip_shows_at_once_and_waits_while_it_saves() {
     assert!(model.saving);
     // A second flip while one saves does nothing, as today's disabled
     // switches.
-    assert!(model.flip(Switch::Notifications, !model.settings.notifications).is_none());
+    assert!(
+        model
+            .flip(Switch::Notifications, !model.settings.notifications)
+            .is_none()
+    );
     // Another window's change does not undo the running save.
     model.follow(GeneralSettings::default());
     assert_eq!(model.settings.sounds, !before);
@@ -47,10 +54,16 @@ fn a_refused_save_puts_the_switch_back_and_says_why_until_the_next_save() {
     let flip = model.flip(Switch::LaunchAtStartup, true).unwrap();
     model.saved(
         flip,
-        Err(CommandError::new("autostart_failed", "Could not add Scribe to startup.")),
+        Err(CommandError::new(
+            "autostart_failed",
+            "Could not add Scribe to startup.",
+        )),
     );
     assert!(!model.settings.launch_at_startup);
-    assert_eq!(model.error.as_deref(), Some("Could not add Scribe to startup."));
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Could not add Scribe to startup.")
+    );
     // Refresh keeps it (today's `refresh` leaves `saveError`).
     model.follow(GeneralSettings::default());
     assert!(model.error.is_some());
@@ -70,10 +83,17 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     page.wait_idle();
     assert!(page.model().settings.developer);
     assert!(engine.stored().developer);
-    assert!(engine.calls().contains(&"set developerSettingsEnabled=true".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set developerSettingsEnabled=true".to_string())
+    );
 
     engine.fail_next("The settings could not be saved.");
-    page.flip(Switch::MinimizeToTray, !page.model().settings.minimize_to_tray);
+    page.flip(
+        Switch::MinimizeToTray,
+        !page.model().settings.minimize_to_tray,
+    );
     page.wait_idle();
     assert_eq!(
         page.model().settings.minimize_to_tray,
@@ -84,8 +104,10 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
         Some("The settings could not be saved.")
     );
 
-    let mut settings = AppSettings::default();
-    settings.launch_at_startup = true;
+    let settings = AppSettings {
+        launch_at_startup: true,
+        ..AppSettings::default()
+    };
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert!(page.model().settings.launch_at_startup);
 }

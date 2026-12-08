@@ -194,7 +194,10 @@ export component Card {
         border-color: Theme.p.border;
         background: Theme.card-gradient;
     }
+    // A card stretched taller than its rows (a grid row's other card)
+    // keeps them at the top, as a block does.
     VerticalLayout {
+        alignment: start;
         padding-left: root.inset + Theme.hairline;
         padding-right: root.inset + Theme.hairline;
         padding-top: (root.compact ? root.inset - 2px : root.inset) + Theme.hairline;
