@@ -118,6 +118,11 @@ export component Label {
         font-weight: root.font-weight;
         font-italic: root.italic;
         color: root.color;
+        // `Theme.text-stroke`; a zero width would be a hairline, so no
+        // stroke at all then.
+        stroke: Theme.text-stroke > 0 ? root.color : transparent;
+        stroke-width: Theme.text-stroke;
+        stroke-style: center;
         letter-spacing: root.letter-spacing;
         horizontal-alignment: root.horizontal-alignment;
         vertical-alignment: top;
@@ -156,6 +161,9 @@ export component WrapLabel {
         font-weight: root.font-weight;
         font-italic: root.italic;
         color: root.color;
+        stroke: Theme.text-stroke > 0 ? root.color : transparent;
+        stroke-width: Theme.text-stroke;
+        stroke-style: center;
         horizontal-alignment: root.horizontal-alignment;
         vertical-alignment: top;
         line-height-factor: root.line-height / (Theme.ascent + Theme.descent);

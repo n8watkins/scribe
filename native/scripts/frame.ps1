@@ -172,6 +172,36 @@ public static class Px {
       if (d > max) max = d; if (d > tol) n++; }
     return n + "," + total + "," + max;
   }
+  // Whether every pixel on the picture's four edges is the frame's own:
+  // each against the pixel two in from it, which is the same part of the
+  // frame (a title bar, a sidebar, a page). The corners Windows 11 rounds
+  // off (`corner` pixels each way) are left out. Gives
+  // "mismatches,checked,first mismatches".
+  public static string Edges(Bitmap b, int tol, int corner) {
+    int n = 0, total = 0; var first = new System.Text.StringBuilder();
+    Func<int, int, int, int, bool> same = (x1, y1, x2, y2) => {
+      var p = b.GetPixel(x1, y1); var q = b.GetPixel(x2, y2);
+      return Math.Abs(p.R - q.R) <= tol && Math.Abs(p.G - q.G) <= tol && Math.Abs(p.B - q.B) <= tol; };
+    Action<int, int, int, int, string> one = (x1, y1, x2, y2, edge) => {
+      total++;
+      if (!same(x1, y1, x2, y2)) { n++; if (n <= 6) { var p = b.GetPixel(x1, y1); var q = b.GetPixel(x2, y2); first.Append(edge + " " + x1 + "," + y1 + " #" + p.R.ToString("x2") + p.G.ToString("x2") + p.B.ToString("x2") + " beside #" + q.R.ToString("x2") + q.G.ToString("x2") + q.B.ToString("x2") + "; "); } } };
+    for (int x = corner; x < b.Width - corner; x++) { one(x, 0, x, 2, "top"); one(x, b.Height - 1, x, b.Height - 3, "bottom"); }
+    for (int y = corner; y < b.Height - corner; y++) { one(0, y, 2, y, "left"); one(b.Width - 1, y, b.Width - 3, y, "right"); }
+    return n + "," + total + "," + first.ToString();
+  }
+  // The ink of one line of text in the box (x, y, w, h), from column x0
+  // on: the pixels more than 40 from the box's background (its colour 3
+  // px in from the right, the middle row) in some channel. Gives
+  // "left,right,count,meanBrightness", or "" when there is none.
+  public static string Ink(Bitmap b, int x, int y, int w, int h, int x0) {
+    var bg = b.GetPixel(Math.Min(b.Width - 1, x + w - 3), Math.Min(b.Height - 1, y + h / 2));
+    int l = int.MaxValue, r = -1, n = 0; double sum = 0;
+    for (int cx = Math.Max(x0, x + 1); cx < Math.Min(b.Width, x + w - 2); cx++) for (int cy = y + 2; cy < Math.Min(b.Height, y + h - 2); cy++) {
+      var p = b.GetPixel(cx, cy);
+      int d = Math.Max(Math.Abs(p.R - bg.R), Math.Max(Math.Abs(p.G - bg.G), Math.Abs(p.B - bg.B)));
+      if (d > 40) { n++; sum += (p.R + p.G + p.B) / 3.0; if (cx < l) l = cx; if (cx > r) r = cx; } }
+    return n == 0 ? "" : l + "," + r + "," + n + "," + Math.Round(sum / n, 1);
+  }
   // Today's picture, the native one and where they differ (red), side by side.
   public static void SideBySide(Bitmap p, Bitmap q, int tol, string file) {
     int w = Math.Max(p.Width, q.Width), h = Math.Max(p.Height, q.Height);
@@ -333,6 +363,17 @@ function Shot-Client($h, $name) {
   }
   $bmp.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
   $bmp
+}
+# Every edge row and column of what is seen of the window is the frame's
+# own (no desktop or other window showing through a cut-off row): an
+# ordered dictionary with ok and the evidence.
+function Edge-Check($h, [string]$name, [double]$factor) {
+  Mouse-Away; Start-Sleep -Milliseconds 500
+  $bmp = Shot-Client $h "edges-$name"
+  $corner = [int][math]::Ceiling(8 * $factor) + 1
+  $r = [Px]::Edges($bmp, 10, $corner).Split(",", 3)
+  $bmp.Dispose()
+  [ordered]@{ ok = ([int]$r[0] -eq 0); said = "$($r[0]) of the $($r[1]) edge pixels differ from the frame beside them$(if ([int]$r[0]) { ' (' + $r[2] + ')' })" }
 }
 function Scale-Of($h) { (Client $h).w / [double]$script:logicalW }
 
@@ -498,6 +539,57 @@ function Run-Look {
     $worst = ($deltas | ForEach-Object { [math]::Max([math]::Max([math]::Abs($_.dx), [math]::Abs($_.dy)), [math]::Max([math]::Abs($_.dw), [math]::Abs($_.dh))) } | Measure-Object -Maximum).Maximum
     Log "look $pct%: the frame's parts are at most $worst logical px from today's"
   }
+  # The sidebar's text, measured the same way on both pictures (Midnight):
+  # each line's ink extent, how many pixels are ink and how bright they
+  # are; then the same for a few widths of the text stroke
+  # (`Theme.text-stroke`), to choose the one closest to today's.
+  $todayMid = Join-Path $Today "midnight.png"
+  if ((Test-Path $todayGeo) -and (Test-Path $todayMid)) {
+    $tg = Get-Content -Raw $todayGeo | ConvertFrom-Json
+    $todayBmp = [Drawing.Bitmap]::FromFile($todayMid)
+    $rowsToMeasure = @()
+    foreach ($e in $tg.entries) { $rowsToMeasure += ,@($e.label, $e.box, 30) }
+    foreach ($g in $tg.groups) { $rowsToMeasure += ,@("group $($g.label)", $g.box, 2) }
+    $rowsToMeasure += ,@("search placeholder", $tg.search, 26)
+    $measure = {
+      param($bmp)
+      $out = [ordered]@{}
+      foreach ($row in $rowsToMeasure) {
+        $b = $row[1]
+        $x = [int][math]::Round($b[0] * $factor); $y = [int][math]::Round($b[1] * $factor)
+        $w = [int][math]::Round($b[2] * $factor); $hh = [int][math]::Round($b[3] * $factor)
+        $s = [Px]::Ink($bmp, $x, $y, $w, $hh, ($x + [int][math]::Round($row[2] * $factor)))
+        if ($s) { $p = $s.Split(","); $out[$row[0]] = @([int]$p[0], [int]$p[1], [int]$p[2], [double]$p[3]) }
+      }
+      $out
+    }
+    $todayInk = & $measure $todayBmp
+    $sweep = New-Object System.Collections.ArrayList
+    $sideW = [int][math]::Round(190 * $factor); $barH = [int][math]::Round(32 * $factor)
+    foreach ($stroke in @("0", "0.25", "0.375", "0.5")) {
+      Request "theme midnight"; Request "stroke $stroke"
+      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 700
+      $nb = Shot-Client $h "look-$pct\native-midnight-stroke-$stroke"
+      $nativeInk = & $measure $nb
+      $d = [Px]::Diff($todayBmp, $nb, 0, $barH, $sideW, ($todayBmp.Height - $barH), 24).Split(",")
+      $runs = New-Object System.Collections.ArrayList
+      $inkToday = 0; $inkNative = 0; $worstWidth = 0
+      foreach ($k in $todayInk.Keys) {
+        if (-not $nativeInk.Contains($k)) { continue }
+        $t = $todayInk[$k]; $n = $nativeInk[$k]
+        $dw = ($n[1] - $n[0]) - ($t[1] - $t[0]); $dl = $n[0] - $t[0]
+        $inkToday += $t[2]; $inkNative += $n[2]
+        if ([math]::Abs($dw) -gt [math]::Abs($worstWidth)) { $worstWidth = $dw }
+        [void]$runs.Add([ordered]@{ line = $k; todayLeft = $t[0]; todayWidth = ($t[1] - $t[0] + 1); nativeLeft = $n[0]; nativeWidth = ($n[1] - $n[0] + 1); widthDelta = $dw; leftDelta = $dl; todayInkPixels = $t[2]; nativeInkPixels = $n[2]; todayInkBrightness = $t[3]; nativeInkBrightness = $n[3] })
+      }
+      $entry = [ordered]@{ stroke = [double]$stroke; sidebarDifferingPercent = [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2); inkPixelsNativeOverToday = if ($inkToday) { [math]::Round($inkNative / $inkToday, 3) } else { 0 }; widestRunDelta = $worstWidth; runs = $runs }
+      [void]$sweep.Add($entry)
+      Log "look $pct% text, stroke $stroke px: sidebar $($entry.sidebarDifferingPercent)% of pixels differ; native ink pixels / today's $($entry.inkPixelsNativeOverToday); widest run difference $worstWidth px"
+      $nb.Dispose()
+    }
+    $todayBmp.Dispose()
+    $report.look["text$pct"] = $sweep
+  }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { if ($_.missing) { "$($_.theme): $($_.missing)" } else { "$($_.theme): $($_.differing.whole.percent)% of pixels differ (title bar $($_.differing.titleBar.percent)%, sidebar $($_.differing.sidebar.percent)%, top bar $($_.differing.topBar.percent)%, page $($_.differing.page.percent)%)" } }) -join "; "
   Check "L" "look-$pct" "The frame in every theme beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 7)) "$($pairs.Count) themes drawn, by more than 24 of 255 in a channel; $said"
@@ -592,6 +684,19 @@ function Run-Proofs {
     $after = Client $h
     Check "T" "resize" "The window is resized from its edge" (Verdict ([math]::Abs($after.w - $before.w - 80) -le 2 -and $after.h -eq $before.h)) "a drag of 80 px right from 2 px inside the right edge changed the client area from $($before.w)x$($before.h) to $($after.w)x$($after.h)"
     Drag-From ($after.x + $after.w - 2) ($after.y + [int]($after.h / 2)) -80 0
+  }
+
+  Try-Check "T" "frame-edges" "Every edge of the window is the frame's own, restored and maximized" {
+    [void](Bring-Front $h)
+    $restored = Edge-Check $h "100-restored" 1
+    $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
+    $c = Client $h; $wa = [W]::WorkArea()
+    $fills = ($c.x -eq $wa.L) -and ($c.y -eq $wa.T) -and ($c.w -eq ($wa.R - $wa.L)) -and ($c.h -eq ($wa.B - $wa.T))
+    $o = Outer $h
+    $maxEdges = Edge-Check $h "100-maximized" 1
+    $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
+    $back = Client $h
+    Check "T" "frame-edges" "Every edge of the window is the frame's own, restored and maximized" (Verdict ($restored.ok -and $maxEdges.ok -and $fills)) "restored at $($back.w)x$($back.h): $($restored.said); maximized, the client area is $($c.x),$($c.y) $($c.w)x$($c.h) and the work area $($wa.L),$($wa.T) to $($wa.R),$($wa.B) (equal: $fills; the window's rectangle $(Rect-Text $o)): $($maxEdges.said)"
   }
 
   # ---- S: the sidebar ----------------------------------------------------------
@@ -837,10 +942,15 @@ function Run-Proofs {
       Press K @("Ctrl"); Press Escape
       Press Tab -times 5; Press Enter; $t1 = Page-Title $h
       $e = Entry $h "Hotkeys"; $p = Center $e; Click-At $p[0] $p[1]; $t2 = Page-Title $h
+      $edges = Edge-Check $h "$pct-restored" $factor
+      $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
+      $mc = Client $h
+      $fills = ($mc.x -eq $wa.L) -and ($mc.y -eq $wa.T) -and ($mc.w -eq ($wa.R - $wa.L)) -and ($mc.h -eq ($wa.B - $wa.T))
+      $maxEdges = Edge-Check $h "$pct-maximized" $factor
       Mouse-Away
       Stop-Shell
-      $ok = $sizeOk -and ($parts.Count -eq 5) -and ($off -le 1.5) -and ($t1 -eq "Home") -and ($t2 -eq "Hotkeys") -and ($colors -gt 12)
-      Check "X" "scale-$pct" "The frame at $pct%" (Verdict $ok) "client $($c.w)x$($c.h) (a first opening wants $($want -join 'x') logical, $([math]::Round($want[0] * $factor))x$([math]::Round($want[1] * $factor)) pixels); the parts measured are at most $([math]::Round($off, 2)) logical px from where they are at 100%; Tab five times and Enter opened '$t1', a click on Hotkeys '$t2'"
+      $ok = $sizeOk -and ($parts.Count -eq 5) -and ($off -le 1.5) -and ($t1 -eq "Home") -and ($t2 -eq "Hotkeys") -and ($colors -gt 12) -and $edges.ok -and $maxEdges.ok -and $fills
+      Check "X" "scale-$pct" "The frame at $pct%" (Verdict $ok) "client $($c.w)x$($c.h) (a first opening wants $($want -join 'x') logical, $([math]::Round($want[0] * $factor))x$([math]::Round($want[1] * $factor)) pixels); the parts measured are at most $([math]::Round($off, 2)) logical px from where they are at 100%; Tab five times and Enter opened '$t1', a click on Hotkeys '$t2'; edges restored: $($edges.said); maximized the client area is $($mc.x),$($mc.y) $($mc.w)x$($mc.h) (the work area: $fills), edges: $($maxEdges.said)"
     }
     if ($script:proc) { Stop-Shell }
   }

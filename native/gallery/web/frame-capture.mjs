@@ -101,6 +101,33 @@ for (const theme of THEMES) {
           heading: box(document.querySelector(".topbar h1")),
           start: box(document.querySelector(".topbar-actions .primary-button")),
           font: getComputedStyle(document.querySelector(".nav-item")).fontFamily,
+          // The text's look as today's draws it, for the comparison with
+          // what the Slint frame asks for.
+          styles: (() => {
+            const pick = (el, pseudo) => {
+              if (!el) return null;
+              const s = getComputedStyle(el, pseudo);
+              return { color: s.color, fontSize: s.fontSize, fontWeight: s.fontWeight, letterSpacing: s.letterSpacing, fontFamily: s.fontFamily, textTransform: s.textTransform, lineHeight: s.lineHeight };
+            };
+            return {
+              entry: pick(document.querySelector(".nav-item:not(.active)")),
+              activeEntry: pick(document.querySelector(".nav-item.active")),
+              groupHeading: pick(document.querySelector(".nav-group-label")),
+              searchPlaceholder: pick(document.querySelector(".settings-search-field input"), "::placeholder"),
+              searchKey: pick(document.querySelector(".settings-search-field kbd")),
+              heading: pick(document.querySelector(".topbar h1")),
+              brand: pick(document.querySelector(".titlebar-brand")),
+            };
+          })(),
+          // Each entry's text run: the box of its text node, in CSS pixels.
+          textRuns: [...document.querySelectorAll(".nav-item")].map((b) => {
+            const node = [...b.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+            if (!node) return null;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const r = range.getBoundingClientRect();
+            return { label: node.textContent.trim(), box: [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100) };
+          }),
         };
       }),
     );

@@ -63,12 +63,16 @@ pub fn select_backend() -> Result<(), slint::PlatformError> {
         .with_winit_window_attributes_hook(|attributes| {
             if crate::pill_window::creating() {
                 crate::pill_window::window_attributes(attributes)
-            } else {
+            } else if CREATING_FRAME.get() {
+                // The main window: unseen until it has its frame
+                // (`win::frame_window`, which also keeps the shadow).
                 #[cfg(windows)]
                 let attributes = {
                     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
                     attributes.with_undecorated_shadow(true)
                 };
+                attributes.with_active(false).with_visible(false)
+            } else {
                 attributes.with_active(false)
             }
         })
@@ -281,6 +285,9 @@ struct Inner {
 }
 
 thread_local! {
+    /// Set while the main window's native window is being made, for the
+    /// backend's window attributes hook (`select_backend`).
+    static CREATING_FRAME: Cell<bool> = const { Cell::new(false) };
     /// The window, for calls that arrive from other threads through the
     /// event loop ([`FramePort`]).
     static FRAME: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
@@ -547,18 +554,38 @@ impl Inner {
         if on_winit() {
             watch_ctrl_k(&ui);
         }
-        ui.show()?;
+        // Made unseen (`select_backend`): it is shown once it has its frame.
+        // Slint makes the native window after `show` returns, so the hook
+        // keeps saying so until it exists.
+        CREATING_FRAME.set(on_winit());
+        if let Err(error) = ui.show() {
+            CREATING_FRAME.set(false);
+            return Err(error);
+        }
         if on_winit() {
             // winit makes the native window on its next turn of the event
-            // loop, not in `show`: maximizing it and bringing it forward wait
-            // for it (the Stage 3 proof saw a window shown behind, unasked).
+            // loop, not in `show`: its frame, maximizing it and showing it
+            // wait for it (the Stage 3 proof saw a window shown behind,
+            // unasked, when they did not).
             let weak = ui.as_weak();
             let spawned = slint::spawn_local(async move {
                 use slint::winit_030::WinitWindowAccessor;
-                let Some(ui) = weak.upgrade() else { return };
-                if let Err(error) = ui.window().winit_window().await {
+                let Some(ui) = weak.upgrade() else {
+                    CREATING_FRAME.set(false);
+                    return;
+                };
+                let made = ui.window().winit_window().await;
+                CREATING_FRAME.set(false);
+                if let Err(error) = made {
                     log::warn!("The main window was never made: {error}");
                     return;
+                }
+                #[cfg(windows)]
+                if let Some(window) = crate::win::hwnd_of(ui.window()) {
+                    crate::win::frame_window(window);
+                    if !maximize && !focus {
+                        crate::win::show_inactive(window);
+                    }
                 }
                 if maximize {
                     ui.window().set_maximized(true);
@@ -613,6 +640,10 @@ impl Inner {
                 .filter(|scale| *scale > 0.0)
                 .unwrap_or(monitor_scale);
             let bar = (32.0 * scale).round() as i32;
+            // The window's rectangle holds invisible borders around what is
+            // seen (`win::frame_window`); winit sizes a frameless window as
+            // if it had none, so it is given the whole rectangle.
+            let (left, top, right, bottom) = crate::win::frame_insets(crate::win::primary_dpi());
             let (rect, maximized) = match self.remembered.get() {
                 Some(remembered) => (
                     placement::reopen_at(remembered.rect, bar, &crate::win::work_areas(), primary),
@@ -628,7 +659,15 @@ impl Inner {
                         (w * f64::from(scale)).round() as i32,
                         (h * f64::from(scale)).round() as i32,
                     );
-                    (placement::centered(size, primary), false)
+                    // What is seen goes in the middle.
+                    let seen = placement::centered(size, primary);
+                    let rect = crate::place::Rect {
+                        x: seen.x - left,
+                        y: seen.y - top,
+                        w: seen.w + left + right,
+                        h: seen.h + top + bottom,
+                    };
+                    (rect, false)
                 }
             };
             ui.window()
@@ -932,6 +971,13 @@ impl Inner {
                     look.developer = *on == "on";
                     self.set_look(look);
                 }
+                // The text stroke (`Theme.text-stroke`), for the look
+                // proof's measurements.
+                ("stroke", [px]) => {
+                    if let (Ok(px), Some(ui)) = (px.parse::<f32>(), self.window.borrow().as_ref()) {
+                        ui.global::<Theme>().set_text_stroke(px);
+                    }
+                }
                 // The "DEV" badge, off for pictures beside today's stable
                 // window.
                 ("badge", [on]) => {
@@ -950,7 +996,7 @@ impl Inner {
                         h.parse::<f32>(),
                         self.window.borrow().as_ref(),
                     ) {
-                        ui.window().set_size(slint::LogicalSize::new(w, h));
+                        set_seen_size(ui, w, h);
                     }
                 }
                 ("dialog", [kind]) => {
@@ -1022,6 +1068,23 @@ fn watch_ctrl_k(ui: &ScribeWindow) {
         }
         EventResult::Propagate
     });
+}
+
+/// Sizes the window so what is seen of it is `w` by `h` logical pixels:
+/// winit is given the invisible borders too (`win::frame_window`).
+fn set_seen_size(ui: &ScribeWindow, w: f32, h: f32) {
+    #[cfg(windows)]
+    if let Some(window) = crate::win::hwnd_of(ui.window()) {
+        let scale = ui.window().scale_factor();
+        let dpi = (crate::win::scale(window) * 96.0).round() as u32;
+        let (left, top, right, bottom) = crate::win::frame_insets(dpi);
+        ui.window().set_size(slint::PhysicalSize::new(
+            ((w * scale).round() as i32 + left + right) as u32,
+            ((h * scale).round() as i32 + top + bottom) as u32,
+        ));
+        return;
+    }
+    ui.window().set_size(slint::LogicalSize::new(w, h));
 }
 
 /// Asks the window to close as Windows does (Alt+F4, the taskbar), so every

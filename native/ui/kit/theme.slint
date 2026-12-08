@@ -360,6 +360,13 @@ export global Theme {
     // asks for the weight DirectWrite would take (measured on Windows,
     // Stage 1c). On by default, for Segoe UI.
     in-out property <bool> static-weights: true;
+    // A stroke in the text's own color around every glyph, over its fill
+    // (0: none). Slint's software renderer draws glyphs unhinted at quarter
+    // pixel positions and blends their edges without gamma, so light text
+    // on a dark face comes out thinner and dimmer than DirectWrite draws it
+    // in WebView2; the main window sets this on Windows to the width the
+    // Stage 3 look proof measured closest to today's (`window.rs`).
+    in-out property <length> text-stroke: 0px;
     // The browser's monospace font (`kbd`, `code`): Consolas on Windows,
     // with its Windows ascent and descent (1884 and 514 of 2048, which
     // WebView2 measures too); the gallery sets DejaVu Sans Mono, which
