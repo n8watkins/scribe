@@ -439,13 +439,16 @@ function Run-Look {
     if (Test-Path $todayFile) {
       $todayBmp = [Drawing.Bitmap]::FromFile($todayFile)
       $pair.today = @($todayBmp.Width, $todayBmp.Height)
-      $bar = [int][math]::Round(32 * $factor); $side = [int][math]::Round(190 * $factor)
+      # (A comma binds tighter than a minus in PowerShell: every sum is in
+      # parentheses.)
+      $bar = [int][math]::Round(32 * $factor); $side = [int][math]::Round(190 * $factor); $top = [int][math]::Round(52 * $factor)
+      $tw = $todayBmp.Width; $th = $todayBmp.Height
       $regions = [ordered]@{
-        whole = @(0, 0, $todayBmp.Width, $todayBmp.Height)
-        titleBar = @(0, 0, $todayBmp.Width, $bar)
-        sidebar = @(0, $bar, $side, $todayBmp.Height - $bar)
-        topBar = @($side, $bar, $todayBmp.Width - $side, [int][math]::Round(52 * $factor))
-        page = @($side, $bar + [int][math]::Round(52 * $factor), $todayBmp.Width - $side, $todayBmp.Height - $bar - [int][math]::Round(52 * $factor))
+        whole = @(0, 0, $tw, $th)
+        titleBar = @(0, 0, $tw, $bar)
+        sidebar = @(0, $bar, $side, ($th - $bar))
+        topBar = @($side, $bar, ($tw - $side), $top)
+        page = @($side, ($bar + $top), ($tw - $side), ($th - $bar - $top))
       }
       $pair.differing = [ordered]@{}
       foreach ($k in $regions.Keys) {

@@ -47,11 +47,17 @@ fn type_text(ui: &Ui, text: &str) {
 }
 
 fn ctrl_k(ui: &Ui) {
+    ctrl_with(ui, "k");
+}
+
+/// Ctrl and a key, as `text` arrives with Ctrl held (on Windows the
+/// control character: U+000B for K).
+fn ctrl_with(ui: &Ui, text: &str) {
     let control: slint::SharedString = Key::Control.into();
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: control.clone(),
     });
-    press(ui, "k");
+    press(ui, text.to_string());
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: control });
     slint::platform::update_timers_and_animations();
@@ -185,8 +191,8 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(ui.get_page_title(), "General");
     assert_eq!(ui.get_landed_on(), "Minimize to tray");
     assert_eq!(search_value(&ui), "", "the query went");
-    // Down picks the next result.
-    ctrl_k(&ui);
+    // Down picks the next result. (Ctrl+K as Windows sends it.)
+    ctrl_with(&ui, "\u{b}");
     type_text(&ui, "retention");
     press(&ui, Key::DownArrow);
     press(&ui, Key::Return);

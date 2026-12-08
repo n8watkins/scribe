@@ -84,6 +84,8 @@ export component TitleBar {
     brand := HorizontalLayout {
         x: 11px;
         y: 0;
+        // Its own width: a layout outside a layout takes its parent's.
+        width: self.preferred-width;
         height: parent.height - 1px;
         spacing: 7px;
         Image {
@@ -126,6 +128,7 @@ export component TitleBar {
     buttons := HorizontalLayout {
         x: parent.width - self.width;
         y: 0;
+        width: 3 * 44px;
         height: parent.height - 1px;
         WindowButton {
             icon: IconName.minus;

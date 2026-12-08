@@ -79,6 +79,12 @@ export component ScribeWindow inherits Window {
             sidebar.focus-search();
         }
     }
+    // Ctrl+K. With Ctrl held Windows gives the key's control character
+    // (U+000B for K), which is what winit passes on.
+    pure function ctrl-k(event: KeyEvent) -> bool {
+        return event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K" || event.text == "\u{b}");
+    }
+
     // A result was chosen: the search empties and lets go of the focus.
     public function search-done() {
         sidebar.search-done();
@@ -99,17 +105,18 @@ export component ScribeWindow inherits Window {
     keys := FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
-        key-pressed(event) => {
-            if event.modifiers.control && (event.text == "k" || event.text == "K") {
+        // Before the focused control sees it, so Ctrl+K reaches the search
+        // from a field too (a field would take the K).
+        capture-key-pressed(event) => {
+            if root.ctrl-k(event) {
                 root.focus-search();
                 return accept;
             }
             return reject;
         }
-        capture-key-pressed(event) => {
-            // Ctrl+K reaches the search from a field too (a field would
-            // take the K).
-            if event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K") {
+        // And when the window itself holds the focus.
+        key-pressed(event) => {
+            if root.ctrl-k(event) {
                 root.focus-search();
                 return accept;
             }

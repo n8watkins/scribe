@@ -65,11 +65,12 @@ export component Sidebar {
         width: parent.width - 1px;
         height: parent.height;
         content-height: column.preferred-height;
+        // 190 px less the line, the left padding and the scroll bar's
+        // gutter: 169 px for the search and the entries.
         column := VerticalLayout {
-            x: 0;
+            x: 10px;
             y: 0;
-            width: parent.width;
-            padding-left: 10px;
+            width: root.width - 1px - 10px - Theme.scrollbar;
             padding-top: 10px;
             padding-bottom: 10px;
             spacing: 10px;

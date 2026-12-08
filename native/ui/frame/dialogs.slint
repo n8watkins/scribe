@@ -160,6 +160,9 @@ export component DialogHost {
     property <bool> info: root.spec.cancel == "";
 
     ModalScrim {
+        // Over the whole window, title bar included.
+        width: 100%;
+        height: 100%;
         dismissed => {
             if root.info {
                 root.answered(true);

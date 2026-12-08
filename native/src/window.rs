@@ -936,6 +936,19 @@ fn reveal(ui: &ScribeWindow) {
     #[cfg(windows)]
     if let Some(window) = crate::win::hwnd_of(ui.window()) {
         crate::win::show_active(window);
+        if !crate::win::is_foreground(window) {
+            // Windows refuses the foreground to a process the user is not
+            // working in: a second launch hands over from another process
+            // (the Stage 3 proof saw the window open behind). winit's own
+            // focus call takes it as the Tauri shell's `set_focus` does.
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|window| window.focus_window());
+            log::info!(
+                "The main window asked for the foreground again; in front now: {}",
+                crate::win::is_foreground(window)
+            );
+        }
         return;
     }
     if let Err(error) = ui.show() {
