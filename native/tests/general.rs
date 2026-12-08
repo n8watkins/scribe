@@ -216,4 +216,35 @@ fn the_general_page_works_on_the_fixture_engines() {
     pump(&main);
     assert!(!main.is_open());
     assert!(main.general().is_none());
+
+    // ---- a proof run's requests (`--frame-proof`, scripts/general.ps1) ----
+    let dir = tempfile::tempdir().unwrap();
+    let proof = MainWindow::new(true, Arc::new(ShellState::new()), Some(dir.path().into()));
+    proof.open_without_focus().unwrap();
+    let ui = proof.window().unwrap();
+    proof.navigate(Page::General);
+    pump(&proof);
+    let request = |line: &str| {
+        std::fs::write(dir.path().join(scribe_native::window::REQUEST_FILE), line).unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(250));
+        slint::platform::update_timers_and_animations();
+        pump(&proof);
+    };
+    request("general-fail The settings file is busy.");
+    request("general-flip launchAtStartup on");
+    assert!(says(&ui, "The settings file is busy."));
+    assert_eq!(
+        switch(&ui, "Launch at startup").accessible_checked(),
+        Some(false),
+        "the refused switch is back"
+    );
+    let journal =
+        std::fs::read_to_string(dir.path().join(scribe_native::window::GENERAL_CALLS_FILE))
+            .unwrap();
+    assert_eq!(
+        journal.lines().collect::<Vec<_>>(),
+        ["settings", "set launchAtStartup=true"]
+    );
+    proof.close();
+    pump(&proof);
 }

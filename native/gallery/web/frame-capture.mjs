@@ -35,14 +35,28 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --update-states, also the General page in Midnight and Daylight, in
+// each state the native proof pictures (native/scripts/general.ps1 -Look):
+//
+//   <out>/general/<scene>-<theme>.png   default, update (the engine's
+//                                       "available" state), error (a refused
+//                                       save of Launch at startup), compact
+//                                       (960 x 660), narrow (860 x 660);
+//   <out>/general/geometry.json         where the page's parts are, in CSS
+//                                       pixels, per scene.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]]
+//
+// --only-history leaves out the frame and the update screens (the 125
+// percent look, which has no frame pictures); the pages are still pictured.
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import * as general from "./general-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -251,5 +265,34 @@ if (HISTORY) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
+}
+
+if (UPDATE_STATES) {
+  const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
+  const dir = path.join(OUT, "general");
+  mkdirSync(dir, { recursive: true });
+  const generalGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of general.SCENES) {
+      const [width, height] = general.sizeOf(scene, WIDTH, HEIGHT);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...general.scenarioFor(scene, states) };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await general.stage(page, scene, width, height);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") generalGeometry[scene] = { size: [width, height], ...(await general.geometry(page)) };
+      console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
+    }
+  }
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(generalGeometry, null, 2));
 }
 await browser.close().catch(() => {});
