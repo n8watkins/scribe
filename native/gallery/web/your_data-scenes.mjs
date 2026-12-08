@@ -17,6 +17,9 @@ export const SCENES = ["default", "history-off", "error", "exported", "restore",
 // is pictured only: today's check box takes the `input` rule's full width
 // and 28 px height (App.css), which the native dialog does not copy.
 export const MEASURED = SCENES.filter((s) => s !== "restore-replace");
+// The scenes the Windows look draws, each at that run's window size (1120 x
+// 760 at 100 and 125 percent, the Compact 960 x 660 at 150).
+export const WINDOW_SCENES = SCENES.filter((s) => s !== "compact" && s !== "narrow");
 export const SIZES = { compact: [960, 660], narrow: [860, 660] };
 export const sizeOf = (scene) => SIZES[scene] ?? [1120, 760];
 
