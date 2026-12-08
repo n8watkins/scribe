@@ -8,10 +8,11 @@
 //! `--fonts` draws the cells in the machine's own fonts instead of the
 //! bundled ones: the file is what the capture of today's window wrote
 //! (`web/capture.mjs`, `fonts.json`), with the families WebView2 drew and
-//! the ascent and descent it measured for them. The first family of each
-//! list that Slint finds here is used, and what was chosen and how it
-//! probed is written to `<folder>/kit-fonts.json`. A font that cannot be
-//! found is an error: the pictures would silently be in a fallback font.
+//! the ascent and descent it measured for them. Of each list, the first
+//! family that Slint draws as wide as WebView2 measured it is used (the
+//! same width for the same words is the same font), and what was chosen
+//! and how each family probed is written to `<folder>/kit-fonts.json`. No
+//! match is an error: the pictures would silently be in another font.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -58,14 +59,26 @@ fn font_from(
     let mut chosen = None;
     for family in &families {
         let probe = probe_font(family)?;
+        // How wide today's window drew the probe text in this family
+        // (`probe` in the fonts file). The same width here means the same
+        // font, also when it is the font Slint falls back to (Segoe UI on
+        // Windows), which a family that does not exist is drawn in too.
+        let today = entry
+            .get("probe")
+            .and_then(|p| p.get(family))
+            .and_then(|w| w.get(0))
+            .and_then(serde_json::Value::as_f64);
+        let same_width = today.is_some_and(|w| (w - f64::from(probe.widths[0])).abs() <= 1.5);
         tried.push(serde_json::json!({
             "family": family,
             "differsFromFallback": probe.differs_from_fallback,
+            "todayWidthAt400": today,
+            "sameWidthAsToday": same_width,
             "widthAt400": probe.widths[0],
             "widthAt700": probe.widths[1],
             "widthAt800": probe.widths[2],
         }));
-        if chosen.is_none() && probe.differs_from_fallback {
+        if chosen.is_none() && (same_width || (today.is_none() && probe.differs_from_fallback)) {
             chosen = Some(family.clone());
         }
     }
@@ -80,7 +93,7 @@ fn font_from(
     );
     let family = chosen.ok_or_else(|| {
         format!(
-            "Slint found none of the {key} families {families:?} on this machine (each is drawn as a family that does not exist is)"
+            "Slint drew none of the {key} families {families:?} as today's window does on this machine (the probe text has another width, or the family is drawn as one that does not exist)"
         )
     })?;
     Ok(Font {

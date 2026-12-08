@@ -131,6 +131,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "The build of today's app failed" }
           $exe = Get-Item "../target/release/Scribe Dev.exe"
           "SCRIBE_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DEBUG_CONFIG=$debugConfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Resolve the native lock for Scribe's own crates
         run: cargo fetch --manifest-path native/Cargo.toml
@@ -148,30 +149,51 @@ jobs:
           "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Every control and state from today's app, then the same from the
-      # kit over the same backdrops and in the fonts WebView2 drew, at 100%
-      # and 150%, in the default theme and Pewter.
+      # kit over the same backdrops and in the fonts WebView2 drew, in the
+      # default theme and Pewter: at 100%, the runner's own display scale,
+      # and at 150%. A real window's WebView2 draws at its display's scale
+      # whatever a debugger asks, so for 150% the app is built again with
+      # WebView2 told to draw at 1.5 (`--force-device-scale-factor`), which
+      # is what it does on a display set to 150%.
       - name: Capture today's app and the kit
         shell: pwsh
         run: |
           $gallery = "native\target\release\scribe-native-gallery.exe"
-          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
-          try {
-            foreach ($set in @(@("100", "1"), @("150", "1.5"))) {
-              $web = "$env:LOOK\web\$($set[0])"; $kit = "$env:LOOK\kit\$($set[0])"
+          function Capture([string]$percent, [string]$scale) {
+            $web = "$env:LOOK\web\$percent"; $kit = "$env:LOOK\kit\$percent"
+            $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+            try {
               foreach ($theme in @("midnight", "daylight")) {
-                node native/gallery/web/capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $web --scale $set[1] --theme $theme
-                if ($LASTEXITCODE -ne 0) { throw "Capturing today's app failed ($($set[0])%, $theme)" }
-              }
-              foreach ($theme in @("midnight", "daylight")) {
-                & $gallery --out $kit --scale $set[1] --theme $theme --backdrops "$web\backdrops.json" --fonts "$web\fonts.json"
-                if ($LASTEXITCODE -ne 0) { throw "Drawing the kit failed ($($set[0])%, $theme)" }
+                node native/gallery/web/capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $web --scale $scale --theme $theme
+                if ($LASTEXITCODE -ne 0) { throw "Capturing today's app failed ($percent%, $theme)" }
               }
             }
+            finally {
+              if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+              Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep -Seconds 3
+            }
+            foreach ($theme in @("midnight", "daylight")) {
+              & $gallery --out $kit --scale $scale --theme $theme --backdrops "$web\backdrops.json" --fonts "$web\fonts.json"
+              if ($LASTEXITCODE -ne 0) { throw "Drawing the kit failed ($percent%, $theme)" }
+            }
           }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+          Capture "100" "1"
+
+          $overlay = Get-Content $env:DEBUG_CONFIG -Raw | ConvertFrom-Json
+          foreach ($window in $overlay.app.windows) { $window.additionalBrowserArgs += " --force-device-scale-factor=1.5" }
+          $scaledConfig = "$env:RUNNER_TEMP\tauri.webview-debug-150.conf.json"
+          $overlay | ConvertTo-Json -Depth 20 | Set-Content $scaledConfig -Encoding utf8
+          Push-Location app
+          try {
+            npm run tauri -- build --no-bundle `
+              --config src-tauri/tauri.dev-flavor.conf.json `
+              --config src-tauri/tauri.e2e.conf.json `
+              --config $scaledConfig
+            if ($LASTEXITCODE -ne 0) { throw "The build of today's app at 150% failed" }
           }
+          finally { Pop-Location }
+          Capture "150" "1.5"
 
       - name: Measure every pair
         shell: pwsh

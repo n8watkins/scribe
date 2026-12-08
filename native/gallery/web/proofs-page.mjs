@@ -190,9 +190,13 @@ const sections = ORDER.map((control) => {
 const toc = ORDER.map((c) => `<a href="#${c}">${esc(TITLES[c] ?? c)}</a>`).join("");
 
 // ---- the window's own pictures ---------------------------------------------
-const shot = (file, caption, zoom = 1) => {
+// `top` shows only that many picture rows from the top (the editor's
+// pictures are of its whole box; its text is in the first lines).
+const shot = (file, caption, zoom = 1, top = 0) => {
   const tag = img(path.join(WINDOW, file), caption, zoom);
-  return tag ? `<figure class="shot"><figcaption>${esc(caption)}</figcaption>${tag}</figure>` : "";
+  if (!tag) return "";
+  const body = top ? `<div class="crop" style="max-height: ${top * zoom}px">${tag}</div>` : tag;
+  return `<figure class="shot"><figcaption>${esc(caption)}</figcaption>${body}</figure>`;
 };
 const scaleShots = ["100", "125", "150", "200"].map((s) => shot(`scale-${s}.png`, `Started at ${s}%: the whole client area, one picture pixel to one screen pixel`)).join("");
 const changeShots = ["125", "150", "200", "100"].map((s) => shot(`scale-change-${s}.png`, `Changed to ${s}% while open`)).join("");
@@ -260,6 +264,7 @@ figcaption { font-size: 12px; color: var(--muted); }
 figure img { display: block; image-rendering: pixelated; }
 .shot { margin: 10px 0; }
 .shot img { border: 1px solid var(--line); }
+.crop { overflow: hidden; max-width: 540px; }
 .shots { display: flex; flex-wrap: wrap; gap: 12px 20px; }
 .none { color: var(--muted); font-size: 13px; font-style: italic; }
 details { margin-top: 8px; }
@@ -289,7 +294,8 @@ ${list(LOOK_NOTES.summary(results, { l100, l150, fontsWeb, fontsKit, LINUX_ROUND
 </section>
 
 <section id="text"><h2>Proof C in detail: the editor</h2>
-<div class="shots">${shot("editor-selection.png", "Everything selected (twice the size)", 2)}${shot("editor-no-selection.png", "No selection", 2)}${shot("editor-caret-a.png", "Caret, one moment", 2)}${shot("editor-caret-b.png", "Caret, another moment", 2)}</div>
+<p class="note">The top of the editor, each picture pixel shown as three screen pixels.</p>
+<div class="shots">${shot("editor-selection.png", "Everything selected with Ctrl+A", 3, 26)}${shot("editor-no-selection.png", "After Ctrl+End: no selection", 3, 26)}${shot("editor-caret-a.png", "The caret, one moment", 3, 26)}${shot("editor-caret-b.png", "The caret, a moment later", 3, 26)}</div>
 <div class="shots">${shot("text-non-ascii.png", "Accented and Chinese characters sent as key events")}</div>
 </section>
 

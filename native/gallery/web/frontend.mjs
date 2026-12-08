@@ -122,7 +122,12 @@ export async function attachApp(browser, scenario = {}, scale = 1) {
     page.on("pageerror", (e) => console.error("page error:", e.message));
   }
   const { cdp } = state;
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 960, height: 680, deviceScaleFactor: scale, mobile: false });
+  // The layout's size only. The scale is never emulated (0 keeps the real
+  // one): a real window's WebView2 keeps drawing at its own scale whatever
+  // is asked here, so the pictures came out at 100%. The app must already
+  // be drawing at `scale`: 1 on the runner's display, or a build started
+  // with `--force-device-scale-factor` for another.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 960, height: 680, deviceScaleFactor: 0, mobile: false });
   // `:focus` and its ring are drawn although the window is not the one in
   // front on the runner's desktop.
   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -139,8 +144,12 @@ export async function attachApp(browser, scenario = {}, scale = 1) {
     fetch: String(window.fetch).slice(0, 60),
     internals: Object.keys(window.__TAURI_INTERNALS__ || {}).join(","),
     url: location.href,
+    scale: window.devicePixelRatio,
+    size: [window.innerWidth, window.innerHeight],
   }));
   if (!seen.answered) throw new Error(`The fixture answered no command in the real app, so its page is talking to the real backend: ${JSON.stringify(seen)}`);
+  if (Math.abs(seen.scale - scale) > 0.001) throw new Error(`The app draws at ${seen.scale * 100}%, not the ${scale * 100}% asked for: its pictures would be the wrong size`);
+  if (seen.size[0] !== 960 || seen.size[1] !== 680) throw new Error(`The page is laid out at ${seen.size.join(" x ")}, not 960 x 680`);
   return page;
 }
 
@@ -179,5 +188,20 @@ export async function drawnFont(page, selector) {
     const m = g.measureText("Hxg");
     return { css: style.fontFamily, weight: style.fontWeight, size: style.fontSize, ascent: m.fontBoundingBoxAscent, descent: m.fontBoundingBoxDescent };
   });
-  return { ...measured, units: 2048, platform: fonts.map((f) => ({ family: f.familyName, postScriptName: f.postScriptName, glyphs: f.glyphCount })) };
+  // How wide the gallery's probe text is in each of those families here, at
+  // 40 px and weights 400, 700 and 800 (`FontProbe` in ui/gallery.slint):
+  // Slint finding the same widths is how the gallery knows it drew the same
+  // font, also when that font is the one it falls back to.
+  const probe = await page.evaluate((families) => {
+    const g = document.createElement("canvas").getContext("2d");
+    const out = {};
+    for (const family of families) {
+      out[family] = [400, 700, 800].map((weight) => {
+        g.font = `${weight} 40px "${family}"`;
+        return g.measureText("Handgloves 0123 Qq").width;
+      });
+    }
+    return out;
+  }, [...new Set(fonts.map((f) => f.familyName))]);
+  return { ...measured, units: 2048, probe, platform: fonts.map((f) => ({ family: f.familyName, postScriptName: f.postScriptName, glyphs: f.glyphCount })) };
 }
