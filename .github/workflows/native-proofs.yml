@@ -69,7 +69,7 @@ env:
   # jobs (`shared-key: native`): a pull request restores main's and saves
   # none of its own, so every new pull request starts warm and the repo's
   # 10 GB of cache is not spent on one copy per pull request.
-  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/native-proofs-warm' }}
 
 concurrency:
   group: native-proofs-${{ github.event.pull_request.number || github.ref }}
