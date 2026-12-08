@@ -65,7 +65,10 @@ using System; using System.Drawing; using System.Drawing.Imaging; using System.R
 public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
+  // The scheme's name as a raw pointer: as a string field the marshaler
+  // frees what SPI_GETHIGHCONTRAST hands back, which Windows owns, and the
+  // process died a moment later with no message (two runs of this proof).
+  [StructLayout(LayoutKind.Sequential)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public IntPtr lpszDefaultScheme; }
   public delegate bool EnumProc(IntPtr h, IntPtr p);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr p);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -102,8 +105,11 @@ public static class W {
   // High Contrast on (the "High Contrast Black" scheme) or off.
   public static bool HighContrast(bool on) {
     var hc = new HIGHCONTRAST(); hc.cbSize = (uint)Marshal.SizeOf(typeof(HIGHCONTRAST));
-    hc.dwFlags = on ? 1u : 0u; hc.lpszDefaultScheme = on ? "High Contrast Black" : null;
-    return SystemParametersInfo(0x0043, hc.cbSize, ref hc, 3);
+    hc.dwFlags = on ? 1u : 0u;
+    IntPtr scheme = on ? Marshal.StringToHGlobalUni("High Contrast Black") : IntPtr.Zero;
+    hc.lpszDefaultScheme = scheme;
+    try { return SystemParametersInfo(0x0043, hc.cbSize, ref hc, 3); }
+    finally { if (scheme != IntPtr.Zero) Marshal.FreeHGlobal(scheme); }
   }
   public static bool HighContrastOn() {
     var hc = new HIGHCONTRAST(); hc.cbSize = (uint)Marshal.SizeOf(typeof(HIGHCONTRAST));
@@ -838,6 +844,8 @@ function Run-Proofs {
     }
     if ($script:proc) { Stop-Shell }
   }
+  # The report so far, in case changing a system setting takes the run down.
+  Save-Report
   Try-Check "X" "high-contrast" "High Contrast does not break the frame" {
     $set = [W]::HighContrast($true); Start-Sleep -Seconds 3
     $on = [W]::HighContrastOn()
