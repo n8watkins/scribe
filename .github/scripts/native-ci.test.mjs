@@ -123,3 +123,11 @@ test("main runs every native check on native, engine and workflow changes", () =
 test("page names are taken literally", () => {
   assert.equal(pagePatterns("a.b").some((re) => re.test("native/scripts/aXb.ps1")), false);
 });
+
+test("the result check fails on a failed, cancelled or, on a full run, skipped job", async () => {
+  const { problems } = await import("./native-ci.mjs");
+  const ok = { shell: { result: "success" }, page: { result: "skipped" } };
+  assert.deepEqual(problems(ok, { full: false }), []);
+  assert.deepEqual(problems(ok, { full: true }), ["page did not run on a full run"]);
+  assert.deepEqual(problems({ look: { result: "failure" }, frame: { result: "cancelled" } }, { full: false }), ["look failure", "frame cancelled"]);
+});

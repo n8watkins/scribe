@@ -23,10 +23,11 @@ name: Native proofs (Windows)
 #           closing to the tray and the memory it gives back, reopening,
 #           scaling and High Contrast; and Stage 5's update screens in it
 #           (native/scripts/frame.ps1).
-#   history Stage 4: the History page with real keys and mouse on the
-#           fixture History engine, 5,000 entries timed, and memory
-#           (native/scripts/history.ps1); history-compare draws today's page
-#           in headless Chromium beside the page's golden pictures.
+#   page    one job per page of the main window (NATIVE_PAGES below), each
+#           Stage 4: the page with real keys and mouse on its fixture engine
+#           (native/scripts/<page>.ps1), then its look beside today's at
+#           100, 125 and 150 percent (<page>.ps1 -Look). History is the
+#           first.
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1). It builds
@@ -34,18 +35,36 @@ name: Native proofs (Windows)
 #   look    every kit control in every state, from today's app in WebView2
 #           and from the kit drawn by Slint's software renderer in Segoe UI
 #           Variable, at 100 and 150 percent, with the pixel and position
-#           checks of the comparison page (native/gallery/web).
+#           checks of the comparison page (native/gallery/web); and the
+#           frame in every theme beside today's window.
+#
+# What runs (the `changes` job, .github/scripts/native-ci.mjs): the shell,
+# build and kit jobs on every run; a page's job when that page's own files
+# change; everything when anything shared changes (the kit, the frame, the
+# host, src/ outside one page's folder, the Cargo files, shared scripts,
+# this workflow). Main runs everything after any change to native/ or
+# crates/, and the `result` job fails the commit's check when anything
+# failed. native/README.md, "How the native checks run", has the rules and
+# how to add a page.
 #
 # The pictures and results are artifacts; native/gallery/web/proofs-page.mjs
 # builds the owner's comparison page from them.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
+  # The pages of the main window with checks of their own, one per line.
+  # Adding a page's checks is one line here and files under the page's own
+  # names (native/README.md, "How to add a page's checks").
+  NATIVE_PAGES: |
+    history
+
   # Rust caches are saved from main only, one per system for all the native
   # jobs (`shared-key: native`): a pull request restores main's and saves
   # none of its own, so every new pull request starts warm and the repo's
@@ -54,9 +73,37 @@ env:
 
 concurrency:
   group: native-proofs-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request replaces its run; every run on main
+  # finishes, so each merge gets its full set.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: What the change can affect
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the pull request's changed files
+    outputs:
+      shared: ${{ steps.changes.outputs.shared }}
+      pages: ${{ steps.changes.outputs.pages }}
+      all_themes: ${{ steps.changes.outputs.all_themes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Test the rules
+        run: node --test .github/scripts/native-ci.test.mjs
+
+      - name: List the changed files and decide
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/native-ci.mjs changes
+
   # The native shell (native/, a Cargo workspace of its own): the real engine
   # under a Slint window, with no Tauri and no web view. The app's jobs
   # (ci.yml) never compile it, and its Windows-only code compiles nowhere
@@ -117,11 +164,12 @@ jobs:
 
       # What the comparisons beside today's app read, from the tests just
       # built (they check their golden pictures again as they write): the
-      # update screens and their scenes (update-compare.mjs), and the
-      # History page's boxes laid out in Segoe UI at each scale of its look
-      # (history.ps1 -NativeGeometry). The pictures are in the bundled
-      # fonts, so they are the ones a Linux run draws, within the golden
-      # pictures' tolerance.
+      # update screens and their scenes (update-compare.mjs), and each
+      # page's boxes laid out in Segoe UI at each scale of its look
+      # (<page>.ps1 -NativeGeometry, from tests/<page>_pictures.rs with
+      # SCRIBE_<PAGE>_PICTURES and SCRIBE_<PAGE>_FONT=system). The update
+      # pictures are in the bundled fonts, so they are the ones a Linux run
+      # draws, within the golden pictures' tolerance.
       - name: Write the pictures and boxes the comparisons read
         shell: pwsh
         run: |
@@ -132,11 +180,17 @@ jobs:
           cargo test --manifest-path native/Cargo.toml --locked --test update_pictures
           if ($LASTEXITCODE -ne 0) { throw "Writing the update screens failed" }
           Remove-Item Env:SCRIBE_UPDATE_PICTURES, Env:SCRIBE_UPDATE_SCENES
-          $env:SCRIBE_HISTORY_PICTURES = "$out\geometry\history"
-          $env:SCRIBE_HISTORY_FONT = "system"
-          New-Item -ItemType Directory -Force $env:SCRIBE_HISTORY_PICTURES | Out-Null
-          cargo test --manifest-path native/Cargo.toml --locked --test history_pictures
-          if ($LASTEXITCODE -ne 0) { throw "Writing the History page's boxes failed" }
+          foreach ($page in ($env:NATIVE_PAGES -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            if (-not (Test-Path "native/tests/${page}_pictures.rs")) { continue }
+            $up = $page.ToUpper()
+            $dir = "$out\geometry\$page"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Set-Item "Env:SCRIBE_${up}_PICTURES" $dir
+            Set-Item "Env:SCRIBE_${up}_FONT" "system"
+            cargo test --manifest-path native/Cargo.toml --locked --test "${page}_pictures"
+            if ($LASTEXITCODE -ne 0) { throw "Writing the $page page's boxes failed" }
+            Remove-Item "Env:SCRIBE_${up}_PICTURES", "Env:SCRIBE_${up}_FONT"
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -295,7 +349,8 @@ jobs:
 
   window:
     name: Native proofs, window (Windows)
-    needs: build
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -329,7 +384,8 @@ jobs:
   # (native/scripts/frame.ps1).
   frame:
     name: Native proofs, frame (Windows)
-    needs: build
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -354,15 +410,26 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  # Stage 4: the History page in the main window on the fixture History
+  # Stage 4: each page of the main window (NATIVE_PAGES) on its fixture
   # engine, with real keys and mouse: every behavior of today's page, every
-  # control reached by Tab, 5,000 entries timed, and memory
-  # (native/scripts/history.ps1).
-  history:
-    name: Native proofs, History (Windows)
-    needs: build
+  # control reached by Tab, its timings and memory (native/scripts/<page>.ps1);
+  # then the page in each pictured state beside today's at 100, 125 and 150
+  # percent (<page>.ps1 -Look, report-only so every scale is drawn, its
+  # checks gating after: each picture there, every box within a device
+  # pixel). A page runs when its own files change, and on anything shared.
+  page:
+    name: Native proofs, ${{ matrix.page }} page (Windows)
+    needs: [changes, build, shell, baseline]
+    if: ${{ needs.changes.outputs.pages != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        page: ${{ fromJSON(needs.changes.outputs.pages) }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+    env:
+      PAGE: ${{ matrix.page }}
+      LOOK: ${{ github.workspace }}\proofs-look-${{ matrix.page }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,15 +440,65 @@ jobs:
           name: native-release
           path: native/target/release
 
-      - name: The History page by keyboard and mouse, 5,000 entries, and memory
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-test-outputs
+          path: ${{ runner.temp }}/native-test-outputs
+
+      - name: Restore today's app's pictures
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: today-baseline
+          key: ${{ needs.baseline.outputs.key }}
+          fail-on-cache-miss: true
+
+      # Windows PowerShell: its UI Automation and clipboard assemblies are
+      # the ones the script loads.
+      - name: The page by keyboard and mouse, its timings and memory
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-history
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File "native\scripts\$env:PAGE.ps1" -Exe native\target\release\scribe-native.exe -Out "proofs-$env:PAGE"
+
+      - name: The page beside today's
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $geometry = "$env:LOOK\native-geometry"
+          New-Item -ItemType Directory -Force $geometry | Out-Null
+          $from = "$env:RUNNER_TEMP\native-test-outputs\geometry\$env:PAGE"
+          if (Test-Path $from) { Copy-Item "$from\*" $geometry }
+          foreach ($look in @(@("100", "1", 1120, 760), @("150", "1.5", 960, 660), @("125", "1.25", 1120, 760))) {
+            $pct = $look[0]
+            powershell -NoProfile -ExecutionPolicy Bypass -File "native\scripts\$env:PAGE.ps1" -Exe native\target\release\scribe-native.exe -Look -Today "today-baseline\frame\today-$pct" -Scale $look[1] -Width $look[2] -Height $look[3] -Out "$env:LOOK\$pct" -NativeGeometry $geometry -ReportOnly
+            if ($LASTEXITCODE -ne 0) { throw "The native $env:PAGE page's pictures failed ($pct%)" }
+          }
+
+      - name: The page's look checks
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($pct in @("100", "125", "150")) {
+            $file = "$env:LOOK\$pct\report.json"
+            if (-not (Test-Path $file)) { $failed += "no $env:PAGE look report at $pct%"; continue }
+            $r = Get-Content -Raw $file | ConvertFrom-Json
+            if ($r.stopped) { $failed += "$pct%: the run stopped: $($r.stopped)" }
+            foreach ($c in $r.checks) { Write-Host "$($c.result.ToUpper()) $($c.id): $($c.evidence)"; if ($c.result -ne "pass") { $failed += "$pct% $($c.id)" } }
+          }
+          if ($failed.Count) { throw "$env:PAGE look: $($failed -join '; ')" }
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-proofs-history
-          path: proofs-history/
+          name: native-proofs-${{ matrix.page }}
+          path: proofs-${{ matrix.page }}/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-look-${{ matrix.page }}
+          path: proofs-look-${{ matrix.page }}/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -392,6 +509,8 @@ jobs:
   # shell's memory at idle (native/scripts/dictation.ps1).
   dictation:
     name: Native proofs, dictation (Windows)
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -526,7 +645,8 @@ jobs:
   # captures it, then saves the pictures. The look jobs restore them by key.
   baseline:
     name: Native proofs, today's app's pictures (Windows)
-    needs: build
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.pages != '[]' || github.event_name == 'push' }}
     runs-on: windows-latest
     timeout-minutes: 60
     outputs:
@@ -615,7 +735,8 @@ jobs:
 
   look:
     name: Native proofs, look (Windows)
-    needs: [build, shell, baseline]
+    needs: [changes, build, shell, baseline]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 100
     env:
@@ -649,15 +770,13 @@ jobs:
           fail-on-cache-miss: true
 
       # The look's folder as the comparison page reads it: today's pictures
-      # (web\, frame\today-*) beside the native ones drawn below; the native
-      # History page's boxes, which the shell job wrote from its tests.
+      # (web\, frame\today-*) beside the native ones drawn below.
       - name: Lay out the look's folder
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "$env:LOOK\frame", "$env:LOOK\history\native-geometry" | Out-Null
+          New-Item -ItemType Directory -Force "$env:LOOK\frame" | Out-Null
           Copy-Item -Recurse today-baseline\web "$env:LOOK\web"
           Get-ChildItem today-baseline\frame -Directory | ForEach-Object { Copy-Item -Recurse $_.FullName "$env:LOOK\frame\$($_.Name)" }
-          Copy-Item "$env:RUNNER_TEMP\native-test-outputs\geometry\history\*" "$env:LOOK\history\native-geometry"
 
       - name: Install Playwright's library
         shell: pwsh
@@ -683,11 +802,11 @@ jobs:
             }
           }
 
-      # Stage 3: the native frame in every theme beside today's window at
-      # the same size (Standard, 1120 x 760 at 100%; Compact, 960 x 660 at
-      # 150%, so that 1.5 times it fits the runner's display), and how far
-      # they differ; and the update screens in the frame beside today's in
-      # the same states (frame.ps1 -Look).
+      # Stage 3: the native frame beside today's window at the same size
+      # (Standard, 1120 x 760 at 100%; Compact, 960 x 660 at 150%, so that
+      # 1.5 times it fits the runner's display), and how far they differ; and
+      # the update screens in the frame beside today's in the same states
+      # (frame.ps1 -Look), in every theme.
       - name: The frame beside today's window
         shell: pwsh
         run: |
@@ -695,18 +814,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (100%)" }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-150" -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
           if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed (150%)" }
-
-      # Stage 4: the History page in each pictured state beside today's, at
-      # 100, 150 and 125 percent (history.ps1 -Look, report-only so every
-      # scale is drawn; its checks gate below).
-      - name: The History page beside today's
-        shell: pwsh
-        run: |
-          foreach ($look in @(@("100", "1", 1120, 760), @("150", "1.5", 960, 660), @("125", "1.25", 1120, 760))) {
-            $pct = $look[0]
-            powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\history.ps1 -Exe native\target\release\scribe-native.exe -Look -Today "$env:LOOK\frame\today-$pct" -Scale $look[1] -Width $look[2] -Height $look[3] -Out "$env:LOOK\history\$pct" -NativeGeometry "$env:LOOK\history\native-geometry" -ReportOnly
-            if ($LASTEXITCODE -ne 0) { throw "The native History page's pictures failed ($pct%)" }
-          }
 
       - name: Measure every pair
         shell: pwsh
@@ -716,21 +823,6 @@ jobs:
           $fonts = "$env:WINDIR\Fonts"
           @{ segoeUiVariable = (Test-Path "$fonts\SegUIVar.ttf"); segoeUi = (Test-Path "$fonts\segoeui.ttf"); consolas = (Test-Path "$fonts\consola.ttf"); inter = [bool](Get-ChildItem $fonts -Filter "Inter*" -ErrorAction SilentlyContinue); os = (Get-CimInstance Win32_OperatingSystem).Caption + " " + (Get-CimInstance Win32_OperatingSystem).Version } |
             ConvertTo-Json | Set-Content "$env:LOOK\machine.json" -Encoding utf8
-
-      # The History look ran report-only so every scale was drawn; its checks
-      # (each picture there, every box within a device pixel) gate here.
-      - name: The History page's look checks
-        shell: pwsh
-        run: |
-          $failed = @()
-          foreach ($pct in @("100", "125", "150")) {
-            $file = "$env:LOOK\history\$pct\report.json"
-            if (-not (Test-Path $file)) { $failed += "no History look report at $pct%"; continue }
-            $r = Get-Content -Raw $file | ConvertFrom-Json
-            if ($r.stopped) { $failed += "$pct%: the run stopped: $($r.stopped)" }
-            foreach ($c in $r.checks) { Write-Host "$($c.result.ToUpper()) $($c.id): $($c.evidence)"; if ($c.result -ne "pass") { $failed += "$pct% $($c.id)" } }
-          }
-          if ($failed.Count) { throw "History look: $($failed -join '; ')" }
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -749,7 +841,8 @@ jobs:
   # job).
   update-compare:
     name: Native proofs, update screens beside today's (Linux)
-    needs: shell
+    needs: [changes, shell]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -808,7 +901,8 @@ jobs:
   # golden pictures (native/tests/history_pictures.rs).
   history-compare:
     name: Native proofs, History beside today's (Linux)
-    needs: build
+    needs: [changes, build]
+    if: ${{ contains(fromJSON(needs.changes.outputs.pages), 'history') }}
     # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -866,7 +960,8 @@ jobs:
   # engine, no network): one picture per state.
   update-windows:
     name: Native proofs, update screens (Windows)
-    needs: build
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -890,3 +985,26 @@ jobs:
           path: proofs-update-windows/
           retention-days: 30
           if-no-files-found: ignore
+
+  # One check that says whether everything that ran passed. On main it is
+  # the alarm: a run on main fails this check on the commit when any job
+  # failed, was cancelled, or (when the change touched native/ or crates/)
+  # did not run, so a broken main cannot pass silently. On a pull request it
+  # is the single native check to look at.
+  result:
+    name: Native checks
+    needs: [changes, shell, build, gallery, window, frame, page, dictation, baseline, look, update-compare, history-compare, update-windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          FULL: ${{ github.event_name != 'pull_request' && needs.changes.outputs.shared == 'true' }}
+        run: node .github/scripts/native-ci.mjs result

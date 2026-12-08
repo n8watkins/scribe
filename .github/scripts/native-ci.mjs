@@ -179,12 +179,37 @@ function baselineKey(jsonFiles) {
   output({ key });
 }
 
+/**
+ * What is wrong with a run, from its jobs' results (`toJSON(needs)`): a job
+ * that failed or was cancelled, and on a full run on main a job that did not
+ * run at all.
+ */
+export function problems(needs, { full }) {
+  const bad = [];
+  for (const [job, { result }] of Object.entries(needs)) {
+    if (result === "failure" || result === "cancelled") bad.push(`${job} ${result}`);
+    else if (full && result === "skipped") bad.push(`${job} did not run on a full run`);
+  }
+  return bad;
+}
+
+function result() {
+  const needs = JSON.parse(process.env.NEEDS ?? "{}");
+  for (const [job, { result: r }] of Object.entries(needs)) console.log(`${r.padEnd(9)} ${job}`);
+  const bad = problems(needs, { full: process.env.FULL === "true" });
+  if (bad.length) {
+    console.log(`::error::Native checks: ${bad.join("; ")}`);
+    process.exit(1);
+  }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...rest] = process.argv.slice(2);
   if (command === "changes") changes();
   else if (command === "baseline-key") baselineKey(rest);
+  else if (command === "result") result();
   else {
-    console.error("usage: node native-ci.mjs changes | baseline-key <json file>...");
+    console.error("usage: node native-ci.mjs changes | baseline-key <json file>... | result");
     process.exit(2);
   }
 }
