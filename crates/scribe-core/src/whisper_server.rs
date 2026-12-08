@@ -984,24 +984,31 @@ impl WarmTranscriber {
     fn start_watchdog(&self) {
         let weak_inner = Arc::downgrade(&self.inner);
         let weak_shared = Arc::downgrade(&self.shared);
+        let mut card_reads = CardReads::default();
         spawn_named("speech-engine-watchdog", move || loop {
             std::thread::sleep(WATCHDOG_INTERVAL);
             let (Some(inner), Some(shared)) = (weak_inner.upgrade(), weak_shared.upgrade()) else {
                 return;
             };
             // Busy (a transcription or a load): look again next time.
-            let Some(pid) =
-                try_lock(&inner).and_then(|mut guard| watchdog_tick(&shared, &mut guard))
-            else {
+            let Some((pid, last_used)) = try_lock(&inner).and_then(|mut guard| {
+                let pid = watchdog_tick(&shared, &mut guard)?;
+                Some((pid, guard.last_used))
+            }) else {
                 continue;
             };
-            // The card memory takes a performance-counter query: read it
-            // without the engine lock, so a dictation starting now never
-            // waits for it.
+            // RAM and commit cost microseconds: every tick. The card memory
+            // is a system-wide performance-counter query: only when
+            // `card_reads` says so, and without the engine lock, so a
+            // dictation starting now never waits for it.
             let Some(mut sample) = crate::process_info::memory(pid) else {
                 continue;
             };
-            sample.gpu_bytes = crate::process_info::gpu_memory_bytes(pid);
+            let now = Instant::now();
+            if card_reads.due(pid, last_used, now) {
+                card_reads.read(last_used, now);
+                sample.gpu_bytes = crate::process_info::gpu_memory_bytes(pid);
+            }
             let Some(mut guard) = try_lock(&inner) else {
                 continue;
             };
@@ -1019,6 +1026,57 @@ impl WarmTranscriber {
             drop(guard);
             shared.publish_if_memory_moved(sample, measured);
         });
+    }
+}
+
+/// How long a newly loaded engine settles before its card memory is read.
+const CARD_READ_SETTLE: Duration = Duration::from_secs(5);
+/// The least time between two card memory reads of one engine.
+const CARD_READ_MIN_GAP: Duration = Duration::from_secs(60);
+
+/// When the watchdog reads the loaded engine's graphics card memory. The
+/// figure barely moves while a model sits loaded, and reading it is a
+/// performance-counter query over every process on the machine, so it is
+/// read once a few seconds after a load, then again only after dictations
+/// (which can grow the working buffers), at most once a minute. An idle
+/// loaded model is never read again.
+#[derive(Debug, Default)]
+struct CardReads {
+    /// The engine process these reads are about; a new one starts over.
+    pid: Option<u32>,
+    first_seen: Option<Instant>,
+    last_read: Option<Instant>,
+    /// The engine's last use as of the last read.
+    use_at_read: Option<Instant>,
+}
+
+impl CardReads {
+    /// Whether to read engine `pid`'s card memory at `now`, given its last
+    /// use (a load or a dictation).
+    fn due(&mut self, pid: u32, last_used: Option<Instant>, now: Instant) -> bool {
+        if self.pid != Some(pid) {
+            *self = Self {
+                pid: Some(pid),
+                first_seen: Some(now),
+                ..Self::default()
+            };
+        }
+        match self.last_read {
+            None => self
+                .first_seen
+                .is_some_and(|seen| now.saturating_duration_since(seen) >= CARD_READ_SETTLE),
+            Some(read) => {
+                let used_since =
+                    last_used.is_some_and(|used| self.use_at_read.is_none_or(|seen| used > seen));
+                used_since && now.saturating_duration_since(read) >= CARD_READ_MIN_GAP
+            }
+        }
+    }
+
+    /// Notes a read at `now`, when the engine was last used at `last_used`.
+    fn read(&mut self, last_used: Option<Instant>, now: Instant) {
+        self.last_read = Some(now);
+        self.use_at_read = last_used;
     }
 }
 
@@ -1996,6 +2054,43 @@ mod tests {
             Selection::from_settings(&settings).unload_after,
             Some(Duration::from_secs(60))
         );
+    }
+
+    #[test]
+    fn card_memory_is_read_after_a_load_and_after_dictations_at_most_once_a_minute() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut reads = CardReads::default();
+        let loaded = Some(start);
+        // Each watchdog tick (every 5 s) asks; count the reads over time.
+        let tick = |reads: &mut CardReads, pid: u32, used: Option<Instant>, secs: u64| {
+            let due = reads.due(pid, used, at(secs));
+            if due {
+                reads.read(used, at(secs));
+            }
+            due
+        };
+
+        // Not while the load settles; once it has.
+        assert!(!tick(&mut reads, 7, loaded, 0));
+        assert!(tick(&mut reads, 7, loaded, 5));
+        // An idle loaded model is never read again, however long it sits.
+        assert!((2..=720).all(|n| !tick(&mut reads, 7, loaded, n * 5)));
+
+        // A dictation at 3,600 s: read on the next tick...
+        let dictated = Some(at(3_600));
+        assert!(tick(&mut reads, 7, dictated, 3_605));
+        // ...and a burst of dictations right after waits out the minute.
+        let again = Some(at(3_610));
+        assert!(!tick(&mut reads, 7, again, 3_615));
+        assert!(!tick(&mut reads, 7, again, 3_660));
+        assert!(tick(&mut reads, 7, again, 3_665));
+        assert!(!tick(&mut reads, 7, again, 3_730));
+
+        // A new engine process (a reload) starts over with a settle.
+        let reloaded = Some(at(4_000));
+        assert!(!tick(&mut reads, 8, reloaded, 4_000));
+        assert!(tick(&mut reads, 8, reloaded, 4_005));
     }
 
     #[test]
