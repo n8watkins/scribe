@@ -100,6 +100,9 @@ windows-sys = { version = "0.61", features = [
 tray-icon = { version = "=0.27.0", default-features = false }
 # The tray icon's picture, the app's own 32 px icon (the gallery's version).
 png = "0.18.1"
+# Words' Import file (src/pages/words/engine.rs): the system's file picker,
+# as the shipping app's data commands open it (its version and features).
+rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]
 # This crate with the pictures' fonts, for its own tests only (a build

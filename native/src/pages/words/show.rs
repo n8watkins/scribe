@@ -25,7 +25,11 @@ fn set_text(get: SharedString, value: &str, set: impl FnOnce(SharedString)) {
 /// A list model that changes only where it differs, so the list keeps its
 /// elements (and the focus in them) when a row is added or removed at the
 /// end.
-fn update<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
+fn update<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
     if let Some(model) = current.as_any().downcast_ref::<VecModel<T>>() {
         for (i, row) in rows.iter().enumerate() {
             if i < model.row_count() {
@@ -109,7 +113,12 @@ pub fn show(ui: &ScribeWindow, view: &WordsView) {
         preview.map(|p| strings(&p.rows)).unwrap_or_default(),
         |m| data.set_preview_rows(m),
     );
-    data.set_preview_summary(preview.map(|p| p.summary.as_str()).unwrap_or_default().into());
+    data.set_preview_summary(
+        preview
+            .map(|p| p.summary.as_str())
+            .unwrap_or_default()
+            .into(),
+    );
     update(
         data.get_preview_errors(),
         preview.map(|p| strings(&p.errors)).unwrap_or_default(),
@@ -118,7 +127,12 @@ pub fn show(ui: &ScribeWindow, view: &WordsView) {
     data.set_add_pasted(view.add_pasted.as_str().into());
     data.set_can_add_pasted(view.can_add_pasted);
     data.set_notice(view.notice.as_deref().unwrap_or_default().into());
-    data.set_replacements_error(view.replacements_error.as_deref().unwrap_or_default().into());
+    data.set_replacements_error(
+        view.replacements_error
+            .as_deref()
+            .unwrap_or_default()
+            .into(),
+    );
     data.set_format_open(view.format_open);
 }
 

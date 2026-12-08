@@ -1693,7 +1693,8 @@ impl Inner {
                         continue;
                     };
                     let page = self.words.borrow().clone();
-                    if let Some(scene) = pages::words::proof_request(&fixture, page.as_ref(), args) {
+                    if let Some(scene) = pages::words::proof_request(&fixture, page.as_ref(), args)
+                    {
                         if page.is_some() {
                             self.drop_words();
                             if let Some(ui) = self.window.borrow().as_ref() {

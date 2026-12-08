@@ -180,7 +180,9 @@ fn strip_bullet(line: &str) -> &str {
 
 /// Spaces and quotes around a phrase dropped (`clean`).
 fn clean(text: &str) -> String {
-    const QUOTES: [char; 7] = ['"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '`'];
+    const QUOTES: [char; 7] = [
+        '"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '`',
+    ];
     text.trim_matches(space)
         .trim_matches(QUOTES)
         .trim_matches(space)
@@ -335,7 +337,10 @@ impl WordsModel {
         {
             self.filler_words = filler_text(&settings.filler_words);
         }
-        if before.as_ref().is_none_or(|b| b.pause_ms != settings.pause_ms) {
+        if before
+            .as_ref()
+            .is_none_or(|b| b.pause_ms != settings.pause_ms)
+        {
             self.pause = settings.pause_ms.to_string();
         }
         self.settings = settings;

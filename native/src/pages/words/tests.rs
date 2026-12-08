@@ -1,12 +1,8 @@
 use std::sync::Arc;
 
 use scribe_core::{
-    error::CommandError,
-    events::CoreEvent,
-    replacements_file::ReplacementsInfo,
-    settings::AppSettings,
-    settings_store::merge_patch,
-    text_replace::TextReplacement,
+    error::CommandError, events::CoreEvent, replacements_file::ReplacementsInfo,
+    settings::AppSettings, settings_store::merge_patch, text_replace::TextReplacement,
 };
 
 use super::WordsController;
@@ -102,7 +98,10 @@ fn custom_words_save_when_left_and_the_helpers_save_at_once() {
     assert!(model.leave_vocabulary().is_none(), "nothing changed");
     model.vocabulary = "Tauri, Claude, worktree".into();
     let save = model.leave_vocabulary().expect("a save");
-    assert_eq!(save.patch, Patch::Vocabulary("Tauri, Claude, worktree".into()));
+    assert_eq!(
+        save.patch,
+        Patch::Vocabulary("Tauri, Claude, worktree".into())
+    );
     assert!(model.saving);
     let stored = model.settings.clone();
     assert!(!model.saved(&save, Ok(stored)));
@@ -111,7 +110,10 @@ fn custom_words_save_when_left_and_the_helpers_save_at_once() {
         save.patch,
         Patch::Vocabulary("My notes mention Tauri, Claude and worktree.".into())
     );
-    assert_eq!(model.vocabulary, "My notes mention Tauri, Claude and worktree.");
+    assert_eq!(
+        model.vocabulary,
+        "My notes mention Tauri, Claude and worktree."
+    );
     model.saved(&save, Ok(model.settings.clone()));
     model.vocabulary = fixtures::LONG_HINT.into();
     let save = model.keep_what_fits().expect("kept");
@@ -128,10 +130,20 @@ fn a_refused_save_puts_the_value_back_and_says_why_until_the_next_save() {
     let save = model.leave_vocabulary().unwrap();
     model.saved(
         &save,
-        Err(CommandError::new("settings_write_failed", "The settings could not be saved.")),
+        Err(CommandError::new(
+            "settings_write_failed",
+            "The settings could not be saved.",
+        )),
     );
-    assert_eq!(model.vocabulary, fixtures::HINT, "today's field shows the stored value again");
-    assert_eq!(model.error.as_deref(), Some("The settings could not be saved."));
+    assert_eq!(
+        model.vocabulary,
+        fixtures::HINT,
+        "today's field shows the stored value again"
+    );
+    assert_eq!(
+        model.error.as_deref(),
+        Some("The settings could not be saved.")
+    );
     model.follow(fixtures::settings());
     assert!(model.error.is_some(), "Refresh keeps it");
     model.save(Patch::FillerOn(true)).unwrap();
@@ -144,9 +156,15 @@ fn a_field_left_while_a_save_runs_is_saved_after_it() {
     let flip = model.save(Patch::FillerOn(true)).unwrap();
     model.filler_words = "um, uh".into();
     assert!(model.leave_filler_words().is_none());
-    assert!(model.saved(&flip, Ok(model.settings.clone())), "a save is pending");
+    assert!(
+        model.saved(&flip, Ok(model.settings.clone())),
+        "a save is pending"
+    );
     let save = model.leave_filler_words().expect("now");
-    assert_eq!(save.patch, Patch::FillerWords(vec!["um".into(), "uh".into()]));
+    assert_eq!(
+        save.patch,
+        Patch::FillerWords(vec!["um".into(), "uh".into()])
+    );
 }
 
 #[test]
@@ -158,7 +176,10 @@ fn a_change_made_elsewhere_moves_the_fields_and_drops_what_was_typed() {
     elsewhere.vocabulary = "Codex".into();
     model.follow(elsewhere);
     assert_eq!(model.vocabulary, "Codex");
-    assert_eq!(model.filler_words, "typed", "its stored value did not change");
+    assert_eq!(
+        model.filler_words, "typed",
+        "its stored value did not change"
+    );
 }
 
 #[test]
@@ -265,7 +286,10 @@ fn a_pasted_list_is_read_as_today_reads_it() {
 fn new_entries_and_the_copied_text() {
     let current = [row("Clawed", "Claude")];
     assert_eq!(
-        missing_from(&current, &[row("clawed", "Claude"), row("superbase", "Supabase")]),
+        missing_from(
+            &current,
+            &[row("clawed", "Claude"), row("superbase", "Supabase")]
+        ),
         [row("superbase", "Supabase")]
     );
     assert_eq!(
@@ -304,7 +328,10 @@ fn the_summary_list_and_preview_say_what_today_says() {
     model.importing = Some(fixtures::PASTE.into());
     let view = model.view();
     let preview = view.preview.expect("a preview");
-    assert_eq!(preview.rows, ["get hub \u{2192} GitHub", "view ex \u{2192} Vue X"]);
+    assert_eq!(
+        preview.rows,
+        ["get hub \u{2192} GitHub", "view ex \u{2192} Vue X"]
+    );
     assert_eq!(preview.summary, "2 new, 1 already there, 1 not understood");
     assert_eq!(
         preview.errors,
@@ -341,8 +368,17 @@ fn adding_reports_what_was_added_and_empties_the_form() {
     model.heard = "x".into();
     model.written = "y".into();
     model.add_one();
-    model.added(false, Err(CommandError::new("replacements_write_failed", "Could not save replacements.txt. denied")));
-    assert_eq!(model.replacements_error.as_deref(), Some("Could not save replacements.txt. denied"));
+    model.added(
+        false,
+        Err(CommandError::new(
+            "replacements_write_failed",
+            "Could not save replacements.txt. denied",
+        )),
+    );
+    assert_eq!(
+        model.replacements_error.as_deref(),
+        Some("Could not save replacements.txt. denied")
+    );
     assert_eq!(model.heard, "x", "a failed add keeps the form");
 }
 
@@ -358,7 +394,11 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
     page.flip_filler(true);
     page.wait_idle();
     assert!(engine.stored().filler_on);
-    assert!(engine.calls().contains(&"set fillerSuppressionEnabled=true".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set fillerSuppressionEnabled=true".to_string())
+    );
 
     page.edit_vocabulary("Tauri, Claude");
     page.leave_vocabulary();
@@ -378,27 +418,47 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
     page.remove(row("clawed", "Claude"));
     page.wait_idle();
     assert_eq!(engine.info().rows.len(), 5);
-    assert!(engine.calls().contains(&"remove clawed -> Claude".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"remove clawed -> Claude".to_string())
+    );
 
     page.copy_all();
     page.wait_idle();
     assert!(page.model().view().copied);
-    assert!(engine.calls().iter().any(|c| c.starts_with("copy nate builds -> n8builds | ")));
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("copy nate builds -> n8builds | "))
+    );
 
     page.import_file();
     page.wait_idle();
-    assert_eq!(page.model().importing.as_deref(), Some(fixtures::PICKED_FILE));
+    assert_eq!(
+        page.model().importing.as_deref(),
+        Some(fixtures::PICKED_FILE)
+    );
     engine.set_picked(None);
     page.cancel_paste();
     page.import_file();
     page.wait_idle();
-    assert_eq!(page.model().importing, None, "a cancelled picker opens nothing");
+    assert_eq!(
+        page.model().importing,
+        None,
+        "a cancelled picker opens nothing"
+    );
 
     page.open_file();
     page.full_guide();
     page.wait_idle();
     assert!(engine.calls().contains(&"open-file".to_string()));
-    assert!(engine.calls().contains(&format!("open {}", super::engine::GUIDE_URL)));
+    assert!(
+        engine
+            .calls()
+            .contains(&format!("open {}", super::engine::GUIDE_URL))
+    );
 
     // The engine's events: the file changed, the settings changed.
     let info = ReplacementsInfo {
@@ -410,7 +470,9 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
     assert_eq!(page.model().view().count, "1");
     let mut parakeet = engine.stored();
     parakeet.parakeet = true;
-    page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(&parakeet)));
+    page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(
+        &parakeet,
+    )));
     assert!(page.model().view().parakeet);
 
     // What was typed and not saved is saved when the page closes, even
@@ -434,7 +496,13 @@ fn every_scene_exists_and_is_written_for_today() {
     let json = fixtures::scenes_json();
     let scenes = json["scenes"].as_array().unwrap();
     assert_eq!(scenes.len(), fixtures::SCENES.len());
-    assert_eq!(scenes[0]["replacements"]["skippedLines"], serde_json::json!([]));
+    assert_eq!(
+        scenes[0]["replacements"]["skippedLines"],
+        serde_json::json!([])
+    );
     assert_eq!(scenes[1]["settings"]["fillerSuppressionEnabled"], true);
-    assert_eq!(scenes[2]["settings"]["selectedModelId"], scribe_core::models::PARAKEET_V3_ID);
+    assert_eq!(
+        scenes[2]["settings"]["selectedModelId"],
+        scribe_core::models::PARAKEET_V3_ID
+    );
 }

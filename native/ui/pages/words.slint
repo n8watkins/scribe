@@ -678,12 +678,14 @@ component Summary {
 // button has the keyboard's focus).
 component ReplacementItem {
     in property <WordsRow> item;
-    in property <bool> even;
+    in property <int> index;
+    property <bool> even: Math.mod(root.index, 2) == 1;
     callback remove();
     callback focused(length, length);
     out property <bool> has-focus: press.has-focus;
     height: 26px;
     accessible-role: list-item;
+    accessible-item-index: root.index;
     accessible-label: root.item.from + " → " + root.item.to;
     hover := TouchArea { }
     if root.even: Rectangle {
@@ -776,6 +778,7 @@ component ReplacementList {
     height: 4 * 26px + 6px;
     accessible-role: AccessibleRole.list;
     accessible-label: "Replacements";
+    accessible-item-count: WordsData.rows.length;
     Rectangle {
         border-width: Theme.hairline;
         border-radius: Theme.radius-control;
@@ -793,7 +796,7 @@ component ReplacementList {
             y: 2px + i * 26px;
             width: root.inner;
             item: row;
-            even: Math.mod(i, 2) == 1;
+            index: i;
             remove => {
                 WordsData.remove(i);
             }

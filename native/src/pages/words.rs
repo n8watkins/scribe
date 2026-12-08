@@ -460,7 +460,9 @@ pub fn proof_request(
             None => log::warn!("Proof run: no Words scene {name}"),
         },
         ["fail", words @ ..] => fixture.fail_next(&words.join(" ")),
-        ["picked", which] => fixture.set_picked((*which != "none").then_some(fixtures::PICKED_FILE)),
+        ["picked", which] => {
+            fixture.set_picked((*which != "none").then_some(fixtures::PICKED_FILE))
+        }
         ["outside"] => {
             let mut info = fixture.info();
             info.rows.push(TextReplacement {
@@ -480,7 +482,9 @@ pub fn proof_request(
             };
             fixture.set_settings(settings.clone());
             if let Some(page) = page {
-                page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(&settings)));
+                page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(
+                    &settings,
+                )));
             }
         }
         _ => log::warn!("Proof run: no such Words request: {}", args.join(" ")),

@@ -203,12 +203,23 @@ fn draw_all() -> Vec<(String, Picture)> {
     // The default scene's boxes at the Windows look's scales and sizes.
     if let Some(folder) = &folder {
         let system = std::env::var("SCRIBE_WORDS_FONT").is_ok_and(|f| f == "system");
-        for (scale, w, h) in [(1.0f32, 1120u32, 760u32), (1.25, 1120, 760), (1.5, 960, 660)] {
+        for (scale, w, h) in [
+            (1.0f32, 1120u32, 760u32),
+            (1.25, 1120, 760),
+            (1.5, 960, 660),
+        ] {
             let scene = fixtures::Scene {
                 size: (w, h),
                 ..fixtures::scene("default").unwrap()
             };
-            let (main, _window) = open(&windows, &advance, &scene, ThemeName::Midnight, system, scale);
+            let (main, _window) = open(
+                &windows,
+                &advance,
+                &scene,
+                ThemeName::Midnight,
+                system,
+                scale,
+            );
             write_geometry(
                 &main.window().unwrap(),
                 &folder.join(format!("default-geometry-{}.json", (scale * 100.0) as u32)),
@@ -230,7 +241,8 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     };
     let typed = |kind: &str| ElementHandle::find_by_element_type_name(ui, kind).collect::<Vec<_>>();
     let labelled = |label: &str, role: AccessibleRole| {
-        ElementHandle::find_by_accessible_label(ui, label).find(|e| e.accessible_role() == Some(role))
+        ElementHandle::find_by_accessible_label(ui, label)
+            .find(|e| e.accessible_role() == Some(role))
     };
     let mut put = |key: &str, e: Option<&ElementHandle>| {
         if let Some(e) = e {
@@ -244,9 +256,14 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     let custom_hint = typed("UnusedNote");
     put(
         "customHint",
-        custom_hint.first().or(muted.first().filter(|_| custom_hint.is_empty())),
+        custom_hint
+            .first()
+            .or(muted.first().filter(|_| custom_hint.is_empty())),
     );
-    put("replacementsHint", muted.get(if custom_hint.is_empty() { 1 } else { 0 }));
+    put(
+        "replacementsHint",
+        muted.get(if custom_hint.is_empty() { 1 } else { 0 }),
+    );
     let editors = typed("Editor");
     put("customWords", editors.first());
     put("fillerWords", editors.get(1));
@@ -255,15 +272,34 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     put("counter", labelled(&counter, AccessibleRole::Text).as_ref());
     for w in typed("Warning") {
         let label = w.accessible_label().unwrap_or_default();
-        put(if label.contains("skipped") { "skipped" } else { "customWarning" }, Some(&w));
+        put(
+            if label.contains("skipped") {
+                "skipped"
+            } else {
+                "customWarning"
+            },
+            Some(&w),
+        );
     }
-    put("sentence", labelled("Write it as a sentence", AccessibleRole::Button).as_ref());
-    put("keepFits", labelled("Keep what fits", AccessibleRole::Button).as_ref());
-    put("changeModel", labelled("Change model", AccessibleRole::Button).as_ref());
+    put(
+        "sentence",
+        labelled("Write it as a sentence", AccessibleRole::Button).as_ref(),
+    );
+    put(
+        "keepFits",
+        labelled("Keep what fits", AccessibleRole::Button).as_ref(),
+    );
+    put(
+        "changeModel",
+        labelled("Change model", AccessibleRole::Button).as_ref(),
+    );
     let rows = typed("SettingRow");
     put("removeRow", rows.first());
     put("pauseRow", rows.get(1));
-    put("removeToggle", labelled("Remove filler words", AccessibleRole::Switch).as_ref());
+    put(
+        "removeToggle",
+        labelled("Remove filler words", AccessibleRole::Switch).as_ref(),
+    );
     put("fillerRow", typed("SettingBlock").first());
     put("advanced", typed("Disclosure").first());
     // The pause's field is there only while Advanced is open.
@@ -274,24 +310,40 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     }
     put("heard", fields.get(skip));
     put("written", fields.get(skip + 1));
-    put("advancedSummary", labelled("Advanced", AccessibleRole::Button).as_ref());
+    put(
+        "advancedSummary",
+        labelled("Advanced", AccessibleRole::Button).as_ref(),
+    );
     put("summary", typed("Summary").first());
-    put("openFile", labelled("Open file", AccessibleRole::Button).as_ref());
+    put(
+        "openFile",
+        labelled("Open file", AccessibleRole::Button).as_ref(),
+    );
     put(
         "copyAll",
         labelled("Copy all", AccessibleRole::Button)
             .or_else(|| labelled("Copied", AccessibleRole::Button))
             .as_ref(),
     );
-    put("format", labelled("Format", AccessibleRole::Button).as_ref());
+    put(
+        "format",
+        labelled("Format", AccessibleRole::Button).as_ref(),
+    );
     put("add", labelled("Add", AccessibleRole::Button).as_ref());
     put("search", typed("FindField").first());
     put("list", typed("ReplacementList").first());
-    put("pasteList", labelled("Paste a list", AccessibleRole::Button).as_ref());
-    put("importFile", labelled("Import file", AccessibleRole::Button).as_ref());
+    put(
+        "pasteList",
+        labelled("Paste a list", AccessibleRole::Button).as_ref(),
+    );
+    put(
+        "importFile",
+        labelled("Import file", AccessibleRole::Button).as_ref(),
+    );
     put("preview", typed("Preview").first());
     put("dialog", typed("Dialog").first());
-    let items: Vec<serde_json::Value> = typed("ReplacementItem").iter().take(5).map(boxed).collect();
+    let items: Vec<serde_json::Value> =
+        typed("ReplacementItem").iter().take(5).map(boxed).collect();
     found.insert("rows".into(), items.into());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
