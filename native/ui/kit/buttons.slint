@@ -183,7 +183,10 @@ export component IconButton {
     in property <bool> danger;
     in property <bool> enabled <=> press.enabled;
     in property <bool> tip-leftward;
+    // The tooltip opens under the button (History's first row).
+    in property <bool> tip-below;
     callback clicked <=> press.clicked;
+    out property <bool> has-focus: press.has-focus;
     property <bool> lifted: press.hovered || press.pressed;
     property <bool> tip: root.enabled && (press.hovered || press.focus-visible);
     width: 28px;
@@ -201,6 +204,8 @@ export component IconButton {
             Tip.right = root.absolute-position.x + root.width;
             Tip.top = root.absolute-position.y;
             Tip.leftward = root.tip-leftward;
+            Tip.below = root.tip-below;
+            Tip.bottom = root.absolute-position.y + root.height;
             Tip.shown = true;
         } else if Tip.text == root.label {
             Tip.shown = false;
@@ -292,6 +297,7 @@ export component TextButton {
     in property <string> text;
     in property <bool> enabled <=> press.enabled;
     callback clicked <=> press.clicked;
+    out property <bool> has-focus: press.has-focus;
     property <length> line: Theme.text-compact * Theme.line-height;
     height: root.line;
     preferred-width: label.preferred-width;

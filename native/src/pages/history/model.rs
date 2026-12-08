@@ -1,0 +1,547 @@
+//! What the History page shows, decided as today's view decides it
+//! (`app/src/views/History.tsx`, `components/transcript.tsx`,
+//! `lib/format.ts`, `lib/deleteConfirm.ts`), with no toolkit: the
+//! controller keeps one [`HistoryModel`], and `show.rs` hands its
+//! [`HistoryView`] to Slint.
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timelike, Utc};
+use scribe_core::{
+    error::CommandError,
+    transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
+};
+
+use super::engine::{HistorySettings, SearchQuery};
+
+/// Rows per page (`pageSize`).
+pub const PAGE_SIZE: u32 = 25;
+
+/// History's two tabs (`HISTORY_TABS` in `views/pages.tsx`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Dictations,
+    Notes,
+}
+
+/// The time zone dates are shown and filtered in: the computer's, or a
+/// fixed one (tests, and the proofs' pictures).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Zone {
+    #[default]
+    Local,
+    Fixed(FixedOffset),
+}
+
+impl Zone {
+    fn offset_at(self, instant: DateTime<Utc>) -> FixedOffset {
+        match self {
+            Zone::Local => *instant.with_timezone(&Local).offset(),
+            Zone::Fixed(offset) => offset,
+        }
+    }
+
+    /// Local midnight of `date` as a UTC instant.
+    fn midnight(self, date: NaiveDate) -> Option<DateTime<Utc>> {
+        let naive = date.and_hms_opt(0, 0, 0)?;
+        match self {
+            Zone::Local => Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|t| t.with_timezone(&Utc)),
+            Zone::Fixed(offset) => offset
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|t| t.with_timezone(&Utc)),
+        }
+    }
+
+    /// Today in this zone.
+    pub fn today(self) -> NaiveDate {
+        let now = Utc::now();
+        now.with_timezone(&self.offset_at(now)).date_naive()
+    }
+}
+
+// ---- today's words, number for number ---------------------------------------
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `formatDateTime`: `Intl.DateTimeFormat` with a medium date and a short
+/// time, in the en-US form WebView2 writes ("Dec 8, 2026, 5:39 AM", with
+/// the narrow no-break space ICU puts before AM and PM).
+pub fn format_date_time(instant: DateTime<Utc>, zone: Zone) -> String {
+    let local = instant.with_timezone(&zone.offset_at(instant));
+    let (pm, hour) = local.hour12();
+    format!(
+        "{} {}, {}, {}:{:02}\u{202f}{}",
+        MONTHS[local.month0() as usize],
+        local.day(),
+        local.year(),
+        hour,
+        local.minute(),
+        if pm { "PM" } else { "AM" }
+    )
+}
+
+/// `toLocaleString()` of a whole number in en-US: thousands separated.
+pub fn format_number(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// `formatCount`.
+pub fn format_count(count: u64, unit: &str) -> String {
+    format!(
+        "{} {}",
+        format_number(count),
+        if count == 1 {
+            unit.to_string()
+        } else {
+            format!("{unit}s")
+        }
+    )
+}
+
+/// `formatDuration`. JavaScript's `toFixed(1)` rounds half away from zero
+/// on the decimal it prints, as `{:.1}` does on these values.
+pub fn format_duration(milliseconds: Option<u32>) -> String {
+    match milliseconds {
+        None => "No audio duration".into(),
+        Some(ms) if ms < 1000 => format!("{ms} ms audio"),
+        Some(ms) => format!("{:.1}s audio", f64::from(ms) / 1000.0),
+    }
+}
+
+/// `transcriptMeta`: "12 words | small.en-q5_1 | 4.6s audio", with "Note"
+/// first for a note.
+pub fn transcript_meta(transcript: &Transcript) -> String {
+    let mut parts = vec![
+        format_count(u64::from(transcript.word_count), "word"),
+        transcript
+            .model_id
+            .clone()
+            .unwrap_or_else(|| "No model".into()),
+        format_duration(transcript.duration_ms),
+    ];
+    if transcript.is_note {
+        parts.insert(0, "Note".into());
+    }
+    parts.join(" | ")
+}
+
+/// `canExpand`: more than the three-line clamp shows (a line break, or over
+/// 200 characters as JavaScript counts them).
+pub fn can_expand(text: &str) -> bool {
+    text.contains('\n') || text.trim().encode_utf16().count() > 200
+}
+
+/// The text as the collapsed row shows it: `white-space: normal` runs line
+/// breaks and spaces together into one space.
+pub fn clamp_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `deleteTranscriptMessage`.
+pub fn delete_message(transcript: &Transcript) -> String {
+    let what = if transcript.is_note {
+        "note"
+    } else {
+        "transcript"
+    };
+    let removed = if transcript.audio_path.is_some() {
+        "Its text and audio clip are removed"
+    } else {
+        "Its text is removed"
+    };
+    format!("{removed} from this device. This {what} can't be recovered.")
+}
+
+/// `localDayBound`: the UTC instant of local midnight `day_offset` days
+/// after `date`, in JavaScript's `toISOString` form.
+pub fn local_day_bound(date: NaiveDate, day_offset: i64, zone: Zone) -> Option<String> {
+    let day = date.checked_add_signed(chrono::Duration::days(day_offset))?;
+    zone.midnight(day)
+        .map(|instant| instant.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+}
+
+/// What a confirm dialog the page asks for says (`ConfirmDialog`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirm {
+    pub title: String,
+    pub message: String,
+    pub confirm: String,
+}
+
+// ---- the page's state --------------------------------------------------------
+
+/// The filters above the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filters {
+    pub query: String,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub sort: TranscriptSort,
+}
+
+/// Everything the page shows, and nothing it does.
+#[derive(Clone, Debug)]
+pub struct HistoryModel {
+    pub tab: Tab,
+    pub filters: Filters,
+    pub offset: u32,
+    pub total: u32,
+    pub transcripts: Vec<Transcript>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub busy: Option<String>,
+    pub clearing: bool,
+    pub playing: Option<String>,
+    pub selected: Vec<String>,
+    pub expanded: HashSet<String>,
+    pub combined: Option<String>,
+    pub combining: bool,
+    pub saving_combined: bool,
+    pub combine_copied: bool,
+    pub settings: HistorySettings,
+    pub zone: Zone,
+}
+
+impl Default for HistoryModel {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Dictations,
+            filters: Filters::default(),
+            offset: 0,
+            total: 0,
+            transcripts: Vec::new(),
+            loading: true,
+            error: None,
+            busy: None,
+            clearing: false,
+            playing: None,
+            selected: Vec::new(),
+            expanded: HashSet::new(),
+            combined: None,
+            combining: false,
+            saving_combined: false,
+            combine_copied: false,
+            settings: HistorySettings::default(),
+            zone: Zone::Local,
+        }
+    }
+}
+
+/// `commandErrorMessage`: the engine's message (no History error has a
+/// friendlier wording in `backend.ts`), else its code.
+pub fn error_text(error: &CommandError) -> String {
+    if error.message.is_empty() {
+        error.code.clone()
+    } else {
+        error.message.clone()
+    }
+}
+
+impl HistoryModel {
+    pub fn notes_only(&self) -> bool {
+        self.tab == Tab::Notes
+    }
+
+    /// The search a load at `offset` makes.
+    pub fn query_at(&self, offset: u32) -> SearchQuery {
+        let trimmed = self.filters.query.trim();
+        SearchQuery {
+            query: (!trimmed.is_empty()).then(|| trimmed.to_string()),
+            notes_only: self.notes_only(),
+            from: self
+                .filters
+                .from
+                .and_then(|day| local_day_bound(day, 0, self.zone)),
+            to: self
+                .filters
+                .to
+                .and_then(|day| local_day_bound(day, 1, self.zone)),
+            sort: self.filters.sort,
+            limit: PAGE_SIZE,
+            offset,
+        }
+    }
+
+    /// A page arrived.
+    pub fn loaded(&mut self, result: TranscriptSearchResult) {
+        self.transcripts = result.transcripts;
+        self.total = result.total;
+        self.offset = result.offset;
+    }
+
+    /// Another tab: the view starts again (today's `key={tab}` remounts it).
+    pub fn reset_for(&mut self, tab: Tab) {
+        let settings = self.settings;
+        let zone = self.zone;
+        *self = Self {
+            tab,
+            settings,
+            zone,
+            ..Self::default()
+        };
+    }
+
+    pub fn transcript(&self, id: &str) -> Option<&Transcript> {
+        self.transcripts.iter().find(|t| t.id == id)
+    }
+
+    pub fn toggle_select(&mut self, id: &str) {
+        if let Some(at) = self.selected.iter().position(|s| s == id) {
+            self.selected.remove(at);
+        } else {
+            self.selected.push(id.to_string());
+        }
+    }
+
+    pub fn deselect(&mut self, id: &str) {
+        self.selected.retain(|s| s != id);
+    }
+
+    /// `allVisibleSelected`.
+    pub fn all_visible_selected(&self) -> bool {
+        !self.transcripts.is_empty()
+            && self
+                .transcripts
+                .iter()
+                .all(|t| self.selected.contains(&t.id))
+    }
+
+    /// `toggleSelectAll`: this page's rows join the selection, or leave it
+    /// when all of them are in it already (other pages' picks stay).
+    pub fn toggle_select_all(&mut self) {
+        if self.all_visible_selected() {
+            let visible: HashSet<&str> = self.transcripts.iter().map(|t| t.id.as_str()).collect();
+            self.selected.retain(|id| !visible.contains(id.as_str()));
+        } else {
+            for t in &self.transcripts {
+                if !self.selected.contains(&t.id) {
+                    self.selected.push(t.id.clone());
+                }
+            }
+        }
+    }
+
+    pub fn toggle_expanded(&mut self, id: &str) {
+        if !self.expanded.remove(id) {
+            self.expanded.insert(id.to_string());
+        }
+    }
+
+    /// The delete dialog for a row (`pendingDelete`).
+    pub fn delete_confirm(&self, id: &str) -> Option<Confirm> {
+        let t = self.transcript(id)?;
+        Some(Confirm {
+            title: if t.is_note {
+                "Delete this note?"
+            } else {
+                "Delete this transcript?"
+            }
+            .into(),
+            message: delete_message(t),
+            confirm: if t.is_note {
+                "Delete note"
+            } else {
+                "Delete transcript"
+            }
+            .into(),
+        })
+    }
+
+    /// The "Clear all" dialog.
+    pub fn clear_confirm(&self) -> Confirm {
+        if self.notes_only() {
+            Confirm {
+                title: "Clear all notes?".into(),
+                message: "This permanently deletes every saved note (and its audio clip) on this device. Your dictation transcripts and Last Transcript Buffer are untouched. This can't be undone.".into(),
+                confirm: "Clear notes".into(),
+            }
+        } else {
+            Confirm {
+                title: "Clear transcript history?".into(),
+                message: "This permanently deletes every saved dictation on this device, with its audio, plus the Last Transcript Buffer, failed recordings and copies opened in an editor. Your notes are kept. This can't be undone.".into(),
+                confirm: "Clear history".into(),
+            }
+        }
+    }
+
+    pub fn view(&self) -> HistoryView {
+        let rows: Vec<RowView> = self
+            .transcripts
+            .iter()
+            .enumerate()
+            .map(|(index, t)| self.row(index, t))
+            .collect();
+        let page_start = if self.total == 0 { 0 } else { self.offset + 1 };
+        let page_end = (self.offset + PAGE_SIZE).min(self.total);
+        let selected = self.selected.len();
+        let empty = !self.loading && self.transcripts.is_empty();
+        HistoryView {
+            tab: self.tab,
+            heading: if self.notes_only() {
+                "Notes"
+            } else {
+                "Transcript archive"
+            }
+            .into(),
+            records: format!("{page_start}-{page_end} of {} local records", self.total),
+            notes_hint: self.notes_only(),
+            history_disabled: !self.settings.history_enabled,
+            loading_panel: self.loading && self.transcripts.is_empty(),
+            empty_message: empty.then(|| {
+                if self.notes_only() {
+                    "No notes yet. Hold ~ and tap Q to dictate one.".into()
+                } else {
+                    "No local transcript records match this view yet.".into()
+                }
+            }),
+            error: self.error.clone(),
+            can_previous: self.offset > 0 && !self.loading,
+            can_next: self.offset + PAGE_SIZE < self.total && !self.loading,
+            selected_count: selected,
+            all_selected: self.all_visible_selected(),
+            select_all_enabled: !self.transcripts.is_empty(),
+            combine_enabled: selected >= 2 && !self.combining,
+            combine_text: if self.combining {
+                "Combining\u{2026}".into()
+            } else {
+                format!("Combine ({selected})")
+            },
+            clear_shown: !self.notes_only(),
+            clear_enabled: !self.clearing && self.total > 0,
+            clear_text: if self.clearing {
+                "Clearing..."
+            } else {
+                "Clear all"
+            }
+            .into(),
+            combine: self.combined.as_ref().map(|text| CombineView {
+                text: text.clone(),
+                count: format!("{selected} selected, oldest first"),
+                saving: self.saving_combined,
+                copied: self.combine_copied,
+            }),
+            rows,
+        }
+    }
+
+    fn row(&self, index: usize, t: &Transcript) -> RowView {
+        let busy = self.busy.as_deref() == Some(t.id.as_str());
+        let playing = self.playing.as_deref() == Some(t.id.as_str());
+        let expandable = can_expand(&t.text);
+        let offer_analyze = self.notes_only() && self.settings.notes_analysis_enabled;
+        RowView {
+            id: t.id.clone(),
+            first: index == 0,
+            date: format_date_time(t.created_at, self.zone),
+            clamp_text: clamp_text(&t.text),
+            text: t.text.clone(),
+            meta: transcript_meta(t),
+            can_expand: expandable,
+            expanded: expandable && self.expanded.contains(&t.id),
+            selected: self.selected.contains(&t.id),
+            busy,
+            has_audio: t.audio_path.is_some(),
+            playing,
+            play_label: if playing {
+                "Stop playback"
+            } else {
+                "Play recording"
+            }
+            .into(),
+            insert_label: if busy {
+                "Working..."
+            } else {
+                "Insert into focused app"
+            }
+            .into(),
+            offer_analyze,
+            analyze_label: if busy {
+                "Analyzing..."
+            } else if t.analysis.is_some() {
+                "Re-run notes analysis"
+            } else {
+                "Analyze with local LLM"
+            }
+            .into(),
+            analysis: t.analysis.clone().unwrap_or_default(),
+            analysis_model: t
+                .analysis_model
+                .clone()
+                .unwrap_or_else(|| "local LLM".into()),
+        }
+    }
+}
+
+/// One row (`TranscriptRow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowView {
+    pub id: String,
+    /// The list's first row: its tooltips open below (history.css).
+    pub first: bool,
+    pub date: String,
+    pub clamp_text: String,
+    pub text: String,
+    pub meta: String,
+    pub can_expand: bool,
+    pub expanded: bool,
+    pub selected: bool,
+    pub busy: bool,
+    pub has_audio: bool,
+    pub playing: bool,
+    pub play_label: String,
+    pub insert_label: String,
+    pub offer_analyze: bool,
+    pub analyze_label: String,
+    /// Empty when there is none.
+    pub analysis: String,
+    pub analysis_model: String,
+}
+
+/// The combine preview (`combinedText !== null`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombineView {
+    pub text: String,
+    pub count: String,
+    pub saving: bool,
+    pub copied: bool,
+}
+
+/// The page, as it is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryView {
+    pub tab: Tab,
+    pub heading: String,
+    pub records: String,
+    pub notes_hint: bool,
+    pub history_disabled: bool,
+    pub loading_panel: bool,
+    pub empty_message: Option<String>,
+    pub error: Option<String>,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub selected_count: usize,
+    pub all_selected: bool,
+    pub select_all_enabled: bool,
+    pub combine_enabled: bool,
+    pub combine_text: String,
+    pub clear_shown: bool,
+    pub clear_enabled: bool,
+    pub clear_text: String,
+    pub combine: Option<CombineView>,
+    pub rows: Vec<RowView>,
+}

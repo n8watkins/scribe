@@ -32,6 +32,17 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::host::WindowPort;
 use crate::nav::{self, Page};
+use crate::pages::{
+    self,
+    history::{
+        HistoryController, WeakHistory,
+        engine::{CoreHistory, HistoryEngine},
+        fixtures::{FixtureHistory, FixturePlayer},
+        model::Confirm,
+        player::{ClipPlayer, SoundPlayer},
+        show::{OnConfirm, PageShell},
+    },
+};
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
 use crate::ui::{
@@ -47,15 +58,22 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// one per line, in the data folder: `theme <name>`, `custom <five hex
 /// colors>`, `developer on|off`, `dialog confirm|danger|info`, `size <w>
 /// <h>`, `page <name>`, and for the update screens `update <state>` (a
-/// name [`fixtures::engine_state`] knows) and `whats-new on|off`. Read and
+/// name [`fixtures::engine_state`] knows) and `whats-new on|off`; for the
+/// History page `history empty|filled|long` (the fixture's transcripts),
+/// `history-fail <message>` (its next command fails), `history-analysis
+/// on|off`, `history-disabled on|off` and `history-player hold|run`. Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
-/// A proof run's update engine is [`FixtureEngine`], never the network.
+/// A proof run's update engine is [`FixtureEngine`], never the network, and
+/// its History engine [`FixtureHistory`], never a real history.
 pub const REQUEST_FILE: &str = "frame-request.txt";
 /// Where a proof run's dialog answer goes: `confirm` or `cancel`.
 pub const ANSWER_FILE: &str = "frame-answer.txt";
 /// Where a proof run's update engine ([`FixtureEngine`]) writes each command
 /// it hears, one per line, in the data folder.
 pub const UPDATE_CALLS_FILE: &str = "update-calls.txt";
+/// Where a proof run's History engine and player ([`FixtureHistory`],
+/// [`FixturePlayer`]) write each command they hear.
+pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -271,6 +289,9 @@ impl Dialog {
 
 type Answer = Box<dyn FnOnce(bool)>;
 
+/// What the History page runs on.
+type HistorySource = (Arc<dyn HistoryEngine>, Arc<dyn ClipPlayer>);
+
 /// Where the window was when it closed, to open there again.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +336,22 @@ struct Inner {
     updates: RefCell<Option<UpdateScreens>>,
     /// A proof run's update engine, which its requests drive.
     fixture: RefCell<Option<Arc<FixtureEngine>>>,
+    /// The History page's controller while the page is open in the window
+    /// (`pages::history`); dropped when the page or the window closes.
+    history: RefCell<Option<HistoryController>>,
+    /// The same, for the engine's events, which arrive on other threads.
+    history_events: Arc<Mutex<Option<WeakHistory>>>,
+    /// A proof run's History engine and player, which its requests drive;
+    /// kept while the page is closed, so a scene stays chosen.
+    history_fixture: RefCell<Option<(Arc<FixtureHistory>, Arc<FixturePlayer>)>>,
+    /// The real player, made once: it holds no device while nothing plays.
+    player: RefCell<Option<Arc<SoundPlayer>>>,
+    /// An engine and player a test gives the page instead.
+    history_source: RefCell<Option<HistorySource>>,
+    /// The open dialog keeps showing ("Working…") after its confirm until
+    /// the page closes it ([`PageShell::confirm`]).
+    dialog_waits: Cell<bool>,
+    dialog: RefCell<Dialog>,
 }
 
 thread_local! {
@@ -357,8 +394,27 @@ impl MainWindow {
             watch: slint::Timer::default(),
             updates: RefCell::new(None),
             fixture: RefCell::new(None),
+            history: RefCell::new(None),
+            history_events: Arc::default(),
+            history_fixture: RefCell::new(None),
+            player: RefCell::new(None),
+            history_source: RefCell::new(None),
+            dialog_waits: Cell::new(false),
+            dialog: RefCell::default(),
         });
         FRAME.with(|frame| *frame.borrow_mut() = Some(inner.clone()));
+        // The History page follows the engine's events while it is open.
+        let history = inner.history_events.clone();
+        state.on_event(move |event| {
+            let open = history
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakHistory::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
         // The settings and the dictation state arrive on engine threads and
         // are written into the window on the UI thread.
         state.on_event(|event| {
@@ -512,6 +568,17 @@ impl MainWindow {
     pub fn close(&self) {
         self.inner.close_requested();
     }
+
+    /// The History page runs on `engine` and `player` from its next
+    /// opening on (a test's), instead of the real engine.
+    pub fn use_history(&self, engine: Arc<dyn HistoryEngine>, player: Arc<dyn ClipPlayer>) {
+        *self.inner.history_source.borrow_mut() = Some((engine, player));
+    }
+
+    /// The History page's controller while the page is open.
+    pub fn history(&self) -> Option<HistoryController> {
+        self.inner.history.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -589,6 +656,118 @@ impl Inner {
         ui.set_page(page.index() as i32);
         ui.set_page_title(page.label().into());
         ui.set_landed_on(self.landed_on.borrow().as_str().into());
+        ui.set_page_kind(pages::kind(page));
+        self.sync_pages(ui);
+    }
+
+    /// The open page's controller exists while the page shows, and only
+    /// then: built when History opens (a fresh view, as today's page
+    /// mounts), dropped when another page opens or the window closes.
+    fn sync_pages(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::History;
+        let open = self.history.borrow().is_some();
+        if wanted && !open {
+            let Some((engine, player)) = self.history_source() else {
+                log::warn!("The History page has no engine yet");
+                return;
+            };
+            let controller = HistoryController::new(engine, player);
+            pages::history::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .history_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.history.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_pages();
+        }
+    }
+
+    fn drop_pages(&self) {
+        let controller = self.history.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.stop_playback();
+        }
+        *self
+            .history_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the History page runs on: a test's engine, a proof run's
+    /// fixtures, or the real engine once it runs.
+    fn history_source(&self) -> Option<HistorySource> {
+        if let Some(source) = self.history_source.borrow().clone() {
+            return Some(source);
+        }
+        if let Some(requests) = &self.requests {
+            let (engine, player) = self
+                .history_fixture
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let journal = Some(requests.with_file_name(HISTORY_CALLS_FILE));
+                    (
+                        Arc::new(FixtureHistory::new(12, journal.clone())),
+                        Arc::new(FixturePlayer::new(journal, false)),
+                    )
+                })
+                .clone();
+            return Some((engine, player));
+        }
+        let core = self.core()?;
+        let player = self
+            .player
+            .borrow_mut()
+            .get_or_insert_with(|| Arc::new(SoundPlayer::default()))
+            .clone();
+        Some((Arc::new(CoreHistory(core)), player))
+    }
+
+    /// `--frame-proof`: acts on the History fixtures (made if need be).
+    fn history_fixture_do<R>(
+        &self,
+        act: impl FnOnce(&Arc<FixtureHistory>, &Arc<FixturePlayer>) -> R,
+    ) -> Option<R> {
+        if self.history_fixture.borrow().is_none() {
+            let _ = self.history_source();
+        }
+        let fixture = self.history_fixture.borrow();
+        fixture.as_ref().map(|(engine, player)| act(engine, player))
+    }
+
+    /// The open History page reads its settings and first page again.
+    fn reload_history(&self) {
+        let controller = self.history.borrow().clone();
+        if let Some(controller) = controller {
+            controller.start();
+        }
+    }
+
+    /// A confirm dialog that keeps showing, busy, after its confirm until
+    /// the page says it is done (`then` gets that `done`).
+    fn ask_waiting(&self, dialog: &Dialog, then: OnConfirm) {
+        self.ask(
+            dialog,
+            Box::new(move |yes| {
+                if yes {
+                    then(Box::new(|| {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            with_frame(|inner| inner.close_waiting_dialog());
+                        });
+                    }));
+                }
+            }),
+        );
+        self.dialog_waits.set(true);
+    }
+
+    fn close_waiting_dialog(&self) {
+        if self.dialog_waits.replace(false)
+            && let Some(ui) = self.window.borrow().as_ref()
+        {
+            ui.set_dialog_open(false);
+        }
     }
 
     fn navigate(&self, page: Page) {
@@ -1032,6 +1211,8 @@ impl Inner {
         }
         *self.size.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.hits.borrow_mut().clear();
+        self.drop_pages();
+        self.dialog_waits.set(false);
     }
 
     /// Hides the window to the tray whatever "Minimize to tray" says: the
@@ -1052,9 +1233,12 @@ impl Inner {
             return;
         };
         // One at a time: a dialog already open is cancelled first.
-        if let Some(previous) = self.answer.borrow_mut().take() {
+        let previous = self.answer.borrow_mut().take();
+        if let Some(previous) = previous {
             previous(false);
         }
+        self.dialog_waits.set(false);
+        *self.dialog.borrow_mut() = dialog.clone();
         *self.answer.borrow_mut() = Some(answered);
         ui.set_dialog(dialog.spec());
         ui.set_dialog_open(true);
@@ -1062,7 +1246,15 @@ impl Inner {
 
     fn answered(&self, yes: bool) {
         if let Some(ui) = self.window.borrow().as_ref() {
-            ui.set_dialog_open(false);
+            if yes && self.dialog_waits.get() {
+                // It stays, busy, until the page is done.
+                let mut spec = self.dialog.borrow().spec();
+                spec.busy = true;
+                ui.set_dialog(spec);
+            } else {
+                self.dialog_waits.set(false);
+                ui.set_dialog_open(false);
+            }
         }
         let answer = self.answer.borrow_mut().take();
         if let Some(answer) = answer {
@@ -1158,6 +1350,48 @@ impl Inner {
                         screens.load();
                     }
                 }
+                // The History page's fixtures.
+                ("history", [scene]) => match pages::history::fixtures::scene_size(scene) {
+                    Some(count) => {
+                        self.history_fixture_do(|engine, _| engine.set_count(count));
+                        self.reload_history();
+                    }
+                    None => log::warn!("Proof run: no History scene {scene}"),
+                },
+                ("history-fail", words) => {
+                    let message = words.join(" ");
+                    self.history_fixture_do(|engine, _| engine.fail_next(&message));
+                }
+                ("history-analysis" | "history-disabled", [on]) => {
+                    let on = *on == "on";
+                    self.history_fixture_do(|engine, _| {
+                        let mut settings = engine.settings().unwrap_or_default();
+                        if verb == "history-analysis" {
+                            settings.notes_analysis_enabled = on;
+                        } else {
+                            settings.history_enabled = !on;
+                        }
+                        engine.set_settings(settings);
+                    });
+                    self.reload_history();
+                }
+                ("history-player", [mode]) => {
+                    let hold = *mode == "hold";
+                    let journal = path.with_file_name(HISTORY_CALLS_FILE);
+                    let engine = self.history_fixture_do(|engine, _| engine.clone());
+                    if let Some(engine) = engine {
+                        *self.history_fixture.borrow_mut() =
+                            Some((engine, Arc::new(FixturePlayer::new(Some(journal), hold))));
+                        // The page takes the new player when it opens again.
+                        let page = self.page.get();
+                        if page == Page::History {
+                            self.drop_pages();
+                            if let Some(ui) = self.window.borrow().as_ref() {
+                                self.sync_pages(ui);
+                            }
+                        }
+                    }
+                }
                 ("dialog", [kind]) => {
                     let dialog = match *kind {
                         "danger" => Dialog {
@@ -1196,6 +1430,31 @@ impl Inner {
                 _ => log::warn!("Proof run: no such request: {line}"),
             }
         }
+    }
+}
+
+/// The window as a page reaches it: the frame's dialogs and its pages.
+struct FramePageShell;
+
+impl PageShell for FramePageShell {
+    fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
+        let dialog = Dialog {
+            title: confirm.title,
+            message: confirm.message,
+            confirm: confirm.confirm,
+            cancel: "Cancel".into(),
+            danger,
+        };
+        let mut then = Some(then);
+        with_frame(|inner| {
+            if let Some(then) = then.take() {
+                inner.ask_waiting(&dialog, then);
+            }
+        });
+    }
+
+    fn navigate(&self, page: Page) {
+        with_frame(|inner| inner.navigate(page));
     }
 }
 

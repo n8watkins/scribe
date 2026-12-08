@@ -147,7 +147,11 @@ component MonthView {
 // least 132 px; 28 px; the field ring on focus). `value` is none while
 // empty; `today` opens the calendar on that month.
 export component DateFilter {
+    // What a screen reader calls the field ("Filter from date"), and the
+    // words drawn before it ("FROM", in today's capitals); the words are
+    // the name unless they are given.
     in property <string> label;
+    in property <string> caption: root.label;
     in-out property <Day> value;
     in property <Day> today: { year: 2026, month: 12, day: 7 };
     in property <bool> enabled <=> press.enabled;
@@ -189,7 +193,7 @@ export component DateFilter {
     caption := Label {
         x: 0;
         y: (parent.height - self.height) / 2;
-        text: root.label;
+        text: root.caption;
         font-size: Theme.text-compact;
         font-weight: Theme.weight-bold;
         letter-spacing: 0.44px;

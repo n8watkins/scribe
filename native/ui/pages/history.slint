@@ -1,0 +1,895 @@
+// The History page (Stage 4 of docs/NATIVE-PHASE3.md): today's `HistoryPage`
+// (app/src/views/pages.tsx) with its Dictations and Notes tabs and
+// `HistoryView` (views/History.tsx, views/history.css), built from the kit.
+//
+// The page draws what `HistoryData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/history/show.rs`)
+// fills it from the page's model and runs the engine. Nothing here keeps
+// state of its own beyond what the kit's controls keep while they have the
+// focus, so the page can be dropped and built again at any time.
+//
+// Every control is a Tab stop in today's order: the tabs (one stop, the
+// arrow keys inside), the search, Clear all, Settings, From, To, Sort,
+// Combine, Select all, then each row's check box, See more and buttons, then
+// Previous and Next. A control the keyboard reaches in the list is scrolled
+// into view.
+import {
+    Theme, Label, WrapLabel, Icon, IconName, Button, ButtonKind, IconButton, TextButton,
+    Checkbox, SearchField, DateFilter, Day, DropDown, Tabs, TabItem, InlineNotice, NoticeKind,
+    ScrollArea, SectionHeading, Pressable, FocusRing, Editor,
+} from "../kit/kit.slint";
+
+// One row of the list (`TranscriptRow`), as `show.rs` hands it over.
+export struct HistoryRow {
+    id: string,
+    // The list's first row: its tooltips open below (history.css).
+    first: bool,
+    date: string,
+    // The text as the three-line clamp shows it (white space run together,
+    // as `white-space: normal` does), and in full when open.
+    clamp-text: string,
+    text: string,
+    meta: string,
+    can-expand: bool,
+    expanded: bool,
+    selected: bool,
+    busy: bool,
+    has-audio: bool,
+    playing: bool,
+    play-label: string,
+    insert-label: string,
+    offer-analyze: bool,
+    analyze-label: string,
+    // Empty when the note has none.
+    analysis: string,
+    analysis-model: string,
+}
+
+export global HistoryData {
+    // 0 Dictations, 1 Notes.
+    in-out property <int> tab;
+    in-out property <string> query;
+    in-out property <Day> from;
+    in-out property <Day> to;
+    // 0 Newest, 1 Oldest, 2 Longest.
+    in-out property <int> sort;
+    in property <Day> today: { year: 2026, month: 12, day: 7 };
+
+    in property <string> heading: "Transcript archive";
+    in property <string> records;
+    in property <bool> notes-hint;
+    in property <bool> history-disabled;
+    in property <bool> loading-panel: true;
+    in property <string> empty-message;
+    in property <string> error;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <bool> all-selected;
+    in property <bool> select-all-enabled;
+    in property <bool> combine-enabled;
+    in property <string> combine-text: "Combine (0)";
+    in property <bool> clear-shown: true;
+    in property <bool> clear-enabled;
+    in property <string> clear-text: "Clear all";
+    in property <[HistoryRow]> rows;
+
+    // The combine preview.
+    in property <bool> combine-open;
+    in property <string> combined-text;
+    in property <string> combined-count;
+    in property <bool> saving-combined;
+    in property <bool> combine-copied;
+
+    callback tab-changed(int);
+    callback query-edited(string);
+    callback from-changed(Day);
+    callback to-changed(Day);
+    callback sort-changed(int);
+    callback clear-all();
+    callback open-settings();
+    callback combine();
+    callback select-all();
+    callback retry();
+    callback previous();
+    callback next();
+    callback toggle-select(string);
+    callback toggle-expand(string);
+    callback play(string);
+    callback copy(string);
+    callback open-externally(string);
+    callback insert(string);
+    callback delete(string);
+    callback analyze(string);
+    callback save-combined();
+    callback copy-combined();
+    callback close-combine();
+}
+
+// `.panel-card`: the card face, 10 px in. No role of its own: the page's
+// parts are named by what is in them.
+component Panel {
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: rgba(0, 0, 0, 0.2);
+    }
+    Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.p.border;
+        background: Theme.card-gradient;
+    }
+    VerticalLayout {
+        padding: 11px;
+        @children
+    }
+}
+
+// `.select-all-button`: a quiet accent chip, 11 px at 700 with its 14 px
+// icon, faded while the page has no rows.
+component SelectAll {
+    in property <bool> all;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    property <string> text: root.all ? "Deselect all" : "Select all";
+    property <float> keep: root.enabled ? 1 : 0.45;
+    height: Theme.text-compact * Theme.line-height + 8px;
+    preferred-width: 1px + 8px + 14px + 5px + label.preferred-width + 8px + 1px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            border-width: 1px;
+            border-radius: Theme.radius-control;
+            border-color: Theme.fade(Theme.p.accent-soft, root.keep);
+            background: Theme.fade(press.hovered && root.enabled ? Theme.p.accent-soft : Theme.p.accent-glow, root.keep);
+            animate background { duration: Theme.quick; easing: ease; }
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 5px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: root.all ? IconName.square-check-big : IconName.list-checks;
+                    size: 14px;
+                    colorize: label.color;
+                }
+                label := Label {
+                    y: (parent.height - self.height) / 2;
+                    text: root.text;
+                    font-size: Theme.text-compact;
+                    font-weight: Theme.weight-bold;
+                    color: Theme.fade(Theme.p.accent-bright, root.keep);
+                }
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+// `.filter-label` and the drop-down beside it (Sort).
+component SortField {
+    in-out property <int> current;
+    callback selected(int);
+    height: Theme.control-height;
+    HorizontalLayout {
+        spacing: 6px;
+        Label {
+            y: (parent.height - self.height) / 2;
+            text: "SORT";
+            font-size: Theme.text-compact;
+            font-weight: Theme.weight-bold;
+            letter-spacing: 0.44px;
+            color: Theme.p.text-faint;
+        }
+        DropDown {
+            min-width: 110px;
+            preferred-width: 110px;
+            label: "Sort transcripts";
+            options: ["Newest", "Oldest", "Longest"];
+            current <=> root.current;
+            selected(i) => {
+                root.selected(i);
+            }
+        }
+    }
+}
+
+// The note's analysis (`.note-analysis`): an accent strip on the left, the
+// model in small capitals with its sparkle, and the text under it.
+component Analysis {
+    in property <string> model;
+    in property <string> text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.model + ": " + root.text;
+    Rectangle {
+        border-radius: 4px;
+        background: Theme.p.accent-glow;
+    }
+    Rectangle {
+        x: 0;
+        width: 2px;
+        background: Theme.p.accent-soft;
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: IconName.sparkles;
+                size: 11px;
+                colorize: Theme.p.accent-bright;
+            }
+            Label {
+                text: root.model;
+                font-size: 10px;
+                letter-spacing: 0.4px;
+                color: Theme.p.accent-bright;
+            }
+        }
+        WrapLabel {
+            text: root.text;
+            font-size: Theme.text-button;
+            color: Theme.p.text-secondary;
+        }
+    }
+}
+
+// One row (`TranscriptRow` in `.history-row`): the check box, the date, the
+// text (three lines, or up to six and then scrolling when open), the note's
+// analysis, the details with See more, and the buttons in two rows.
+component HistoryItem {
+    in property <HistoryRow> entry;
+    // A control in this row took the keyboard focus: the list shows it.
+    callback reveal();
+    // The buttons, in today's order: Analyze (Notes), Play, Copy, Open in
+    // external editor, Insert, Delete; two to a column, top to bottom.
+    property <int> count: (root.entry.offer-analyze ? 1 : 0) + (root.entry.has-audio ? 1 : 0) + 4;
+    property <int> columns: (root.count + 1) / 2;
+    property <length> button: 28px;
+    property <length> gap: 6px;
+    // Where the n-th button of this row goes.
+    pure function bx(n: int) -> length {
+        return floor(n / 2) * (root.button + root.gap);
+    }
+    pure function by(n: int) -> length {
+        return Math.mod(n, 2) * (root.button + root.gap);
+    }
+    property <int> first-action: (root.entry.offer-analyze ? 1 : 0) + (root.entry.has-audio ? 1 : 0);
+    // Today's `.history-row p` is 12 px in 1.45 lines; open, it shows six
+    // lines and scrolls the rest.
+    property <length> line: 12px * Theme.line-height;
+    property <length> open-max: 6 * root.line;
+    accessible-role: list-item;
+    accessible-label: root.entry.date + ". " + root.entry.clamp-text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.entry.selected;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: Theme.radius-control;
+        border-color: root.entry.selected ? Theme.p.accent-soft : Theme.line(0.13);
+        background: root.entry.selected ? Theme.p.accent-glow : Theme.inset(0.32);
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 8px;
+        Checkbox {
+            y: (parent.height - self.height) / 2;
+            label: "Select transcript for combine";
+            checked: root.entry.selected;
+            controlled: true;
+            toggled => {
+                HistoryData.toggle-select(root.entry.id);
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    root.reveal();
+                }
+            }
+        }
+        body := VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            alignment: start;
+            // The date leads the row (`.history-row-date`; the shared
+            // `.history-row span` rule makes it 11.5 px and muted).
+            Label {
+                text: root.entry.date;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+                accessible-role: none;
+            }
+            // `margin: 3px 0 4px`, the date's 2 px folded into the 3.
+            Rectangle {
+                height: 3px;
+            }
+            if !root.entry.expanded: WrapLabel {
+                text: root.entry.clamp-text;
+                font-size: Theme.text-button;
+                color: Theme.p.text-secondary;
+                max-lines: 3;
+                wrap: TextWrap.word-wrap;
+            }
+            if root.entry.expanded: full := Rectangle {
+                property <length> wanted: probe.preferred-height;
+                property <bool> scrolls: self.wanted > root.open-max + 0.5px;
+                height: min(self.wanted, root.open-max);
+                // Measured at the width the text gets when it does not
+                // scroll.
+                probe := WrapLabel {
+                    visible: false;
+                    width: parent.width - 2px;
+                    text: root.entry.text;
+                    font-size: Theme.text-button;
+                    wrap: TextWrap.word-wrap;
+                }
+                if !full.scrolls: WrapLabel {
+                    width: parent.width - 2px;
+                    height: parent.height;
+                    text: root.entry.text;
+                    font-size: Theme.text-button;
+                    color: Theme.p.text-secondary;
+                    wrap: TextWrap.word-wrap;
+                }
+                if full.scrolls: ScrollArea {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: inner.preferred-height;
+                    inner := WrapLabel {
+                        width: parent.width - 2px;
+                        text: root.entry.text;
+                        font-size: Theme.text-button;
+                        color: Theme.p.text-secondary;
+                        wrap: TextWrap.word-wrap;
+                    }
+                }
+            }
+            if root.entry.analysis != "": VerticalLayout {
+                padding-top: 4px;
+                Analysis {
+                    model: root.entry.analysis-model;
+                    text: root.entry.analysis;
+                }
+            }
+            Rectangle {
+                height: root.entry.analysis != "" ? 6px : 4px;
+            }
+            // The details, with See more pinned to the right.
+            HorizontalLayout {
+                spacing: 8px;
+                Label {
+                    horizontal-stretch: 1;
+                    text: root.entry.meta;
+                    font-size: 11.5px;
+                    color: Theme.p.text-muted;
+                    accessible-role: none;
+                }
+                if root.entry.can-expand: TextButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.entry.expanded ? "See less" : "See more";
+                    clicked => {
+                        HistoryData.toggle-expand(root.entry.id);
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.reveal();
+                        }
+                    }
+                }
+            }
+        }
+        actions := Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: root.columns * root.button + (root.columns - 1) * root.gap;
+            height: 2 * root.button + root.gap;
+            if root.entry.offer-analyze: IconButton {
+                x: root.bx(0);
+                y: root.by(0);
+                icon: IconName.sparkles;
+                label: root.entry.analyze-label;
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.analyze(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            if root.entry.has-audio: IconButton {
+                x: root.bx(root.first-action - 1);
+                y: root.by(root.first-action - 1);
+                icon: root.entry.playing ? IconName.square : IconName.play;
+                label: root.entry.play-label;
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.play(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            IconButton {
+                x: root.bx(root.first-action);
+                y: root.by(root.first-action);
+                icon: IconName.copy;
+                label: "Copy to clipboard";
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.copy(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            IconButton {
+                x: root.bx(root.first-action + 1);
+                y: root.by(root.first-action + 1);
+                icon: IconName.external-link;
+                label: "Open in external editor";
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.open-externally(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            IconButton {
+                x: root.bx(root.first-action + 2);
+                y: root.by(root.first-action + 2);
+                icon: IconName.clipboard-paste;
+                label: root.entry.insert-label;
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.insert(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            IconButton {
+                x: root.bx(root.first-action + 3);
+                y: root.by(root.first-action + 3);
+                icon: IconName.trash;
+                label: "Delete transcript";
+                danger: true;
+                enabled: !root.entry.busy;
+                // The last button opens its tooltip leftward.
+                tip-leftward: true;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.delete(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The combine preview (`.combine-overlay`): a scrim over the whole window
+// and the panel in its middle with the joined text, Save as new entry, Copy
+// and Cancel. A click on the scrim closes it. While it is open the keyboard
+// stays in it, starting on Save.
+component CombinePreview {
+    property <length> panel-width: min(640px, root.width - 48px);
+    property <length> panel-height: min(root.height * 0.7, 560px, root.height - 48px);
+    init => {
+        save.focus();
+    }
+    Rectangle {
+        background: rgba(2, 6, 14, 0.62);
+    }
+    TouchArea {
+        clicked => {
+            HistoryData.close-combine();
+        }
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Tab and Shift+Tab go round the text, Save, Copy and Cancel.
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let back = event.text == Key.Backtab || event.modifiers.shift;
+                let at = preview.has-focus ? 0 : save.has-focus ? 1 : copy.has-focus ? 2 : cancel.has-focus ? 3 : -1;
+                let to = back ? Math.mod(at + 3, 4) : Math.mod(at + 1, 4);
+                if HistoryData.saving-combined {
+                    preview.focus();
+                } else if to == 0 {
+                    preview.focus();
+                } else if to == 1 {
+                    save.focus();
+                } else if to == 2 {
+                    copy.focus();
+                } else {
+                    cancel.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        panel := Rectangle {
+            x: (root.width - root.panel-width) / 2;
+            y: (root.height - self.height) / 2;
+            width: root.panel-width;
+            height: min(root.panel-height, layout.preferred-height);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line(0.2);
+            background: Theme.p.surface-sunken;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 60px;
+            drop-shadow-color: rgba(2, 6, 14, 0.55);
+            accessible-role: groupbox;
+            accessible-label: "Combined transcript preview";
+            // A click on the panel is the panel's.
+            TouchArea { }
+            layout := VerticalLayout {
+                padding: 15px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    SectionHeading {
+                        title: "Combined transcript";
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        text: HistoryData.combined-count;
+                        color: Theme.p.text-muted;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+                preview := Editor {
+                    vertical-stretch: 1;
+                    min-height: 200px;
+                    preferred-height: 200px;
+                    label: "Combined transcript";
+                    text: HistoryData.combined-text;
+                    read-only: true;
+                    font-size: Theme.text-button;
+                    line-height: 1.5;
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: end;
+                    save := Button {
+                        text: HistoryData.saving-combined ? "Saving\u{2026}" : "Save as new entry";
+                        icon: IconName.save;
+                        icon-size: 15px;
+                        kind: ButtonKind.primary;
+                        enabled: !HistoryData.saving-combined;
+                        clicked => {
+                            HistoryData.save-combined();
+                        }
+                    }
+                    copy := Button {
+                        text: HistoryData.combine-copied ? "Copied" : "Copy";
+                        icon: IconName.copy;
+                        icon-size: 15px;
+                        kind: ButtonKind.secondary;
+                        enabled: !HistoryData.saving-combined;
+                        clicked => {
+                            HistoryData.copy-combined();
+                        }
+                    }
+                    cancel := Button {
+                        text: "Cancel";
+                        kind: ButtonKind.ghost;
+                        enabled: !HistoryData.saving-combined;
+                        clicked => {
+                            HistoryData.close-combine();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HistoryPage {
+    // The window's size, for the combine preview, which covers the window.
+    in property <length> window-width;
+    in property <length> window-height;
+    property <length> row-gap: 6px;
+
+    VerticalLayout {
+        spacing: 8px;
+        // The tabs (`.settings-tabs.page-tabs`, as wide as they need).
+        HorizontalLayout {
+            alignment: start;
+            Tabs {
+                accessible-label: "History";
+                tabs: [
+                    { id: "dictations", title: "Dictations", icon: IconName.repeat },
+                    { id: "notes", title: "Notes", icon: IconName.notebook-pen },
+                ];
+                current <=> HistoryData.tab;
+                changed-to(i) => {
+                    HistoryData.tab-changed(i);
+                }
+            }
+        }
+        // The search and the filters.
+        Panel {
+            HorizontalLayout {
+                spacing: 8px;
+                SearchField {
+                    horizontal-stretch: 1;
+                    placeholder: "Search transcripts";
+                    label: "Search transcripts";
+                    text <=> HistoryData.query;
+                    edited(text) => {
+                        HistoryData.query-edited(text);
+                    }
+                }
+                // `align-items: center`: the 28 px buttons beside the 30 px
+                // search field.
+                if HistoryData.clear-shown: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: HistoryData.clear-text;
+                        icon: IconName.trash;
+                        icon-size: 15px;
+                        kind: ButtonKind.danger-fill;
+                        enabled: HistoryData.clear-enabled;
+                        clicked => {
+                            HistoryData.clear-all();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Settings";
+                        icon: IconName.settings;
+                        icon-size: 15px;
+                        kind: ButtonKind.ghost;
+                        clicked => {
+                            HistoryData.open-settings();
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 8px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                DateFilter {
+                    label: "Filter from date";
+                    caption: "FROM";
+                    field-width: 132px;
+                    today: HistoryData.today;
+                    value <=> HistoryData.from;
+                    changed(day) => {
+                        HistoryData.from-changed(day);
+                    }
+                }
+                DateFilter {
+                    label: "Filter to date";
+                    caption: "TO";
+                    field-width: 132px;
+                    today: HistoryData.today;
+                    value <=> HistoryData.to;
+                    changed(day) => {
+                        HistoryData.to-changed(day);
+                    }
+                }
+                SortField {
+                    current <=> HistoryData.sort;
+                    selected(i) => {
+                        HistoryData.sort-changed(i);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: HistoryData.combine-text;
+                    icon: IconName.layers;
+                    icon-size: 15px;
+                    kind: ButtonKind.secondary;
+                    enabled: HistoryData.combine-enabled;
+                    clicked => {
+                        HistoryData.combine();
+                    }
+                }
+            }
+        }
+        // The archive: its heading, the notices, the list and the pages.
+        Panel {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                spacing: 10px;
+                // `margin-right: 4px` on the chip.
+                HorizontalLayout {
+                    padding-right: 4px;
+                    SelectAll {
+                        y: (parent.height - self.height) / 2;
+                        all: HistoryData.all-selected;
+                        enabled: HistoryData.select-all-enabled;
+                        clicked => {
+                            HistoryData.select-all();
+                        }
+                    }
+                }
+                SectionHeading {
+                    y: (parent.height - self.height) / 2;
+                    title: HistoryData.heading;
+                    icon: HistoryData.tab == 1 ? IconName.notebook-pen : IconName.archive;
+                    accessible-role: text;
+                    accessible-label: HistoryData.heading;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                if HistoryData.notes-hint: HorizontalLayout {
+                    spacing: 4px;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        name: IconName.notebook-pen;
+                        size: 12px;
+                        colorize: Theme.p.accent-bright;
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        text: "Dictate notes: hold ~ and tap Q";
+                        font-size: Theme.text-compact;
+                        color: Theme.p.accent-bright;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+                Label {
+                    y: (parent.height - self.height) / 2;
+                    text: HistoryData.records;
+                    color: Theme.p.text-muted;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+            Rectangle {
+                height: 8px;
+            }
+            if HistoryData.error != "": VerticalLayout {
+                padding-bottom: 8px;
+                InlineNotice {
+                    kind: NoticeKind.error;
+                    text: HistoryData.error;
+                    Button {
+                        text: "Refresh";
+                        kind: ButtonKind.compact;
+                        clicked => {
+                            HistoryData.retry();
+                        }
+                    }
+                }
+            }
+            if HistoryData.history-disabled: InlineNotice {
+                kind: NoticeKind.empty;
+                text: "History is disabled. Existing records remain available until you delete them.";
+            }
+            if HistoryData.loading-panel: InlineNotice {
+                kind: NoticeKind.pending;
+                icon: IconName.refresh;
+                text: "Loading transcript history...";
+            }
+            if HistoryData.empty-message != "": InlineNotice {
+                kind: NoticeKind.empty;
+                text: HistoryData.empty-message;
+            }
+            if HistoryData.rows.length > 0: list := ScrollArea {
+                vertical-stretch: 1;
+                content-height: rows.preferred-height;
+                accessible-role: AccessibleRole.list;
+                accessible-label: HistoryData.heading;
+                accessible-item-count: HistoryData.rows.length;
+                // Puts a row the keyboard reached inside the view.
+                function show-row(y: length, h: length) {
+                    if y < -list.scroll-y {
+                        list.scroll-y = -y;
+                    } else if y + h > -list.scroll-y + list.visible-height {
+                        list.scroll-y = -(y + h - list.visible-height);
+                    }
+                }
+                rows := VerticalLayout {
+                    // `.history-scroll { padding-right: 2px }`.
+                    width: list.width - Theme.scrollbar - 2px;
+                    spacing: root.row-gap;
+                    alignment: start;
+                    for row[i] in HistoryData.rows: item := HistoryItem {
+                        entry: row;
+                        accessible-item-index: i;
+                        reveal => {
+                            list.show-row(self.y, self.height);
+                        }
+                    }
+                }
+            }
+            if HistoryData.rows.length > 0: Rectangle {
+                height: 8px;
+            }
+            if HistoryData.rows.length == 0: Rectangle {
+                height: 8px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: "Previous";
+                    kind: ButtonKind.secondary;
+                    enabled: HistoryData.can-previous;
+                    clicked => {
+                        HistoryData.previous();
+                    }
+                }
+                Button {
+                    text: "Next";
+                    kind: ButtonKind.secondary;
+                    enabled: HistoryData.can-next;
+                    clicked => {
+                        HistoryData.next();
+                    }
+                }
+            }
+            // With no list, the card keeps its height and its content stays
+            // at the top, as today's.
+            if HistoryData.rows.length == 0: Rectangle {
+                vertical-stretch: 1;
+            }
+        }
+    }
+
+    // Over the whole window: the page's own top left corner is moved back
+    // to the window's.
+    if HistoryData.combine-open: CombinePreview {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: root.window-width;
+        height: root.window-height;
+    }
+}

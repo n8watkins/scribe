@@ -1,0 +1,20 @@
+//! The main window's pages (Stage 4 of `docs/NATIVE-PHASE3.md`). Each page
+//! is a module of its own here, `pages/<page>.rs`, with what it asks of the
+//! engine (a trait, the real engine's answers and a fixture engine for the
+//! proofs), what it shows (a model with no toolkit in it), and how that is
+//! drawn (`show.rs`, onto the page's global in `ui/pages/<page>.slint`).
+//! The window (`window.rs`) builds a page's controller when the page opens
+//! and drops it when the page or the window closes.
+
+pub mod history;
+
+use crate::nav::Page;
+use crate::ui::PageKind;
+
+/// What the frame draws for a page: a built page, or the empty placeholder.
+pub fn kind(page: Page) -> PageKind {
+    match page {
+        Page::History => PageKind::History,
+        _ => PageKind::None,
+    }
+}

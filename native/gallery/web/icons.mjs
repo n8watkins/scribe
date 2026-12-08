@@ -17,6 +17,8 @@ const NAMES = [
   "gauge", "history", "file-audio", "book-open", "radio", "database", "keyboard", "cloud", "shield-check",
   "palette", "sliders-horizontal", "monitor-cog", "circle-alert", "circle-check", "repeat-2", "notebook-pen",
   "eraser", "download",
+  // History (Stage 4).
+  "archive", "layers", "list-checks", "square-check-big", "settings", "save",
 ];
 
 mkdirSync(out, { recursive: true });

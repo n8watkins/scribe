@@ -14,8 +14,9 @@ import { Sidebar, NavGroup, NavEntry } from "sidebar.slint";
 import { SearchResults, SearchHit } from "search.slint";
 import { DialogHost, DialogSpec } from "dialogs.slint";
 import { FrameSlots, TopbarBanner, TopbarUpdate, UpdateOverlay } from "slots.slint";
+import { PageHost, PageKind } from "../pages/host.slint";
 
-export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots }
+export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind }
 
 // What the Start button shows (`.topbar-actions` in App.tsx): Start while
 // nothing records, Stop and Discard while recording.
@@ -31,6 +32,9 @@ export component ScribeWindow inherits Window {
     // The open page (`Page::index`) and its name.
     in-out property <int> page;
     in property <string> page-title;
+    // Which built page fills the page area (`pages/host.slint`); none for a
+    // page Stage 4 has not built yet.
+    in property <PageKind> page-kind;
     // The setting the search went to, which the page will show (Stage 4).
     // Until then it is said to a screen reader only.
     in property <string> landed-on;
@@ -251,11 +255,19 @@ export component ScribeWindow inherits Window {
                             }
                         }
                     }
-                    // The page: empty until Stage 4.
+                    // The page (`pages/host.slint`); a page Stage 4 has not
+                    // built yet is empty.
                     page-area := Rectangle {
                         vertical-stretch: 1;
                         accessible-role: groupbox;
                         accessible-label: root.page-title;
+                        PageHost {
+                            width: 100%;
+                            height: 100%;
+                            kind: root.page-kind;
+                            window-width: root.width;
+                            window-height: root.height;
+                        }
                         // Where the search went, until the page can show the
                         // setting itself (Stage 4): said, not drawn.
                         if root.landed-on != "": Rectangle {
