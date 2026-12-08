@@ -379,9 +379,11 @@ jobs:
           workspaces: native
           cache-on-failure: true
 
-      # Slint's font loader links fontconfig on Linux.
-      - name: Install fontconfig
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      # Slint's font loader links fontconfig on Linux; the engine the tests
+      # build on needs the sound, D-Bus, TLS and key-sending libraries
+      # (linux.yml installs the same for the Tauri app's backend).
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
 
       - name: Install application dependencies
         working-directory: app
@@ -393,7 +395,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/playwright"
           npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
-          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium
+          # The browser's download host times out now and then.
+          for attempt in 1 2 3; do
+            "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 20
+          done
           echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
 
       - name: Resolve the native lock for Scribe's own crates
