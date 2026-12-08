@@ -15,6 +15,7 @@ describe("isMicrophoneOffError", () => {
       "microphone_blocked",
       "no_microphone_selected",
       "microphone_silent",
+      "microphone_lost",
     ]) {
       expect(isMicrophoneOffError({ code, message: "Off." })).toBe(true);
     }

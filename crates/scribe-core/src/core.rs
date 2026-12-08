@@ -329,6 +329,17 @@ pub(crate) mod test_core {
         /// The engine with the note-sync worker `note_sync` starts on the
         /// cell, for a test that needs the worker's thread.
         pub(crate) fn with_note_sync(note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker) -> Self {
+            Self::build(note_sync, false)
+        }
+
+        /// The engine with the production dictation worker: its jobs reach
+        /// the real recording paths. A test records from a clip
+        /// (`AudioService::test_clip`), never a microphone.
+        pub(crate) fn with_real_dictation() -> Self {
+            Self::build(NoteSyncWorker::spawn, true)
+        }
+
+        fn build(note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker, real_dictation: bool) -> Self {
             let dir = tempfile::tempdir().expect("a temporary folder");
             let data = dir.path().join("data");
             let cache = dir.path().join("cache");
@@ -359,12 +370,15 @@ pub(crate) mod test_core {
             let cell = CoreCell::new();
             let ran = Arc::new(Mutex::new(Vec::new()));
             let log = ran.clone();
-            let dictation_worker =
+            let dictation_worker = if real_dictation {
+                DictationWorker::spawn_on(cell.clone())
+            } else {
                 DictationWorker::spawn_on_for_tests(cell.clone(), move |core| TestExecutor {
                     core,
                     ran: log.clone(),
                 })
-                .expect("the dictation worker thread");
+            }
+            .expect("the dictation worker thread");
             let parts = CoreParts {
                 backend,
                 warm_transcriber,

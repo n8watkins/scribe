@@ -18,6 +18,7 @@ vi.mock("../backend", async (importOriginal) => {
 });
 
 import { ReleaseNotesBody, WhatsNewBanner } from "./ReleaseNotes";
+import notesCss from "./release-notes.css?raw";
 
 afterEach(() => {
   cleanup();
@@ -75,5 +76,24 @@ describe("ReleaseNotesBody", () => {
     );
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText("ok").tagName).toBe("STRONG");
+  });
+});
+
+describe("ReleaseNotesBody code", () => {
+  it("stays inside its sentence even though the global code rule is a block", () => {
+    const style = document.createElement("style");
+    // The global rule from App.css, then the notes' own stylesheet.
+    style.textContent = "code { display: block; }\n" + notesCss;
+    document.head.appendChild(style);
+    try {
+      const { container } = render(
+        <ReleaseNotesBody markdown={"Use `inline code` here.\n\n- and `in a list`"} />,
+      );
+      const codes = container.querySelectorAll("code");
+      expect(codes).toHaveLength(2);
+      codes.forEach((code) => expect(getComputedStyle(code).display).toBe("inline"));
+    } finally {
+      style.remove();
+    }
   });
 });
