@@ -130,26 +130,34 @@ function Run-Proofs {
     Check "H" "input" "The Input card says the device a recording uses, with the badge" (Verdict $ok) "Ready: $(Has-Text $h 'Ready'); the line says the default: $(Has-Text $h $DEFAULT_NAME); the drop-down shows '$(Value $combo)'; Record test on: $(Enabled (Btn $h 'Record test')); Play test off before a test: $(-not (Enabled (Btn $h 'Play test')))"
   }
 
-  Try-Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it and reads the devices again" {
+  Try-Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone, and the devices are read again" {
     Fresh-Page $h
+    # Shift+Tab from the first switch (clicked off and on again): Play
+    # test is off, so the stops back are Record test, then the drop-down.
+    Click-El (Control $h "Silence trim"); [void](Heard "set silenceTrimEnabled=false")
+    Click-El (Control $h "Silence trim"); [void](Heard "set silenceTrimEnabled=true"); Mouse-Away
+    Press "Tab" @("Shift"); Press "Tab" @("Shift"); $f = Focused
     $reads = Count-Calls "microphones"
-    Click-El (Find-El $h "Microphone" "ComboBox")
-    $item = Wait-Until "the open list" { Find-Anywhere $h $HEADSET "ListItem" } 5
-    Click-El $item; Mouse-Away
-    $saved = Heard "set selectedMicId=usb"
-    $reread = try { [void](Wait-Until "the devices read again" { (Count-Calls "microphones") -gt $reads } 10); $true } catch { $false }
+    Press "Down"; $one = Heard "set selectedMicId=default"
+    Press "Down"; $two = Heard "set selectedMicId=usb"
+    $reread = try { [void](Wait-Until "the devices read again" { (Count-Calls "microphones") -ge $reads + 2 } 10); $true } catch { $false }
     $shows = try { [void](Wait-Until "the headset's name" { Has-Text $h $HEADSET } 10); $true } catch { $false }
-    Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it and reads the devices again" (Verdict ($saved -and $reread -and $shows)) "saved selectedMicId=usb: $saved; devices read again: $reread; the line says '$HEADSET': $shows"
+    Press "Up"; Press "Up"; $three = Heard "set selectedMicId=null"
+    Start-Sleep -Milliseconds 500
+    Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone, and the devices are read again" (Verdict ($f.name -eq "Microphone" -and $one -and $two -and $reread -and $shows -and $three -and (Value (Find-El $h "Microphone" "ComboBox")) -eq $DEFAULT_NAME)) "Shift+Tab twice from the first switch reached $(Short $f); Down saved the Realtek device: $one, Down the headset: $two; the devices read again: $reread; the line says the headset: $shows; Up twice saved the default (null): $three"
   }
 
-  Try-Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone" {
-    # From the headset (option 3): Up to the Realtek device, Up to the default.
-    $combo = Find-El $h "Microphone" "ComboBox"
-    $combo.SetFocus(); Start-Sleep -Milliseconds 300
-    Press "Up"; $one = Heard "set selectedMicId=default"
-    Press "Up"; $two = Heard "set selectedMicId=null"
-    Start-Sleep -Milliseconds 500
-    Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone" (Verdict ($one -and $two -and (Value (Find-El $h "Microphone" "ComboBox")) -eq $DEFAULT_NAME)) "Up saved the Realtek device: $one; Up again the default (null): $two; the drop-down shows '$(Value (Find-El $h 'Microphone' 'ComboBox'))'"
+  Try-Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it" {
+    Fresh-Page $h
+    Click-El (Find-El $h "Microphone" "ComboBox")
+    $item = try { Wait-Until "the open list" { Find-Anywhere $h $HEADSET "ListItem" } 5 } catch { $null }
+    if ($item) { Click-El $item }
+    Mouse-Away
+    $saved = Heard "set selectedMicId=usb"
+    $shows = $saved -and (Has-Text $h $HEADSET)
+    # Whatever happened, the list is closed again: a click outside it.
+    if (Find-Anywhere $h $HEADSET "ListItem") { $c = Client $h; Click-At ($c.x + 300) ($c.y + 50); Mouse-Away }
+    Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it" (Verdict ($item -and $saved -and $shows)) "the list opened: $([bool]$item); a click on the headset saved selectedMicId=usb: $saved; the line says it: $shows"
   }
 
   Try-Check "H" "fallback" "A saved microphone that is not connected: the default, and the note" {
@@ -267,10 +275,13 @@ function Run-Proofs {
   Try-Check "H" "more" "More shows the rest of a description" {
     $more = @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq "More" -and (Type-Name $e) -eq "Button") { $e } } catch {} }) | Sort-Object { (Rect-Of $_).y }
     $count = @($more).Count
-    Click-El $more[0]; Mouse-Away
-    $row = Find-El $h "Split on pause" "Group"
-    $help = if ($row) { $row.Current.HelpText } else { "" }
-    Check "H" "more" "More shows the rest of a description" (Verdict ($count -eq 5 -and $help -like "*Off: phrases split only at the longest phrase length*")) "$count More links; the first opened Split on pause's: '$help'"
+    Click-El $more[0]; Mouse-Away; Start-Sleep -Milliseconds 400
+    # Slint passes no accessible description to UI Automation (HelpText is
+    # empty, as the update button's in Stage 5), so the words themselves
+    # are seen in the picture and the link's going is checked here.
+    $after = @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq "More" -and (Type-Name $e) -eq "Button") { $e } } catch {} }).Count
+    Shot-Client $h "more-open" | ForEach-Object { $_.Dispose() }
+    Check "H" "more" "More shows the rest of a description" (Verdict ($count -eq 5 -and $after -eq 4)) "$count More links; after a click on the first (Split on pause) $after are left, its words in its place (more-open.png)"
   }
 
   Try-Check "H" "save-error" "A refused save puts the switch back and shows the error line with Refresh" {
@@ -448,12 +459,21 @@ function Run-Look {
             # A row below the window's bottom: Slint leaves what a scroll
             # area hides out of the tree the boxes are read from.
             if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { continue }
+            # Rows inside today's closed `details` have no box.
+            if (-not $nb2 -and $t -and ($t[2] -eq 0 -or $t[3] -eq 0)) { continue }
             if (-not $nb2 -or -not $t) { $emissing += $k; continue }
             $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
             $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
             $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            foreach ($a in $apart) { if ([math]::Abs($a) -gt $eworst) { $eworst = [math]::Abs($a); $ewhere = $k } }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
+            # The summary is as wide as its words ("Advanced timing" in
+            # bold): its right edge is where the text ends, which the
+            # accepted unhinted text moves (today's hinted advances shrink
+            # as the scale grows: about 117.3, 116.3 and 115.7 px at 100,
+            # 125 and 150 percent, the native text 117.6 at each). Its left,
+            # top and bottom are compared; the right is reported.
+            $edges = if ($k -eq "summary") { @(0, 1, 3) } else { @(0, 1, 2, 3) }
+            foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhere = $k } }
+            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
           }
           $boxReports[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; unmeasured = $emissing; parts = $eb }
         }

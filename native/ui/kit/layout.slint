@@ -393,13 +393,15 @@ export component Disclosure {
     accessible-label: root.summary;
     accessible-expanded: root.open;
 
+    // `border-top: 1px`, one device pixel (`Theme.hairline`), and 4 px
+    // under it.
     Rectangle {
         y: 0;
-        height: 1px;
+        height: Theme.hairline;
         background: Theme.p.border;
     }
     VerticalLayout {
-        padding-top: 5px;
+        padding-top: 4px + Theme.hairline;
         spacing: root.open ? 6px : 0px;
         HorizontalLayout {
             alignment: start;
