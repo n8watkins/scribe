@@ -1,0 +1,72 @@
+name: Native proofs (Windows)
+
+# Stage 1c of the native Windows interface (docs/NATIVE-PHASE3.md): what the
+# Slint trial left open, proven on a hosted Windows runner with the fonts
+# Windows really has. Nothing here ships, and nothing here runs on a PC
+# someone is using: both jobs take the keyboard, the mouse and the screen.
+#
+#   window  the proof screen of the native shell (native/ui/proofs.slint),
+#           driven with real keys and read through UI Automation: keyboard
+#           reach of the list, text entry in the editor, scaling from 100 to
+#           200 percent, and memory with the window open and closed
+#           (native/scripts/proofs.ps1).
+#   look    every kit control in every state, from today's app in WebView2
+#           and from the kit drawn by Slint's software renderer in Segoe UI
+#           Variable, at 100 and 150 percent, with the pixel and position
+#           checks of the comparison page (native/gallery/web).
+#
+# The pictures and results are artifacts; native/gallery/web/proofs-page.mjs
+# builds the owner's comparison page from them.
+on:
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/native-proofs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-proofs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  window:
+    name: Native proofs, window (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs
+          workspaces: native
+          cache-on-failure: true
+
+      # As ci.yml's native shell job: a release bumps the engine crate's
+      # version, which native/Cargo.lock records.
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the release exe
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+
+      # Windows PowerShell: its UI Automation and clipboard assemblies are
+      # the ones the script loads.
+      - name: Keyboard, text entry, scaling and memory
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proofs.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-window
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-window
+          path: proofs-window/
+          retention-days: 30
+          if-no-files-found: ignore

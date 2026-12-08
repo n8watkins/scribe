@@ -15,7 +15,8 @@ fn press(ui: &ProofWindow, text: impl Into<slint::SharedString>) {
     let text = text.into();
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-    ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
     slint::platform::update_timers_and_animations();
 }
 
@@ -88,7 +89,11 @@ fn the_list_is_reached_walked_and_left_by_keyboard() {
     assert_eq!(ui.get_current(), 0);
     press(&ui, Key::DownArrow);
     press(&ui, Key::DownArrow);
-    assert_eq!(ui.get_current(), 2, "the arrow keys did not move in the list");
+    assert_eq!(
+        ui.get_current(),
+        2,
+        "the arrow keys did not move in the list"
+    );
     press(&ui, Key::UpArrow);
     assert_eq!(ui.get_current(), 1);
     press(&ui, Key::End);
@@ -104,7 +109,10 @@ fn the_list_is_reached_walked_and_left_by_keyboard() {
     assert_eq!(ui.get_opened(), "Nothing opened");
     press(&ui, Key::Return);
     assert_eq!(ui.get_opened(), "Opened 2 of 24: Dictation 2");
-    assert!(ui.get_editor_text().starts_with("Remember to book the dentist"));
+    assert!(
+        ui.get_editor_text()
+            .starts_with("Remember to book the dentist")
+    );
     press(&ui, Key::DownArrow);
     assert_eq!(ui.get_current(), 2);
 

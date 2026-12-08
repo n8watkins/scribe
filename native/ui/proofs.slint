@@ -142,8 +142,9 @@ export component ProofWindow inherits Window {
 
     title: "Scribe native proofs";
     background: Theme.p.bg;
-    preferred-width: 760px;
-    preferred-height: 500px;
+    // Small enough that twice the size fits a 1920 x 1080 CI display.
+    preferred-width: 720px;
+    preferred-height: 460px;
     min-width: 560px;
     min-height: 360px;
 
@@ -254,7 +255,8 @@ export component ProofWindow inherits Window {
                     for row[i] in root.rows: ProofItem {
                         x: 0;
                         y: i * (root.row-height + root.row-gap);
-                        width: parent.width - 4px;
+                        // The scroll bar's gutter and a gap before it.
+                        width: parent.width - Theme.scrollbar - 4px;
                         height: root.row-height;
                         item: row;
                         index: i;

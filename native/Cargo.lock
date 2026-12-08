@@ -4913,6 +4913,7 @@ dependencies = [
  "global-hotkey",
  "i-slint-backend-testing",
  "log",
+ "png",
  "scribe-core",
  "scribe-desktop",
  "serde_json",
