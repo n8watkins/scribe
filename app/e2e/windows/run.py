@@ -123,9 +123,11 @@ SLOW_APP_PASTE_DELAY_MS = 1000
 TRANSFORM_SOURCE = "scribe turns this selection into capitals"
 
 BUSY = {"Recording", "Stopping", "Transcribing", "Pasting"}
-# Logged each time the pill's activation guard refuses an activation
-# (app/src-tauri/src/pill_window.rs).
-PILL_REFUSED_LOG = "Kept the pill from being activated"
+# Logged each time the pill starts or stops letting clicks through, as a
+# full-screen app comes to the front or leaves (app/src-tauri/src/pill_window.rs).
+PILL_MODE_LOG = ("The pill lets clicks through", "The pill takes clicks again")
+# The stand-in game's background (target.ps1 -Game), as (R, G, B).
+GAME_BACKGROUND = (16, 40, 24)
 
 # --------------------------------------------------------------------------
 # Win32
@@ -682,6 +684,25 @@ class Clipboard:
         return user32.GetClipboardSequenceNumber()
 
 
+def screen_region(left: int, top: int, width: int, height: int) -> bytes:
+    """The screen's pixels in a rectangle, as BGRA bytes, captured the way
+    `screenshot` does (layered windows included)."""
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+    gdi32.SelectObject(memory, bitmap)
+    gdi32.BitBlt(memory, 0, 0, width, height, screen, left, top, 0x00CC0020 | 0x40000000)
+    header = BITMAPINFOHEADER(
+        biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=width, biHeight=-height, biPlanes=1, biBitCount=32
+    )
+    pixels = ctypes.create_string_buffer(width * height * 4)
+    gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(header), 0)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(memory)
+    user32.ReleaseDC(None, screen)
+    return pixels.raw
+
+
 def screenshot(path: Path) -> None:
     """Saves the whole screen as a PNG (GDI capture, no dependencies)."""
     width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -973,8 +994,11 @@ class Target:
 # --------------------------------------------------------------------------
 
 WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE = 0x8, 0x80, 0x40000, 0x08000000
+WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x20, 0x80000
 EX_STYLE_NAMES = {
     WS_EX_TOPMOST: "WS_EX_TOPMOST",
+    WS_EX_TRANSPARENT: "WS_EX_TRANSPARENT",
+    WS_EX_LAYERED: "WS_EX_LAYERED",
     WS_EX_TOOLWINDOW: "WS_EX_TOOLWINDOW",
     WS_EX_APPWINDOW: "WS_EX_APPWINDOW",
     WS_EX_NOACTIVATE: "WS_EX_NOACTIVATE",
@@ -2409,21 +2433,21 @@ class Run:
             wait_until("the pill of the last dictation to hide", lambda: not self.pill_window(), 15)
             stays("the stand-in game to keep the foreground", lambda: user32.GetForegroundWindow() == game.form, 0.5)
             events_before = len(game.activation_events())
-            refused_before = len(log_lines(PILL_REFUSED_LOG))
+            modes_before = len(log_lines(*PILL_MODE_LOG))
             watch = FocusWatch(self.app.process.pid, self.scribe_thread(), game.form)
-            self.watch = watch
+            self.watch, self.current_game = watch, game
             try:
                 dictate(game)
             finally:
                 watch.stop()
-                self.watch = None
+                self.watch = self.current_game = None
             print(f"Focus timeline, {describe}:")
             for line in watch.timeline:
                 print(f"  {line}")
             events = game.activation_events()[events_before:]
             print(f"  the stand-in game's own activation events: {events or 'none'}")
-            refused = log_lines(PILL_REFUSED_LOG)[refused_before:]
-            print(f"  activations of the pill Scribe refused: {refused or 'none'}")
+            modes = log_lines(*PILL_MODE_LOG)[modes_before:]
+            print(f"  the pill's click-through changes: {modes or 'none'}")
             faults = list(watch.faults)
             if "deactivated" in events:
                 faults.append(f"the stand-in game lost activation and minimized itself (its events: {events})")
@@ -2517,62 +2541,134 @@ class Run:
                 return hwnd
         return None
 
-    def pill_click_keeps_the_game_in_front(self) -> None:
-        """Clicking the pill stops the dictation without activating it."""
+    # -- the mouse on the pill ----------------------------------------------
+    #
+    # A mouse-down in the pill's web view activates the pill, whatever its
+    # window styles say, so over a full-screen app the pill lets every click
+    # through to the app (app/src-tauri/src/pill_window.rs): there it only
+    # shows the dictation, and the hotkey stops it. Over any other window the
+    # pill keeps its click to stop and its drag.
 
-        def click_pill() -> None:
-            pill = wait_until("the pill to show", self.pill_window, 10)
-            rect = wintypes.RECT()
-            user32.GetWindowRect(pill, ctypes.byref(rect))
-            self.mark("the runner clicks the pill")
-            click((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
-            self.mark("the runner's click is sent")
+    def pill_rect(self, pill: int) -> tuple[int, int, int, int]:
+        rect = wintypes.RECT()
+        user32.GetWindowRect(pill, ctypes.byref(rect))
+        return rect.left, rect.top, rect.right, rect.bottom
 
-        self.in_front_of_a_game(
-            "a click on the pill to stop",
-            self.empty_dictation(lambda: press("toggleDictation"), click_pill),
+    def pill_center(self, pill: int) -> tuple[int, int]:
+        left, top, right, bottom = self.pill_rect(pill)
+        return (left + right) // 2, (top + bottom) // 2
+
+    def pill_draws_over(self, pill: int, background: tuple[int, int, int]) -> bool:
+        """Whether the pill is drawn on screen, not only "visible": a share
+        of its pixels differ from the plain `background` (R, G, B) under it.
+        A layered window that never gets drawn shows only what is below."""
+        left, top, right, bottom = self.pill_rect(pill)
+        pixels = screen_region(left, top, right - left, bottom - top)
+        differ = sum(
+            1
+            for offset in range(0, len(pixels), 4)
+            if max(
+                abs(pixels[offset + 2] - background[0]),
+                abs(pixels[offset + 1] - background[1]),
+                abs(pixels[offset] - background[2]),
+            )
+            > 12
         )
+        print(f"{differ} of {len(pixels) // 4} pixels of the pill differ from the app below it")
+        return differ > len(pixels) // 4 // 50
 
-    def pill_drag_keeps_the_game_in_front(self) -> None:
-        """Dragging the pill moves it without activating it, and the
-        dictation keeps recording until the hotkey stops it."""
-        moved: dict[str, tuple[int, int]] = {}
+    def drag(self, x: int, y: int) -> None:
+        """Presses the left button at (x, y), moves 120 px left and 60 px up
+        in steps (past the pill's drag threshold, then on while a move loop
+        follows the cursor), and lets go."""
+        user32.SetCursorPos(x, y)
+        down = INPUT(type=INPUT_MOUSE)
+        down.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)
+        send_inputs([down])
+        try:
+            for step in range(1, 31):
+                user32.SetCursorPos(x - 4 * step, y - 2 * step)
+                time.sleep(0.02)
+        finally:
+            up = INPUT(type=INPUT_MOUSE)
+            up.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)
+            send_inputs([up])
 
-        def drag_then_stop() -> None:
+    def mouse_on_the_pill_over_a_game(self, describe: str, use_mouse) -> None:
+        """Over the stand-in game: `use_mouse(pill, x, y)` acts on the pill,
+        and the mouse reaches the game instead, the pill stays where it is and
+        drawn, the dictation keeps recording, and nothing takes the foreground
+        (in_front_of_a_game). The hotkey ends the dictation."""
+
+        def act_then_stop() -> None:
             pill = wait_until("the pill to show", self.pill_window, 10)
-            rect = wintypes.RECT()
-            user32.GetWindowRect(pill, ctypes.byref(rect))
-            x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
-            moved["from"] = (rect.left, rect.top)
-            user32.SetCursorPos(x, y)
-            down = INPUT(type=INPUT_MOUSE)
-            down.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)
-            self.mark("the runner presses the mouse on the pill and drags")
-            send_inputs([down])
-            try:
-                # Past the pill's drag threshold, then on while the system's
-                # move loop follows the cursor.
-                for step in range(1, 31):
-                    user32.SetCursorPos(x - 4 * step, y - 2 * step)
-                    time.sleep(0.02)
-            finally:
-                up = INPUT(type=INPUT_MOUSE)
-                up.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)
-                send_inputs([up])
+            game = self.current_game
+            active = thread_active_window(self.scribe_thread())
+            check(active != pill, "Precondition: the pill was already Scribe's active window, which would hide an activation")
+            style = ex_style(pill)
+            check(
+                style & WS_EX_TRANSPARENT and style & WS_EX_LAYERED,
+                f"The pill takes clicks over a full-screen app (its styles: {ex_style_names(style)})",
+            )
+            check(self.pill_draws_over(pill, GAME_BACKGROUND), "The click-through pill is not drawn over the game")
+            where = self.pill_rect(pill)
+            clicks = game.activation_events().count("mouse down")
+            x, y = self.pill_center(pill)
+            self.mark(f"the runner: {describe}")
+            use_mouse(x, y)
+            self.mark("the runner's mouse is done")
             wait_until(
-                "the pill to move with the drag",
-                lambda: user32.GetWindowRect(pill, ctypes.byref(rect)) and (rect.left, rect.top) != moved["from"],
+                "the game to get the mouse instead of the pill",
+                lambda: game.activation_events().count("mouse down") > clicks,
                 5,
             )
-            moved["to"] = (rect.left, rect.top)
-            check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
+            stays(
+                "the dictation to keep recording and the pill to stay put",
+                lambda: status() == "Recording" and self.pill_rect(pill) == where,
+                1.0,
+            )
             press("toggleDictation")
 
-        self.in_front_of_a_game(
-            "a drag of the pill",
-            self.empty_dictation(lambda: press("toggleDictation"), drag_then_stop),
-        )
-        print(f"The pill moved from {moved.get('from')} to {moved.get('to')}")
+        self.in_front_of_a_game(describe, self.empty_dictation(lambda: press("toggleDictation"), act_then_stop))
+
+    def pill_click_over_a_game_goes_to_the_game(self) -> None:
+        self.mouse_on_the_pill_over_a_game("a click on the pill", click)
+
+    def pill_drag_over_a_game_goes_to_the_game(self) -> None:
+        self.mouse_on_the_pill_over_a_game("a drag of the pill", self.drag)
+
+    def pill_click_over_a_window_stops(self) -> None:
+        """Over a normal window the pill still takes clicks: a click on it
+        stops the dictation (it may activate the pill, as it always has)."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a click on the pill")
+        shutil.copyfile(self.faint_noise_clip(), self.clip_path)
+        empties = log_text().count("Transcription empty")
+        press("toggleDictation")
+        wait_recording()
+        pill = wait_until("the pill to show", self.pill_window, 10)
+        style = ex_style(pill)
+        check(not style & WS_EX_TRANSPARENT, f"The pill lets clicks through over a normal window ({ex_style_names(style)})")
+        click(*self.pill_center(pill))
+        wait_until("the click to stop the dictation", lambda: log_text().count("Transcription empty") > empties, 15)
+        wait_idle()
+
+    def pill_drag_over_a_window_moves_it(self) -> None:
+        """Over a normal window the pill can still be dragged; the dictation
+        keeps recording until the hotkey stops it."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a drag of the pill")
+        shutil.copyfile(self.faint_noise_clip(), self.clip_path)
+        press("toggleDictation")
+        wait_recording()
+        pill = wait_until("the pill to show", self.pill_window, 10)
+        where = self.pill_rect(pill)
+        self.drag(*self.pill_center(pill))
+        wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
+        print(f"The pill moved from {where[:2]} to {self.pill_rect(pill)[:2]}")
+        check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
+        press("toggleDictation")
+        wait_idle()
 
     def bare_toggle_keeps_the_game_in_front(self) -> None:
         """The owner's own binding: the shipped bare toggle key on Release
@@ -3509,15 +3605,18 @@ class Run:
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),
                     ("Over a full-screen game: the open dashboard never comes forward", self.dashboard_open_keeps_the_game_in_front),
-                    # The drag first: a pill a failed click left active in
-                    # Scribe's own thread would hide an activation by the drag.
-                    ("Over a full-screen game: dragging the pill moves it without taking the foreground", self.pill_drag_keeps_the_game_in_front),
-                    ("Over a full-screen game: a click on the pill stops without taking the foreground", self.pill_click_keeps_the_game_in_front),
+                    ("Over a full-screen game: a click on the pill goes to the game", self.pill_click_over_a_game_goes_to_the_game),
+                    ("Over a full-screen game: a drag on the pill goes to the game", self.pill_drag_over_a_game_goes_to_the_game),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
                 self.default_hotkey_group()
                 for name, body in [
+                    # After every full-screen game scenario: a click on the
+                    # pill over a normal window may activate it, as it always
+                    # has, and would leave it Scribe's active window.
+                    ("Over a normal window: a click on the pill stops the dictation", self.pill_click_over_a_window_stops),
+                    ("Over a normal window: a drag moves the pill and the dictation goes on", self.pill_drag_over_a_window_moves_it),
                     (
                         "Hotkeys: a rebind in Settings holds the new key, which dictates; a key another app holds is refused alone",
                         self.rebind_and_taken_key,

@@ -91,9 +91,11 @@ Differs between systems:
 - Start at sign-in differs per OS; the Startup apps switch sync is Windows only.
 - Notification sender rules differ per OS.
 - The pill may draw solid on Linux.
-- The pill never takes the foreground. On Windows it is a no-activate topmost tool window (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, no `WS_EX_APPWINDOW`), shown and hidden with `SetWindowPos` and `SWP_NOACTIVATE`, and a `WH_CBT` hook refuses every activation of it, since a click in its web view or the start of a drag would otherwise activate it (`app/src-tauri/src/pill_window.rs`). A plain show activates it, and a game in full screen minimizes when it loses activation. macOS and Linux keep Tauri's show and hide; whether those can take the focus there has no recorded check.
-  The Slint shell's pill must match: never activated when shown, by a click or by a drag, and not in the taskbar or Alt+Tab.
-  The Windows end-to-end scenarios "Over a full-screen game" check it.
+- The pill never takes the foreground. On Windows it is a no-activate topmost tool window (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, no `WS_EX_APPWINDOW`), shown and hidden with `SetWindowPos` and `SWP_NOACTIVATE` (`app/src-tauri/src/pill_window.rs`). A plain show activates it, and a game in full screen minimizes when it loses activation.
+  A mouse-down in the pill's web view still activates it, so over a full-screen app (a Direct3D app in exclusive full screen, or a window with no title bar covering its monitor) the pill is display only on Windows: clicks and drags go through to the app, and the hotkey stops the dictation. Over any other window it keeps its click to stop, drag and Copy.
+  macOS and Linux keep Tauri's show and hide and the pill's mouse actions everywhere; whether those can take the focus there has no recorded check.
+  The Slint shell's pill must not be activated when shown and must stay out of the taskbar and Alt+Tab; if it can take clicks without activating (a native no-activate window), it can keep them over full-screen apps too.
+  The Windows end-to-end scenarios "Over a full-screen game" and "Over a normal window" check it.
 - The selection transform's capture depends on per-OS permissions.
 
 Unverified (cannot tell from the code):

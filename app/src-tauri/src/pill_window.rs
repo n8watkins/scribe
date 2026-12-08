@@ -2,10 +2,10 @@
 //!
 //! The pill appears while the user is dictating into another app. On Windows
 //! a window that is shown the usual way (`ShowWindow(SW_SHOW)`, which is what
-//! Tauri's `show()` does once a window exists) or clicked is activated: the
-//! app in front loses activation, and a game in exclusive full screen
-//! minimizes when that happens. The config's `"focus": false` only covers
-//! the window's first show, and Scribe creates the pill hidden.
+//! Tauri's `show()` does once a window exists) is activated: the app in front
+//! loses activation, and a game in full screen minimizes when that happens.
+//! The config's `"focus": false` only covers the window's first show, and
+//! Scribe creates the pill hidden.
 //!
 //! So on Windows:
 //!
@@ -16,19 +16,26 @@
 //!   and `hide()`. Tauri keeps its own visible flag for the window, which then
 //!   stays "hidden"; Tauri only acts on that flag when it changes, and nothing
 //!   else changes it for the pill, so the two never fight.
-//! - `WS_EX_NOACTIVATE` alone does not stop a click: the click lands in the
-//!   web view, which moves the keyboard focus to its own window inside the
-//!   pill, and `SetFocus` on a window whose top-level window is not active
-//!   activates that top-level window (the Windows end-to-end run showed the
-//!   pill taking the foreground at the click). wry does the same at the start
-//!   of a drag (`WM_ENTERSIZEMOVE`: `MoveFocus` into the web view). So a
-//!   computer-based-training hook (`WH_CBT`) on the thread that owns the
-//!   pill refuses every activation of the pill, whatever asks for it, and
-//!   logs each refusal.
+//! - A mouse-down in the pill's web view still activates the pill (the web
+//!   view takes the keyboard focus, and that activates the window it is in;
+//!   no window style stops it). So while a full-screen app is in front, the
+//!   pill takes no mouse input at all: it is click-through
+//!   (`WS_EX_TRANSPARENT | WS_EX_LAYERED`, what tao's
+//!   `set_ignore_cursor_events` sets, applied here because tao would hide the
+//!   pill on any flag change, see above), and a click lands in the app below.
+//!   The hotkey stops the dictation there. In front of any other window the
+//!   pill keeps its click to stop, drag and Copy.
+//!
+//! "Full screen" is either Windows' own answer that a Direct3D app runs in
+//! exclusive full screen (`SHQueryUserNotificationState`), or a foreground
+//! window with no title bar covering its whole monitor, which is what a
+//! borderless full-screen game or a full-screen video is. A maximized window
+//! keeps its title bar and does not count; the desktop and the taskbar never
+//! do. It is decided when the pill is shown and again on every foreground
+//! change while it is visible.
 //!
 //! The Windows end-to-end test (app/e2e/windows/run.py, "Over a full-screen
-//! game") checks the styles and that the foreground never moves, for a show,
-//! a click and a drag.
+//! game" and "Over a normal window") checks all of it.
 //!
 //! macOS and Linux keep Tauri's `show()` and `hide()` (docs/PARITY.md).
 
@@ -36,14 +43,14 @@
 pub fn configure<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
     builder: tauri::WebviewWindowBuilder<'a, R, M>,
 ) -> tauri::WebviewWindowBuilder<'a, R, M> {
-    // WS_EX_NOACTIVATE: a click on the pill itself never activates it.
+    // WS_EX_NOACTIVATE from the start.
     #[cfg(windows)]
     let builder = builder.focusable(false);
     builder
 }
 
-/// Shows or hides the pill without ever activating it. Called on the thread
-/// that owns the pill (Tauri runs synchronous commands on the main thread).
+/// Shows or hides the pill without ever activating it. Called on the main
+/// thread, which owns the pill (Tauri runs synchronous commands there).
 pub fn set_visible<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     visible: bool,
@@ -67,67 +74,165 @@ pub fn set_visible<R: tauri::Runtime>(
 #[cfg(windows)]
 mod windows_impl {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW,
-        SetWindowPos, SetWindowsHookExW, CBTACTIVATESTRUCT, GWL_EXSTYLE, HCBT_ACTIVATE, HHOOK,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WH_CBT, WS_EX_APPWINDOW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
+        EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SET_WINDOW_POS_FLAGS,
+        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINEVENT_OUTOFCONTEXT, WS_CAPTION,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
     };
 
-    /// The pill's window, for the activation guard.
+    /// The pill's window, for the foreground watch.
     static PILL: AtomicIsize = AtomicIsize::new(0);
-    /// Whether the activation guard is installed (once, for the process).
-    static GUARDED: AtomicBool = AtomicBool::new(false);
+    /// Whether the foreground watch is installed (once, for the process).
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    /// Whether the pill is click-through now, to log each change once.
+    static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 
-    /// The extended styles the pill must have when shown, from its current ones.
-    pub(super) fn pill_ex_style(current: u32) -> u32 {
-        (current | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) & !WS_EX_APPWINDOW.0
+    /// Windows of the desktop and the taskbar, which cover a monitor without
+    /// being a full-screen app.
+    const SHELL_CLASSES: [&str; 4] = [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ];
+
+    /// The extended styles the pill must have when shown, from its current
+    /// ones: a no-activate topmost tool window, click-through or not.
+    pub(super) fn pill_ex_style(current: u32, click_through: bool) -> u32 {
+        let style = (current | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0)
+            & !WS_EX_APPWINDOW.0;
+        let pass_through = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+        if click_through {
+            style | pass_through
+        } else {
+            style & !pass_through
+        }
     }
 
-    /// Refuses the activation of the pill (a nonzero answer to
-    /// `HCBT_ACTIVATE`); everything else goes on as usual.
-    unsafe extern "system" fn refuse_pill_activation(
-        code: i32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        let pill = PILL.load(Ordering::Relaxed);
-        if code == HCBT_ACTIVATE as i32 && pill != 0 && wparam.0 as isize == pill {
-            let by_mouse = lparam.0 != 0
-                && unsafe { &*(lparam.0 as *const CBTACTIVATESTRUCT) }
-                    .fMouse
-                    .as_bool();
-            log::info!("Kept the pill from being activated (by the mouse: {by_mouse})");
-            return LRESULT(1);
-        }
-        unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) }
+    /// Whether `window` covers all of `monitor`.
+    pub(super) fn covers(window: &RECT, monitor: &RECT) -> bool {
+        window.left <= monitor.left
+            && window.top <= monitor.top
+            && window.right >= monitor.right
+            && window.bottom >= monitor.bottom
     }
 
-    /// Installs the activation guard on this thread, which must own the pill.
-    fn guard_activation(hwnd: HWND) {
-        PILL.store(hwnd.0 as isize, Ordering::Relaxed);
-        if GUARDED.load(Ordering::Relaxed) {
-            return;
+    /// Whether the app in front runs in full screen (see the module docs).
+    fn full_screen_in_front() -> bool {
+        if unsafe { SHQueryUserNotificationState() }
+            .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+        {
+            return true;
         }
-        let owner = unsafe { GetWindowThreadProcessId(hwnd, None) };
-        let this_thread = unsafe { GetCurrentThreadId() };
-        if owner != this_thread {
-            log::warn!("The pill's activation guard must be set from the pill's own thread");
-            return;
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_invalid() {
+            return false;
         }
-        match unsafe {
-            SetWindowsHookExW(
-                WH_CBT,
-                Some(refuse_pill_activation),
-                HINSTANCE::default(),
-                this_thread,
+        let mut process = 0u32;
+        unsafe { GetWindowThreadProcessId(front, Some(&mut process)) };
+        if process == unsafe { GetCurrentProcessId() } {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let length = unsafe { GetClassNameW(front, &mut class) }.max(0) as usize;
+        if SHELL_CLASSES.contains(&String::from_utf16_lossy(&class[..length]).as_str()) {
+            return false;
+        }
+        let style = unsafe { GetWindowLongPtrW(front, GWL_STYLE) } as u32;
+        if style & WS_CAPTION.0 == WS_CAPTION.0 {
+            return false;
+        }
+        let mut window = RECT::default();
+        if unsafe { GetWindowRect(front, &mut window) }.is_err() {
+            return false;
+        }
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let found = unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
             )
-        } {
-            Ok(_) => GUARDED.store(true, Ordering::Relaxed),
-            Err(error) => log::warn!("Could not guard the pill against activation: {error}"),
+        };
+        found.as_bool() && covers(&window, &monitor.rcMonitor)
+    }
+
+    /// Sets the pill's extended styles for the app in front; `extra` are the
+    /// `SetWindowPos` flags of a show.
+    fn apply_styles(hwnd: HWND, extra: SET_WINDOW_POS_FLAGS) -> windows::core::Result<()> {
+        let click_through = full_screen_in_front();
+        if CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through {
+            if click_through {
+                log::info!("The pill lets clicks through: a full-screen app is in front");
+            } else {
+                log::info!("The pill takes clicks again: no full-screen app is in front");
+            }
+        }
+        // Set before every show and on every foreground change: Tauri
+        // rewrites the extended styles from its own flags whenever one of
+        // them changes, and it knows nothing of WS_EX_TOOLWINDOW.
+        let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        let wanted = pill_ex_style(current, click_through);
+        let mut flags = extra | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        if wanted != current {
+            unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize) };
+            flags |= SWP_FRAMECHANGED;
+        } else if extra.0 == 0 {
+            return Ok(());
+        }
+        // Topmost, where it is, without activation.
+        unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) }
+    }
+
+    unsafe extern "system" fn on_foreground_change(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _window: HWND,
+        _object: i32,
+        _child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let hwnd = HWND(PILL.load(Ordering::Relaxed) as *mut _);
+        if !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            if let Err(error) = apply_styles(hwnd, SET_WINDOW_POS_FLAGS(0)) {
+                log::warn!("Could not update the pill for the app in front: {error}");
+            }
+        }
+    }
+
+    /// Follows foreground changes, on this (the main) thread's message loop.
+    fn watch_foreground(hwnd: HWND) {
+        PILL.store(hwnd.0 as isize, Ordering::Relaxed);
+        if WATCHING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                HMODULE::default(),
+                Some(on_foreground_change),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_invalid() {
+            log::warn!("Could not follow the app in front for the pill");
         }
     }
 
@@ -152,21 +257,8 @@ mod windows_impl {
             }
             .map_err(|error| format!("could not hide the pill: {error}"));
         }
-
-        guard_activation(hwnd);
-        // Set again before every show: Tauri rewrites the extended styles
-        // from its own flags whenever one of them changes, and it knows
-        // nothing of WS_EX_TOOLWINDOW. Changed while hidden, so the taskbar
-        // never lists the pill.
-        let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let wanted = pill_ex_style(current);
-        let mut flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        if wanted != current {
-            unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize) };
-            flags |= SWP_FRAMECHANGED;
-        }
-        // Topmost, and shown where it is, without activation.
-        unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) }
+        watch_foreground(hwnd);
+        apply_styles(hwnd, SWP_SHOWWINDOW)
             .map_err(|error| format!("could not show the pill: {error}"))
     }
 
@@ -176,11 +268,49 @@ mod windows_impl {
 
         #[test]
         fn the_pill_is_a_no_activate_topmost_tool_window_off_the_taskbar() {
-            let style = pill_ex_style(WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0);
-            assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
-            assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
-            assert_ne!(style & WS_EX_TOPMOST.0, 0);
-            assert_eq!(style & WS_EX_APPWINDOW.0, 0);
+            for click_through in [false, true] {
+                let style = pill_ex_style(WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0, click_through);
+                assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
+                assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
+                assert_ne!(style & WS_EX_TOPMOST.0, 0);
+                assert_eq!(style & WS_EX_APPWINDOW.0, 0);
+            }
+        }
+
+        #[test]
+        fn over_a_full_screen_app_the_pill_lets_clicks_through_and_takes_them_again_after() {
+            let through = pill_ex_style(0, true);
+            assert_ne!(through & WS_EX_TRANSPARENT.0, 0);
+            assert_ne!(through & WS_EX_LAYERED.0, 0);
+            let back = pill_ex_style(through, false);
+            assert_eq!(back & (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0), 0);
+        }
+
+        #[test]
+        fn a_window_covers_its_monitor_only_when_it_spans_all_of_it() {
+            let monitor = RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1440,
+            };
+            assert!(covers(&monitor, &monitor));
+            // A maximized window's frame hangs over the edges; still covers.
+            let over = RECT {
+                left: -8,
+                top: -8,
+                right: 2568,
+                bottom: 1448,
+            };
+            assert!(covers(&over, &monitor));
+            // Above the taskbar only.
+            let work_area = RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1392,
+            };
+            assert!(!covers(&work_area, &monitor));
         }
     }
 }

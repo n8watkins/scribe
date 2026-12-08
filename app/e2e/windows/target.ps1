@@ -8,7 +8,8 @@
 # size of the primary screen, and, like a game in exclusive full screen, it
 # minimizes itself as soon as it loses activation. Every activation change is
 # appended to "<InfoPath>.events" ("activated" or "deactivated"), so the test
-# can tell if anything took the focus from it, however briefly.
+# can tell if anything took the focus from it, however briefly, and so is
+# every mouse button press it gets ("mouse down").
 # Run with Windows PowerShell in STA mode:
 #   powershell -NoProfile -STA -ExecutionPolicy Bypass -File target.ps1 -Title T -InfoPath p -Left 20 -Top 20
 param(
@@ -48,6 +49,9 @@ if ($Game) {
   $events = "$InfoPath.events"
   Set-Content -Path $events -Value $null -Encoding ascii
   $form.Add_Activated({ Add-Content -Path $events -Value "activated" -Encoding ascii })
+  # A click or drag that reaches the game rather than a window over it.
+  $form.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
+  $box.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
   $form.Add_Deactivate({
     Add-Content -Path $events -Value "deactivated" -Encoding ascii
     $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
