@@ -35,6 +35,9 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | `scroll.slint` | `ScrollArea` |
 
 `kit.slint` exports them all.
+
+History (Stage 4) added what a list page needs, with no change to how any control looked: six icons (`archive`, `layers`, `list-checks`, `square-check-big`, `settings`, `save`), `has-focus` on `IconButton`, `TextButton` and `Checkbox` (a list scrolls the focused row into view), a `controlled` `Checkbox` whose `checked` stays bound to a row, tooltips that open below (`tip-below`, a list's first row), `Editor`'s `font-size` and `line-height`, `DateFilter`'s `caption` apart from its accessible `label`, and `TextButton`'s default action (a screen reader's "click").
+`WrapLabel` with `max-lines` measures one line high; give it its height from the same text measured without `max-lines` (History's clamp), and give a text with line breaks one `WrapLabel` per line.
 The window puts one `TooltipLayer` last, so tooltips draw above everything.
 
 ## Pictures

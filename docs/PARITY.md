@@ -56,7 +56,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Minimize to tray on close, saved window size | web UI only | Unverified | Built (Stage 3) | `lib.rs` (CloseRequested), `window_size.rs`; same code on all three, tray behavior on Linux desktops without a tray host is not checked. Slint `native/src/window.rs`, `placement.rs`. Slint difference: closing destroys the window (its memory goes back) where today's hides it; the native window remembers its place, size, maximized state and page itself while the shell runs, and opens in the middle of the main monitor when its place is on no monitor any more (today's stays where Windows left it). A new start opens at the Appearance size, centered, as today. |
 | Home: status, setup strip, fix links | web UI only | Same | Not started | `views/Dashboard.tsx`, `components/SetupStrip.tsx`. |
 | First run | web UI only | Same | Not started | No wizard; Home prompts "Download a model" (`SETTINGS-MAP.md`). |
-| History page (search, date filter, sort, expand, combine, editor) | web UI only | Same | Spike only (2,000-row list, editor) | `views/History.tsx`; spike `ui/main.slint`. |
+| History page (tabs, search, date filter, sort, expand, combine, row actions, clip playback) | web UI only | Same | Built (Stage 4, the pathfinder) | `views/pages.tsx` (`HistoryPage`), `views/History.tsx`, `components/transcript.tsx`, `views/history.css`; Slint `native/ui/pages/history.slint`, `native/src/pages/history*` on the real engine (`CoreHistory`), proven on the fixture engine (`docs/NATIVE-PHASE3.md`, "Stage 4, History"; every behavior and how it compares is in "History, behavior by behavior" below). Today's page has no in-app editor (editing is "Open in external editor") and no date grouping. Slint differences: "Sync to GitHub" on the Notes tab is left out until the shell's GitHub credential is its own (`native/README.md`, "Known gaps"); clips play through the shell's own player on the engine's sound library (the engine plays only its cues); the date fields take the arrow keys, Delete and the calendar, not typed digits, and From and To do not limit each other's calendar; the combine preview keeps the keyboard inside it; dates are always the en-US form. |
 | Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
@@ -75,6 +75,52 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Platform wording in copy | web UI only | Differs | Not needed | `app/src/lib/platform.ts` (`forPlatform`); Slint is Windows only. |
 | Error messages shown to the user | shared core text, web UI copy | Unverified | Not started | Core codes and messages (`error.rs`, `MicOff`) plus frontend strings (`components/feedback.tsx`, `lib/*`). Listing every frontend-written string would settle what Slint must copy. |
 | Accessibility: screen reader, input methods | web UI only | Unverified | Spike only (not hand-tested) | `RESULTS.md` lists these as not yet tried by a person in Slint; the browser engine's behavior on all three systems is also unchecked here. |
+
+## History, behavior by behavior
+
+Every behavior of today's History page (`HistoryPage` in `views/pages.tsx`, `HistoryView` in `views/History.tsx`, `TranscriptRow` in `components/transcript.tsx`, `views/history.css` and `App.css`), and what the native page does.
+"Proof" names where it is checked: `H`, `K`, `P`, `M` are the Windows proof's groups (`native/scripts/history.ps1`), "headless" is `native/tests/history.rs`, "unit" is `native/src/pages/history/tests.rs`, "engine" is `native/tests/history_engine.rs`.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Dictations and Notes tabs, one Tab stop, the arrow keys between them; a tab change starts the view over | Done | H notes, headless |
+| 25 entries a page, newest first; each with its date, its text clamped to three lines with "…", and "12 words \| model \| 4.6s audio" ("Note \|" first for a note) | Done | H list, unit |
+| "1-25 of N local records" | Done | H list, unit |
+| Previous and Next, off at the ends and while loading | Done | P long, unit |
+| A page past the end (rows deleted elsewhere) shows the page before | Done | not checked by a proof |
+| Search as you type, after a 180 ms pause; case-insensitive "contains" | Done | H search, unit |
+| From and To dates: local days, From inclusive, To through its end | Done | H date-filter, unit |
+| Typing the date's digits into the field | Different: the kit's field takes the arrow keys, Delete and its calendar, not typed digits | H date-filter |
+| From and To limit each other's calendar (`min`, `max`) | Left out: the kit's calendar has no limits yet; a range that ends before it starts simply finds nothing, as today's does when typed | |
+| Sort: Newest, Oldest, Longest | Done | H sort, unit |
+| Any filter change clears the selection | Done | unit |
+| A check box per row; Select all and Deselect all for the page | Done | H combine, headless |
+| Combine (n), on from two; the preview with "n selected, oldest first", Save as new entry, Copy (then "Copied"), Cancel, a click outside closes it | Done | H combine, H save-combined, headless |
+| The preview and the keyboard | Different: Tab stays inside the preview (today's lets it walk to the page behind); nothing is focused until the first Tab, as today | H combine |
+| See more and See less (a line break, or over 200 characters); open, six lines and then it scrolls inside | Done | H open, unit |
+| A note's analysis under its text (model in small capitals) | Done | headless, pictures |
+| Analyze with local LLM (Notes, analysis on), Re-run notes analysis, Analyzing... | Done | H notes, unit |
+| Play recording and Stop playback; back to Play when the clip ends or fails | Different: the clip plays through the shell's own player on cpal, the library of the engine's sound cues (the engine has no clip player; today's uses the browser's); not heard on a runner, whose player is the fixture's | H playback, unit (decoding) |
+| Copy to clipboard (the row leaves the selection) | Done | H row-buttons |
+| Open in external editor | Done | H row-buttons, engine (the copy's file is the engine's) |
+| Insert into focused app | Done; as today, a clipboard that could not be put back is said and then cleared by the reload that follows | H row-buttons |
+| Delete with its dialog ("Delete this transcript?" or "…note?", the clip named when there is one), Working… until done | Done | H delete, headless, engine |
+| Clear all (Dictations), off with nothing listed, its dialog; notes are kept | Done | H clear-all, headless, engine |
+| Notes tab: "Dictate notes: hold ~ and tap Q", no Clear all | Done | H notes |
+| Sync to GitHub (Notes, with GitHub backup on) | Left out: the GitHub credential is shared with an installed Scribe (`native/README.md`, "Known gaps"), and nothing in the shell starts a GitHub action before that is solved | |
+| Settings opens Your data (Dictations) or Local AI (Notes) | Done | H settings, headless |
+| The error line with Refresh | Done | H error, headless |
+| "History is disabled…" when saving history is off | Done | unit (view), pictures not taken |
+| "Loading transcript history..." on the first load only | Done | unit |
+| Empty: "No local transcript records match this view yet." or the Notes wording | Done | H search, headless, pictures |
+| A new dictation reloads the page shown | Done (the engine's `DictationTranscribed`) | not checked on a runner |
+| A reload keeps the list where it was scrolled and the control that had the focus | Done (rows are updated in place) | not checked by a proof |
+| The list fills its card; a few rows grow, each by the same amount | Done | pictures (geometry within 0.05 px) |
+| Icon buttons' tooltips; the first row's open below, the last button's leftward | Done | pictures not taken |
+| Every control a Tab stop in page order; a control reached in the list is scrolled into view | Done | K tab-order |
+| Dates in the user's locale (`Intl.DateTimeFormat`) | Different: always the en-US form ("Dec 8, 2026, 5:39 AM"), in the computer's time zone | unit |
+| The page starts fresh each time it opens | Done | H settings |
+| Date groups in the list, an in-app editor | Not in today's page | |
 
 ## Known gaps
 
