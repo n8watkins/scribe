@@ -6,7 +6,7 @@
 //! The only module of the crate that may use unsafe code.
 #![allow(unsafe_code)]
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
@@ -15,12 +15,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromPoint,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_DPICHANGED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
@@ -138,18 +140,61 @@ pub fn is_foreground(window: Hwnd) -> bool {
     unsafe { GetForegroundWindow() == window.raw() }
 }
 
+/// The extended style bits the pill always has, and the one it never has.
+const PILL_EX_ON: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+const PILL_EX_OFF: u32 = WS_EX_APPWINDOW;
+
+/// The pill's extended style made from any other.
+fn pill_ex_style(style: u32) -> u32 {
+    (style | PILL_EX_ON) & !PILL_EX_OFF
+}
+
+/// The id of the pill's subclass (`SetWindowSubclass`).
+const PILL_SUBCLASS: usize = 0x5343_5250;
+
+/// Keeps the pill's extended style whatever else sets one: winit writes
+/// the whole extended style again from its own flags whenever one of them
+/// changes (`WindowFlags::apply_diff`), which dropped the tool window and
+/// no-activate bits and put the pill in the taskbar. Every change of the
+/// extended style passes through `WM_STYLECHANGING`, where it is corrected.
+unsafe extern "system" fn keep_pill_style(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+        // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
+        // Windows will apply once this returns.
+        let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        change.styleNew = pill_ex_style(change.styleNew);
+    }
+    if message == WM_NCDESTROY {
+        // SAFETY: the subclass was set on this window with this procedure and id.
+        unsafe { RemoveWindowSubclass(hwnd, Some(keep_pill_style), PILL_SUBCLASS) };
+    }
+    // SAFETY: passes the message on to the window's own procedure.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
 /// The pill's window style (`spikes/slint-trial`, RESULTS.md, "The pill"):
 /// never in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`, no
 /// `WS_EX_APPWINDOW`), never activated by a click (`WS_EX_NOACTIVATE`),
-/// always on top, and no Windows 11 rounding on top of the pill's own.
+/// always on top, and no Windows 11 rounding on top of the pill's own. The
+/// style is kept from then on (`keep_pill_style`).
 pub fn style_pill(window: Hwnd) {
     let corners: i32 = DWMWCP_DONOTROUND;
-    // SAFETY: the handle is a live window of this process's UI thread;
-    // `corners` outlives the call that reads it, whose size is given.
+    // SAFETY: the handle is a live window of this process's UI thread, on
+    // which this runs; `corners` outlives the call that reads it, whose size
+    // is given; the subclass procedure lives as long as the program.
     unsafe {
+        if SetWindowSubclass(window.raw(), Some(keep_pill_style), PILL_SUBCLASS, 0) == 0 {
+            log::warn!("The pill's style cannot be kept: it was not subclassed");
+        }
         let style = GetWindowLongPtrW(window.raw(), GWL_EXSTYLE);
-        let wanted = (style | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST) as isize)
-            & !(WS_EX_APPWINDOW as isize);
+        let wanted = pill_ex_style(style as u32) as isize;
         SetWindowLongPtrW(window.raw(), GWL_EXSTYLE, wanted);
         SetWindowPos(
             window.raw(),

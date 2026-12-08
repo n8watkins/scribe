@@ -116,6 +116,20 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
         .with_icon(icon()?)
         .build()
         .map_err(|error| error.to_string())?;
+    // `tray-icon` goes on without an error when Windows refuses the icon (it
+    // adds it again when a taskbar starts), so ask Windows where it is.
+    match icon.rect() {
+        Some(rect) => log::info!(
+            "The tray icon is in place at {:.0},{:.0} ({}x{})",
+            rect.position.x,
+            rect.position.y,
+            rect.size.width,
+            rect.size.height
+        ),
+        None => log::warn!(
+            "The tray icon is added, but Windows does not say where it is (no taskbar yet?)"
+        ),
+    }
     TRAY.with(|tray| {
         *tray.borrow_mut() = Some(Tray {
             icon,
@@ -134,7 +148,6 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
             let _ = slint::invoke_from_event_loop(move || follow(&host.state().view()));
         }
     });
-    log::info!("The tray icon is in place");
     Ok(())
 }
 

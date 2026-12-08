@@ -80,6 +80,25 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int index);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT r);
+  [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr m, uint id, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetMenuStringW(IntPtr m, uint id, StringBuilder s, int n, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint item, out RECT r);
+  // The items of an open popup menu (a "#32768" window), read through
+  // Windows itself: "text|checked|separator|x,y,w,h" per item, top to bottom.
+  public static string[] MenuItems(IntPtr menuWindow) {
+    var list = new System.Collections.Generic.List<string>();
+    IntPtr m = SendMessage(menuWindow, 0x01E1, IntPtr.Zero, IntPtr.Zero); // MN_GETHMENU
+    if (m == IntPtr.Zero) return list.ToArray();
+    int n = GetMenuItemCount(m);
+    for (uint i = 0; i < n; i++) {
+      uint state = GetMenuState(m, i, 0x400); // MF_BYPOSITION
+      var s = new StringBuilder(256); GetMenuStringW(m, i, s, 256, 0x400);
+      RECT r; GetMenuItemRect(IntPtr.Zero, m, i, out r);
+      list.Add(s.ToString().Replace("&", "") + "|" + ((state & 0x8) != 0 ? "1" : "0") + "|" + ((state & 0x800) != 0 ? "1" : "0") + "|" + r.L + "," + r.T + "," + (r.R - r.L) + "," + (r.B - r.T));
+    }
+    return list.ToArray();
+  }
   public static IntPtr Find(uint pid, string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == title) { found = h; return false; } } return true; }, IntPtr.Zero);
@@ -128,6 +147,7 @@ public static class K {
     i.u.mi.dwFlags = 0x0001 | 0x8000 | 0x4000; Send(i);
   }
   public static void MouseButton(bool down) { var i = new INPUT(); i.type = 0; i.u.mi.dwFlags = down ? 0x0002u : 0x0004u; Send(i); }
+  public static void RightButton(bool down) { var i = new INPUT(); i.type = 0; i.u.mi.dwFlags = down ? 0x0008u : 0x0010u; Send(i); }
 }
 // The foreground window, sampled every 50 ms on a thread of its own while a
 // dictation runs: every other window seen in front is kept, so a moment the
@@ -200,6 +220,8 @@ function Clipboard-Set([string]$text) { for ($i = 0; $i -lt 10; $i++) { try { [W
 $script:proc = $null
 function Quote([string[]]$items) { ($items | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join " " }
 function Start-Shell([string[]]$more = @()) {
+  if ($script:proc -and -not $script:proc.HasExited) { throw "the last shell (pid $($script:proc.Id)) is still running" }
+  $logBefore = (Shell-Log).Length
   $psi = New-Object Diagnostics.ProcessStartInfo $exePath
   $psi.UseShellExecute = $false
   $psi.Arguments = Quote (@("--no-dialog", "--data-dir", $dataDir, "--exit-after-ms", "1500000") + $more)
@@ -209,8 +231,14 @@ function Start-Shell([string[]]$more = @()) {
   Log "started the shell (pid $($script:proc.Id)): $($psi.Arguments)"
   Wait-Until "the engine and the tray" {
     if ($script:proc.HasExited) { throw "the shell exited with $($script:proc.ExitCode)" }
-    (Shell-Log).Contains("The tray icon is in place") -and (Shell-Log).Contains("Scribe setup complete (native shell)")
+    # This start's own lines only: the log file is shared with earlier runs.
+    $new = (Shell-Log).Substring($logBefore)
+    $new.Contains("The tray icon is ") -and $new.Contains("Scribe setup complete (native shell)")
   } 120 | Out-Null
+  $script:trayLine = ([regex]::Match((Shell-Log).Substring($logBefore), "The tray icon is [^\r\n]*")).Value
+  Log "the shell says: $($script:trayLine)"
+  $tray = Tray-Window
+  $script:trayId = if ($tray -ne [IntPtr]::Zero) { Tray-Id $tray } else { 0 }
 }
 # A launch that hands its command line to the running copy, as a hotkey
 # helper or a desktop shortcut does (`toggle` starts or stops a dictation).
@@ -268,41 +296,58 @@ function Stop-Watch { @([Fg]::Stop()) }
 
 # ---- the tray --------------------------------------------------------------------
 $WM_USER_TRAYICON = 6002   # tray-icon's callback message (platform_impl/windows)
-$TRAY_ID = 1               # tray-icon numbers its icons from 1
 function Tray-Window { [W]::FindClass([uint32]$script:proc.Id, "tray_icon_app", $false) }
+# The icon's number (uID) for Windows. tray-icon takes it from a counter it
+# also numbers its icon ids from, so the first icon is not number 1: ask
+# Windows which number it knows for this window.
+function Tray-Id($tray) {
+  for ($id = 1; $id -le 16; $id++) { if ([W]::TrayRect($tray, [uint32]$id) -ne "") { return $id } }
+  0
+}
+function Tray-Rect {
+  $tray = Tray-Window
+  if ($tray -eq [IntPtr]::Zero -or -not $script:trayId) { return $null }
+  $rect = [W]::TrayRect($tray, [uint32]$script:trayId)
+  if (-not $rect) { return $null }
+  $v = $rect.Split(",") | ForEach-Object { [int]$_ }
+  [ordered]@{ x = $v[0]; y = $v[1]; w = $v[2]; h = $v[3] }
+}
+function Menu-Window { [W]::FindClass([uint32]$script:proc.Id, "#32768", $true) }
+# Opens the icon's menu as a person does: a real right-click on the icon.
+# When the icon cannot be clicked (Windows reports no place for it), the
+# menu is opened with what Windows sends the icon's window for a right
+# click, and the report says so.
 function Open-TrayMenu {
   $tray = Tray-Window
   if ($tray -eq [IntPtr]::Zero) { throw "the shell has no tray window" }
-  # Where a person's pointer would be: the bottom right, near the tray.
-  [K]::MouseTo([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 60, [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height - 20)
-  Start-Sleep -Milliseconds 150
-  # What Windows sends the icon's window for a right click: the button
-  # down, then up, which opens the menu (as on a real click).
-  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$TRAY_ID, [IntPtr]0x0204)
-  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$TRAY_ID, [IntPtr]0x0205)
-  Wait-Until "the tray menu" { $m = [W]::FindClass([uint32]$script:proc.Id, "#32768", $true); if ($m -ne [IntPtr]::Zero) { $m } } 10
+  $r = Tray-Rect
+  if ($r) {
+    [K]::MouseTo($r.x + [int]($r.w / 2), $r.y + [int]($r.h / 2)); Start-Sleep -Milliseconds 200
+    [K]::RightButton($true); Start-Sleep -Milliseconds 40; [K]::RightButton($false)
+    try { $m = Wait-Until "the tray menu" { $w = Menu-Window; if ($w -ne [IntPtr]::Zero) { $w } } 5; $script:menuBy = "a right-click on the icon"; return $m } catch {}
+  }
+  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$script:trayId, [IntPtr]0x0204)
+  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$script:trayId, [IntPtr]0x0205)
+  $script:menuBy = "the icon window's right-click message (no click on the icon)"
+  Wait-Until "the tray menu" { $w = Menu-Window; if ($w -ne [IntPtr]::Zero) { $w } } 10
 }
 function Menu-Items($menu) {
-  @(foreach ($e in (All-Els $menu)) {
-    try {
-      if ($e.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem) {
-        $p = $null; $toggle = ""
-        if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $toggle = "$($p.Current.ToggleState)" }
-        [ordered]@{ name = $e.Current.Name; toggle = $toggle; el = $e }
-      }
-    } catch {}
+  @(foreach ($line in [W]::MenuItems($menu)) {
+    $p = $line.Split("|"); $v = $p[3].Split(",") | ForEach-Object { [int]$_ }
+    if ($p[2] -eq "1") { continue }
+    [ordered]@{ name = $p[0]; checked = ($p[1] -eq "1"); x = $v[0]; y = $v[1]; w = $v[2]; h = $v[3] }
   })
 }
+function Close-Menu { if ((Menu-Window) -ne [IntPtr]::Zero) { Press-Key 0x1B; Start-Sleep -Milliseconds 200 } }
+# Chooses an item with a real click on it.
 function Invoke-TrayItem([string]$name) {
   $menu = Open-TrayMenu
   Start-Sleep -Milliseconds 300
   $item = Menu-Items $menu | Where-Object { $_.name -eq $name } | Select-Object -First 1
-  if (-not $item) { Press-Key 0x1B; throw "the tray menu has no item '$name'" }
-  $p = $null
-  if ($item.el.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
-  else { Press-Key 0x1B; throw "the tray menu item '$name' cannot be invoked" }
-  Start-Sleep -Milliseconds 400
-  Log "tray menu: chose '$name'"
+  if (-not $item) { Close-Menu; throw "the tray menu has no item '$name'" }
+  Click-At ($item.x + [int]($item.w / 2)) ($item.y + [int]($item.h / 2))
+  try { Wait-Until "the menu to close" { (Menu-Window) -eq [IntPtr]::Zero } 5 | Out-Null } catch { Close-Menu; throw "the menu stayed open after a click on '$name'" }
+  Log "tray menu: clicked '$name' (menu opened by $($script:menuBy))"
 }
 
 # ---- memory ------------------------------------------------------------------
@@ -403,23 +448,37 @@ try {
   }
 
   # ---- T: the tray -------------------------------------------------------------
-  Try-Check "T" "icon" "The tray icon is registered with Windows" {
+  Try-Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" {
     $tray = Tray-Window
-    $rect = if ($tray -ne [IntPtr]::Zero) { [W]::TrayRect($tray, [uint32]$TRAY_ID) } else { "" }
-    Check "T" "icon" "The tray icon is registered with Windows" (Verdict ($rect -ne "")) "tray window $tray; Shell_NotifyIconGetRect for id ${TRAY_ID}: $(if ($rect) { "the icon is at $rect" } else { 'no icon' })"
+    $script:trayId = if ($tray -ne [IntPtr]::Zero) { Tray-Id $tray } else { 0 }
+    $r = Tray-Rect
+    $bar = New-Object W+RECT; [void][W]::GetWindowRect([W]::FindWindow("Shell_TrayWnd", $null), [ref]$bar)
+    $inBar = $r -and $r.x -ge $bar.L -and $r.y -ge $bar.T -and ($r.x + $r.w) -le $bar.R -and ($r.y + $r.h) -le $bar.B
+    $report.tray = [ordered]@{ window = $tray.ToInt64(); id = $script:trayId; rect = $r; taskbar = "$($bar.L),$($bar.T),$($bar.R - $bar.L),$($bar.B - $bar.T)"; inTaskbar = [bool]$inBar; shellSays = $script:trayLine }
+    $evidence = "tray window 0x$('{0:x}' -f $tray.ToInt64()); Windows knows icon number $($script:trayId) of it"
+    if ($r) {
+      # The notification area around the icon, as a person sees it.
+      $gx = [math]::Max(0, $r.x - 120); $gy = [math]::Max(0, $r.y - 8)
+      $bmp = [Px]::Grab($gx, $gy, 240 + $r.w, $r.h + 16)
+      $bmp.Save((Join-Path $out "tray-icon.png"), [Drawing.Imaging.ImageFormat]::Png)
+      $bmp.Dispose()
+      $evidence += " at $($r.x),$($r.y) ($($r.w)x$($r.h)), inside the taskbar: $([bool]$inBar)"
+    } else { $evidence += ": none" }
+    Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" (Verdict ($r -and $inBar -and $script:trayLine.StartsWith("The tray icon is in place at"))) "$evidence; the shell's log: '$($script:trayLine)'"
   }
-  Try-Check "T" "menu" "The right-click menu has the eight items, Launch at startup unticked" {
+  Try-Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" {
     $menu = Open-TrayMenu
     Start-Sleep -Milliseconds 400
     $items = Menu-Items $menu
     $names = @($items | ForEach-Object { $_.name })
     $launch = $items | Where-Object { $_.name -eq "Launch at startup" } | Select-Object -First 1
-    Set-Content (Join-Path $out "tray-menu.txt") ($items | ForEach-Object { "$($_.name) | toggle: $($_.toggle)" }) -Encoding utf8
+    Set-Content (Join-Path $out "tray-menu.txt") ($items | ForEach-Object { "$($_.name) | checked: $($_.checked) | $($_.x),$($_.y) $($_.w)x$($_.h)" }) -Encoding utf8
     $r = New-Object W+RECT; [void][W]::GetWindowRect($menu, [ref]$r)
     $bmp = [Px]::Grab($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); $bmp.Save((Join-Path $out "tray-menu.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-    Press-Key 0x1B
-    $ok = (($names -join "|") -eq ($MENU -join "|")) -and $launch -and ($launch.toggle -ne "On")
-    Check "T" "menu" "The right-click menu has the eight items, Launch at startup unticked" (Verdict $ok) "the menu says: $($names -join ', '); Launch at startup toggle: '$($launch.toggle)'"
+    Close-Menu
+    $byClick = $script:menuBy -eq "a right-click on the icon"
+    $ok = $byClick -and (($names -join "|") -eq ($MENU -join "|")) -and $launch -and -not $launch.checked
+    Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" (Verdict $ok) "opened by $($script:menuBy); the menu says: $($names -join ', '); Launch at startup ticked: $($launch.checked)"
   }
 
   # ---- D and P: a dictation into the stand-in app --------------------------------
@@ -575,19 +634,29 @@ try {
     Start-Sleep -Milliseconds 500
     $menu = Open-TrayMenu; Start-Sleep -Milliseconds 300
     $launch = Menu-Items $menu | Where-Object { $_.name -eq "Launch at startup" } | Select-Object -First 1
-    Press-Key 0x1B
-    Check "T" "launch" "Ticking Launch at startup is refused before the switch, and the tick goes back" (Verdict ($launch.toggle -ne "On")) "the log says the change was refused; the tick afterwards: '$($launch.toggle)'"
+    Close-Menu
+    Check "T" "launch" "Ticking Launch at startup is refused before the switch, and the tick goes back" (Verdict ($launch -and -not $launch.checked)) "the log says the change was refused; ticked afterwards: $($launch.checked)"
   }
 
   Try-Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" {
     $tray = Tray-Window
+    $at = Tray-Rect
     Invoke-TrayItem "Quit"
     if (-not $script:proc.WaitForExit(30000)) { throw "the shell did not exit within 30 s" }
     $code = $script:proc.ExitCode
     $text = Shell-Log
-    $gone = [W]::TrayRect($tray, [uint32]$TRAY_ID) -eq ""
+    $gone = [W]::TrayRect($tray, [uint32]$script:trayId) -eq ""
+    if ($at) {
+      Start-Sleep -Milliseconds 500
+      $bmp = [Px]::Grab([math]::Max(0, $at.x - 120), [math]::Max(0, $at.y - 8), 240 + $at.w, $at.h + 16)
+      $bmp.Save((Join-Path $out "tray-after-quit.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    }
     $ok = ($code -eq 0) -and $text.Contains("The tray icon is removed") -and $text.Contains("The native shell exited (0)") -and $gone -and -not $text.Contains("PANIC")
-    Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; icon gone from the tray: $gone; the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)'))"
+    Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; Windows still knows icon number $($script:trayId): $(-not $gone); the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)')) (pictures: tray-icon.png before, tray-after-quit.png after)"
+  }
+  if ($script:proc -and -not $script:proc.HasExited) {
+    Note "the shell was still running after the Quit check; it was ended so the next start is a fresh one"
+    $script:proc.Kill(); [void]$script:proc.WaitForExit(10000)
   }
   Copy-Logs "first-run"
 
