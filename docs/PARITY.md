@@ -59,7 +59,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | History page (tabs, search, date filter, sort, expand, combine, row actions, clip playback) | web UI only | Same | Built (Stage 4, the pathfinder) | `views/pages.tsx` (`HistoryPage`), `views/History.tsx`, `components/transcript.tsx`, `views/history.css`; Slint `native/ui/pages/history.slint`, `native/src/pages/history*` on the real engine (`CoreHistory`), proven on the fixture engine (`docs/NATIVE-PHASE3.md`, "Stage 4, History"; every behavior and how it compares is in "History, behavior by behavior" below). Today's page has no in-app editor (editing is "Open in external editor") and no date grouping. Slint differences: "Sync to GitHub" on the Notes tab is left out until the shell's GitHub credential is its own (`native/README.md`, "Known gaps"); clips play through the shell's own player on the engine's sound library (the engine plays only its cues); the date fields take the arrow keys, Delete and the calendar, not typed digits; the combine preview keeps the keyboard inside it; dates are always the en-US form. |
 | Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
-| Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
+| Words page (custom words, replacements, filler) | web UI only | Same | Built (Stage 4, one pass) | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. Slint `native/ui/pages/words.slint`, `native/src/pages/words*` on the real engine (`CoreWords`: today's `patch_settings` and replacements commands); the custom words limit and its helpers are the engine's (`prompt_budget.rs`, `HINT_CHAR_LIMIT`), which the web UI repeats. Every behavior and how it compares is in "Words, behavior by behavior" below. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
 | Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
@@ -147,6 +147,49 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 | Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
 | Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
+
+## Words, behavior by behavior
+
+Every behavior of today's Words page (`WordsPage` in `views/pages.tsx`: `ContextHintSettings` with `components/CustomWords.tsx`, `FillerSettings` and `BlurSavedTextArea` in `views/Settings.tsx`, `ReplacementsSettings` with `components/Replacements.tsx`, `lib/replacementSets.ts`, `lib/useReplacements.ts`, `lib/promptBudget.ts`, `App.css`), and what the native page does.
+Built in one pass (2026-12-08).
+"Proof" names where it is checked: "W" and "K" are `native/scripts/words.ps1` on a Windows runner (real keys and mouse), "headless" is `native/tests/words.rs`, "unit" is `native/src/pages/words/tests.rs` and the engine's `prompt_budget.rs` tests, "pictures" is `native/tests/words_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "look" is `words.ps1 -Look` beside today's app.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Two columns (1.08 and 0.92 parts, the right at least 270 px, 8 px apart): Custom words over Filler words, Replacements beside them, each column as tall as its cards | Done | pictures, look (boxes) |
+| One column in a window 880 px wide or less; the Compact window's tighter cards and rows | Done | pictures (`narrow`, `compact`) |
+| The page scrolls when the cards do not fit | Different: the page scrolls under a fixed top bar, as General's | pictures (`compact`) |
+| Custom words: the hint line, the four-line box with its placeholder, the "56 / 450" counter in the box's corner | Done; the limit is the engine's (`prompt_budget::HINT_CHAR_LIMIT`), counted as today's counts (UTF-16 units of the trimmed text) | headless, unit, pictures, look |
+| The counter follows each key; red and bold over the limit, with "Over by N characters. …" | Done | W custom-words, headless, unit, pictures (`busy`) |
+| The words save when the box loses the focus, not while typing, and when the page closes | Done | W custom-words, W leave, headless, unit |
+| "Write it as a sentence" (a comma list not ending like a sentence) and "Keep what fits" (over the limit), off while a save runs | Done (the engine's `hint_as_sentence`, `trim_hint_to_chars`, `offers_sentence`) | W sentence, headless, unit |
+| The counter's tooltip ("Whisper reads about 450 characters of custom words") | Different: the counter's accessible description, no tooltip drawn | not checked |
+| With Parakeet: "Not used by Parakeet. …" with Change model in a dashed box, the box faded and off, no warning or helpers | Done; the dashes are drawn 3 px on, 3 px off with solid corners, and the fade is per shape (the software renderer) | W parakeet, headless, pictures (`parakeet`) |
+| Change model opens Models & language | Done | W parakeet, headless |
+| Remove filler words, its "More", the switch off while a save runs | Done | W filler, headless, pictures |
+| Filler words: comma list in a two-line box, saved when left as lowercase single words, each once; the same list written another way saves nothing and stays as typed | Done | W filler, headless, unit |
+| Advanced: the pause (100 to 1500 ms) with "≈ 0.3 s" under it and "Off because Remove filler words is off." | Done | W pause, headless, unit, pictures (`busy`) |
+| The pause field keeps digits only, commits on Enter or when left, held to its range; an empty field shows the stored value again | Done | W pause, headless, unit |
+| Enter in the pause field takes the focus away from it | Different: it commits and the field keeps the focus | W pause |
+| A refused save puts the value back and shows the error line with Refresh; the line stays until the next save | Done (on the page, above the cards, as General's) | W error, headless, unit |
+| A setting changed elsewhere (Models, another window) moves the field; what was typed in that field is dropped, as today | Done (the engine's `SettingsChanged`) | headless, unit |
+| A text box's scroll bar when its text overflows, and its resize grip | Different: the kit's `Editor` scrolls with the wheel and the keyboard without a bar, and its grip is drawn but does not resize | pictures (`busy`) |
+| Replacements: the hint, "6 replacements in replacements.txt" (count in 15 px bold; "..." before the file is read), Open file, Copy all, Format, on one line when they fit | Done | headless, pictures (`narrow` one line), look |
+| The file's path as the name's tooltip | Different: the summary's accessible description, no tooltip drawn | not checked |
+| Skipped lines: "N lines skipped: 4, 11. Each needs "heard -> written"." | Done | W outside, headless, unit, pictures (`busy`) |
+| replacements.txt edited elsewhere shows within about 2 s (the engine's watcher), and again when the window comes to the front | Done (the engine's `ReplacementsChanged`; the window's focus reads it again) | W outside, headless |
+| Add (Heard → Written, Enter or the button, off while empty or adding): "Added 1." or "Added 0; 1 you already had.", the form emptied only when it worked | Done | W add, headless, unit |
+| Find: filters by heard or written phrase, case ignored; "No match." or "None yet." | Done | W find-remove, headless, unit |
+| The list: four 26 px rows, more scroll inside with the bar in its gutter, every other row shaded, the remove button faint until the row is under the mouse or the button has the keyboard's focus | Done; a remove button the keyboard reaches is scrolled into view | W find-remove, K tab-order, pictures |
+| Remove (the first line holding the row) | Done | W find-remove, headless, unit |
+| Copy all ("heard -> written" lines), "Copied" for 1.6 s, off with nothing to copy | Done (an ordinary clipboard write, as History's Copy) | W copy-open, headless, unit |
+| Open file in the default text editor | Done (the engine's opener, `open_replacements_file`) | W copy-open (fixture), headless |
+| Format: "How to write replacements" with the example and Full guide | Done; Tab stays inside the dialog, and Close shows its focus ring as it opens, as the frame's dialogs do (today's lets Tab walk out and shows no ring after a click) | W format, headless, pictures (`format`) |
+| Paste a list: the box, the preview of what is new (bullets, at most 50), "3 new, 1 already there, 1 not understood", the first five lines not understood, Add n, Cancel | Done (today's parser, `parseReplacementLines`, in the page's model) | W paste, headless, unit, pictures (`paste`) |
+| Import file (.txt, .csv, .md): the file's text in the paste box | Done through the system's file picker (`rfd`, as the shipping app's data commands open it) where today's is the web view's file input; the real picker is not opened on a runner (the fixture hands over a text) | W paste (fixture), headless |
+| Each setting found by the settings search (Ctrl+K) | Opens Words and says the setting, but does not scroll to it or flash it | not checked |
+| Tab through the page in order | Done; a control Tab reaches below the fold in a scrolling window is not scrolled into view (as General) | K tab-order |
+| Typing with Chinese, Japanese and Korean input methods | Accepted limit of the kit's fields | not checked |
 
 ## Known gaps
 

@@ -41,6 +41,10 @@ History (Stage 4) added what a list page needs, with no change to how any contro
 `WrapLabel` with `max-lines` measures one line high; give it its height from the same text measured without `max-lines` (History's clamp), and give a text with line breaks one `WrapLabel` per line.
 The window puts one `TooltipLayer` last, so tooltips draw above everything.
 
+Words (Stage 4) added five icons (`filter`, `type`, `scissors`, `clipboard-copy`, `file-up`), `FindField` (`.replacements-search`: a 14 px search icon in a bordered box whose border and ring follow the focus), `Editor`'s `bottom-padding` (the room under the text it scrolls through) and `compact` on `SettingBlock` (as `SettingRow`'s); no golden picture changed.
+
+Words (Stage 4) added five icons (`filter`, `type`, `scissors`, `clipboard-copy`, `file-up`), `FindField` (`.replacements-search`: a 14 px search icon in a bordered box whose border and ring follow the focus), `Editor`'s `bottom-padding` (the room under the text it scrolls through) and `compact` on `SettingBlock` (as `SettingRow`'s); no golden picture changed.
+
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
 ## Pictures
