@@ -103,9 +103,10 @@ pub const VAD_MODEL: &str = "ggml-silero-v5.1.2.bin";
 /// misses under 1% (`docs/VOICE-CHECK.md`).
 const MIN_SPEECH_MS: u32 = 60;
 
-/// Longest the detector may take before the recording is treated as
-/// unsure. It runs at about a hundred times real time.
-const DETECTOR_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest the detector may take; after that it counts as not run. It
+/// usually runs at hundreds of times real time, but a busy Windows runner
+/// took up to 8 s for a 12 s dictation (`docs/VOICE-CHECK.md`, "Cost").
+pub(crate) const DETECTOR_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Silero VAD through the bundled tool.
 pub struct SileroVad {

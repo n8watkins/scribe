@@ -824,7 +824,7 @@ mod tests {
         announce(fixture.parts(), MicOff::Silent);
         assert!(fixture.recorder.calls().contains(&HostCall::Notify {
             title: "Scribe can't hear your microphone".into(),
-            body: "Your microphone is sending no sound. Check its mute switch.".into(),
+            body: MicOff::Silent.message().into(),
         }));
     }
 

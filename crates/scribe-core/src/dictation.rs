@@ -150,12 +150,16 @@ fn transcribe_recording_checked(
     // gate finding any means the room, a click or a breath: the speech model
     // would write its words for silence ("Thank you."), so it doesn't run.
     // The audio is kept, never deleted, for "Transcribe anyway".
+    // When the loudness gate passes the model runs either way, so the
+    // detector runs beside it and only decides what is typed: it adds no
+    // wait. When the gate fails, the detector alone decides whether the model
+    // runs at all.
     let verdict = if recording.forced {
-        Verdict::Speech
+        PendingVerdict::Known(Verdict::Speech)
     } else {
         speech_verdict(core, &wav_path)
     };
-    if verdict == Verdict::NoSpeech {
+    if matches!(verdict, PendingVerdict::Known(Verdict::NoSpeech)) {
         log::info!(
             "No voice in session {} ({} ms); not transcribing it",
             recording.session_id,
@@ -289,7 +293,7 @@ fn transcribe_recording_inner(
     wav_path: PathBuf,
     incremental: Option<SessionHandle>,
     stopped: Instant,
-    verdict: Verdict,
+    verdict: PendingVerdict,
 ) -> Result<Option<DictationResult>, CommandError> {
     let parts = Parts::of(core);
     let host = core.host().as_ref();
@@ -360,6 +364,7 @@ fn transcribe_recording_inner(
     // disagree, or the detector couldn't run), and the model wrote only its
     // usual words for silence ("Thank you."): not typed, not saved. The audio
     // is kept for "Transcribe anyway", in case those words were said.
+    let verdict = verdict.resolve();
     if verdict.holds_back(&whisper_result.text) {
         log::info!(
             "Session {}: unsure of a voice and the model wrote only its words for silence ({} chars); not typing it",
@@ -783,30 +788,66 @@ fn nothing_heard(parts: Parts, recoverable: bool) {
     emit_nothing_heard(parts, recoverable);
 }
 
+/// The speech check's verdict, or the check still running beside the model.
+enum PendingVerdict {
+    Known(Verdict),
+    /// The loudness gate passed; the detector runs on its own thread.
+    Running(thread::JoinHandle<Verdict>),
+}
+
+impl PendingVerdict {
+    /// The verdict, waiting for the detector if it still runs (it has its
+    /// own time limit, `voice::DETECTOR_TIMEOUT`).
+    fn resolve(self) -> Verdict {
+        match self {
+            PendingVerdict::Known(verdict) => verdict,
+            PendingVerdict::Running(handle) => handle.join().unwrap_or_else(|_| {
+                log::warn!("The speech check stopped unexpectedly; deciding without the detector");
+                Verdict::from_signals(None, true)
+            }),
+        }
+    }
+}
+
 /// The two signals' verdict on the 16 kHz WAV the model would read. A
 /// detector that can't run (not bundled, failed, too slow) leaves the
-/// loudness gate to decide, made safe by the silence-words check.
-fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
+/// loudness gate to decide, made safe by the silence-words check. When the
+/// gate passes, the detector runs on its own thread while the model runs.
+fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
     let started = Instant::now();
     let gate = crate::audio::wav_has_speech(wav);
-    let detector = test_voice_detector(core).unwrap_or_else(|| {
-        crate::voice::SileroVad::bundled(core.host().as_ref())
-            .map_err(|error| error.message)
-            .and_then(|vad| vad.speech(wav))
-    });
-    let detector = match detector {
-        Ok(speech) => Some(!speech.is_zero()),
-        Err(error) => {
-            log::warn!("The voice detector could not run; deciding without it: {error}");
-            None
-        }
+    let answer = test_voice_detector(core);
+    let vad = crate::voice::SileroVad::bundled(core.host().as_ref()).map_err(|error| error.message);
+    let wav = wav.to_path_buf();
+    let check = move || {
+        let detector = answer.unwrap_or_else(|| vad.and_then(|vad| vad.speech(&wav)));
+        let detector = match detector {
+            Ok(speech) => Some(!speech.is_zero()),
+            Err(error) => {
+                log::warn!("The voice detector could not run; deciding without it: {error}");
+                None
+            }
+        };
+        let verdict = Verdict::from_signals(detector, gate);
+        log::info!(
+            "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?})",
+            started.elapsed()
+        );
+        verdict
     };
-    let verdict = Verdict::from_signals(detector, gate);
-    log::info!(
-        "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?})",
-        started.elapsed()
-    );
-    verdict
+    if !gate {
+        return PendingVerdict::Known(check());
+    }
+    match thread::Builder::new()
+        .name("scribe-speech-check".to_string())
+        .spawn(check)
+    {
+        Ok(handle) => PendingVerdict::Running(handle),
+        Err(error) => {
+            log::warn!("Could not start the speech check: {error}; deciding without the detector");
+            PendingVerdict::Known(Verdict::from_signals(None, true))
+        }
+    }
 }
 
 /// Tests: the voice detector's answer, in place of the bundled tool.
