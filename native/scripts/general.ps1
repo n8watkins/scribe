@@ -116,10 +116,11 @@ function Fresh-General($h) {
   Mouse-Away
 }
 # Tab from the settings search until `$name` has the focus.
-function Tab-To($h, [string]$name, [int]$most = 40) {
+function Tab-To($h, [string]$name, [int]$most = 50) {
   Press K @("Ctrl"); Press Escape
-  for ($i = 0; $i -lt $most; $i++) { Press Tab; $f = Focused; if ($f.name -eq $name) { return $f } }
-  throw "Tab never reached '$name'"
+  $went = @()
+  for ($i = 0; $i -lt $most; $i++) { Press Tab; $f = Focused; if ($f.name -eq $name) { return $f }; $went += (Short $f) }
+  throw "Tab never reached '$name'; it went $($went -join ', ')"
 }
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 
@@ -162,12 +163,14 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { break }
     }
     $want = @($SWITCHES.Keys) + @("Check for updates", "View releases", "Automatically check for updates", "Install updates automatically", "Minimize")
-    # With an update on offer, its install button comes first in the card.
+    # With an update on offer, its notes (one stop, as a scrolling region is
+    # in the browser: the fixture's notes are taller than the box's 180 px)
+    # and its install button come first in the card.
     Request "update available"; Start-Sleep -Milliseconds 500
     [void](Tab-To $h "Developer settings")
-    $withUpdate = @(); for ($i = 0; $i -lt 3; $i++) { Press Tab; $withUpdate += (Focused).name }
+    $withUpdate = @(); for ($i = 0; $i -lt 4; $i++) { Press Tab; $withUpdate += (Focused).name }
     Request "update idle"
-    $ok = (($stops -join "|") -eq ($want -join "|")) -and $before.name -eq "Start" -and $outOfView.Count -eq 0 -and (($withUpdate -join "|") -eq "Install v0.20.0|Check for updates|View releases")
+    $ok = (($stops -join "|") -eq ($want -join "|")) -and $before.name -eq "Start" -and $outOfView.Count -eq 0 -and (($withUpdate -join "|") -eq "Release notes|Install v0.20.0|Check for updates|View releases")
     Set-Content (Join-Path $out "tab-stops.txt") (@("before: $(Short $before)") + $stops) -Encoding utf8
     Check "K" "tab-order" "Tab reaches every control in today's order after the top bar, each in view, then leaves the page" (Verdict $ok) "the stop before the page: $(Short $before); then $($stops -join ', '); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' }); with an update on offer, Tab from Developer settings went $($withUpdate -join ', ')"
   }
@@ -258,6 +261,9 @@ function Run-Proofs {
     $f3 = Tab-To $h "Install updates automatically"; $was = Is-On (Switch-El $h "Install updates automatically")
     Press Space; $set = Heard-Update "set autoInstallUpdates $((-not $was).ToString().ToLower())"
     Press Space; $setBack = Heard-Update "set autoInstallUpdates $($was.ToString().ToLower())"
+    # The offer again, as the engine states it (a check of its own may have
+    # moved the card on), then Install by Enter.
+    Request "update available"; Start-Sleep -Milliseconds 500
     $f4 = Tab-To $h "Install v0.20.0"; Press Enter; $install = Heard-Update "install" ($installs + 1)
     Request "update idle"
     Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Enter on $(Short $f1): $check; Space on $(Short $f2): $open; Space twice on $(Short $f3) (was $was): $set, $setBack; Enter on $(Short $f4): $install"
