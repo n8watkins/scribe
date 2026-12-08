@@ -203,6 +203,7 @@ mod tests {
             // Engine-side only: never part of the payload.
             digital_silence: true,
             no_voice: true,
+            start_cue_played: false,
         }
     }
 

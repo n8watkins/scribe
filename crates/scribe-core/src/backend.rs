@@ -63,6 +63,10 @@ pub struct Backend {
     mic_memory: std::sync::Arc<crate::mic_check::MicMemory>,
     /// When each microphone-off notification was last shown.
     mic_off_notifications: crate::mic_check::MicOffNotifications,
+    /// Tests: a number no other backend in this process has, so what one
+    /// test's engine did is never read as another's.
+    #[cfg(test)]
+    pub(crate) test_id: u64,
 }
 
 impl BackendState {
@@ -77,6 +81,11 @@ impl BackendState {
         Self(std::sync::Arc::new(Backend {
             mic_memory,
             mic_off_notifications: Default::default(),
+            #[cfg(test)]
+            test_id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             dirs,
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),

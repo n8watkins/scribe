@@ -127,13 +127,14 @@ fn transcribe_recording_checked(
         return Ok(None);
     }
 
-    // The microphone went away or went silent mid-recording, and the user
-    // was already told (`audio::finish_lost_microphone`). With no speech
-    // before that there is nothing to keep, and "Nothing heard" on top would
-    // be a second message for one event.
-    if recording.disconnected && (recording.digital_silence || recording.no_voice) {
+    // The microphone went away mid-recording after sending nothing but exact
+    // zeros, and the user was already told (`audio::finish_lost_microphone`):
+    // nothing was said, so there is nothing to keep. Anything else goes on
+    // to be transcribed and saved, never dropped here: Scribe never throws
+    // away words that may have been said.
+    if recording.disconnected && recording.digital_silence {
         log::info!(
-            "Session {} lost its microphone before any speech; nothing to transcribe",
+            "Session {} lost its microphone before any sound; nothing to transcribe",
             recording.session_id
         );
         if let Some(handle) = incremental {
@@ -937,6 +938,7 @@ mod engine_tests {
             disconnected: false,
             digital_silence: false,
             no_voice: false,
+            start_cue_played: true,
         }
     }
 

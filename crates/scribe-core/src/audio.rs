@@ -147,6 +147,15 @@ pub struct RecordingResult {
     /// for it. Engine-side only; false (transcribe) when not known.
     #[serde(skip)]
     pub no_voice: bool,
+    /// Whether this recording's start cue played. For a watched microphone
+    /// it waits for the first sound; a recording stopped before that gets no
+    /// stop cue either, so the cues always come in pairs. Engine-side only.
+    #[serde(skip, default = "start_cue_played_by_default")]
+    pub start_cue_played: bool,
+}
+
+fn start_cue_played_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +220,8 @@ struct LiveSetup {
     /// without a device name).
     memory: Option<Arc<mic_check::MicMemory>>,
     device_id: String,
+    /// Shared with the session: set when the held start cue plays.
+    start_cue_played: Arc<AtomicBool>,
 }
 
 /// Logged when the start cue waits for the microphone's first sound. The
@@ -223,6 +234,9 @@ struct RecordingSession {
     control_tx: Sender<WorkerControl>,
     worker: thread::JoinHandle<Result<RecordingResult, CommandError>>,
     timeout_active: Arc<AtomicBool>,
+    /// Set once the start cue has played (at once, or at a watched
+    /// microphone's first sound).
+    start_cue_played: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -337,10 +351,12 @@ impl AudioService {
         // the recording (`mic_check::LiveWatch`).
         let mic_memory = core.backend().mic_memory().clone();
         let watched = input.live_check && mic_memory.watches(&input.info.id);
+        let start_cue_played = Arc::new(AtomicBool::new(!watched));
         let live = LiveSetup {
             watched,
             memory: input.live_check.then_some(mic_memory),
             device_id: input.info.id.clone(),
+            start_cue_played: start_cue_played.clone(),
         };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
@@ -432,6 +448,7 @@ impl AudioService {
             control_tx,
             worker,
             timeout_active,
+            start_cue_played,
         };
         self.active = Some(session);
         self.last_result = None;
@@ -470,7 +487,8 @@ impl AudioService {
         }
         drop(session.stream);
         let _ = session.control_tx.send(WorkerControl::Stop(reason));
-        let result = finished_recording(session.worker.join())?;
+        let mut result = finished_recording(session.worker.join())?;
+        result.start_cue_played = session.start_cue_played.load(Ordering::SeqCst);
         self.last_result = Some(result.clone());
         Ok(Some(result))
     }
@@ -717,7 +735,9 @@ fn emit_recording_lost(parts: Parts, result: &RecordingResult) {
 
 fn emit_recording_ended(parts: Parts, result: &RecordingResult, play_cue: bool) {
     parts.host.emit(CoreEvent::RecordingStopped(result.clone()));
-    if play_cue {
+    // A recording stopped before its held start cue played gets no stop cue
+    // either: the cues come in pairs.
+    if play_cue && result.start_cue_played {
         crate::sounds::play(parts.backend, crate::sounds::Cue::Stop);
     }
 }
@@ -1023,7 +1043,22 @@ fn recording_worker(
     let mut stop_policy = StopPolicy::new(limits, source_sample_rate);
     let mut watch = mic_check::LiveWatch::new(live.watched, source_sample_rate);
     let mut stall_reported = false;
+    let mut last_audio = Instant::now();
+    let mut got_audio = false;
     let stop_reason = loop {
+        // The no-audio limit: short once the stream has delivered, longer
+        // before its first buffer (`mic_check::NEVER_STARTED_AFTER`).
+        let limit = if got_audio {
+            mic_check::STALLED_AFTER
+        } else {
+            mic_check::NEVER_STARTED_AFTER
+        };
+        // Once reported, only the stop is waited for.
+        let stalled_in = if stall_reported {
+            Duration::from_secs(3_600)
+        } else {
+            (last_audio + limit).saturating_duration_since(Instant::now())
+        };
         crossbeam_channel::select! {
             recv(control_rx) -> message => {
                 match message {
@@ -1034,9 +1069,11 @@ fn recording_worker(
             recv(chunk_rx) -> message => {
                 match message {
                     Ok(chunk) => {
+                        last_audio = Instant::now();
+                        got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
                         if let Some(signal) = watch.observe(&chunk.samples) {
-                            act_on_live_signal(&core, &info.session_id, signal, live.watched);
+                            act_on_live_signal(&core, &info.session_id, signal, &live);
                         }
                         if let Some(signal) = stop_policy.observe(&chunk.samples) {
                             act_on_stop_signal(&core, &info.session_id, signal, limits);
@@ -1052,12 +1089,13 @@ fn recording_worker(
             // No audio and no error from the stream for this long: the
             // microphone is gone (a driver that hung, a Bluetooth link that
             // dropped without telling WASAPI). Ends like a disconnect.
-            default(mic_check::STALLED_AFTER) => {
-                if !stall_reported {
+            default(stalled_in) => {
+                if !stall_reported && last_audio.elapsed() >= limit {
                     stall_reported = true;
                     log::error!(
-                        "Audio stream sent nothing for {:?}: session {} lost its microphone",
-                        mic_check::STALLED_AFTER,
+                        "Audio stream sent nothing for {:?} ({}): session {} lost its microphone",
+                        limit,
+                        if got_audio { "after its first audio" } else { "since it started" },
                         info.session_id
                     );
                     core.dictation_worker().send(DictationCommand::FinishDisconnected {
@@ -1286,10 +1324,15 @@ impl StopPolicy {
 
 /// Carries out a [`mic_check::LiveSignal`] from the recording worker. A stop
 /// is queued on the dictation worker, like [`act_on_stop_signal`]'s.
-fn act_on_live_signal(core: &Core, session_id: &str, signal: mic_check::LiveSignal, watched: bool) {
+fn act_on_live_signal(
+    core: &Core,
+    session_id: &str,
+    signal: mic_check::LiveSignal,
+    live: &LiveSetup,
+) {
     match signal {
         mic_check::LiveSignal::Alive => {
-            if watched {
+            if live.watched && !live.start_cue_played.swap(true, Ordering::SeqCst) {
                 log::info!(
                     "The microphone sent sound: playing the start cue for session {session_id}"
                 );
@@ -1516,6 +1559,7 @@ fn recording_result(
         disconnected,
         digital_silence: false,
         no_voice: false,
+        start_cue_played: true,
     }
 }
 
@@ -1963,13 +2007,18 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
         .map_err(|error| microphone_unavailable(candidate.info.name.as_str(), error))?;
     let sample_format = supported_config.sample_format();
     let config: StreamConfig = supported_config.into();
+    // Only a key that names one physical endpoint (a Windows endpoint id)
+    // can be learned: `alsa:default`, `alsa:pipewire`, `alsa:pulse` and the
+    // `cpal:<index>:<name>` fallback route to whatever device the system
+    // picks, so what one recording teaches may not hold for the next.
+    let live_check = candidate.info.endpoint_id.is_some() && !candidate.shares_its_name;
     Ok(OpenedInput {
         info: candidate.info,
         fallback,
         sample_rate: config.sample_rate.0,
         channels: config.channels,
         shares_its_name: candidate.shares_its_name,
-        live_check: true,
+        live_check,
         source: InputSource::Microphone {
             device: candidate.device,
             config,
@@ -2973,6 +3022,18 @@ mod live_check_end_to_end {
             });
         }
 
+        /// Waits until the recording was handed on and the worker is done:
+        /// Idle, or Error when it went to a speech model, which tests don't
+        /// have (so it was kept, not dropped).
+        fn wait_settled(&self, timeout_ms: u64) {
+            self.wait_until("the recording to be handed on", timeout_ms, || {
+                matches!(
+                    self.status(),
+                    AppStatus::Idle | AppStatus::Ready | AppStatus::Error
+                ) && !self.test.core.dictation_worker().has_work()
+            });
+        }
+
         fn wait_recording(&self) {
             self.wait_until("Recording", 2_000, || self.status() == AppStatus::Recording);
         }
@@ -3193,7 +3254,7 @@ mod live_check_end_to_end {
         bench.wait_until("the error cue", 4_000, || {
             bench.cue_names().contains(&Cue::Error)
         });
-        bench.wait_idle(3_000);
+        bench.wait_settled(5_000);
         let cues = bench.cues();
         assert_eq!(bench.cue_names(), [Cue::Start, Cue::Error], "no stop cue");
         // 0.5 s of sound, then 1.5 s of zeros, plus a little scheduling.
@@ -3203,7 +3264,8 @@ mod live_check_end_to_end {
             cues[1].1
         );
         assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
-        // Nothing was said before the mute: nothing is saved.
+        // What came before the mute is handed on to be transcribed, never
+        // dropped for the mute; with no speech model here nothing is saved.
         assert!(bench
             .test
             .core
@@ -3211,6 +3273,56 @@ mod live_check_end_to_end {
             .last_transcript()
             .unwrap()
             .is_none());
+    }
+
+    /// A Bluetooth headset switching to its hands-free profile can take
+    /// seconds before its first buffer: the 3 s no-audio limit only starts
+    /// after the first audio, and a stream that never delivers anything is
+    /// given 10 s.
+    #[test]
+    fn a_stream_slow_to_start_is_not_lost_after_three_seconds() {
+        let mut bench = Bench::new();
+        bench.microphone(&[], None);
+        bench.unplug_after_the_clip("stall");
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(5_000));
+        assert_eq!(bench.status(), AppStatus::Recording, "lost too early");
+        assert!(!bench.cue_names().contains(&Cue::Error));
+        bench.wait_until("the never-started limit", 8_000, || {
+            bench.cue_names().contains(&Cue::Error)
+        });
+        let cues = bench.cues();
+        let error = cues.iter().find(|(cue, _)| *cue == Cue::Error).unwrap();
+        assert!(
+            (9_500..12_000).contains(&error.1),
+            "lost after {} ms",
+            error.1
+        );
+        assert_eq!(bench.notifications(), ["Scribe lost your microphone"]);
+        bench.wait_idle(3_000);
+    }
+
+    /// Two quick presses on a watched microphone that sends nothing yet:
+    /// the start cue was still held, so no stop cue plays (never a stop
+    /// with no start); the silence is said once, with the error cue.
+    #[test]
+    fn a_quick_double_press_on_a_watched_microphone_never_plays_a_lone_stop_cue() {
+        let mut bench = Bench::new();
+        bench.learn_working_microphone();
+        let mut audio = zeros(2_000);
+        audio.extend(room_noise(1_000));
+        bench.microphone(&audio, Some(DEVICE));
+        bench.mark();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.press(Intent::Toggle);
+        bench.wait_idle(3_000);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(bench.cue_names(), [Cue::Error]);
+        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
     }
 
     /// The key's click at the press, then the room, then the click of the
@@ -3287,7 +3399,7 @@ mod live_check_end_to_end {
             bench.wait_until("the error cue", 5_000, || {
                 bench.cue_names().contains(&Cue::Error)
             });
-            bench.wait_idle(3_000);
+            bench.wait_settled(5_000);
             let cues = bench.cues();
             assert_eq!(
                 bench.cue_names(),
@@ -3305,7 +3417,8 @@ mod live_check_end_to_end {
                 ["Scribe lost your microphone"],
                 "{how}"
             );
-            assert!(!bench.events().contains(&"scribe:dictation-empty"), "{how}");
+            // Not dropped for the loss: handed on to be transcribed (no
+            // speech model here, so nothing is saved).
             assert!(bench
                 .test
                 .core
