@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/whisper-macos
-          key: whisper-macos-${{ env.WHISPER_CPP_COMMIT }}-${{ env.WHISPER_MACOS_BUILD }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('app/sidecar/**') }}
+          key: whisper-macos-vad-${{ env.WHISPER_CPP_COMMIT }}-${{ env.WHISPER_MACOS_BUILD }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('app/sidecar/**') }}
 
       # Statically linked, so the two binaries need no whisper or ggml dylibs
       # next to them, only system frameworks (Metal, Accelerate, Foundation).
@@ -189,11 +189,11 @@ jobs:
               -DWHISPER_BUILD_TESTS=OFF \
               -DWHISPER_BUILD_SERVER=ON \
               ${extra[@]+"${extra[@]}"}
-            cmake --build "$src/build-$arch" -j "$(sysctl -n hw.ncpu)" --target whisper-cli whisper-server scribe-parakeet
+            cmake --build "$src/build-$arch" -j "$(sysctl -n hw.ncpu)" --target whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments
           done
           out="$RUNNER_TEMP/whisper-macos"
           mkdir -p "$out"
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             lipo -create "$src/build-arm64/bin/$name" "$src/build-x86_64/bin/$name" -output "$out/$name"
           done
 
@@ -216,7 +216,7 @@ jobs:
           fi
           dest=app/src-tauri/resources/bin/macos
           mkdir -p "$dest"
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             install -m 0755 "$RUNNER_TEMP/whisper-macos/$name" "$dest/$name"
             archs="$(lipo -archs "$dest/$name")"
             echo "$name: $archs"
@@ -248,6 +248,9 @@ jobs:
           arch -x86_64 "$dest/whisper-cli" --help > /dev/null
           "$dest/scribe-parakeet" --help 2> /dev/null
           arch -x86_64 "$dest/scribe-parakeet" --help 2> /dev/null
+          # The voice detector finds speech in the repo's speech fixture.
+          "$dest/whisper-vad-speech-segments" --vad-model app/src-tauri/resources/models/ggml-silero-v5.1.2.bin \
+            --file app/src-tauri/tests/fixtures/jfk.wav --no-prints | grep -q "Speech segment 0"
 
       # Same install as the Windows build: scripts off, esbuild's run on its own.
       - name: Install application dependencies
@@ -283,7 +286,7 @@ jobs:
           app="${apps[0]}"
           main="$app/Contents/MacOS/Scribe"
           echo "Scribe: $(lipo -archs "$main")"
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             if [ ! -x "$app/Contents/Resources/bin/macos/$name" ]; then
               echo "The app is missing Resources/bin/macos/$name" >&2
               exit 1

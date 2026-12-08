@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/whisper-cpu
-          key: whisper-windows-cpu-${{ env.WHISPER_CPP_COMMIT }}-${{ hashFiles('app/sidecar/**') }}
+          key: whisper-windows-cpu-vad-${{ env.WHISPER_CPP_COMMIT }}-${{ hashFiles('app/sidecar/**') }}
 
       # CPU only and statically linked: the test checks Scribe's behavior, not
       # GPU speed, and runners have no GPU. The release smoke test already runs
@@ -100,11 +100,11 @@ jobs:
             -DWHISPER_BUILD_TESTS=OFF `
             -DWHISPER_BUILD_SERVER=ON
           if ($LASTEXITCODE -ne 0) { throw "Configuring whisper.cpp failed" }
-          cmake --build "$src\build" --config Release -j --target whisper-cli whisper-server scribe-parakeet
+          cmake --build "$src\build" --config Release -j --target whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments
           if ($LASTEXITCODE -ne 0) { throw "Building whisper.cpp failed" }
           $out = "$env:RUNNER_TEMP\whisper-cpu"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          foreach ($name in @("whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe")) {
+          foreach ($name in @("whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe", "whisper-vad-speech-segments.exe")) {
             $file = Get-ChildItem "$src\build" -Recurse -Filter $name | Select-Object -First 1
             if (-not $file) { throw "$name was not built" }
             Copy-Item $file.FullName $out
@@ -128,6 +128,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "whisper-cli.exe does not run" }
           & "$dest\scribe-parakeet.exe" --help 2>$null
           if ($LASTEXITCODE -ne 0) { throw "scribe-parakeet.exe does not run" }
+          # The voice detector on the repo's speech fixture: it must find speech.
+          $vad = & "$dest\whisper-vad-speech-segments.exe" --vad-model app/src-tauri/resources/models/ggml-silero-v5.1.2.bin --file app/src-tauri/tests/fixtures/jfk.wav --no-prints
+          if ($LASTEXITCODE -ne 0 -or -not ($vad -match "Speech segment 0")) { throw "whisper-vad-speech-segments.exe does not find speech in jfk.wav: $vad" }
 
       # The Parakeet v3 model for the Parakeet scenario, checked against the
       # same SHA-256 the app's catalog pins. Scribe finds it through
