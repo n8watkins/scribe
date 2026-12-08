@@ -68,7 +68,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
 | Appearance (themes, custom colors) | web UI only | Same | Not started | `views/Themes.tsx`, `lib/customTheme.ts`. |
 | General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless only (no Windows run, no comparison with today's window); every behavior and how it compares is in "General, behavior by behavior" below. |
-| About, release history | web UI only | Same | Not started | `views/About.tsx`, `ReleaseNotes.tsx`. |
+| About, release history | web UI only | Same | Built (Stage 4, one pass) | `views/About.tsx`, `ReleaseNotes.tsx`, `CopyDiagnostics.tsx`; Slint `native/ui/pages/about.slint`, `native/src/pages/about*` on the real engine (`CoreAbout`: the host's version, the bundled changelog, `diagnostics::collect`, the clipboard, `Host::open_url`), the notes drawn by Stage 5's `ReleaseNotes`. Every behavior and how it compares is in "About, behavior by behavior" below. The native page also carries Slint's attribution (`AboutSlint`), which today's page has not. |
 | Developer page | web UI only | Same | Not started | `views/Developer.tsx`; opt-in. |
 | Floating pill (dot, bar, text; states; drag; colors; takes no focus) | web UI only | Differs | Built (Stage 2: all 13 states on engine events, real dictation on a runner) | `app/src/PillApp.tsx`, `pill.css`; Slint `native/ui/pill.slint`, `native/src/pill.rs`, `pill_window.rs`. `docs/install/linux.md` says the see-through background may draw solid on Linux. Slint differences: no hover tooltip (the words are its accessible description); the position is saved after a drag only, where Tauri also saves its own grow-upward moves; a failed engine copy is only logged (Tauri falls back to the web clipboard). Not checked by a person: transparency over a real desktop, a drag between monitors with different scales, Narrator (`docs/NATIVE-PHASE3.md`, "Stage 2 results"). |
 | Tray icon and menu (Start, Stop, Paste, Open Scribe, History, Settings, Launch at startup, Quit) | web UI only (Tauri shell) | Unverified | Built (Stage 2: icon, tooltip, the 8 items on the engine) | `app/src-tauri/src/tray.rs`; Slint `native/src/tray.rs`, `tray_menu.rs`. macOS and Linux tray appearance and menu behavior have no recorded check. Slint differences until the switch: ticking "Launch at startup" is refused and the tick goes back (the sign-in entry is never written), and the tick is not re-read from Windows' Startup apps switch on hover. Open History and Settings open the main window on History and Dictation, as today (the pages are empty until Stage 4). While its menu is open the Slint pill cannot appear (the menu's loop holds the UI thread); today's app is unchecked for the same. Not checked by a person: the icon in a real taskbar, the tooltip on hover, a left click (`docs/NATIVE-PHASE3.md`, "Stage 2 results"). |
@@ -147,6 +147,37 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 | Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
 | Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
+
+## About, behavior by behavior
+
+Every behavior of today's About page (`AboutView` in `views/About.tsx`, `about.css`, `ReleaseHistory` and `ReleaseNotesBody` in `components/ReleaseNotes.tsx`, `release-notes.css`, `CopyDiagnostics.tsx`, `lib/releaseNotes.ts`, `lib/aboutTab.ts`), and what the native page does.
+Built in one pass (2026-12-08).
+"Proof" names where it is checked: `A`, `K`, `M`, `L` are the Windows proof's groups (`native/scripts/about.ps1`), "headless" is `native/tests/about.rs`, "unit" is `native/src/pages/about/tests.rs`, "pictures" is `native/tests/about_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "boxes" is `native/gallery/web/about-boxes.mjs` (today's page in headless Chromium beside the native boxes, both in Inter).
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Four tabs across the page (App details, Release notes, What Scribe does, Setup) with today's icons; one Tab stop, the arrow keys between them; a tab change shows only that tab's card | Done | A tabs, headless, pictures, boxes |
+| The page opens fresh on App details each time | Done | A whats-new, headless |
+| App details: the lead line (the Windows sentence), Version "v…" ("v..." until read), Updates with Open General, Privacy with "Local-first", Diagnostics | Done | A details, headless, pictures |
+| Open General and Setup's three buttons (Models and language, Microphone, Hotkeys) open their pages; the arrow after the text, Open General at least 140 px wide | Done (the kit's `Button` gained `icon-after`) | A open-general, A setup, headless |
+| Copy diagnostics: "Copying..." (off), then "Copied" with a check for 2.5 s, the button at least 170 px wide whatever it says | Done | A copy, headless, unit, pictures (`copied`) |
+| The report copied: the engine's `collect_diagnostics`, then "WebView: <user agent>" | Different: the shell adds "Window: native (Slint)" instead of the web view's user agent | A copy, unit |
+| A failed copy shows its message under the button (role alert); the next copy clears it | Done (a text, not an alert: Slint has no alert role) | A copy-error, headless, unit, pictures (`error`) |
+| Release notes: every release of the changelog bundled with the app, newest first, sections with no notes left out; each with its version, its date and "Installed" for the running version | Done (`releaseHistory` ported) | A releases, headless, unit, pictures |
+| Release dates in the user's locale (`Intl.DateTimeFormat`, `dateStyle: "medium"`) | Different: always the en-US form ("Dec 8, 2026"), as History's dates | unit |
+| The notes: headings in capitals, paragraphs and bullets, 13 px on 1.5 lines | Done (Stage 5's `ReleaseNotes`) | pictures |
+| Bold, code and links inside a line; a link opens the release page | Different until the rich release notes (pull request #228) merge: shown as plain text; the page takes their result without a change of its own | pictures |
+| The list fills the card to the window's bottom (at least 360 px with the tabs) and scrolls inside it; "Releases on GitHub" across the card under it | Done | A releases, A releases-link, headless, pictures, boxes |
+| Scrolling the list by keyboard | Different: the list is one Tab stop while it scrolls (arrows, Page Up and Down, Home, End), where today's list is not a stop and Tab walks its link buttons; with #228's links, both the stop and the links will be in the Tab order | A releases, headless |
+| What Scribe does: the lead line and six feature cards two to a row, each row as tall as the taller card | Done | A tabs, headless, pictures, boxes |
+| A feature card lifts, glows and takes the accent border under the mouse | Done (not pictured) | not checked |
+| The feature grid's one column in a window 560 px wide or less | Not built: the main window is never that narrow | |
+| A feature card's corner light (`radial-gradient(120% 100% at 0% 0%)`) | Done as a circle stretched to the ellipse | pictures |
+| Setup: the lead line and three numbered steps | Done | A setup, pictures, boxes |
+| The "What's new" line's "See what changed" opens About on Release notes (`requestAboutTab`) | Done; also when About is already open on another tab, where today's keeps the tab and opens Release notes the next time About opens | A whats-new, headless |
+| Each setting found by the settings search (Ctrl+K: Release notes, Copy diagnostics) | Opens About and says the setting, but does not scroll to it or flash it | not checked |
+| Every control named for a screen reader, in page order by Tab | Done | K names, K tab-order, headless |
+| Slint's attribution: the `AboutSlint` notice (the #MadeWithSlint logo, Slint's version and https://slint.dev/) under the App details card, one Tab stop, opening https://slint.dev through the shell; its logo follows the theme's light or dark | Native only (Slint's Royalty-free license asks for it in an About screen); left out of the box comparison, and placed where today's page has nothing, so no box of today's moves | A slint, headless, pictures |
 
 ## Known gaps
 

@@ -35,6 +35,14 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// Always (also with --only-history: the 125 percent look), the About page
+// in Midnight and Daylight, each of its four tabs, as the native proof
+// pictures it (native/scripts/about.ps1 -Look):
+//
+//   <out>/about/<scene>-<theme>.png     details, releases, features, setup;
+//   <out>/about/geometry.json           where the page's parts are, in CSS
+//                                       pixels.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]]
@@ -43,6 +51,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { SCENES as ABOUT_SCENES, stage as aboutStage, geometry as aboutGeometryOf } from "./about-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -251,5 +260,30 @@ if (HISTORY) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
+}
+
+{
+  const dir = path.join(OUT, "about");
+  mkdirSync(dir, { recursive: true });
+  const aboutGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of ABOUT_SCENES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await aboutStage(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") aboutGeometry[scene] = await aboutGeometryOf(page);
+      console.log(`today's About, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(aboutGeometry, null, 2));
 }
 await browser.close().catch(() => {});
