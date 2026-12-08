@@ -116,14 +116,25 @@ component Block {
     }
 }
 
+// Where a line's baseline sits in its line box, as Chromium places it when
+// two texts share a baseline (`align-items: baseline`): `Theme.css-baseline`,
+// with the font's ascent and descent rounded in device pixels, as Chromium
+// rounds them at the window's scale. At 100% it is `css-baseline` itself;
+// at 125% the rounding moved a release's date 1.2 px (measured on Windows).
+global Baseline {
+    public pure function of(size: length, line: length) -> length {
+        return Theme.css-baseline(size * Theme.device-scale, line * Theme.device-scale) / Theme.device-scale;
+    }
+}
+
 // A block's title line with a badge beside it (Privacy's "Local-first"),
 // the two on one baseline (`align-items: baseline`), 8 px apart.
 component TitleWithBadge {
     in property <string> title;
     in property <string> badge;
     // The title's baseline and the badge's (its text centered in 18 px).
-    property <length> title-base: Theme.css-baseline(12px, 12px * Theme.line-height);
-    property <length> badge-base: (18px - Theme.text-pill * Theme.line-height) / 2 + Theme.css-baseline(Theme.text-pill, Theme.text-pill * Theme.line-height);
+    property <length> title-base: Baseline.of(12px, 12px * Theme.line-height);
+    property <length> badge-base: (18px - Theme.text-pill * Theme.line-height) / 2 + Baseline.of(Theme.text-pill, Theme.text-pill * Theme.line-height);
     property <length> title-y: max(0px, root.badge-base - root.title-base);
     property <length> badge-y: max(0px, root.title-base - root.badge-base);
     height: max(root.title-y + 12px * Theme.line-height, root.badge-y + 18px);
@@ -274,6 +285,8 @@ component ReleaseItem {
     in property <bool> first;
     property <length> version-line: 14px * Theme.line-height;
     property <length> date-line: 12px * Theme.line-height;
+    // The date on the version's baseline.
+    property <length> date-y: Baseline.of(14px, root.version-line) - Baseline.of(12px, root.date-line);
     accessible-role: list-item;
     accessible-label: root.release.version + (root.release.date != "" ? ", " + root.release.date : "") + (root.release.installed ? ", Installed" : "");
     accessible-description: root.release.text;
@@ -287,8 +300,10 @@ component ReleaseItem {
         padding-right: 2px;
         // `.release-history-head { margin-bottom: 4px }`.
         spacing: 4px;
-        Rectangle {
-            height: root.version-line;
+        // As tall as the version's line, or the date's when its baseline
+        // puts it lower (at 125% in Segoe UI).
+        head := Rectangle {
+            height: max(root.version-line, root.release.date != "" ? root.date-y + root.date-line : 0px);
             version := Label {
                 x: 0;
                 y: 0;
@@ -300,7 +315,7 @@ component ReleaseItem {
             }
             date := Label {
                 x: version.width + 8px;
-                y: Theme.css-baseline(14px, root.version-line) - Theme.css-baseline(12px, root.date-line);
+                y: root.date-y;
                 width: root.release.date != "" ? self.preferred-width : 0px;
                 visible: root.release.date != "";
                 text: root.release.date;
@@ -309,7 +324,7 @@ component ReleaseItem {
             }
             if root.release.installed: Badge {
                 x: root.release.date != "" ? date.x + date.width + 8px : version.width + 8px;
-                y: (root.version-line - self.height) / 2;
+                y: (head.height - self.height) / 2;
                 width: self.preferred-width;
                 text: "Installed";
                 kind: BadgeKind.selected;
@@ -382,7 +397,9 @@ component ReleaseList {
         items := VerticalLayout {
             x: 0;
             y: 0;
-            width: area.width - Theme.scrollbar - 4px;
+            // Chromium's scroll bar is a whole number of device pixels
+            // (12 at 125%, not 12.5).
+            width: area.width - floor(Theme.scrollbar * Theme.device-scale / 1px) * 1px / Theme.device-scale - 4px;
             height: self.preferred-height;
             spacing: 0px;
             for release[i] in AboutData.releases: ReleaseItem {
