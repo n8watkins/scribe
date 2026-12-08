@@ -214,7 +214,9 @@ impl YourDataEngine for FixtureYourData {
         replace_existing: bool,
         fingerprint: &str,
     ) -> Result<ImportReport, CommandError> {
-        self.record(format!("restore {path} replace={replace_existing} {fingerprint}"))?;
+        self.record(format!(
+            "restore {path} replace={replace_existing} {fingerprint}"
+        ))?;
         let conflicts = if *lock(&self.no_conflicts) { 0 } else { 2 };
         Ok(if replace_existing {
             ImportReport {

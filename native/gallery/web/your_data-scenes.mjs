@@ -12,7 +12,11 @@
 // The scenes, in the order the native proofs draw them, and the window
 // size each is drawn at (the Compact size for `compact`, one column for
 // `narrow`).
-export const SCENES = ["default", "history-off", "error", "exported", "restore", "clear", "compact", "narrow"];
+export const SCENES = ["default", "history-off", "error", "exported", "restore", "restore-replace", "clear", "compact", "narrow"];
+// The scenes whose boxes are measured against today's. `restore-replace`
+// is pictured only: today's check box takes the `input` rule's full width
+// and 28 px height (App.css), which the native dialog does not copy.
+export const MEASURED = SCENES.filter((s) => s !== "restore-replace");
 export const SIZES = { compact: [960, 660], narrow: [860, 660] };
 export const sizeOf = (scene) => SIZES[scene] ?? [1120, 760];
 
@@ -35,7 +39,9 @@ export const OPEN_FAILED = "Could not open folder C:\\Users\\you\\AppData\\Roami
 export const EXTRA_MOCK = `(() => {
   const answers = {
     export_transcripts: () => ({ ok: "C:\\\\Users\\\\you\\\\Documents\\\\scribe-export-2026-12-08.md" }),
-    preview_transcript_import: () => ({ ok: ${JSON.stringify(BACKUP)} }),
+    // \`restore\` picks a backup with nothing already here, \`restore-replace\`
+    // one with two transcripts already here (the stage sets which).
+    preview_transcript_import: () => ({ ok: Object.assign(${JSON.stringify(BACKUP)}, { conflicts: window.__SCRIBE_BACKUP_CONFLICTS ?? 2 }) }),
     restore_transcript_import: () => ({ ok: { imported: 10, skipped: 2, replaced: 0 } }),
     open_data_folder: () => ({ error: { code: "open_folder_failed", message: ${JSON.stringify(OPEN_FAILED)} } }),
     clear_last_transcript: () => ({ ok: null }),
@@ -90,7 +96,10 @@ export async function stage(page, scene, width, height) {
     await page.locator(".data-grid button", { hasText: "Export…" }).click();
     await page.locator(".sync-status-line").waitFor({ timeout: 15000 });
   }
-  if (scene === "restore") {
+  if (scene === "restore" || scene === "restore-replace") {
+    await page.evaluate((n) => {
+      window.__SCRIBE_BACKUP_CONFLICTS = n;
+    }, scene === "restore" ? 0 : 2);
     await page.locator(".data-grid button", { hasText: "Choose backup…" }).click();
     await page.locator(".modal-panel").waitFor({ timeout: 15000 });
   }
@@ -102,7 +111,7 @@ export async function stage(page, scene, width, height) {
   await page.mouse.move(width - 2, height - 2);
   // A dialog keeps the focus its confirm button took; elsewhere the native
   // pictures set their state without the keyboard.
-  if (scene !== "restore" && scene !== "clear") {
+  if (!["restore", "restore-replace", "clear"].includes(scene)) {
     await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
   }
   await page.waitForTimeout(900);
@@ -126,15 +135,13 @@ export async function geometry(page) {
       settingRows: rows.map(box),
       switches: all(".data-grid button.toggle").map(box),
       selects: all(".data-grid select").map(box),
-      blocked: all(".setting-blocked").map(box),
       folderRows: all(".local-data-row").map(box),
       folderButtons: all(".local-data-row .icon-button").map(box),
       deleteRow: box(q(".device-delete")),
-      deleteLabel: box(q(".device-delete-label")),
       lastTranscript: box(byText(".data-delete-actions button", "Last transcript")),
       allHistory: box(byText(".data-delete-actions button", "All history")),
       dataError: box(q(".device-panel .inline-error")),
-      hints: all(".data-grid .vocab-hint").map(box),
+      hints: all(".data-grid .vocab-hint:not(.sync-status-line)").map(box),
       exportRows: all(".data-grid .export-row").map(box),
       exportButton: box(byText(".data-grid button", "Export")),
       chooseButton: box(byText(".data-grid button", "Choose backup")),

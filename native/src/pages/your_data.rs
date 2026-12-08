@@ -143,7 +143,10 @@ impl YourDataController {
                 match data {
                     Ok(dir) => m.data_dir = Some(dir),
                     Err(error) => {
-                        log::warn!("Your data could not read the data folder: {}", error.message);
+                        log::warn!(
+                            "Your data could not read the data folder: {}",
+                            error.message
+                        );
                         m.data_error = Some(error_text(&error));
                     }
                 }
@@ -176,7 +179,11 @@ impl YourDataController {
         self.run(move |this| {
             let answer = this.inner.engine.set(save.change);
             if let Err(error) = &answer {
-                log::warn!("Could not change {}. {}", save.change.label(), error.message);
+                log::warn!(
+                    "Could not change {}. {}",
+                    save.change.label(),
+                    error.message
+                );
             }
             this.change(|m| m.saved(save, answer));
         });
@@ -187,7 +194,11 @@ impl YourDataController {
         self.change(|m| m.data_error = None);
         self.run(move |this| {
             if let Err(error) = this.inner.engine.open(folder) {
-                log::warn!("Could not open the {} folder. {}", folder.key(), error.message);
+                log::warn!(
+                    "Could not open the {} folder. {}",
+                    folder.key(),
+                    error.message
+                );
                 this.change(|m| m.data_error = Some(error_text(&error)));
             }
         });
@@ -203,7 +214,11 @@ impl YourDataController {
         match self.inner.engine.copy_text(&path) {
             Ok(()) => true,
             Err(error) => {
-                log::warn!("Could not copy the {} folder's path. {}", folder.key(), error.message);
+                log::warn!(
+                    "Could not copy the {} folder's path. {}",
+                    folder.key(),
+                    error.message
+                );
                 false
             }
         }
@@ -238,8 +253,7 @@ impl YourDataController {
     }
 
     /// "Clear history" in the dialog: `done` runs on the engine thread with
-    /// whether it worked; a failure stays on the card's error line and the
-    /// dialog is asked again, as today's stays open.
+    /// whether it worked; a failure stays on the card's error line.
     pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
         self.change(|m| {
             m.clearing_history = true;

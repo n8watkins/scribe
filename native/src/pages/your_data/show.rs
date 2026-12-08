@@ -151,13 +151,19 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
     });
     let w = controller.downgrade();
     data.on_keep_dictations_changed(move |i| {
-        if let (Some(c), Some(r)) = (with(&w), usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i))) {
+        if let (Some(c), Some(r)) = (
+            with(&w),
+            usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i)),
+        ) {
             c.set(Change::KeepDictations(*r));
         }
     });
     let w = controller.downgrade();
     data.on_keep_notes_changed(move |i| {
-        if let (Some(c), Some(r)) = (with(&w), usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i))) {
+        if let (Some(c), Some(r)) = (
+            with(&w),
+            usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i)),
+        ) {
             c.set(Change::KeepNotes(*r));
         }
     });
@@ -184,42 +190,43 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
             c.clear_last();
         }
     });
-    // "All history": the danger dialog, "Working…" while it clears; a
-    // failure leaves the card's error line and asks again, as today's
-    // dialog stays open.
+    // "All history": the danger dialog, "Working…" while it clears, closed
+    // when done. A failure is said on the card's error line; today's dialog
+    // stays open over it instead (recorded in docs/PARITY.md).
     let w = controller.downgrade();
-    let again = ui.as_weak();
     data.on_clear_history(move || {
         if with(&w).is_none() {
             return;
         }
         let w = w.clone();
-        let again = again.clone();
         shell.confirm(
             clear_confirm(),
             true,
             Box::new(move |done| match w.upgrade() {
-                Some(c) => c.clear_history(move |ok| {
-                    done();
-                    if !ok {
-                        let _ = again.upgrade_in_event_loop(|ui| {
-                            ui.global::<YourDataData>().invoke_clear_history();
-                        });
-                    }
-                }),
+                Some(c) => c.clear_history(move |_| done()),
                 None => done(),
             }),
         );
     });
     let w = controller.downgrade();
     data.on_export_format_changed(move |i| {
-        if let (Some(c), Some(f)) = (with(&w), usize::try_from(i).ok().and_then(|i| ExportFormat::ALL.get(i))) {
+        if let (Some(c), Some(f)) = (
+            with(&w),
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| ExportFormat::ALL.get(i)),
+        ) {
             c.set_export_format(*f);
         }
     });
     let w = controller.downgrade();
     data.on_export_scope_changed(move |i| {
-        if let (Some(c), Some(s)) = (with(&w), usize::try_from(i).ok().and_then(|i| ExportScope::ALL.get(i))) {
+        if let (Some(c), Some(s)) = (
+            with(&w),
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| ExportScope::ALL.get(i)),
+        ) {
             c.set_export_scope(*s);
         }
     });

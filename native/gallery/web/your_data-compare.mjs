@@ -15,7 +15,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, launch } from "./frontend.mjs";
-import { SCENES, EXTRA_MOCK, sizeOf, stage, geometry, regions } from "./your_data-scenes.mjs";
+import { SCENES, MEASURED, EXTRA_MOCK, sizeOf, stage, geometry, regions } from "./your_data-scenes.mjs";
 import { compareBoxes } from "./your_data-boxes.mjs";
 
 const args = process.argv.slice(2);
@@ -142,7 +142,7 @@ try {
       if (theme === "midnight") {
         report[scene].geometry = g;
         const nativeGeometry = NATIVE && path.join(NATIVE, `${scene}-geometry.json`);
-        if (nativeGeometry && existsSync(nativeGeometry)) {
+        if (MEASURED.includes(scene) && nativeGeometry && existsSync(nativeGeometry)) {
           boxes[scene] = compareBoxes(JSON.parse(readFileSync(nativeGeometry, "utf8")), g, 1);
           console.log(`${scene} boxes: worst ${boxes[scene].worst} px${boxes[scene].unmeasured.length ? `, not measured: ${boxes[scene].unmeasured.join(", ")}` : ""}`);
         }

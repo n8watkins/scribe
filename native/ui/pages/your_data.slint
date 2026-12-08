@@ -236,56 +236,58 @@ component FolderRow {
     }
 }
 
-// The "On this device" card: the error line, the folders, and the deletes
-// at the card's bottom (`margin-top: auto`).
-component DeviceCard inherits Card {
-    title: "On this device";
-    icon: IconName.hard-drive;
-    if YourDataData.data-error != "": VerticalLayout {
-        // `.inline-error`'s 8 px under it.
-        padding-bottom: 8px;
-        InlineNotice {
-            kind: NoticeKind.error;
-            text: YourDataData.data-error;
-            Button {
-                text: "Refresh";
-                kind: ButtonKind.compact;
-                clicked => {
-                    YourDataData.retry();
-                }
-            }
+// "On this device"'s error line (`InlineError`): the kit's notice, but its
+// words wrap in the card's width, as today's do (a folder's path is long).
+component DataError {
+    accessible-role: AccessibleRole.text;
+    accessible-label: YourDataData.data-error;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.red(0.24);
+        background: Theme.deep-red(0.14);
+    }
+    // Placed by hand: a layout measures a text's height at its preferred
+    // width, not at the width it is given, so the words would not wrap.
+    property <length> pad-x: 10px + Theme.hairline;
+    property <length> pad-y: 7px + Theme.hairline;
+    property <length> inner: max(words.height, refresh.preferred-height);
+    min-height: root.inner + 2 * root.pad-y;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    Icon {
+        x: root.pad-x;
+        y: (root.height - self.height) / 2;
+        name: IconName.circle-alert;
+        size: 16px;
+        colorize: Theme.p.accent;
+    }
+    words := WrapLabel {
+        x: root.pad-x + 16px + 8px;
+        y: (root.height - self.height) / 2;
+        width: root.width - 2 * root.pad-x - 16px - 16px - refresh.preferred-width;
+        height: self.preferred-height;
+        text: YourDataData.data-error;
+        font-size: Theme.text-button;
+        color: Theme.p.danger;
+    }
+    refresh := Button {
+        x: root.width - root.pad-x - self.width;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: "Refresh";
+        kind: ButtonKind.compact;
+        clicked => {
+            YourDataData.retry();
         }
     }
+}
+
+// `.device-delete`: "Delete" and the two delete buttons, 10 px under what
+// is above it.
+component DeleteRow {
     VerticalLayout {
-        spacing: 0px;
-        FolderRow {
-            index: 0;
-            label: "Data";
-            note: "Database and audio clips";
-            path: YourDataData.paths[0];
-        }
-        FolderRow {
-            index: 1;
-            label: "Models";
-            note: "Downloaded speech models";
-            path: YourDataData.paths[1];
-        }
-        FolderRow {
-            index: 2;
-            label: "Logs";
-            note: "For bug reports";
-            path: YourDataData.paths[2];
-        }
-        FolderRow {
-            index: 3;
-            label: "Failed recordings";
-            note: "Up to 20, kept so you can retry";
-            path: YourDataData.paths[3];
-        }
-    }
-    VerticalLayout {
-        vertical-stretch: 1;
-        alignment: end;
         padding-top: 10px;
         HorizontalLayout {
             spacing: 10px;
@@ -322,6 +324,60 @@ component DeviceCard inherits Card {
                 }
             }
         }
+    }
+}
+
+// The "On this device" card: the error line, the folders, and the deletes
+// at the card's bottom (`margin-top: auto`).
+component DeviceCard inherits Card {
+    title: "On this device";
+    icon: IconName.hard-drive;
+    // The height of the row the card shares (the History card's, when that
+    // is taller); 0 alone in a column.
+    in property <length> stretch-to;
+    // The card's height with the deletes right under the folders: what the
+    // page compares with the History card's.
+    out property <length> natural: 2 * ((root.compact ? root.inset - 2px : root.inset) + Theme.hairline) + 13px * 1.25 + (root.compact ? 6px : 8px) + top.preferred-height + (root.compact ? root.spacing - 2px : root.spacing) + bottom-row.preferred-height;
+    top := VerticalLayout {
+        spacing: 0px;
+        if YourDataData.data-error != "": VerticalLayout {
+            // `.inline-error`'s 8 px under it, and the list's gap.
+            padding-bottom: 8px + (root.compact ? root.spacing - 2px : root.spacing);
+            DataError { }
+        }
+        folders := VerticalLayout {
+            spacing: 0px;
+        FolderRow {
+            index: 0;
+            label: "Data";
+            note: "Database and audio clips";
+            path: YourDataData.paths[0];
+        }
+        FolderRow {
+            index: 1;
+            label: "Models";
+            note: "Downloaded speech models";
+            path: YourDataData.paths[1];
+        }
+        FolderRow {
+            index: 2;
+            label: "Logs";
+            note: "For bug reports";
+            path: YourDataData.paths[2];
+        }
+        FolderRow {
+            index: 3;
+            label: "Failed recordings";
+            note: "Up to 20, kept so you can retry";
+            path: YourDataData.paths[3];
+        }
+        }
+    }
+    // The deletes at the card's bottom (`margin-top: auto`).
+    VerticalLayout {
+        alignment: end;
+        min-height: max(bottom-row.preferred-height, root.stretch-to - (root.natural - bottom-row.preferred-height));
+        bottom-row := DeleteRow { }
     }
 }
 
@@ -392,12 +448,8 @@ component ExportCard inherits Card {
     ExportRow { }
 }
 
-component RestoreCard inherits Card {
-    title: "Restore from a backup";
-    icon: IconName.upload;
-    Hint {
-        text: "Pick a JSON file Scribe exported. You see what it adds before anything changes; transcripts you already have are skipped.";
-    }
+// The restore card's `.export-row`: its one button.
+component ChooseRow {
     HorizontalLayout {
         alignment: start;
         Button {
@@ -411,6 +463,15 @@ component RestoreCard inherits Card {
             }
         }
     }
+}
+
+component RestoreCard inherits Card {
+    title: "Restore from a backup";
+    icon: IconName.upload;
+    Hint {
+        text: "Pick a JSON file Scribe exported. You see what it adds before anything changes; transcripts you already have are skipped.";
+    }
+    ChooseRow { }
 }
 
 // `.sync-status-line`: the export or restore result (or error), 13 px
@@ -463,6 +524,85 @@ component Count {
             font-size: 10.5px;
             color: Theme.p.text-faint;
             horizontal-alignment: center;
+        }
+    }
+}
+
+// The backup's three counts (`.sync-import-preview`), in equal columns 8 px
+// apart.
+component Counts {
+    property <length> cell: (root.width - 16px) / 3;
+    HorizontalLayout {
+        spacing: 8px;
+        Count {
+            width: root.cell;
+            value: YourDataData.restore-notes;
+            what: "notes";
+        }
+        Count {
+            width: root.cell;
+            value: YourDataData.restore-dictations;
+            what: "dictations";
+        }
+        Count {
+            width: root.cell;
+            value: YourDataData.restore-conflicts;
+            what: "existing";
+        }
+    }
+}
+
+// `.sync-replace-option`: an amber box with the check box and its two
+// lines; a click anywhere on it flips the choice, as on today's label.
+component ReplaceOption {
+    in property <bool> enabled;
+    out property <bool> has-focus: box.has-focus;
+    public function focus-box() {
+        box.focus();
+    }
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 7px;
+        border-color: rgba(251, 191, 36, 0.28);
+        background: rgba(251, 191, 36, 0.07);
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            YourDataData.replace = !YourDataData.replace;
+            YourDataData.replace-changed(YourDataData.replace);
+        }
+    }
+    HorizontalLayout {
+        padding: 10px + Theme.hairline;
+        spacing: 9px;
+        VerticalLayout {
+            padding-top: 2px;
+            alignment: start;
+            box := Checkbox {
+                size: 13px;
+                label: "Replace existing transcript data";
+                checked <=> YourDataData.replace;
+                enabled: root.enabled;
+                toggled(on) => {
+                    YourDataData.replace-changed(on);
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Label {
+                text: "Replace existing transcript data";
+                font-size: 11.5px;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.warning;
+            }
+            Label {
+                text: "Local audio attachments are preserved.";
+                font-size: 10.5px;
+                color: Theme.p.text-faint;
+            }
         }
     }
 }
@@ -539,7 +679,7 @@ export component RestoreDialog {
                         } else if to == 1 {
                             confirm.focus();
                         } else {
-                            replace.focus();
+                            replace.focus-box();
                         }
                         return accept;
                     }
@@ -585,72 +725,11 @@ export component RestoreDialog {
                     // holds transcripts already here.
                     VerticalLayout {
                         spacing: root.conflicts ? 12px : 0px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Count {
-                                width: (parent.width - 16px) / 3;
-                                value: YourDataData.restore-notes;
-                                what: "notes";
-                            }
-                            Count {
-                                width: (parent.width - 16px) / 3;
-                                value: YourDataData.restore-dictations;
-                                what: "dictations";
-                            }
-                            Count {
-                                width: (parent.width - 16px) / 3;
-                                value: YourDataData.restore-conflicts;
-                                what: "existing";
-                            }
-                        }
-                        // `.sync-replace-option`: an amber box with the check
-                        // box and its two lines.
-                        Rectangle {
+                        Counts { }
+                        replace := ReplaceOption {
                             visible: root.conflicts;
-                            max-height: root.conflicts ? 1000px : 0px;
-                            border-width: Theme.hairline;
-                            border-radius: 7px;
-                            border-color: rgba(251, 191, 36, 0.28);
-                            background: rgba(251, 191, 36, 0.07);
-                            TouchArea {
-                                enabled: root.conflicts && !root.busy;
-                                clicked => {
-                                    YourDataData.replace = !YourDataData.replace;
-                                    YourDataData.replace-changed(YourDataData.replace);
-                                }
-                            }
-                            HorizontalLayout {
-                                padding: 10px + Theme.hairline;
-                                spacing: 9px;
-                                VerticalLayout {
-                                    padding-top: 2px;
-                                    alignment: start;
-                                    replace := Checkbox {
-                                        size: 13px;
-                                        label: "Replace existing transcript data";
-                                        checked <=> YourDataData.replace;
-                                        enabled: root.conflicts && !root.busy;
-                                        toggled(on) => {
-                                            YourDataData.replace-changed(on);
-                                        }
-                                    }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 2px;
-                                    Label {
-                                        text: "Replace existing transcript data";
-                                        font-size: 11.5px;
-                                        font-weight: Theme.weight-strong;
-                                        color: Theme.p.warning;
-                                    }
-                                    Label {
-                                        text: "Local audio attachments are preserved.";
-                                        font-size: 10.5px;
-                                        color: Theme.p.text-faint;
-                                    }
-                                }
-                            }
+                            height: root.conflicts ? self.preferred-height : 0px;
+                            enabled: root.conflicts && !root.busy;
                         }
                     }
                     HorizontalLayout {
@@ -688,12 +767,12 @@ export component YourDataPage {
     property <length> top: YourDataData.error != "" ? notice.preferred-height + 8px : 0px;
     property <length> card-width: root.narrow ? root.width : (root.width - root.gap) / 2;
     property <length> second-x: root.narrow ? 0px : root.card-width + root.gap;
-    property <length> row1: max(history.preferred-height, device.preferred-height);
+    property <length> row1: max(history.preferred-height, device.natural);
     property <length> row2: max(export.preferred-height, restore.preferred-height);
     // Where each card starts, under the error line.
     property <length> history-y: root.top;
     property <length> device-y: root.narrow ? root.history-y + history.preferred-height + root.gap : root.top;
-    property <length> export-y: root.narrow ? root.device-y + device.preferred-height + root.gap : root.top + root.row1 + root.gap;
+    property <length> export-y: root.narrow ? root.device-y + device.natural + root.gap : root.top + root.row1 + root.gap;
     property <length> restore-y: root.narrow ? root.export-y + export.preferred-height + root.gap : root.export-y;
     property <length> cards-end: root.narrow ? root.restore-y + restore.preferred-height : root.export-y + root.row2;
     property <string> line: YourDataData.sync-error != "" ? YourDataData.sync-error : YourDataData.notice;
@@ -736,7 +815,8 @@ export component YourDataPage {
             x: root.left + root.second-x;
             y: root.above + root.device-y;
             width: root.card-width;
-            height: root.narrow ? self.preferred-height : root.row1;
+            height: root.narrow ? self.natural : root.row1;
+            stretch-to: root.narrow ? 0px : root.row1;
             compact: root.compact;
         }
         export := ExportCard {

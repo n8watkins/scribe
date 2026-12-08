@@ -39,7 +39,10 @@ fn every_change_names_a_stored_setting() {
 #[test]
 fn retention_words_and_rows_are_todays() {
     let labels: Vec<String> = RETENTIONS.iter().map(|r| retention_label(*r)).collect();
-    assert_eq!(labels, ["7 days", "30 days", "90 days", "365 days", "Forever"]);
+    assert_eq!(
+        labels,
+        ["7 days", "30 days", "90 days", "365 days", "Forever"]
+    );
     assert_eq!(retention_index(Some(30)), 1);
     assert_eq!(retention_index(None), 4);
     // A value the drop-down does not list shows as 30 days, as today's.
@@ -144,10 +147,18 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.set(Change::KeepNotes(Some(7)));
     page.wait_idle();
     assert_eq!(engine.stored().keep_notes, Some(7));
-    assert!(engine.calls().contains(&"set notesRetentionDays=7".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set notesRetentionDays=7".to_string())
+    );
     page.set(Change::KeepDictations(None));
     page.wait_idle();
-    assert!(engine.calls().contains(&"set historyRetentionDays=null".to_string()));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set historyRetentionDays=null".to_string())
+    );
 
     // Folders: open, and a refused open on the card's line.
     page.open(Folder::Logs);
@@ -156,7 +167,10 @@ fn the_controller_reaches_the_engine_for_every_control() {
     engine.fail_next("Could not open folder.");
     page.open(Folder::Data);
     page.wait_idle();
-    assert_eq!(page.model().data_error.as_deref(), Some("Could not open folder."));
+    assert_eq!(
+        page.model().data_error.as_deref(),
+        Some("Could not open folder.")
+    );
     // The next open clears it.
     page.open(Folder::Models);
     page.wait_idle();
@@ -175,7 +189,10 @@ fn the_controller_reaches_the_engine_for_every_control() {
     engine.fail_next("The database is locked.");
     page.clear_last();
     page.wait_idle();
-    assert_eq!(page.model().error.as_deref(), Some("The database is locked."));
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The database is locked.")
+    );
     assert!(!page.model().clearing_last);
     let (tx, rx) = std::sync::mpsc::channel();
     page.clear_history(move |ok| tx.send(ok).unwrap());
@@ -217,7 +234,8 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.wait_idle();
     assert_eq!(page.model().preview, Some(fixtures::backup()));
     page.set_replace(true);
-    engine.fail_next("The backup changed after it was previewed. Choose it again before restoring.");
+    engine
+        .fail_next("The backup changed after it was previewed. Choose it again before restoring.");
     page.restore();
     page.wait_idle();
     assert!(page.model().preview.is_some(), "the dialog stays");

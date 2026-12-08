@@ -120,9 +120,16 @@ export component FlowText {
         width: root.width;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
-        // `Label` measures its words exactly (see there).
+        // `Label` measures its words exactly (see there). Each word is one
+        // line box tall, said outright: the flexbox otherwise took a
+        // word's height from `Label`'s hidden measuring text (eight times
+        // the size), and a second line went about 117 px down, out of the
+        // paragraph (found on Your data's "Save audio clips" in the Compact
+        // window).
         for word in root.words: Label {
             min-width: self.preferred-width;
+            min-height: root.line;
+            max-height: root.line;
             text: word;
             font-size: root.font-size;
             line-height: root.line-height;
@@ -131,6 +138,8 @@ export component FlowText {
         }
         LinkButton {
             min-width: self.preferred-width;
+            min-height: root.line;
+            max-height: root.line;
             text: root.link;
             font-size: root.font-size;
             line-height: root.line-height;

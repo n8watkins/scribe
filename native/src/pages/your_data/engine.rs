@@ -146,7 +146,8 @@ pub enum ExportScope {
 }
 
 impl ExportScope {
-    pub const ALL: [ExportScope; 3] = [ExportScope::All, ExportScope::Notes, ExportScope::Dictation];
+    pub const ALL: [ExportScope; 3] =
+        [ExportScope::All, ExportScope::Notes, ExportScope::Dictation];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -175,7 +176,11 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 3] = [ExportFormat::Markdown, ExportFormat::Csv, ExportFormat::Json];
+    pub const ALL: [ExportFormat; 3] = [
+        ExportFormat::Markdown,
+        ExportFormat::Csv,
+        ExportFormat::Json,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {

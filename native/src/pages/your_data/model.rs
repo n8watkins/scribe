@@ -34,10 +34,7 @@ pub fn retention_label(retention: Retention) -> String {
 /// not list (the settings refuse one) shows as 30 days, as today's
 /// `retentionFromValue` falls back.
 pub fn retention_index(retention: Retention) -> usize {
-    RETENTIONS
-        .iter()
-        .position(|r| *r == retention)
-        .unwrap_or(1)
+    RETENTIONS.iter().position(|r| *r == retention).unwrap_or(1)
 }
 
 /// Today's `formatCount`: "1 transcript", "2 transcripts".
