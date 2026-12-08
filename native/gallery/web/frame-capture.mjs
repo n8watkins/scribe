@@ -88,7 +88,14 @@ for (let i = 0; i < 60 && !page; i++) {
 if (!page) throw new Error(`No page is Scribe's main window: ${context.pages().map((p) => p.url()).join(", ")}`);
 const cdp = await context.newCDPSession(page);
 await cdp.send("Page.enable");
-await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+const metrics = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
+await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+// A reload, with the page's size asked for again: a run once found the
+// page at the window's own 960 x 660 after a reload (run 48166875636).
+const reload = async () => {
+  await page.reload({ waitUntil: "load" });
+  await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+};
 
 const geometry = {};
 let script = null;
@@ -97,7 +104,7 @@ for (const theme of ONLY_HISTORY ? [] : THEMES) {
   const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
   const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
   script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-  await page.reload();
+  await reload();
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
   await page.evaluate(() => document.fonts.ready);
   // No pointer over the window: nothing hovered.
@@ -196,7 +203,7 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
       await page.locator(ready).first().waitFor({ timeout: 15000 });
@@ -251,7 +258,7 @@ if (HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stage(page, scene, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
@@ -276,7 +283,7 @@ if (YOUR_DATA) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${YOUR_DATA_MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await yourDataStage(page, scene, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
