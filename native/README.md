@@ -156,7 +156,7 @@ Having release-kit bump `native/Cargo.lock` with the other version files (`.rele
 The tests run headless: the data folder rule, the built program's refusal, the host, the window on Slint's testing platform, and a start-up of the real engine in a temporary folder (`tests/startup.rs`), with no microphone and no model download.
 
 Windows-only code (`src/win.rs` and the Windows halves of `scribe-desktop` and the engine) compiles only on Windows.
-CI's "Native shell (Windows)" job builds and tests it, then runs the release exe on the runner with `scripts/smoke.ps1`.
+The "Native shell (Windows)" job (`.github/workflows/native-proofs.yml`) checks the lock, formatting and clippy and runs the tests; the "Native shell, release build and smoke (Windows)" job builds the release exe once and runs it on the runner with `scripts/smoke.ps1`.
 
 To build for Windows from WSL, the target folder must be on the Windows drive:
 
@@ -169,33 +169,63 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 ## The Windows proofs
 
 Stage 1c (`docs/NATIVE-PHASE3.md`) proves on a hosted Windows runner what the Slint trial left open.
-The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with four jobs; Dictation is Stage 2's and Frame Stage 3's.
+The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"; Dictation is Stage 2's, Frame Stage 3's and the page jobs Stage 4's.
+The release exe is built once, by the "Native shell, release build and smoke (Windows)" job, and every proof below except Dictation downloads it (the `native-release` artifact).
 
-- **Window** builds the release exe and runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
+- **Window** runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
   It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
-- **Look** builds today's app with WebView2's debugging port, attaches the gallery's capture to its real window, draws the kit in the fonts WebView2 drew, and measures every pair (`gallery/web/capture.mjs --cdp`, `measure.mjs`); the artifact is `native-proofs-look`.
+  It then draws every update screen in a real window (`scribe-update-proof`), the `native-proofs-update-windows` artifact.
+- **Look** draws the kit in the fonts today's app drew and measures every pair against today's app (`gallery/web/measure.mjs`); the artifact is `native-proofs-look`.
   It is a comparison, not a gate: the fonts come from the runner's Windows image, so its pictures are not golden pictures.
   The golden pictures stay the Linux ones, drawn in bundled fonts.
+  Today's app's pictures come from the baseline job (`scripts/today-baseline.ps1`), cached; see below.
 - **Dictation** builds the release exe with the test-only audio input (`--features e2e-audio`, as the Windows end-to-end job builds the Tauri app), puts the CPU build of whisper.cpp beside it and the default speech model in `SCRIBE_MODEL_DIR`, and runs `scripts/dictation.ps1`: the shell starts as at sign-in, the tray icon and its menu are read through Windows and UI Automation, dictations run from a second launch's `toggle` and from the tray menu with a WAV clip in place of the microphone, the pill is watched, clicked, copied from and dragged with real mouse input while a stand-in app (`app/e2e/windows/target.ps1`) keeps the focus and receives the pasted words, and the shell's memory is sampled at idle, while the pill animates, and idle again after.
   It writes `report.json`, pictures of the pill, the tray icon and its menu, the pill's accessibility tree and the logs as the `native-proofs-dictation` artifact, and fails when a check fails.
   The icon is found where a person finds it: on the taskbar, or under "Show Hidden Icons", which the run opens with a click (Windows puts a new app's icon there, and reports that arrow's place for it, so `Shell_NotifyIconGetRect` cannot be clicked on).
   It is right-clicked there and the menu's items are clicked; the menu is read through Windows (`MN_GETHMENU`).
   Only when the taskbar shows no button for the icon is the menu opened with the message Windows sends the icon's window for a right click, and the report says so; the first menu check accepts only a real right-click.
 
-- **Frame** builds the release exe and runs `scripts/frame.ps1` on the main window with real keys and mouse, read back through UI Automation and the screen: the title bar (drag, double click, minimize, maximize, the close button's hover, a resize from the edge), every sidebar entry by keyboard and by mouse, the settings search, the dialogs, closing to the tray with the memory before, open and after, reopening where and how it was, a window last on a monitor that is gone, a start that takes no focus, 100, 125 and 150 percent, and High Contrast.
+- **Frame** runs `scripts/frame.ps1` on the main window with real keys and mouse, read back through UI Automation and the screen: the title bar (drag, double click, minimize, maximize, the close button's hover, a resize from the edge), every sidebar entry by keyboard and by mouse, the settings search, the dialogs, closing to the tray with the memory before, open and after, reopening where and how it was, a window last on a monitor that is gone, a start that takes no focus, 100, 125 and 150 percent, and High Contrast.
   It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-frame` artifact, and fails when a check fails.
-  The Look job also draws the frame in all seven themes at today's size, at 100 and 150 percent, beside today's window (`gallery/web/frame-capture.mjs`, then `frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
+  The Look job also draws the frame at today's size, at 100 and 150 percent, beside today's window (`frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
+  It draws all seven themes on main and when a theme, kit or frame file changed, and Midnight and Daylight on other pull requests (`frame.ps1 -Themes`).
 
-- **History** builds the release exe and runs `scripts/history.ps1` on the History page with real keys and mouse, on the fixture History engine a proof run gets: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
-  It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-history` artifact, and fails when a check fails.
-  The Look job also draws the page in each pictured state beside today's at 100 and 150 percent (`frame-capture.mjs --history`, then `history.ps1 -Look`), into `history/` of its artifact.
+- **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
+  The job writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-<page>` artifact, and fails when a check fails.
+  It then draws the page in each pictured state beside today's at 100, 125 and 150 percent (`<page>.ps1 -Look`) as the `native-proofs-look-<page>` artifact, and fails when a look check fails.
+- **Beside today's in Chromium** (Linux) draws today's frontend beside the update screens and beside each page's golden pictures (`gallery/web/update-compare.mjs`, `<page>-compare.mjs`): the `native-proofs-update-compare` and `native-proofs-page-compare` artifacts, comparisons rather than gates.
 
-`gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
+`gallery/web/proofs-page.mjs` builds the owner's page from the look and window artifacts of a run (`gh run download <run id>`).
 
 The proof screen's keyboard path is also tested headless on every platform (`tests/proof.rs`).
 `tests/proof_picture.rs` writes a picture of the screen from the real backend; it needs a display, so it is ignored unless asked for, and on Linux it runs on a virtual display (`xvfb-run`), never on a desktop someone is using.
 
 To have the open proof window told its scale changed, as a move to another monitor tells it, write the new DPI (`144` for 150%) to `proof-dpi.txt` in the data folder; the window reads and deletes the file.
+
+## How the native checks run, and how to add a page's checks
+
+A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`) reads the pull request's files and decides what runs.
+
+- Every run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
+- When a page's own files change: that page's job (proof and look) and its comparison in Chromium.
+  A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures), `scripts/<page>.ps1` and `gallery/web/<page>-*.mjs`.
+- When anything else under `native/` changes (the kit, the frame, the host, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the gallery), or the workflow or `native-ci.mjs`: everything, every page included.
+  Markdown under `native/` runs no proof.
+- On main: everything, after any change to `native/` or `crates/`; the runs on main are never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
+  A push to main that touches neither runs the shell's jobs and refreshes today's app's pictures.
+- In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
+
+Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.
+The baseline job hashes exactly those into a cache key, captures on a miss (three builds of today's app), and otherwise builds nothing.
+Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
+
+To add a page's checks (one page per pull request):
+
+1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow.
+2. Name the page's files as above, so a change to them runs only this page.
+3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
+4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
+5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
 
 ## Options
 
