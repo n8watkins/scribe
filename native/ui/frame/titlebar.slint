@@ -1,10 +1,9 @@
 // The main window's own title bar (`.titlebar` in app/src/App.css, the
 // `TitleBar` of App.tsx): 32 px with its 1 px line under it, the Scribe mark
 // and name (with "DEV" on a Dev build) on the left, and minimize, maximize
-// and close on the right. The bar is where the window is dragged from (a
-// `WindowMoveArea`, so Windows moves it and snaps it to the screen's edges
-// and halves), and a double click on it maximizes or restores the window,
-// as on today's (Tauri's drag region does the same).
+// and close on the right. The bar is where the window is dragged from
+// (Windows moves it and snaps it to the screen's edges and halves), and a
+// double click on it maximizes or restores the window, as on today's.
 import { Theme, Label, Icon, IconName, FocusRing, Pressable } from "../kit/kit.slint";
 
 // `.win-ctl`: 44 px wide, the bar's height, an icon in the middle; under
@@ -54,6 +53,8 @@ export component TitleBar {
     callback minimize();
     callback maximize();
     callback close();
+    // The left button went down on the caption.
+    callback drag();
     height: 32px;
 
     // `rgba(var(--scribe-surface-rgb), 0.92)` over the page, and the line
@@ -67,14 +68,18 @@ export component TitleBar {
         background: Theme.line(0.12);
     }
     // Everything left of the buttons is caption.
-    WindowMoveArea {
+    // A press hands the window to Windows' own move at once, as Tauri's drag
+    // region does: Slint's `WindowMoveArea` waits for an 8 px drag first,
+    // so the window then trailed the pointer by those 8 px (Stage 3 proof).
+    // The shell tells a double click from a drag (`window.rs`).
+    TouchArea {
         x: 0;
         y: 0;
         width: parent.width - buttons.width;
         height: parent.height;
-        TouchArea {
-            double-clicked => {
-                root.maximize();
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.drag();
             }
         }
     }

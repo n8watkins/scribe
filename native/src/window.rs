@@ -271,6 +271,10 @@ struct Inner {
     state: Arc<ShellState>,
     quit: RefCell<Option<Rc<dyn Fn()>>>,
     answer: RefCell<Option<Answer>>,
+    /// The last press on the title bar (when and where on the screen), to
+    /// tell a double click from a drag.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    title_press: Cell<Option<(std::time::Instant, (i32, i32))>>,
     /// `--frame-proof`: the request file, and the timer that reads it.
     requests: Option<PathBuf>,
     watch: slint::Timer,
@@ -308,6 +312,7 @@ impl MainWindow {
             state: state.clone(),
             quit: RefCell::new(None),
             answer: RefCell::new(None),
+            title_press: Cell::new(None),
             requests: proof_folder.map(|folder| folder.join(REQUEST_FILE)),
             watch: slint::Timer::default(),
         });
@@ -688,6 +693,13 @@ impl Inner {
                 inner.dictate(Intent::Cancel);
             }
         });
+        let get = me.clone();
+        let window = ui.as_weak();
+        ui.on_title_pressed(move || {
+            if let (Some(inner), Some(ui)) = (get(), window.upgrade()) {
+                inner.title_pressed(&ui);
+            }
+        });
         let window = ui.as_weak();
         ui.on_close_clicked(move || {
             if let Some(ui) = window.upgrade() {
@@ -726,6 +738,39 @@ impl Inner {
             Some(inner) => inner.close_response(),
             None => slint::CloseRequestResponse::HideWindow,
         });
+    }
+
+    /// A press on the title bar: the second press of a double click
+    /// maximizes or restores the window; any other starts Windows' own move
+    /// at once, so the window follows the pointer from the first pixel (and
+    /// snaps to the screen's edges). Tauri's drag region does the same.
+    fn title_pressed(&self, ui: &ScribeWindow) {
+        #[cfg(windows)]
+        if on_winit() {
+            let now = std::time::Instant::now();
+            let at = crate::win::cursor();
+            let (time, w, h) = crate::win::double_click();
+            let double = self.title_press.get().is_some_and(|(then, from)| {
+                now.duration_since(then) <= time
+                    && (at.0 - from.0).abs() <= w / 2
+                    && (at.1 - from.1).abs() <= h / 2
+            });
+            if double {
+                self.title_press.set(None);
+                let maximized = ui.window().is_maximized();
+                ui.window().set_maximized(!maximized);
+                return;
+            }
+            self.title_press.set(Some((now, at)));
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window().with_winit_window(|window| {
+                if let Err(error) = window.drag_window() {
+                    log::warn!("The window could not be dragged: {error}");
+                }
+            });
+            return;
+        }
+        let _ = ui;
     }
 
     fn dictate(&self, intent: Intent) {

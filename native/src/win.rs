@@ -395,6 +395,22 @@ pub fn primary_work_area() -> Option<(Rect, f32)> {
     Some((area, scale))
 }
 
+/// The user's double click: the most time between the two presses, and how
+/// far apart (physical pixels) they may be.
+pub fn double_click() -> (std::time::Duration, i32, i32) {
+    // SAFETY: these take nothing and only read system settings.
+    unsafe {
+        let ms = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime();
+        let w = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CXDOUBLECLK,
+        );
+        let h = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CYDOUBLECLK,
+        );
+        (std::time::Duration::from_millis(u64::from(ms)), w, h)
+    }
+}
+
 /// Whether the window is maximized.
 pub fn is_maximized(window: Hwnd) -> bool {
     // SAFETY: as `show_inactive`.

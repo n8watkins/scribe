@@ -49,6 +49,9 @@ export component ScribeWindow inherits Window {
     callback stop();
     callback discard();
     callback close-clicked();
+    // The left button went down on the title bar: a drag, or the second
+    // press of a double click (the shell tells them apart).
+    callback title-pressed();
     callback dialog-answered(bool);
     // The inner size in logical pixels, each time it changes.
     callback resized(length, length);
@@ -125,7 +128,13 @@ export component ScribeWindow inherits Window {
             return reject;
         }
 
+        // Placed and sized by the window, not the other way round (the
+        // page's padding reads the window's height).
         VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
             title-bar := TitleBar {
                 dev: root.dev && root.show-badge;
                 device-scale: root.device-scale;
@@ -137,6 +146,9 @@ export component ScribeWindow inherits Window {
                 }
                 close => {
                     root.close-clicked();
+                }
+                drag => {
+                    root.title-pressed();
                 }
             }
             HorizontalLayout {
