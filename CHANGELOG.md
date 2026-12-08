@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0 - 2026-12-07
+
+### New
+
+- Scribe shows the speech model's RAM and graphics memory separately, and you can choose how long the model stays loaded after a dictation.
+
+### Fixed
+
+- No error sound when a dictation simply hears nothing ([#215](https://github.com/n8watkins/scribe/pull/215))
+
 ## 0.18.0 - 2026-12-07
 
 ### New

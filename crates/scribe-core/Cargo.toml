@@ -3,7 +3,7 @@ name = "scribe-core"
 # Always the app's version: the engine reports CARGO_PKG_VERSION (its HTTP
 # user agents), so release-kit bumps it with the app
 # (.release.json) and a test in the app crate checks they match.
-version = "0.18.0"
+version = "0.19.0"
 description = "Scribe's engine: recording, transcription, output, storage and sync, under the desktop shell."
 authors = ["Nat Atkins"]
 license = "MIT"
@@ -81,6 +81,8 @@ windows = { version = "0.58", features = [
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    # The speech engine's graphics card memory ("GPU Process Memory" counters, src/process_info.rs).
+    "Win32_System_Performance",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }

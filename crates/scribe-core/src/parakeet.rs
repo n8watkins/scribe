@@ -99,7 +99,9 @@ impl ParakeetProcess {
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // Errors go to Scribe's log (engine_log.rs); transcripts come
+            // back on stdout and are never logged.
+            .stderr(Stdio::piped());
         whisper::suppress_console_window(&mut command);
         if let Some(devices) = whisper::gpu_visible_devices_env(config.gpu, config.gpu_device_index)
         {
@@ -121,6 +123,9 @@ impl ParakeetProcess {
             return Err("Scribe is quitting.".to_string());
         }
 
+        if let Some(stderr) = child.stderr.take() {
+            crate::engine_log::forward_stderr("scribe-parakeet", stderr);
+        }
         let stdin = child.stdin.take();
         let stdout = child
             .stdout

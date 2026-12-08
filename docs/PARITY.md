@@ -16,6 +16,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | --- | --- | --- | --- | --- |
 | Dictation pipeline (record, transcribe, filler, replacements, output, save) | shared core | Same | Not started | `scribe-core/src/dictation.rs`, `dictation_worker.rs`; flow in `SETTINGS-MAP.md`. |
 | Speech engines, model catalog, download, delete | shared core | Differs | Not started | `model_manager.rs`, `whisper_server.rs`, `parakeet.rs`. Whisper cannot stay loaded on macOS and Linux (runs once per dictation), so "Keep the speech model loaded" means something different there. |
+| Speech engine memory shown (Models page, Home, tray) and "Unload the model after" | shared core figures and tray line, page in web UI | Differs | Not started | `process_info.rs` measures, `speech_engine.rs` `memory_label` writes the tray line, `app/src/lib/engineStatus.ts` writes the page text (same words; Slint must copy both, including the commit sentence behind More). RAM, graphics card memory and commit are shown apart, never added up. Windows: RAM is the private working set (Task Manager's Memory column), card memory the dedicated GPU memory, commit Task Manager's Commit size. macOS shows only RAM (the physical footprint, which includes GPU memory there); Linux only RAM (anonymous resident memory). The unload choice (1, 5 or 15 minutes) appears only while "Keep the speech model loaded" is off. |
 | GPU acceleration probe and card choice | shared core | Differs | Not started | `gpu.rs`: probe works on Windows only (bundled whisper binaries are Windows only); elsewhere "not probed". |
 | Live transcription, split on pause | shared core | Same | Not started | `incremental.rs`. |
 | Silence trim, auto-stop, minimum and hard-stop lengths | shared core | Same | Not started | `audio.rs`, `settings.rs`. |
@@ -81,6 +82,7 @@ No gap is fixed by the pull request that adds this file.
 Differs between systems:
 
 - Whisper cannot stay loaded on macOS and Linux, and GPU acceleration probing works only on Windows.
+- The speech engine's graphics card memory and commit are shown on Windows only; macOS and Linux show RAM alone.
 - No note chord, hold-to-talk or modifier-only hotkeys on macOS and Linux; default hotkeys differ.
 - Paste: macOS needs Accessibility, Linux needs the Wayland portal grant or falls back to copy only.
 - Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows".

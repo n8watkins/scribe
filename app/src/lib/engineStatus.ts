@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   ENGINE_STATUS_EVENT,
   getEngineStatus,
+  type EngineMemory,
   type EngineStatus,
 } from "../backend";
 
@@ -20,14 +21,34 @@ export function formatLoadSeconds(ms: number): string {
   return `${Math.max(0.1, ms / 1000).toFixed(1)} s`;
 }
 
-/** The short state after the model name: "Loaded · 0.9 GB",
- * "Not loaded, loads on next dictation", and so on. */
+/** "86 MB RAM · 808 MB graphics memory": RAM and graphics card memory, each
+ * named and never added up, so the numbers match what Task Manager shows in
+ * its Memory and Dedicated GPU memory columns. Commit is left out of this
+ * short form (see `keepLoadedMore`). Null when neither is known. The same
+ * words as `memory_label` in crates/scribe-core/src/speech_engine.rs (the
+ * tray). */
+export function memoryLabel(memory: EngineMemory | null): string | null {
+  if (!memory) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (memory.ramBytes !== null) {
+    parts.push(`${formatMemory(memory.ramBytes)} RAM`);
+  }
+  if (memory.gpuBytes) {
+    parts.push(`${formatMemory(memory.gpuBytes)} graphics memory`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** The short state after the model name: "Loaded · 86 MB RAM · 808 MB
+ * graphics memory", "Not loaded, loads on next dictation", and so on. */
 export function engineStateLabel(status: EngineStatus): string {
   switch (status.state) {
-    case "loaded":
-      return status.memoryBytes
-        ? `Loaded · ${formatMemory(status.memoryBytes)}`
-        : "Loaded";
+    case "loaded": {
+      const memory = memoryLabel(status.memory);
+      return memory ? `Loaded · ${memory}` : "Loaded";
+    }
     case "loading":
       return "Loading...";
     case "not_loaded":
@@ -43,16 +64,39 @@ export function keepLoadedCaveat(status: EngineStatus): string {
   if (status.state === "per_dictation") {
     return "On this system Whisper loads the model for each dictation, so it holds no memory between dictations.";
   }
-  const memory = status.measured?.memoryBytes ?? status.memoryBytes;
+  const memory = status.measured?.memory ?? status.memory;
   const loadMs = status.measured?.loadMs ?? null;
-  const saves = memory
-    ? `Saves about ${formatMemory(memory)} while you're not dictating.`
-    : "Saves the model's memory while you're not dictating.";
+  const freed: string[] = [];
+  if (memory?.ramBytes != null) {
+    freed.push(`${formatMemory(memory.ramBytes)} of RAM`);
+  }
+  if (memory?.gpuBytes) {
+    freed.push(`${formatMemory(memory.gpuBytes)} of graphics memory`);
+  }
+  const saves =
+    freed.length > 0
+      ? `Saves about ${freed.join(" and ")} while you're not dictating.`
+      : "Saves the model's memory while you're not dictating.";
   const slower =
     loadMs !== null
       ? `The first dictation after a pause can take up to ${formatLoadSeconds(loadMs)} longer.`
       : "The first dictation after a pause takes longer while the model loads.";
   return `${saves} ${slower}`;
+}
+
+/** The "More" behind the caveat: the commit figure, which is the largest
+ * number Task Manager shows for the engine and the easiest to misread as
+ * RAM. Undefined when it isn't known (off Windows, or not measured yet). */
+export function keepLoadedMore(status: EngineStatus): string | undefined {
+  if (status.state === "per_dictation") {
+    return undefined;
+  }
+  const commit =
+    status.measured?.memory?.commitBytes ?? status.memory?.commitBytes ?? null;
+  if (commit === null) {
+    return undefined;
+  }
+  return `Windows also sets aside ${formatMemory(commit)} for it, shown as Commit size in Task Manager's Details tab. That is memory Windows promises it, in RAM or the page file, not RAM in use; it is freed too.`;
 }
 
 /** The active speech engine's status, kept current from backend events. */

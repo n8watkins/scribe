@@ -19,7 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{models::EngineKind, settings::GpuAcceleration};
+use crate::{models::EngineKind, process_info::ProcessMemory, settings::GpuAcceleration};
 
 /// The launch configuration a resident process is bound to. A request whose
 /// configuration differs needs a different process; everything else (the
@@ -146,8 +146,11 @@ pub enum LoadState {
 pub struct Measurement {
     /// The last cold load: from starting the process to the model answering.
     pub load_ms: Option<u64>,
-    /// The most memory the loaded model held during its last stay in memory.
-    pub memory_bytes: Option<u64>,
+    /// The most memory the loaded model held during its last stay in memory,
+    /// each figure on its own. (Files from before 0.19 hold a single
+    /// `memoryBytes`, the working set; it is ignored, so a stale figure never
+    /// shows as RAM.)
+    pub memory: Option<ProcessMemory>,
 }
 
 /// The active speech engine, for the dashboard, the Models page and the tray.
@@ -159,7 +162,7 @@ pub struct EngineStatus {
     pub model_name: Option<String>,
     pub state: LoadState,
     /// Memory the loaded model holds right now (None when not loaded).
-    pub memory_bytes: Option<u64>,
+    pub memory: Option<ProcessMemory>,
     /// The "Keep the speech model loaded" switch for this engine.
     pub keep_loaded: bool,
     /// What this model measured on this machine, for the caveat text.
@@ -168,13 +171,13 @@ pub struct EngineStatus {
 
 impl EngineStatus {
     /// One line for the tray tooltip, like
-    /// "Parakeet v3 · loaded · 0.9 GB" or
+    /// "Parakeet v3 · loaded · 86 MB RAM · 808 MB graphics memory" or
     /// "Whisper Small · not loaded, loads on next dictation".
     pub fn summary(&self) -> String {
         let name = self.model_name.as_deref().unwrap_or("No model");
         match self.state {
-            LoadState::Loaded => match self.memory_bytes {
-                Some(bytes) => format!("{name} · loaded · {}", format_bytes(bytes)),
+            LoadState::Loaded => match self.memory.as_ref().and_then(memory_label) {
+                Some(memory) => format!("{name} · loaded · {memory}"),
                 None => format!("{name} · loaded"),
             },
             LoadState::Loading => format!("{name} · loading"),
@@ -182,6 +185,21 @@ impl EngineStatus {
             LoadState::PerDictation => format!("{name} · loads for each dictation"),
         }
     }
+}
+
+/// "86 MB RAM · 808 MB graphics memory": the RAM and the graphics card
+/// memory a loaded model holds, each named, never added up. Commit is left
+/// out of this short form (the Models page explains it). None when neither
+/// is known. The same words as `memoryLabel` in app/src/lib/engineStatus.ts.
+pub fn memory_label(memory: &ProcessMemory) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(ram) = memory.ram_bytes {
+        parts.push(format!("{} RAM", format_bytes(ram)));
+    }
+    if let Some(gpu) = memory.gpu_bytes.filter(|bytes| *bytes > 0) {
+        parts.push(format!("{} graphics memory", format_bytes(gpu)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// "0.9 GB" from 900 MB up, "374 MB" below.
@@ -227,28 +245,38 @@ impl Measurements {
             .entry(model_id.to_string())
             .or_insert(Measurement {
                 load_ms: None,
-                memory_bytes: None,
+                memory: None,
             });
         entry.load_ms = Some(load_ms);
-        entry.memory_bytes = None;
+        entry.memory = None;
         self.save();
     }
 
     /// Records the memory the loaded model holds now; keeps the highest value
-    /// seen since the last load (the first transcription allocates working
-    /// buffers on top of the weights). Returns true when it changed.
-    pub fn record_memory(&mut self, model_id: &str, bytes: u64) -> bool {
+    /// of each figure seen since the last load (the first transcription
+    /// allocates working buffers on top of the weights). A rise under 1 MB is
+    /// not written, so the file is not rewritten on every sample. Returns
+    /// true when it changed.
+    pub fn record_memory(&mut self, model_id: &str, memory: ProcessMemory) -> bool {
+        const STEP: u64 = 1024 * 1024;
         let entry = self
             .by_model
             .entry(model_id.to_string())
             .or_insert(Measurement {
                 load_ms: None,
-                memory_bytes: None,
+                memory: None,
             });
-        if entry.memory_bytes.is_some_and(|known| known >= bytes) {
-            return false;
-        }
-        entry.memory_bytes = Some(bytes);
+        let peak = match entry.memory {
+            Some(known) => {
+                let peak = known.max(memory);
+                if !peak.moved_from(&known, STEP) {
+                    return false;
+                }
+                peak
+            }
+            None => memory,
+        };
+        entry.memory = Some(peak);
         self.save();
         true
     }
@@ -275,6 +303,8 @@ pub fn measurements_path(app_data_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    const MB: u64 = 1024 * 1024;
 
     /// A stand-in engine process. `alive` is the set of fake processes that
     /// hold a model right now, shared by every fake.
@@ -461,13 +491,27 @@ mod tests {
             model_id: Some("parakeet-tdt-0.6b-v3".into()),
             model_name: Some("Parakeet v3".into()),
             state: LoadState::Loaded,
-            memory_bytes: Some(966_367_641),
+            memory: Some(ProcessMemory {
+                ram_bytes: Some(86 * MB),
+                gpu_bytes: Some(808 * MB),
+                commit_bytes: Some(1_243 * MB),
+            }),
             keep_loaded: true,
             measured: None,
         };
-        assert_eq!(status.summary(), "Parakeet v3 · loaded · 0.9 GB");
-        status.memory_bytes = Some(374 * 1024 * 1024);
-        assert_eq!(status.summary(), "Parakeet v3 · loaded · 374 MB");
+        // RAM and card memory are named apart; commit stays out of the tray.
+        assert_eq!(
+            status.summary(),
+            "Parakeet v3 · loaded · 86 MB RAM · 808 MB graphics memory"
+        );
+        status.memory = Some(ProcessMemory {
+            ram_bytes: Some(966_367_641),
+            gpu_bytes: Some(0),
+            commit_bytes: None,
+        });
+        assert_eq!(status.summary(), "Parakeet v3 · loaded · 0.9 GB RAM");
+        status.memory = Some(ProcessMemory::default());
+        assert_eq!(status.summary(), "Parakeet v3 · loaded");
         status.state = LoadState::NotLoaded;
         status.model_name = Some("Whisper Small".into());
         assert_eq!(
@@ -482,22 +526,53 @@ mod tests {
         let path = measurements_path(dir.path());
         let mut measurements = Measurements::load(path.clone());
         measurements.record_load("small", 1200);
-        assert!(measurements.record_memory("small", 500));
-        assert!(measurements.record_memory("small", 800));
-        assert!(!measurements.record_memory("small", 700));
+        let sample = |ram: u64, gpu: Option<u64>, commit: u64| ProcessMemory {
+            ram_bytes: Some(ram * MB),
+            gpu_bytes: gpu.map(|gpu| gpu * MB),
+            commit_bytes: Some(commit * MB),
+        };
+        assert!(measurements.record_memory("small", sample(72, None, 1_243)));
+        assert!(measurements.record_memory("small", sample(86, Some(815), 1_264)));
+        // Lower, or up by less than a megabyte: nothing to write.
+        assert!(!measurements.record_memory("small", sample(80, Some(810), 1_250)));
+        assert!(!measurements.record_memory(
+            "small",
+            sample(86, Some(815), 1_264).max(ProcessMemory {
+                ram_bytes: Some(86 * MB + 1000),
+                ..Default::default()
+            })
+        ));
 
         let reloaded = Measurements::load(path);
         assert_eq!(
             reloaded.get("small"),
             Some(Measurement {
                 load_ms: Some(1200),
-                memory_bytes: Some(800)
+                memory: Some(sample(86, Some(815), 1_264)),
             })
         );
 
         // A new load starts the memory figure over.
         let mut reloaded = reloaded;
         reloaded.record_load("small", 900);
-        assert_eq!(reloaded.get("small").unwrap().memory_bytes, None);
+        assert_eq!(reloaded.get("small").unwrap().memory, None);
+    }
+
+    #[test]
+    fn a_measurement_file_from_before_0_19_keeps_its_load_time_and_drops_its_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = measurements_path(dir.path());
+        fs::write(
+            &path,
+            r#"{"small.en": {"loadMs": 2611, "memoryBytes": 148484096}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Measurements::load(path).get("small.en"),
+            Some(Measurement {
+                load_ms: Some(2611),
+                memory: None,
+            })
+        );
     }
 }

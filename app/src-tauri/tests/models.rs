@@ -95,7 +95,11 @@ fn the_engine_status_reaches_the_windows_unchanged() {
         model_id: Some("tiny.en".into()),
         model_name: Some("Tiny (English)".into()),
         state: LoadState::Loaded,
-        memory_bytes: Some(123_456_789),
+        memory: Some(app_lib::process_info::ProcessMemory {
+            ram_bytes: Some(123_456_789),
+            gpu_bytes: Some(800_000_000),
+            commit_bytes: Some(1_300_000_000),
+        }),
         keep_loaded: true,
         measured: None,
     };
