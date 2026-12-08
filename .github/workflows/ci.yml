@@ -26,9 +26,11 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # Caches are saved from main only: a pull request restores main's.
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The whole Cargo workspace: the shell (app/src-tauri) and the engine
       # (crates/scribe-core).
@@ -110,6 +112,7 @@ jobs:
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           workspaces: cli
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         working-directory: cli

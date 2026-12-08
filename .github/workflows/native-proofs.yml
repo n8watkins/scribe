@@ -45,6 +45,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Rust caches are saved from main only, one per system for all the native
+  # jobs (`shared-key: native`): a pull request restores main's and saves
+  # none of its own, so every new pull request starts warm and the repo's
+  # 10 GB of cache is not spent on one copy per pull request.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+
 concurrency:
   group: native-proofs-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -67,10 +74,13 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # The job that saves the Windows cache: on main it also builds the
+      # release profile (the last step), so the one cache holds both.
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          key: native
+          shared-key: native
           workspaces: native
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
 
       # A release bumps the engine crate's version, which native/Cargo.lock
       # records, so `--locked` alone would refuse after every release. A
@@ -105,6 +115,36 @@ jobs:
       - name: Run the native shell's tests
         run: cargo test --manifest-path native/Cargo.toml --locked
 
+      # What the comparisons beside today's app read, from the tests just
+      # built (they check their golden pictures again as they write): the
+      # update screens and their scenes (update-compare.mjs), and the
+      # History page's boxes laid out in Segoe UI at each scale of its look
+      # (history.ps1 -NativeGeometry). The pictures are in the bundled
+      # fonts, so they are the ones a Linux run draws, within the golden
+      # pictures' tolerance.
+      - name: Write the pictures and boxes the comparisons read
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\native-test-outputs"
+          $env:SCRIBE_UPDATE_PICTURES = "$out\update\native"
+          $env:SCRIBE_UPDATE_SCENES = "$out\update\scenes.json"
+          New-Item -ItemType Directory -Force "$out\update" | Out-Null
+          cargo test --manifest-path native/Cargo.toml --locked --test update_pictures
+          if ($LASTEXITCODE -ne 0) { throw "Writing the update screens failed" }
+          Remove-Item Env:SCRIBE_UPDATE_PICTURES, Env:SCRIBE_UPDATE_SCENES
+          $env:SCRIBE_HISTORY_PICTURES = "$out\geometry\history"
+          $env:SCRIBE_HISTORY_FONT = "system"
+          New-Item -ItemType Directory -Force $env:SCRIBE_HISTORY_PICTURES | Out-Null
+          cargo test --manifest-path native/Cargo.toml --locked --test history_pictures
+          if ($LASTEXITCODE -ne 0) { throw "Writing the History page's boxes failed" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-test-outputs
+          path: ${{ runner.temp }}/native-test-outputs/
+          retention-days: 3
+          if-no-files-found: error
+
       # The point of the shell: no Tauri crate and no web view in what it
       # links. `tauri-winrt-notification` is the toast crate notify-rust
       # uses; it depends on no Tauri crate (docs/NATIVE-PHASE2.md).
@@ -117,6 +157,12 @@ jobs:
             echo "::error::The native shell depends on: $found"
             exit 1
           fi
+
+      # Main only: the release profile's dependencies into the cache this
+      # job saves, for the build job and the dictation job to restore.
+      - name: Build the release profile for the cache
+        if: env.SAVE_CACHE == 'true'
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native -p scribe-native-gallery
 
   # The release exe every proof runs, built once. `-p scribe-native-gallery`
   # adds the kit's gallery for the look; it turns on no feature the shell's
@@ -134,11 +180,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
+      # Restores the cache the shell job saves on main. The three crates
+      # built from this repository's source (the shell, the engine and the
+      # desktop pieces) compile on every run whatever the cache holds: a
+      # fresh checkout makes their files newer than any cached build, and fat
+      # LTO links the whole program again anyway.
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          key: native-proofs
+          shared-key: native
           workspaces: native
-          cache-on-failure: true
+          save-if: false
 
       - name: Resolve the native lock for Scribe's own crates
         run: cargo fetch --manifest-path native/Cargo.toml
@@ -203,10 +254,13 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # The Linux cache of the native workspace: only this job compiles it
+      # on Linux, and it saves on main.
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          key: gallery
+          shared-key: native
           workspaces: native
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
 
       # Slint's font loader links fontconfig on Linux.
       - name: Install fontconfig
@@ -354,9 +408,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          key: native-dictation
+          shared-key: native
           workspaces: native
-          cache-on-failure: true
+          save-if: false
 
       - name: Restore whisper.cpp build
         id: whisper-cache
@@ -465,7 +519,7 @@ jobs:
 
   look:
     name: Native proofs, look (Windows)
-    needs: build
+    needs: [build, shell]
     runs-on: windows-latest
     timeout-minutes: 100
     env:
@@ -488,18 +542,23 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
+      # Today's app (the root workspace) in its release profile: a cache of
+      # its own, saved from main.
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          key: native-proofs-look
-          workspaces: |
-            . -> target
-            native
-          cache-on-failure: true
+          shared-key: today-app
+          workspaces: ". -> target"
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: native-release
           path: native/target/release
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-test-outputs
+          path: ${{ runner.temp }}/native-test-outputs
 
       # Same install as the release build: scripts off, esbuild's run on its own.
       - name: Install application dependencies
@@ -550,20 +609,15 @@ jobs:
           "UPDATE_STATES=$env:GITHUB_WORKSPACE\native\target\release\fixtures\update-states.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "HISTORY_FIXTURES=$env:GITHUB_WORKSPACE\native\target\release\fixtures\history-fixtures.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Resolve the native lock for Scribe's own crates
-        run: cargo fetch --manifest-path native/Cargo.toml
-
       # The native History page's boxes as Slint lays them out, in Segoe UI,
-      # at the scales and sizes of its look (history.ps1 -NativeGeometry).
+      # at the scales and sizes of its look (history.ps1 -NativeGeometry):
+      # the shell job wrote them from its tests.
       - name: The native History page's boxes
         shell: pwsh
         run: |
           $dir = "$env:LOOK\history\native-geometry"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          $env:SCRIBE_HISTORY_PICTURES = $dir
-          $env:SCRIBE_HISTORY_FONT = "system"
-          cargo test --manifest-path native/Cargo.toml --locked --test history_pictures
-          if ($LASTEXITCODE -ne 0) { throw "Writing the native History page's boxes failed" }
+          Copy-Item "$env:RUNNER_TEMP\native-test-outputs\geometry\history\*" $dir
           "NATIVE_GEOMETRY=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Stage 3: today's whole window and the native frame, in every theme,
@@ -724,13 +778,15 @@ jobs:
           if-no-files-found: ignore
 
   # Stage 5: the update screens drawn by the native shell's own components
-  # (golden-picture fonts, Linux, no window system) beside today's screens
-  # from the real frontend in headless Chromium, fed the same engine state
-  # (native/gallery/web/update-compare.mjs). A comparison with its measured
-  # differences, not a gate: the gate is the golden pictures
-  # (native/tests/update_pictures.rs, in the native shell's job).
+  # (golden-picture fonts, no window system; the shell job's tests draw them)
+  # beside today's screens from the real frontend in headless Chromium, fed
+  # the same engine state (native/gallery/web/update-compare.mjs). A
+  # comparison with its measured differences, not a gate: the gate is the
+  # golden pictures (native/tests/update_pictures.rs, in the native shell's
+  # job).
   update-compare:
     name: Native proofs, update screens beside today's (Linux)
+    needs: shell
     # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -747,19 +803,10 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          key: native-update-compare
-          workspaces: native
-          cache-on-failure: true
-
-      # Slint's font loader links fontconfig on Linux; the engine the tests
-      # build on needs the sound, D-Bus, TLS and key-sending libraries
-      # (linux.yml installs the same for the Tauri app's backend).
-      - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+          name: native-test-outputs
+          path: ${{ runner.temp }}/native-test-outputs
 
       - name: Install application dependencies
         working-directory: app
@@ -779,18 +826,9 @@ jobs:
           done
           echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
 
-      - name: Resolve the native lock for Scribe's own crates
-        run: cargo fetch --manifest-path native/Cargo.toml
-
-      - name: Draw the native screens and write the scenes
-        run: |
-          mkdir -p "$RUNNER_TEMP/update"
-          SCRIBE_UPDATE_PICTURES="$RUNNER_TEMP/update/native" SCRIBE_UPDATE_SCENES="$RUNNER_TEMP/update/scenes.json" \
-            cargo test --manifest-path native/Cargo.toml --locked --test update_pictures
-
       - name: Draw today's screens and compare
         run: |
-          node native/gallery/web/update-compare.mjs --scenes "$RUNNER_TEMP/update/scenes.json" --native "$RUNNER_TEMP/update/native" --out "$GITHUB_WORKSPACE/proofs-update-compare"
+          node native/gallery/web/update-compare.mjs --scenes "$RUNNER_TEMP/native-test-outputs/update/scenes.json" --native "$RUNNER_TEMP/native-test-outputs/update/native" --out "$GITHUB_WORKSPACE/proofs-update-compare"
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
