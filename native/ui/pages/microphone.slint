@@ -10,8 +10,8 @@
 // through its callbacks; the shell's Rust code
 // (`src/pages/microphone/show.rs`, `window.rs`) fills it.
 //
-// A window 880 px wide or less puts the cards one under the other and the
-// Input card's badge under its title (`@media (max-width: 880px)`). When
+// A window 880 px wide or less puts the cards one under the other
+// (`@media (max-width: 880px)`). When
 // they do not fit, the page scrolls with today's bar in the frame's 10 px
 // gutter.
 import {
@@ -130,6 +130,8 @@ component MsField {
             text: "≈ " + MicrophoneData.readable[root.index];
             horizontal-alignment: right;
             color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
         }
     }
 }
@@ -156,13 +158,12 @@ component InputBadge inherits Badge {
 }
 
 component InputCard inherits Card {
-    in property <bool> narrow;
     accessible-label: "Input";
     // `.section-heading.compact`: "Input" at the left and the badge at
     // the right, 18 px tall (the badge's), 8 px above the rows (6 in
-    // Compact; the card's own gap is 6 or 4). In one column the badge
-    // goes under the title, 10 px apart.
-    if !root.narrow: VerticalLayout {
+    // Compact; the card's own gap is 6 or 4). The same in one column:
+    // measured, today's narrow window keeps the badge at the right.
+    VerticalLayout {
         padding-bottom: 2px;
         HorizontalLayout {
             height: 18px;
@@ -176,26 +177,20 @@ component InputCard inherits Card {
             InputBadge { }
         }
     }
-    if root.narrow: VerticalLayout {
-        padding-bottom: 2px;
-        spacing: 10px;
-        alignment: start;
-        SectionHeading {
-            title: "Input";
-        }
-        HorizontalLayout {
-            alignment: start;
-            InputBadge { }
-        }
-    }
-    // `.audio-input-name`: one line, cut with "…".
+    // `.audio-input-name`: one line, cut with "…"; its whole name is what a
+    // screen reader reads (today's `title`).
     Label {
         text: MicrophoneData.name;
         color: Theme.p.text-muted;
+        accessible-role: text;
+        accessible-label: MicrophoneData.name;
     }
+    // `role="status"`.
     if MicrophoneData.fallback != "": WrapLabel {
         text: MicrophoneData.fallback;
         color: Theme.p.warning;
+        accessible-role: text;
+        accessible-label: MicrophoneData.fallback;
     }
     // `InlineError`, with its 8 px under it.
     if MicrophoneData.list-error != "": VerticalLayout {
@@ -290,6 +285,8 @@ component InputCard inherits Card {
             text: MicrophoneData.clip-error;
             font-size: 11.5px;
             color: Theme.p.danger;
+            accessible-role: text;
+            accessible-label: MicrophoneData.clip-error;
         }
     }
 }
@@ -320,7 +317,9 @@ component RecordingCard inherits Card {
     Disclosure {
         summary: "Advanced timing";
         open <=> MicrophoneData.advanced;
-        VerticalLayout {
+        // Built only while open: the rows' own least heights would
+        // otherwise keep the closed disclosure as tall as the open one.
+        if MicrophoneData.advanced: VerticalLayout {
             spacing: root.compact ? 4px : 6px;
             SettingRow {
                 compact: root.compact;
@@ -458,7 +457,6 @@ export component MicrophonePage {
             width: root.left-width;
             height: self.preferred-height;
             compact: root.compact;
-            narrow: root.narrow;
         }
         recording := RecordingCard {
             x: root.left + (root.narrow ? 0px : root.left-width + root.gap);

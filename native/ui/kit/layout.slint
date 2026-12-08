@@ -118,10 +118,17 @@ export component FlowText {
         x: 0;
         y: 0;
         width: root.width;
+        height: root.lines-height;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
+        // Each line one line box tall, from the top (left to themselves, a
+        // word's line took the room of several and the second line was
+        // drawn far below the paragraph).
+        cross-axis-line-alignment: start;
+        cross-axis-alignment: start;
         // `Label` measures its words exactly (see there).
         for word in root.words: Label {
+            height: root.line;
             min-width: self.preferred-width;
             text: word;
             font-size: root.font-size;
@@ -130,6 +137,7 @@ export component FlowText {
             overflow: clip;
         }
         LinkButton {
+            height: root.line;
             min-width: self.preferred-width;
             text: root.link;
             font-size: root.font-size;
@@ -254,7 +262,9 @@ export component SettingRow {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 1px;
-            Label {
+            // A long name wraps, as today's `strong` does in a narrow row
+            // ("Silence stops any recording after (ms)").
+            WrapLabel {
                 text: root.label;
                 font-weight: Theme.weight-strong;
                 color: Theme.p.text;
@@ -277,11 +287,14 @@ export component SettingRow {
             }
             if root.blocked != "": VerticalLayout {
                 padding-top: 3px;
+                // Today's `role="note"`: read by a screen reader.
                 WrapLabel {
                     text: root.blocked;
                     font-size: Theme.text-button;
                     line-height: 1.35;
                     color: Theme.p.warning;
+                    accessible-role: text;
+                    accessible-label: root.blocked;
                 }
             }
         }

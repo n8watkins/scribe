@@ -88,7 +88,8 @@ pub fn show(ui: &ScribeWindow, model: &MicrophoneModel) {
     data.set_error(model.error.as_deref().unwrap_or_default().into());
 }
 
-fn show_bars(ui: &ScribeWindow, scales: &[f32]) {
+/// Draws the waveform's bars (their `scaleY`).
+pub fn show_bars(ui: &ScribeWindow, scales: &[f32]) {
     ui.global::<MicrophoneData>()
         .set_bars(ModelRc::new(VecModel::from(scales.to_vec())));
 }
