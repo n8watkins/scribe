@@ -26,10 +26,19 @@ pub struct FixtureGeneral {
 }
 
 impl FixtureGeneral {
-    /// Today's defaults.
+    /// Fixed values, the same on every system (the engine's own default for
+    /// "Launch at startup" is on only on Windows): Launch at startup and
+    /// Developer settings off, the other four on.
     pub fn new(journal: Option<PathBuf>) -> Self {
         Self {
-            settings: Mutex::new(GeneralSettings::default()),
+            settings: Mutex::new(GeneralSettings {
+                launch_at_startup: false,
+                minimize_to_tray: true,
+                open_hides: true,
+                notifications: true,
+                sounds: true,
+                developer: false,
+            }),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,

@@ -51,7 +51,9 @@ fn a_flip_shows_at_once_and_waits_while_it_saves() {
 #[test]
 fn a_refused_save_puts_the_switch_back_and_says_why_until_the_next_save() {
     let mut model = GeneralModel::default();
-    let flip = model.flip(Switch::LaunchAtStartup, true).unwrap();
+    // The engine's default is on only on Windows.
+    let before = model.settings.launch_at_startup;
+    let flip = model.flip(Switch::LaunchAtStartup, !before).unwrap();
     model.saved(
         flip,
         Err(CommandError::new(
@@ -59,7 +61,7 @@ fn a_refused_save_puts_the_switch_back_and_says_why_until_the_next_save() {
             "Could not add Scribe to startup.",
         )),
     );
-    assert!(!model.settings.launch_at_startup);
+    assert_eq!(model.settings.launch_at_startup, before);
     assert_eq!(
         model.error.as_deref(),
         Some("Could not add Scribe to startup.")
@@ -78,7 +80,7 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     let page = GeneralController::new(engine.clone());
     page.start();
     page.wait_idle();
-    assert_eq!(page.model().settings, GeneralSettings::default());
+    assert_eq!(page.model().settings, engine.stored());
     page.flip(Switch::Developer, true);
     page.wait_idle();
     assert!(page.model().settings.developer);
