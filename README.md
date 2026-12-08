@@ -214,6 +214,18 @@ The [documentation index](docs/README.md) separates current operating guidance f
 
 Contributions and issue reports are welcome.
 
+## Built with
+
+Scribe's native Windows interface is being built with [Slint](https://slint.dev), used under the Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0.
+The app you install today is still the Tauri app on Windows, macOS and Linux.
+
+<a href="https://slint.dev">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/slint/MadeWithSlint-logo-dark.svg">
+    <img src="docs/media/slint/MadeWithSlint-logo-light.svg" alt="#MadeWithSlint" width="160">
+  </picture>
+</a>
+
 ## License
 
 [MIT](LICENSE)
