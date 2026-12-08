@@ -3785,7 +3785,7 @@ class Run:
                     ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
                     ("A learned microphone's mute switch: the recording ends by itself at the press", self.mute_switch_at_the_press),
                     ("A microphone unplugged mid-dictation: ends at once, what was said is kept", self.microphone_unplugged_mid_dictation),
-                    ("Nothing said with a working microphone: nothing typed, no speech model", self.nothing_said),
+                    ("Nothing said with a working microphone: nothing typed, the recording kept", self.nothing_said),
                     ("Over a full-screen game: an empty toggle never takes the foreground", self.empty_toggle_keeps_the_game_in_front),
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),

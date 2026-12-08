@@ -787,6 +787,7 @@ fn nothing_heard(parts: Parts, recoverable: bool) {
 /// detector that can't run (not bundled, failed, too slow) leaves the
 /// loudness gate to decide, made safe by the silence-words check.
 fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
+    let started = Instant::now();
     let gate = crate::audio::wav_has_speech(wav);
     let detector = test_voice_detector(core).unwrap_or_else(|| {
         crate::voice::SileroVad::bundled(core.host().as_ref())
@@ -801,7 +802,10 @@ fn speech_verdict(core: &Core, wav: &Path) -> Verdict {
         }
     };
     let verdict = Verdict::from_signals(detector, gate);
-    log::info!("Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?}");
+    log::info!(
+        "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?})",
+        started.elapsed()
+    );
     verdict
 }
 
