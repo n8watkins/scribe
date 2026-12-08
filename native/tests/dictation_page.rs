@@ -70,9 +70,17 @@ fn click(e: &ElementHandle) {
     e.mock_single_click(PointerEventButton::Left);
 }
 
-/// The option of a segmented control said as chosen.
+/// The option of a segmented control said as chosen: the selected tab, as
+/// UI Automation reads it (SelectionItem), and checked.
 fn chosen(ui: &Ui, label: &str) -> bool {
-    el(ui, label, AccessibleRole::Tab).accessible_checked() == Some(true)
+    let tab = el(ui, label, AccessibleRole::Tab);
+    let selected = tab.accessible_item_selected() == Some(true);
+    assert_eq!(
+        selected,
+        tab.accessible_checked() == Some(true),
+        "{label}: selected and checked agree"
+    );
+    selected
 }
 
 fn value(ui: &Ui, label: &str) -> String {

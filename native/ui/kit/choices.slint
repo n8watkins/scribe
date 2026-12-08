@@ -225,6 +225,10 @@ export component Segmented {
             accessible-role: AccessibleRole.tab;
             accessible-label: option.label;
             accessible-checked: self.on;
+            // A tab is "selected" to UI Automation and a screen reader
+            // (SelectionItem), not checked.
+            accessible-item-selectable: true;
+            accessible-item-selected: self.on;
             accessible-enabled: root.enabled;
             accessible-action-default => { press.clicked(); }
             press := Pressable {

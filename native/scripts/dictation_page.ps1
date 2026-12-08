@@ -67,7 +67,11 @@ $report = [ordered]@{
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
 
 # ---- the page ------------------------------------------------------------------
-$METHOD_SAID = "Scribe pastes the text, then puts back whatever was on your clipboard. Dictations stay out of Windows clipboard history."
+# The words under each setting are its group's description, which a screen
+# reader reads and Windows reports as FullDescription. The managed UI
+# Automation client this script uses has no FullDescription (it predates it),
+# so the words are checked headless (tests/dictation_page.rs) and seen in the
+# pictures here, not read back.
 function Calls { $f = Join-Path $script:dataDir "dictation-page-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 function Heard([string]$call, [int]$count = 1) {
   try { [void](Wait-Until "the Dictation engine to hear '$call'" { @(Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
@@ -134,9 +138,8 @@ function Run-Proofs {
     Shot-Client $h "dictation-page" | ForEach-Object { $_.Dispose() }
     $cards = @("After you dictate", "Floating pill" | Where-Object { Find-El $h $_ "Group" })
     $rows = @("After dictation", "Insert method", "Show floating pill", "Pill style" | Where-Object { Find-El $h $_ "Group" })
-    $said = (Find-El $h "Insert method" "Group").Current.HelpText
-    $ok = $cards.Count -eq 2 -and $rows.Count -eq 4 -and (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Paste, keeps your clipboard" -and (Toggled (Switch-El $h)) -eq $true -and (Value-Of (Combo $h "Pill style")) -eq "Waveform and text" -and $said -eq $METHOD_SAID
-    Check "D" "page" "The two cards and four settings show today's words and the stored values" (Verdict $ok) "cards: $($cards -join ', '); rows: $($rows -join ', '); Insert at cursor chosen: $(Chosen $h 'Insert at cursor'); Insert method '$(Value-Of (Combo $h 'Insert method'))', said as '$said'; the pill's switch on: $(Toggled (Switch-El $h)); Pill style '$(Value-Of (Combo $h 'Pill style'))'"
+    $ok = $cards.Count -eq 2 -and $rows.Count -eq 4 -and (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Paste, keeps your clipboard" -and (Toggled (Switch-El $h)) -eq $true -and (Value-Of (Combo $h "Pill style")) -eq "Waveform and text"
+    Check "D" "page" "The two cards and four settings show the stored values" (Verdict $ok) "cards: $($cards -join ', '); rows: $($rows -join ', '); Insert at cursor chosen: $(Chosen $h 'Insert at cursor'); Insert method '$(Value-Of (Combo $h 'Insert method'))'; the pill's switch on: $(Toggled (Switch-El $h)); Pill style '$(Value-Of (Combo $h 'Pill style'))'"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -161,14 +164,13 @@ function Run-Proofs {
     Click-El (Option $h "Copy only"); $copy = Heard "set outputMode=copy_clipboard"
     Start-Sleep -Milliseconds 300
     $gone = -not (Combo $h "Insert method")
-    $copySaid = (Find-El $h "After dictation" "Group").Current.HelpText
     Shot-Client $h "dictation-page-copy" | ForEach-Object { $_.Dispose() }
     Click-El (Option $h "Save only"); $save = Heard "set outputMode=save_only"
     Click-El (Option $h "Insert at cursor"); $insert = Heard "set outputMode=auto_paste"
     Start-Sleep -Milliseconds 300
     $back = [bool](Combo $h "Insert method")
-    $ok = $copy -and $gone -and $save -and $insert -and $back -and $copySaid -eq "Your words go on the clipboard for you to paste. Ctrl + Alt + V also pastes the last one."
-    Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" (Verdict $ok) "Copy only saved: $copy, the Insert method row went: $gone, the words '$copySaid'; Save only saved: $save; Insert at cursor saved: $insert and the row came back: $back"
+    $ok = $copy -and $gone -and $save -and $insert -and $back
+    Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" (Verdict $ok) "Copy only saved: $copy, the Insert method row went: $gone; Save only saved: $save; Insert at cursor saved: $insert and the row came back: $back"
   }
 
   Try-Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" {
@@ -188,9 +190,8 @@ function Run-Proofs {
     Pick-Row $h $combo 2 "Type it out"
     $typed = Heard "set pasteMethod=direct_insert"; Start-Sleep -Milliseconds 300
     $value = Value-Of (Combo $h "Insert method")
-    $said = (Find-El $h "Insert method" "Group").Current.HelpText
     $closed = -not (Find-Anywhere $h "Type it out" "ListItem")
-    Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" (Verdict ($typed -and $value -eq "Type it out" -and $said -like "Scribe types the text out key by key.*" -and $closed)) "a click on the third row saved it: $typed; the field says '$value', the words '$said'; the list closed: $closed"
+    Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" (Verdict ($typed -and $value -eq "Type it out" -and $closed)) "a click on the third row saved it: $typed; the field says '$value'; the list closed: $closed"
   }
 
   Try-Check "D" "method-keys" "The insert method by keyboard: the arrow keys on the field, and Alt+Down, the arrows and Enter in its list" {
@@ -265,8 +266,11 @@ function Run-Proofs {
 # ---- the look ------------------------------------------------------------------
 # The states today's capture pictures (gallery/web/dictation_page-scenes.mjs).
 $LOOK_SCENES = @("default", "type", "copy", "pill-off")
-# The boxes compared, by the names both sides write.
-$BOXES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
+# The boxes compared, by the names both sides write: 13 in each scene but
+# Copy only, which has no Insert method row (11), so 50 in all. (Not named
+# $BOXES: PowerShell's names have no case, and Run-Look keeps $boxes.)
+$BOX_COUNT = 50
+$BOX_NAMES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
   "Show floating pill (Groupbox)", "Pill style (Groupbox)", "Segmented 0", "Insert at cursor (Tab)", "Copy only (Tab)", "Save only (Tab)",
   "Insert method (Combobox)", "Pill style (Combobox)", "Show floating pill (Switch)")
 function Run-Look {
@@ -323,7 +327,7 @@ function Run-Look {
         $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
         $ng = if ($NativeGeometry -and (Test-Path $ngFile)) { Get-Content -Raw $ngFile | ConvertFrom-Json } else { $null }
         $sb = [ordered]@{}
-        foreach ($k in $BOXES) {
+        foreach ($k in $BOX_NAMES) {
           $n0 = if ($ng) { $ng.$k } else { $null }; $t = if ($g) { $g.$k } else { $null }
           # A box neither side has in this scene (the Insert method row under
           # Copy only) is not a miss.
@@ -348,7 +352,8 @@ function Run-Look {
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
   Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
-  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
+  $compared = (@($boxes.Keys) | ForEach-Object { $boxes[$_].Count } | Measure-Object -Sum).Sum
+  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $compared -eq $BOX_COUNT -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
   Stop-Shell
 }
 
