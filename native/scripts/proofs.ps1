@@ -40,7 +40,7 @@ $work = Join-Path $env:RUNNER_TEMP "scribe-native-proofs"
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
-$TITLE = "Scribe native proofs"
+$WINDOW_TITLE = "Scribe native proofs"
 # The proof window's size in logical pixels (ui/proofs.slint).
 $BASE_W = 720; $BASE_H = 460
 
@@ -172,7 +172,7 @@ $report = [ordered]@{
   memory = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
-function Log($text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Write-Host $line; Add-Content (Join-Path $out "proofs.log") $line }
+function Log($text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Write-Host $line; Add-Content (Join-Path $out "proofs.log") $line -Encoding utf8 }
 function Note($text) { [void]$report.notes.Add($text); Log "note: $text" }
 # One check: a proof letter, an id, what it shows, pass or fail or not-run, and the evidence in words.
 function Check($proof, $id, $title, $result, $evidence) {
@@ -196,17 +196,20 @@ function Wait-Until($what, [scriptblock]$test, [int]$seconds = 20) {
 }
 
 # ---- keys ------------------------------------------------------------------
-$VK = @{ Tab = 0x09; Enter = 0x0D; Shift = 0x10; Ctrl = 0x11; Alt = 0x12; Space = 0x20; End = 0x23; Home = 0x24
+# PowerShell's variable names have no case and a function sees its callers'
+# variables: no function below may use a parameter or a local named like one
+# of the script's own ($KEYS, $WINDOW_TITLE, $report, $out, $work).
+$KEYS = @{ Tab = 0x09; Enter = 0x0D; Shift = 0x10; Ctrl = 0x11; Alt = 0x12; Space = 0x20; End = 0x23; Home = 0x24
   Left = 0x25; Up = 0x26; Right = 0x27; Down = 0x28; Delete = 0x2E; Back = 0x08; A = 0x41; C = 0x43; V = 0x56; Y = 0x59; Z = 0x5A }
 function Key-Down($vk) { [K]::Key([uint16]$vk, $false); Start-Sleep -Milliseconds 25 }
 function Key-Up($vk) { [K]::Key([uint16]$vk, $true); Start-Sleep -Milliseconds 25 }
 # A key, with the modifiers held: Press Tab, Press Right Shift, Press C Ctrl.
 function Press($name, [string[]]$mods = @(), [int]$times = 1) {
   for ($t = 0; $t -lt $times; $t++) {
-    foreach ($m in $mods) { Key-Down $VK[$m] }
-    Key-Down $VK[$name]; Key-Up $VK[$name]
+    foreach ($m in $mods) { Key-Down $KEYS[$m] }
+    Key-Down $KEYS[$name]; Key-Up $KEYS[$name]
     $rev = @($mods); [array]::Reverse($rev)
-    foreach ($m in $rev) { Key-Up $VK[$m] }
+    foreach ($m in $rev) { Key-Up $KEYS[$m] }
     Start-Sleep -Milliseconds 110
   }
 }
@@ -215,10 +218,10 @@ function Type-Keys([string]$text) {
   foreach ($ch in $text.ToCharArray()) {
     $scan = [K]::VkKeyScan($ch)
     if ($scan -eq -1) { throw "no key types '$ch' on this layout" }
-    $vk = $scan -band 0xFF; $shift = (($scan -shr 8) -band 1) -eq 1
-    if ($shift) { Key-Down $VK.Shift }
-    Key-Down $vk; Key-Up $vk
-    if ($shift) { Key-Up $VK.Shift }
+    $code = $scan -band 0xFF; $shift = (($scan -shr 8) -band 1) -eq 1
+    if ($shift) { Key-Down $KEYS.Shift }
+    Key-Down $code; Key-Up $code
+    if ($shift) { Key-Up $KEYS.Shift }
     Start-Sleep -Milliseconds 15
   }
   Start-Sleep -Milliseconds 200
@@ -264,7 +267,7 @@ function Stop-Shell {
   }
   $script:proc = $null
 }
-function Hwnd { [W]::Find([uint32]$script:proc.Id, $TITLE) }
+function Hwnd { [W]::Find([uint32]$script:proc.Id, $WINDOW_TITLE) }
 function Window-Shown { $h = Hwnd; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
 function Wait-Window {
   Wait-Until "the proof window" { if ($script:proc.HasExited) { throw "the shell exited with $($script:proc.ExitCode)" }; if (Window-Shown) { Hwnd } } 60
@@ -282,7 +285,7 @@ function Bring-Front($h) {
   for ($i = 0; $i -lt 5; $i++) {
     if ([W]::GetForegroundWindow() -eq $h) { return $true }
     # A tap of Alt lets this process hand the foreground on.
-    Key-Down $VK.Alt; Key-Up $VK.Alt
+    Key-Down $KEYS.Alt; Key-Up $KEYS.Alt
     [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 300
     if ([W]::GetForegroundWindow() -eq $h) { return $true }
     # As a person would: a click on the title bar.
@@ -316,7 +319,9 @@ function Describe($e) {
     $d = [ordered]@{
       name = $c.Name; type = (Type-Name $e); said = $c.LocalizedControlType
       focusable = $c.IsKeyboardFocusable; focused = $c.HasKeyboardFocus; enabled = $c.IsEnabled
-      patterns = (Patterns $e)
+      # In the control view: what a screen reader moves through.
+      control = $c.IsControlElement; content = $c.IsContentElement
+      patterns = @(Patterns $e)
       rect = @([int][math]::Round($r.X), [int][math]::Round($r.Y), [int][math]::Round($r.Width), [int][math]::Round($r.Height))
     }
     $p = $null
@@ -340,7 +345,7 @@ function Short($d) { "$($d.type) '$($d.name -replace '^(.{0,44}).*$', '$1')'" }
 function Dump-Tree($h, $name) {
   $lines = foreach ($e in (All-Els $h)) {
     $d = Describe $e
-    "{0} | '{1}' | said as: {2} | patterns: {3} | focusable: {4} | {5}" -f $d.type, $d.name, $d.said, ($d.patterns -join ","), $d.focusable, ($d.rect -join ",")
+    "{0} | '{1}' | said as: {2} | patterns: {3} | focusable: {4} | control view: {5} | {6}" -f $d.type, $d.name, $d.said, ($d.patterns -join ","), $d.focusable, $d.control, ($d.rect -join ",")
   }
   Set-Content (Join-Path $out "tree-$name.txt") $lines -Encoding utf8
 }
@@ -391,9 +396,11 @@ function Sample([string]$point) {
     privateWorkingSetMb = if ($ws.Count) { [math]::Round((& $median $ws) / 1MB, 2) } else { $null }
     privateBytesMb = [math]::Round((& $median $pb) / 1MB, 2)
     workingSetMb = [math]::Round($p.WorkingSet64 / 1MB, 2)
+    threads = $p.Threads.Count
+    handles = $p.HandleCount
     topLevelWindows = $wins.Count
     visibleWindows = @($wins | Where-Object { $_.EndsWith("|1") }).Count
-    proofWindowExists = ([W]::Find([uint32]$id, $TITLE) -ne [IntPtr]::Zero)
+    proofWindowExists = ([W]::Find([uint32]$id, $WINDOW_TITLE) -ne [IntPtr]::Zero)
   }
   Log "memory, ${point}: $($m.privateWorkingSetMb) MB private working set, $($m.privateBytesMb) MB private bytes (commit), $($m.workingSetMb) MB working set, proof window exists: $($m.proofWindowExists)"
   $m
@@ -448,9 +455,14 @@ try {
     $report.keyboard.firstRow = $rowSample
     $switch = $found | Where-Object { $_.part -eq "the switch" }
     $switchOk = $switch -and ($switch.patterns -contains "Toggle")
+    # Everything in the tree, and how much of it has no name.
+    $every = @(All-Els $h | ForEach-Object { Describe $_ })
+    $unnamed = @($every | Where-Object { -not $_.name })
+    $unnamedControl = @($unnamed | Where-Object { $_.control })
+    $report.keyboard.tree = [ordered]@{ elements = $every.Count; unnamed = $unnamed.Count; unnamedInControlView = $unnamedControl.Count; unnamedSaidAs = @($unnamed | ForEach-Object { $_.said } | Select-Object -Unique) }
     $ok = ($missing.Count -eq 0) -and ($rows.Count -ge 4) -and $switchOk
     $said = ($found | ForEach-Object { "$($_.part): $($_.said) '$($_.name)'" }) -join "; "
-    Check "B" "roles" "Roles and names in the UI Automation tree" (Verdict $ok) "$said; $($rows.Count) rows in the tree as list items, the first '$($rowSample.name)' (patterns $($rowSample.patterns -join ','))$(if ($missing.Count) { '; MISSING: ' + ($missing -join ', ') })$(if (-not $switchOk) { '; the switch has no Toggle pattern' })"
+    Check "B" "roles" "Roles and names in the UI Automation tree" (Verdict $ok) "$said; $($rows.Count) rows in the tree as list items (only the rows in view are in the tree), the first '$($rowSample.name)' (said as '$($rowSample.said)', patterns $($rowSample.patterns -join ','))$(if ($missing.Count) { '; MISSING: ' + ($missing -join ', ') })$(if (-not $switchOk) { '; the switch has no Toggle pattern' }). Also in the tree: $($unnamed.Count) of its $($every.Count) elements have no name (said as '$(@($unnamed | ForEach-Object { $_.said } | Select-Object -Unique) -join "', '")'), $($unnamedControl.Count) of them in the control view a screen reader walks; and before it has the focus the switch reports that it cannot take it (focusable: $($switch.focusable)), though Tab reaches it"
   }
 
   # The Tab order from nothing focused: every stop UI Automation reports.
@@ -644,8 +656,7 @@ try {
     $report.text.undo = [ordered]@{ afterUndo = $undone; afterRedo = $redone; afterSecondUndo = $again }
     $undoOk = $undone -ceq "The quick brown fox"
     $redoOk = $redone -ceq "PASTED The quick brown fox"
-    $result = if ($undoOk -and $redoOk) { "pass" } elseif ($undoOk) { "pass" } else { "fail" }
-    Check "C" "undo" "Undo and redo" $result "Ctrl+Z after the paste gave '$undone'; Ctrl+Y gave '$redone'$(if (-not $redoOk) { ' (Ctrl+Y did not redo)' }); Ctrl+Z again gave '$again'"
+    Check "C" "undo" "Undo and redo" (Verdict ($undoOk -and $redoOk -and ($again -ceq "The quick brown fox"))) "Ctrl+Z after the paste gave '$undone'; Ctrl+Y gave '$redone'$(if (-not $redoOk) { ' (Ctrl+Y did not redo)' }); Ctrl+Z again gave '$again'"
   }
 
   Try-Check "C" "word-move" "Moving and selecting by word" {
