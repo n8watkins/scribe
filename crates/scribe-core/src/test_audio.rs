@@ -472,11 +472,19 @@ mod tests {
             let mut clip = clip(vec![0.5; 25], "unplugged.wav");
             clip.unplug = Some(unplug);
             let (stop_tx, stop_rx) = bounded::<()>(1);
+            let (quiet_tx, quiet_rx) = bounded::<()>(2);
+            let last_chunk = quiet_tx.clone();
             let mut sent = 0;
             let mut reported = 0;
-            // The stop arrives once the stand-in has gone quiet.
+            // The stop arrives once the stand-in has gone quiet: after the
+            // stream error, or after the clip's last chunk when it stalls
+            // (a stall reports nothing). Never after a fixed time from the
+            // start: a busy machine can take longer than that to play the
+            // clip. The wait after it leaves room for a chunk that must not
+            // come.
             let stopper = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
+                let _ = quiet_rx.recv();
+                std::thread::sleep(CHUNK * 5);
                 let _ = stop_tx.send(());
             });
             play(
@@ -484,9 +492,15 @@ mod tests {
                 &stop_rx,
                 |_| {
                     sent += 1;
+                    if sent == 3 && unplug == Unplug::Stall {
+                        let _ = last_chunk.try_send(());
+                    }
                     true
                 },
-                || reported += 1,
+                || {
+                    reported += 1;
+                    let _ = quiet_tx.try_send(());
+                },
             );
             stopper.join().unwrap();
             assert_eq!(sent, 3, "{unplug:?}: the clip, then nothing");
