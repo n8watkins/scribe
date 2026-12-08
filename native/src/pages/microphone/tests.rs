@@ -1,0 +1,449 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
+    audio::{AudioLevelEvent, RecordingErrorEvent},
+    error::CommandError,
+    events::CoreEvent,
+    settings::AppSettings,
+};
+
+use super::MicrophoneController;
+use super::engine::{Change, Field, Mic, MicSettings, Switch};
+use super::fixtures::{self, FixtureMicrophone, LIST_FAILURE};
+use super::model::{
+    Badge, MicrophoneModel, Resolved, bounds, clean_mic_name, error_text, field_blocked,
+    readable_ms, resolve,
+};
+
+fn mic(id: &str, name: &str, default: bool) -> Mic {
+    Mic {
+        id: id.into(),
+        name: name.into(),
+        is_default: default,
+        is_available: true,
+    }
+}
+
+fn page() -> (Arc<FixtureMicrophone>, MicrophoneController) {
+    let engine = Arc::new(FixtureMicrophone::new(None));
+    engine.set_record_ms(5);
+    let player = engine.player();
+    let page = MicrophoneController::new(engine.clone(), player);
+    page.start();
+    page.wait_idle();
+    (engine, page)
+}
+
+/// Waits for what another thread (the clip player's end) changes.
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{what} never happened");
+}
+
+#[test]
+fn every_setting_names_a_stored_setting() {
+    // The engine rejects a key that is not a setting, so each must merge.
+    let mut changes: Vec<Change> = Switch::ALL
+        .iter()
+        .map(|s| Change::Switch(*s, false))
+        .collect();
+    changes.extend(Field::ALL.iter().map(|f| Change::Ms(*f, 123_456)));
+    changes.push(Change::Mic(Some("usb".into())));
+    for change in changes {
+        let merged =
+            scribe_core::settings_store::merge_patch(&AppSettings::default(), &change.patch())
+                .unwrap_or_else(|e| panic!("{}: {}", change.key(), e.message));
+        let mut expected = MicSettings::default();
+        expected.apply(&change);
+        assert_eq!(MicSettings::from_settings(&merged), expected, "{change:?}");
+    }
+    let merged = scribe_core::settings_store::merge_patch(
+        &AppSettings {
+            selected_mic_id: Some("usb".into()),
+            ..AppSettings::default()
+        },
+        &Change::Mic(None).patch(),
+    )
+    .unwrap();
+    assert_eq!(merged.selected_mic_id, None, "the default device is null");
+}
+
+#[test]
+fn a_windows_capture_name_shows_its_inner_name() {
+    assert_eq!(
+        clean_mic_name("Microphone (Realtek(R) Audio)"),
+        "Realtek(R) Audio"
+    );
+    assert_eq!(clean_mic_name("  microphone(FIFINE)  "), "FIFINE");
+    assert_eq!(
+        clean_mic_name("Headset Microphone (HyperX Cloud II)"),
+        "Headset Microphone (HyperX Cloud II)"
+    );
+    assert_eq!(clean_mic_name("Microphone ()"), "Microphone ()");
+    assert_eq!(clean_mic_name("Microphone"), "Microphone");
+}
+
+#[test]
+fn the_device_used_is_the_saved_one_else_the_default_else_the_first() {
+    let list = vec![
+        mic("a", "First", false),
+        mic("b", "Default one", true),
+        mic("c", "Headset", false),
+    ];
+    assert_eq!(resolve(None, None), Resolved::Loading);
+    assert_eq!(resolve(Some(&[]), None), Resolved::None);
+    assert_eq!(resolve(Some(&[]), Some("c")), Resolved::None);
+    let used = |selected: Option<&str>| match resolve(Some(&list), selected) {
+        Resolved::Device { mic, fell_back } => (mic.id, fell_back),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(used(None), ("b".into(), false));
+    assert_eq!(used(Some("c")), ("c".into(), false));
+    // Found by name too (`microphone.name === selectedMicId`).
+    assert_eq!(used(Some("Headset")), ("c".into(), false));
+    assert_eq!(used(Some("gone")), ("b".into(), true));
+    let no_default = vec![mic("a", "First", false)];
+    assert!(matches!(
+        resolve(Some(&no_default), Some("gone")),
+        Resolved::Device { mic, fell_back: true } if mic.id == "a"
+    ));
+}
+
+#[test]
+fn what_the_input_card_says() {
+    let mut model = MicrophoneModel::default();
+    // Opening: scanning, nothing known yet.
+    assert_eq!(model.badge(), Badge::Scanning);
+    assert_eq!(model.shown_name(), "-");
+    assert_eq!(model.options(), vec!["Default input device".to_string()]);
+    assert!(!model.can_record());
+
+    model.mics = fixtures::devices();
+    model.mics_loading = false;
+    assert_eq!(model.badge(), Badge::Ready);
+    assert_eq!(
+        model.shown_name(),
+        "Default input device (Realtek(R) Audio)"
+    );
+    assert_eq!(
+        model.options(),
+        vec![
+            "Default input device (Realtek(R) Audio)".to_string(),
+            "Microphone (Realtek(R) Audio) (default)".to_string(),
+            "Headset Microphone (HyperX Cloud II)".to_string(),
+        ]
+    );
+    assert_eq!(model.current(), 0);
+    assert_eq!(model.fallback(), None);
+    assert!(model.can_record());
+
+    model.settings.selected_mic_id = Some("usb".into());
+    assert_eq!(model.shown_name(), "Headset Microphone (HyperX Cloud II)");
+    assert_eq!(model.current(), 2);
+
+    // A saved device that is not connected: the default, said so.
+    model.settings.selected_mic_id = Some("gone".into());
+    assert_eq!(model.shown_name(), "Realtek(R) Audio");
+    assert_eq!(model.current(), 0);
+    assert_eq!(
+        model.fallback().as_deref(),
+        Some(
+            "Your saved microphone isn't connected, so Scribe records with the default microphone instead."
+        )
+    );
+
+    // A device whose name says "default" gets no tag.
+    model.mics = vec![mic("x", "Default Mic", true)];
+    assert_eq!(model.options()[1], "Default Mic");
+
+    model.mics.clear();
+    model.settings.selected_mic_id = None;
+    assert_eq!(model.shown_name(), "No microphone found");
+
+    model.mics_error = Some(LIST_FAILURE.into());
+    assert_eq!(model.badge(), Badge::NeedsAttention);
+    assert_eq!(model.shown_name(), "-");
+    assert!(!model.can_record());
+}
+
+#[test]
+fn the_meter_and_the_waveform_follow_the_level_and_rest_after() {
+    let mut model = MicrophoneModel::default();
+    assert_eq!(model.meter(), 0.04, "at least 4%");
+    assert!(model.bars.settled());
+    model.set_level(0.62, 0.05);
+    assert_eq!(model.level, 62);
+    assert!((model.meter() - 0.62).abs() < 1e-6);
+    let mut scales = model.bars.tick();
+    for _ in 0..10 {
+        scales = model.bars.tick();
+    }
+    // The newest level enters on the right, tapered by the envelope.
+    assert!(scales[14] > 0.14, "{scales:?}");
+    assert!(!model.bars.settled());
+    model.rest();
+    assert_eq!(model.level, 0);
+    for _ in 0..200 {
+        model.bars.tick();
+    }
+    assert!(model.bars.settled());
+}
+
+#[test]
+fn milliseconds_read_as_today_writes_them() {
+    assert_eq!(readable_ms(0.0), "0 s");
+    assert_eq!(readable_ms(1600.0), "1.6 s");
+    assert_eq!(readable_ms(3000.0), "3 s");
+    assert_eq!(readable_ms(25_000.0), "25 s");
+    assert_eq!(readable_ms(60_000.0), "1 min");
+    assert_eq!(readable_ms(90_000.0), "1 min 30 s");
+    assert_eq!(readable_ms(600_000.0), "10 min");
+    assert_eq!(readable_ms(1_800_000.0), "30 min");
+}
+
+#[test]
+fn a_field_takes_digits_and_saves_within_its_bounds() {
+    let mut model = MicrophoneModel::default();
+    let i = Field::SplitPause.index();
+    assert_eq!(model.edit(Field::SplitPause, "12a3x"), "123");
+    // Below its 200 ms: 200 is saved.
+    let save = model.commit(Field::SplitPause).expect("a save");
+    assert_eq!(save.change, Change::Ms(Field::SplitPause, 200));
+    assert_eq!(model.drafts[i], "200");
+    model.saved(&save, Ok(model.settings.clone()));
+    // Above its 10000 ms.
+    model.edit(Field::SplitPause, "99999");
+    let save = model.commit(Field::SplitPause).unwrap();
+    assert_eq!(save.change, Change::Ms(Field::SplitPause, 10_000));
+    model.saved(&save, Ok(model.settings.clone()));
+    // An empty field shows the stored value again and saves nothing.
+    model.edit(Field::SplitPause, "");
+    assert!(model.commit(Field::SplitPause).is_none());
+    assert_eq!(model.drafts[i], "10000");
+    // The same value saves nothing.
+    assert!(model.commit(Field::SplitPause).is_none());
+    // "Silence stops any recording after" may not go under the shortest
+    // recording.
+    assert_eq!(
+        bounds(Field::AnyStop, &model.settings).0,
+        model.settings.shortest_ms
+    );
+    model.edit(Field::AnyStop, "5");
+    let save = model.commit(Field::AnyStop).unwrap();
+    assert_eq!(
+        save.change,
+        Change::Ms(Field::AnyStop, model.settings.shortest_ms)
+    );
+}
+
+#[test]
+fn a_refused_save_puts_the_setting_back_and_says_why() {
+    let mut model = MicrophoneModel::default();
+    let save = model.change(Change::Switch(Switch::Live, false)).unwrap();
+    assert!(!model.settings.live);
+    assert!(model.saving);
+    // Nothing else is saved while one runs.
+    assert!(
+        model
+            .change(Change::Switch(Switch::SilenceTrim, false))
+            .is_none()
+    );
+    model.saved(
+        &save,
+        Err(CommandError::new("fixture_failure", "Could not save.")),
+    );
+    assert!(model.settings.live);
+    assert_eq!(model.error.as_deref(), Some("Could not save."));
+    // The next save clears the line.
+    model
+        .change(Change::Switch(Switch::SilenceTrim, false))
+        .unwrap();
+    assert!(model.error.is_none());
+}
+
+#[test]
+fn what_turns_a_setting_off() {
+    let mut s = MicSettings::default();
+    assert!(Field::ALL.iter().all(|f| field_blocked(*f, &s).is_none()));
+    s.auto_stop = false;
+    assert_eq!(
+        field_blocked(Field::AutoStopPause, &s),
+        Some("Off because Auto-stop on silence is off.")
+    );
+    assert!(field_blocked(Field::AnyStop, &s).is_some());
+    s.split_on_pause = false;
+    assert_eq!(
+        field_blocked(Field::SplitPause, &s),
+        Some("Off because Split on pause is off.")
+    );
+    s.live = false;
+    assert_eq!(
+        field_blocked(Field::SplitPause, &s),
+        Some("Off because Live transcription is off.")
+    );
+    assert!(field_blocked(Field::LongestPhrase, &s).is_some());
+    assert!(field_blocked(Field::Shortest, &s).is_none());
+    assert!(field_blocked(Field::HardStop, &s).is_none());
+}
+
+#[test]
+fn errors_read_as_today_shows_them() {
+    assert_eq!(
+        error_text(&CommandError::new("microphone_unavailable", "raw")),
+        "The selected microphone is unavailable. Reconnect it or choose another input device."
+    );
+    assert_eq!(
+        error_text(&CommandError::new("other", "As said.")),
+        "As said."
+    );
+    assert_eq!(error_text(&CommandError::new("bare_code", "")), "bare_code");
+}
+
+#[test]
+fn the_controller_lists_saves_and_reads_the_devices_again() {
+    let (engine, page) = page();
+    let model = page.model();
+    assert_eq!(model.badge(), Badge::Ready);
+    assert_eq!(model.mics, fixtures::devices());
+    assert!(engine.calls().contains(&"settings".to_string()));
+
+    // Choosing the headset saves it and reads the devices again.
+    let reads = |e: &FixtureMicrophone| e.calls().iter().filter(|c| *c == "microphones").count();
+    let before = reads(&engine);
+    page.choose(2);
+    page.wait_idle();
+    page.wait_idle();
+    assert_eq!(engine.stored().selected_mic_id.as_deref(), Some("usb"));
+    assert!(
+        engine
+            .calls()
+            .contains(&"set selectedMicId=usb".to_string())
+    );
+    assert_eq!(reads(&engine), before + 1);
+    assert_eq!(page.model().current(), 2);
+    page.choose(0);
+    page.wait_idle();
+    assert!(
+        engine
+            .calls()
+            .contains(&"set selectedMicId=null".to_string())
+    );
+
+    // A switch and a field.
+    page.set(Change::Switch(Switch::SilenceTrim, false));
+    page.wait_idle();
+    assert!(!engine.stored().silence_trim);
+    page.edit(Field::HardStop, "120000");
+    page.commit(Field::HardStop);
+    page.wait_idle();
+    assert_eq!(engine.stored().hard_stop_ms, 120_000);
+
+    // The list fails: the badge and the error line, Refresh reads again.
+    engine.set_scene("failing");
+    page.load_microphones();
+    page.wait_idle();
+    assert_eq!(page.model().badge(), Badge::NeedsAttention);
+    assert_eq!(page.model().mics_error.as_deref(), Some(LIST_FAILURE));
+    engine.set_scene("ready");
+    page.load_microphones();
+    page.wait_idle();
+    assert_eq!(page.model().badge(), Badge::Ready);
+}
+
+#[test]
+fn record_test_then_play_test() {
+    let (engine, page) = page();
+    assert!(!page.model().can_play(), "nothing to play before a test");
+    engine.hold();
+    page.record();
+    assert!(page.model().testing);
+    assert!(!page.model().can_record());
+    assert!(!page.model().can_play());
+    engine.release();
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.testing);
+    assert!(model.has_clip);
+    assert!(model.can_play());
+    assert!(engine.calls().contains(&"record 1600".to_string()));
+
+    engine.player().set_hold(true);
+    page.play();
+    page.wait_idle();
+    assert!(page.model().playing);
+    assert!(engine.player().calls().contains(&"play 1.6".to_string()));
+    engine.player().set_hold(false);
+
+    // A new page starts without a clip, as today's; the clip ends.
+    let (engine, page) = self::page();
+    page.record();
+    page.wait_idle();
+    page.play();
+    page.wait_idle();
+    eventually("the clip's end", || !page.model().playing);
+    assert!(page.model().clip_error.is_none());
+    let _ = engine;
+}
+
+#[test]
+fn a_failed_test_says_why_unless_the_engine_already_did() {
+    let (engine, page) = page();
+    engine.fail_record("microphone_muted", "Your microphone is muted in Windows.");
+    page.record();
+    page.wait_idle();
+    assert!(page.model().mics_error.is_none(), "announced by the engine");
+    assert!(!page.model().has_clip);
+    engine.fail_record("recording_failed", "raw");
+    page.record();
+    page.wait_idle();
+    assert_eq!(
+        page.model().mics_error.as_deref(),
+        Some("Recording failed. Check the selected microphone, then try again.")
+    );
+    assert!(!page.model().can_record(), "Record test waits for Refresh");
+}
+
+#[test]
+fn the_engine_events_reach_the_page() {
+    let (_engine, page) = page();
+    page.on_event(&CoreEvent::AudioLevel(AudioLevelEvent {
+        session_id: "s".into(),
+        level: 0.5,
+        peak: 0.6,
+        rms: 0.04,
+    }));
+    assert_eq!(page.model().level, 50);
+    page.on_event(&CoreEvent::AppState(AppStateSnapshot {
+        status: AppStatus::Recording,
+        error: None,
+        updated_at: chrono::Utc::now(),
+    }));
+    assert_eq!(page.model().level, 50, "still recording");
+    page.on_event(&CoreEvent::AppState(AppStateSnapshot {
+        status: AppStatus::Transcribing,
+        error: None,
+        updated_at: chrono::Utc::now(),
+    }));
+    assert_eq!(page.model().level, 0);
+    page.on_event(&CoreEvent::RecordingError(RecordingErrorEvent {
+        code: "microphone_lost".into(),
+        message: "Your microphone stopped sending audio.".into(),
+    }));
+    assert_eq!(
+        page.model().mics_error.as_deref(),
+        Some("Your microphone stopped sending audio.")
+    );
+    let settings = AppSettings {
+        silence_trim_enabled: false,
+        ..AppSettings::default()
+    };
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    assert!(!page.model().settings.silence_trim);
+}
