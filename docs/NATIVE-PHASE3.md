@@ -833,13 +833,13 @@ Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 
   It needs an unbroken word of about 45 characters or more at today's width; the notes of every release so far have none.
   Accepted difference (2026-12-08): closing it would mean per-character items for such a word, a redesign of the flow that is not worth it for notes that never have one.
 - **Contextual forms across words.** Inter draws an asterisk between digits wider in a line shaped as a whole ("2 * 3 * 4"); the native flow shapes each word alone, so the words after it on that line sit 1.5 to 2.6 device px to the left.
-  Only that line of the paragraph fixture shows it; Segoe UI, the shell's font on Windows, was not checked for such forms.
+  Only that line of the paragraph fixture shows it, and only in Inter: Segoe UI, the shell's font on Windows (Regular, Semibold and Bold), has `calt` and `rclt` lookups, but none of them names the asterisk (read from the font files' GSUB tables, the same reading finds the asterisk in Inter's), so on Windows this difference does not occur.
 - A space between two words is the line's own (a regular space), also inside bold (today's: a bold space, about 0.1 px wider).
 - A code piece broken across two lines keeps its chip's trailing space at the end of the first line (today's drops it).
 - A link wider than a whole line stays one line and runs past the line's end (today's button wraps its text); no link in the notes so far is half that long.
 
 ### Not checked
 
-- Windows: Segoe UI and Consolas in a real window beside today's in WebView2. The CI jobs that draw the update screens on Windows (`scribe-update-proof`) and beside today's on Linux (`update-compare.mjs`) pick up the two new scenes by themselves; nothing was run on the owner's PC (a proof there takes focus).
-- Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation (Stage 5 found the button's description empty there).
+- Windows: the notes in Segoe UI and Consolas were not measured beside today's in WebView2. The two new scenes were looked at in Segoe UI and Consolas in real windows on the runner (`scribe-update-proof`, artifact `native-proofs-update-windows`, Midnight and Daylight): bold, the code chips (one chip over "Check now"), the underlined links and the paragraph draw as in Inter, and the long-word tail shows as described above. Beside today's on Linux (`update-compare.mjs`, Inter) the paragraph has the same lines as today's, and the rich scene has one line more (the long-word tail), which fills the 180 px box so it scrolls where today's does not. Nothing was run on the owner's PC (a proof there takes focus).
+- Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation: no Windows job reads a note link through UI Automation (the frame proof's trees list the window's buttons, not the notes'), and Stage 5 found a button's description empty there, so the link's address may not reach a screen reader as its description.
 - The Tauri change (`display: inline`) in the About page's release history: the same `.release-notes` rule applies there; it was checked in the Updates card only.
