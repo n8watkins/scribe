@@ -8,9 +8,39 @@
 // a heading, a paragraph, or one bullet of a list.
 export enum NoteKind { heading, paragraph, bullet }
 
+// An inline piece of a line (`parseInline`): plain text, **bold**, `code`,
+// or a link (a button in today's notes).
+export enum NoteRunKind { plain, strong, code, link }
+
+// A part of an inline piece inside one word: its text, whether a space in
+// its own style follows it (a link's text never has one), the link's
+// address, and whether the piece starts and ends here (a code chip's two
+// edges).
+export struct NoteRun {
+    kind: NoteRunKind,
+    text: string,
+    space: bool,
+    url: string,
+    opens: bool,
+    closes: bool,
+}
+
+// What lies between two places a line may break (`update_view::words`).
+// `text`: its runs as one text (a word wider than a line wraps as one);
+// `last`: the line's last word, which no space follows.
+export struct NoteWord {
+    runs: [NoteRun],
+    text: string,
+    last: bool,
+    // It holds a link, which never wraps inside (a button).
+    link: bool,
+}
+
+// `text`: the line's words as one text, for a screen reader.
 export struct NoteLine {
     kind: NoteKind,
     text: string,
+    words: [NoteWord],
 }
 
 // The Updates panel's primary button: none, "Install v1.2.3", or "Download
