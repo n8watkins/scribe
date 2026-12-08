@@ -15,6 +15,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/e2e-windows.yml"
       - ".github/scripts/check-updater-config.ps1"
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
     paths:
@@ -45,6 +46,7 @@ env:
 jobs:
   e2e:
     name: Windows end-to-end
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

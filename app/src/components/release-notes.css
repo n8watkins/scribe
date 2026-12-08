@@ -25,7 +25,10 @@
   font-weight: 600;
 }
 
+/* Inline, in the line of text: the global `code` rule (App.css) makes a
+   code element a block of its own. */
 .release-notes code {
+  display: inline;
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--scribe-surface-sunken);
