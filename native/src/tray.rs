@@ -95,6 +95,14 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
     let click_host = host.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click {
+            button,
+            button_state,
+            ..
+        } = &event
+        {
+            log::debug!("Tray icon: {button:?} button {button_state:?}");
+        }
+        if let TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
             ..

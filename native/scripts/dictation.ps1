@@ -115,6 +115,12 @@ public static class W {
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); var c = new StringBuilder(256); GetClassName(h, c, 256); list.Add(s.ToString() + "|" + c.ToString() + "|" + (IsWindowVisible(h) ? "1" : "0")); } return true; }, IntPtr.Zero);
     return list.ToArray();
   }
+  // The process of every visible popup menu ("#32768") on screen.
+  public static string[] VisibleMenus() {
+    var list = new System.Collections.Generic.List<string>();
+    EnumWindows((h, p) => { if (IsWindowVisible(h)) { var c = new StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "#32768") { uint q; GetWindowThreadProcessId(h, out q); list.Add(q.ToString()); } } return true; }, IntPtr.Zero);
+    return list.ToArray();
+  }
   // The text of a window (an edit box): WM_GETTEXTLENGTH, then WM_GETTEXT.
   public static string Text(IntPtr h) {
     int n = (int)SendMessage(h, 0x000E, IntPtr.Zero, IntPtr.Zero);
@@ -279,6 +285,18 @@ function All-Els($h) { @($UIA::FromHandle($h).FindAll($Desc, [Windows.Automation
 function Pill-Names { $h = Pill; if ($h -eq [IntPtr]::Zero) { return @() }; @(foreach ($e in (All-Els $h)) { try { $e.Current.Name } catch {} }) }
 function Pill-Says([string]$name) { (Pill-Names) -contains $name }
 function Pill-El([string]$name) { foreach ($e in (All-Els (Pill))) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
+# The whole screen, and every popup menu on it with its process, as
+# evidence for a step that did not go as expected.
+function Shot-Screen([string]$name) {
+  try {
+    $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = [Px]::Grab($s.X, $s.Y, $s.Width, $s.Height)
+    $bmp.Save((Join-Path $out "screen-$name.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    $menus = @([W]::VisibleMenus() | ForEach-Object { $id = [int]$_; $n = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName; "$n ($id)" })
+    $fg = [W]::GetForegroundWindow(); $fgPid = [uint32]0; [void][W]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    Log "screen ${name}: menus open: $(if ($menus.Count) { $menus -join ', ' } else { 'none' }); foreground window 0x$('{0:x}' -f $fg.ToInt64()) of process $fgPid"
+  } catch { Log "screen ${name}: could not be captured: $($_.Exception.Message)" }
+}
 function Shot-Pill([string]$name) {
   $r = Pill-Rect
   $bmp = [Px]::Grab($r.x, $r.y, $r.w, $r.h)
@@ -317,14 +335,21 @@ function Menu-Window { [W]::FindClass([uint32]$script:proc.Id, "#32768", $true) 
 # When the icon cannot be clicked (Windows reports no place for it), the
 # menu is opened with what Windows sends the icon's window for a right
 # click, and the report says so.
-function Open-TrayMenu {
+function Open-TrayMenu([bool]$allowMessage = $true) {
   $tray = Tray-Window
   if ($tray -eq [IntPtr]::Zero) { throw "the shell has no tray window" }
   $r = Tray-Rect
   if ($r) {
-    [K]::MouseTo($r.x + [int]($r.w / 2), $r.y + [int]($r.h / 2)); Start-Sleep -Milliseconds 200
-    [K]::RightButton($true); Start-Sleep -Milliseconds 40; [K]::RightButton($false)
+    $cx = $r.x + [int]($r.w / 2); $cy = $r.y + [int]($r.h / 2)
+    # Come over the icon as a hand does, rest, then press and release.
+    [K]::MouseTo($cx - 6, $cy - 4); Start-Sleep -Milliseconds 120
+    [K]::MouseTo($cx, $cy); Start-Sleep -Milliseconds 400
+    [K]::RightButton($true); Start-Sleep -Milliseconds 90; [K]::RightButton($false)
     try { $m = Wait-Until "the tray menu" { $w = Menu-Window; if ($w -ne [IntPtr]::Zero) { $w } } 5; $script:menuBy = "a right-click on the icon"; return $m } catch {}
+    Shot-Screen "after-right-click"
+    # Whatever the click opened instead (the taskbar's own menu) is closed.
+    if ([W]::VisibleMenus().Count) { Press-Key 0x1B; Start-Sleep -Milliseconds 300 }
+    if (-not $allowMessage) { throw "a right-click on the icon at $cx,$cy opened no menu of the shell's within 5 s (screen-after-right-click.png)" }
   }
   [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$script:trayId, [IntPtr]0x0204)
   [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$script:trayId, [IntPtr]0x0205)
@@ -467,7 +492,7 @@ try {
     Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" (Verdict ($r -and $inBar -and $script:trayLine.StartsWith("The tray icon is in place at"))) "$evidence; the shell's log: '$($script:trayLine)'"
   }
   Try-Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" {
-    $menu = Open-TrayMenu
+    $menu = Open-TrayMenu $false
     Start-Sleep -Milliseconds 400
     $items = Menu-Items $menu
     $names = @($items | ForEach-Object { $_.name })
@@ -475,7 +500,7 @@ try {
     Set-Content (Join-Path $out "tray-menu.txt") ($items | ForEach-Object { "$($_.name) | checked: $($_.checked) | $($_.x),$($_.y) $($_.w)x$($_.h)" }) -Encoding utf8
     $r = New-Object W+RECT; [void][W]::GetWindowRect($menu, [ref]$r)
     $bmp = [Px]::Grab($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); $bmp.Save((Join-Path $out "tray-menu.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-    Close-Menu
+    Close-Menu; Shot-Screen "after-menu"
     $byClick = $script:menuBy -eq "a right-click on the icon"
     $ok = $byClick -and (($names -join "|") -eq ($MENU -join "|")) -and $launch -and -not $launch.checked
     Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" (Verdict $ok) "opened by $($script:menuBy); the menu says: $($names -join ', '); Launch at startup ticked: $($launch.checked)"
@@ -493,7 +518,7 @@ try {
   Second-Launch @("toggle")
 
   Try-Check "P" "shown" "The pill shows for the dictation, a tool window that never takes the focus" {
-    Wait-Until "the pill" { Pill-Shown } 60 | Out-Null
+    try { Wait-Until "the pill" { Pill-Shown } 60 | Out-Null } catch { Shot-Screen "no-pill"; throw }
     $h = Pill
     $ex = [W]::GetWindowLongPtr($h, -20).ToInt64()
     $flags = [ordered]@{ toolWindow = (($ex -band 0x80) -ne 0); noActivate = (($ex -band 0x08000000) -ne 0); topmost = (($ex -band 0x8) -ne 0); appWindow = (($ex -band 0x40000) -ne 0) }

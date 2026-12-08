@@ -603,6 +603,7 @@ impl Controller {
     /// off screen), then hidden and given the pill's style as soon as it
     /// exists; [`Controller::refresh`] runs again then.
     fn make_window(&mut self) -> Result<(), slint::PlatformError> {
+        log::debug!("Making the pill's window");
         let ui = PillWindow::new()?;
         ui.set_bars(ModelRc::from(self.bars.clone()));
         ui.on_press(|| {
@@ -657,6 +658,7 @@ impl Controller {
         };
         self.made_poll.stop();
         CREATING.with(|creating| creating.set(false));
+        log::debug!("The pill's window exists; hiding and styling it");
         crate::win::hide(hwnd);
         crate::win::style_pill(hwnd);
         self.hwnd = Some(hwnd);
