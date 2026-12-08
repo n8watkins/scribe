@@ -13,7 +13,8 @@ name: Native proofs (Windows)
 #   frame   Stage 3: the main window's frame with real keys and mouse: the
 #           title bar, the sidebar, the settings search, the dialogs,
 #           closing to the tray and the memory it gives back, reopening,
-#           scaling and High Contrast (native/scripts/frame.ps1).
+#           scaling and High Contrast; and Stage 5's update screens in it
+#           (native/scripts/frame.ps1).
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1).
@@ -327,17 +328,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
           "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The engine states the native window's update screens are shown in
+      # (the fixture engine of a proof run), for today's frontend.
+      - name: Write the update states
+        shell: pwsh
+        run: |
+          $states = "$env:RUNNER_TEMP\update-states.json"
+          native\target\release\scribe-update-proof.exe --states $states
+          if ($LASTEXITCODE -ne 0) { throw "Writing the update states failed" }
+          "UPDATE_STATES=$states" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # Stage 3: today's whole window and the native frame, in every theme,
       # at the same size (Standard, 1120 x 760), and how far they differ;
       # today's with its page hidden too, since the native pages are empty
-      # until Stage 4 (frame-capture.mjs, frame.ps1 -Look).
+      # until Stage 4 (frame-capture.mjs, frame.ps1 -Look). And the update
+      # screens in the frame, beside today's in the same states.
       - name: The frame beside today's window at 100%
         shell: pwsh
         run: |
           $today = "$env:LOOK\frame\today-100"
           $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
           try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1 --update-states $env:UPDATE_STATES
             if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
           }
           finally {
@@ -403,7 +415,7 @@ jobs:
           $today = "$env:LOOK\frame\today-150"
           $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
           try {
-            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5 --update-states $env:UPDATE_STATES
             if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
           }
           finally {

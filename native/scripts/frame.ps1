@@ -16,11 +16,18 @@
 #      on screen from a place no monitor shows;
 #   F  the foreground: a start that nobody asked for leaves the focus where
 #      it was;
+#   U  the update screens in the frame (Stage 5's, on the fixture update
+#      engine a proof run gets): the "What's new" line and the update
+#      button with their actions, by mouse and by Tab; the full-window
+#      screen in every state, blocking the pointer and keeping the
+#      keyboard, Escape and Continue as today; closing to the tray with an
+#      update installing; memory with and without an update pending;
 #   X  the frame at 125 and 150 percent, and in High Contrast.
 #
 # With -Look it draws the frame in every theme at today's size instead and
 # compares each picture with today's (-Today, from
-# native/gallery/web/frame-capture.mjs).
+# native/gallery/web/frame-capture.mjs), and the update screens in the frame
+# beside today's (-Today\update, from its --update-states).
 #
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground, changes the display resolution and turns High Contrast on and
@@ -460,6 +467,249 @@ function Expected-Size([double]$aw, [double]$ah) {
   @([math]::Max(820, [math]::Min($want[0], $aw - 24)), [math]::Max(540, [math]::Min($want[1], $ah - 24)))
 }
 
+# ---- the update screens --------------------------------------------------------
+# A proof run's update engine is the fixture one (`--frame-proof`,
+# window::REQUEST_FILE): `update <state>` and `whats-new on|off` set what it
+# says, and it writes every command it hears to update-calls.txt.
+$ELLIPSIS = [string][char]0x2026
+$UPDATE_TITLES = [ordered]@{
+  "overlay-preparing" = "Updating Scribe$ELLIPSIS"
+  "overlay-downloading" = "Updating Scribe$ELLIPSIS"
+  "overlay-downloading-unsized" = "Updating Scribe$ELLIPSIS"
+  "overlay-restarting" = "Restarting Scribe$ELLIPSIS"
+  "overlay-failed" = "Update paused"
+}
+function Update-Calls { $f = Join-Path $script:dataDir "update-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
+function Wait-Call([string]$call, [int]$count = 1) {
+  try { [void](Wait-Until "the update engine to hear '$call'" { @(Update-Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
+}
+
+# The update screens in the window beside today's (frame-capture.mjs
+# --update-states, in -Today\update): the "What's new" line and the update
+# button in the top bar, and each full-window screen, in Midnight and
+# Daylight, with the share of differing pixels per region and where the
+# parts are.
+function Look-Update($hw, [double]$fac, $pctText, $lookDir) {
+  $todayDir = Join-Path $Today "update"
+  $todayGeoFile = Join-Path $todayDir "geometry.json"
+  if (-not (Test-Path $todayGeoFile)) { Check "L" "update-look-$pctText" "The update screens in the frame beside today's, at $pctText%" "fail" "no pictures of today's update screens in $todayDir"; return }
+  $tg = Get-Content -Raw $todayGeoFile | ConvertFrom-Json
+  $scenes = @("topbar") + @($UPDATE_TITLES.Keys)
+  $pairsU = New-Object System.Collections.ArrayList
+  # A box of today's (CSS px) in device pixels, `pad` CSS px larger.
+  $toPx = { param($b, [double]$pad) if (-not $b) { return $null }; @([int][math]::Floor(($b[0] - $pad) * $fac), [int][math]::Floor(($b[1] - $pad) * $fac), [int][math]::Ceiling(($b[2] + 2 * $pad) * $fac), [int][math]::Ceiling(($b[3] + 2 * $pad) * $fac)) }
+  foreach ($theme in @("midnight", "daylight")) {
+    Request "theme $theme"
+    foreach ($scene in $scenes) {
+      if ($scene -eq "topbar") { Request "update available"; Request "whats-new on" } else { Request "whats-new off"; Request "update $scene" }
+      [void](Bring-Front $hw); Mouse-Away; Start-Sleep -Milliseconds 900
+      $nb = Shot-Client $hw "look-$pctText\native-update-$scene-$theme"
+      $tf = Join-Path $todayDir "$scene-$theme.png"
+      $pairU = [ordered]@{ scene = $scene; theme = $theme; scale = $pctText; native = @($nb.Width, $nb.Height) }
+      if (Test-Path $tf) {
+        $tb = [Drawing.Bitmap]::FromFile($tf)
+        $pairU.today = @($tb.Width, $tb.Height)
+        $g = $tg.$scene
+        $tw = $tb.Width; $th = $tb.Height
+        $barU = [int][math]::Round(32 * $fac); $sideU = [int][math]::Round(190 * $fac); $topU = [int][math]::Round(52 * $fac)
+        $regionsU = [ordered]@{ whole = @(0, 0, $tw, $th) }
+        if ($scene -eq "topbar") {
+          $regionsU.titleBar = @(0, 0, $tw, $barU)
+          $regionsU.sidebar = @(0, $barU, $sideU, ($th - $barU))
+          $regionsU.topBar = @($sideU, $barU, ($tw - $sideU), $topU)
+          $regionsU.page = @($sideU, ($barU + $topU), ($tw - $sideU), ($th - $barU - $topU))
+          $regionsU.banner = & $toPx $g.banner 2
+          $regionsU.updateButton = & $toPx $g.updateButton 2
+        } else {
+          $regionsU.card = & $toPx $g.card 0
+          $regionsU.logo = & $toPx $g.logo 6
+          $regionsU.title = & $toPx $g.title 2
+          if ($g.progress) { $regionsU.progressBar = & $toPx $g.progress 4 }
+          if ($g.notes) { $regionsU.notes = & $toPx $g.notes 2 }
+          if ($g.continueButton) { $regionsU.continueButton = & $toPx $g.continueButton 4 }
+          # The screen around the card: its background and glows.
+          $regionsU.backgroundAbove = @(0, 0, $tw, [math]::Max(1, $regionsU.card[1]))
+        }
+        $pairU.differing = [ordered]@{}
+        foreach ($k in $regionsU.Keys) {
+          $r = $regionsU[$k]; if (-not $r) { continue }
+          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
+          $pairU.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
+        }
+        [Px]::SideBySide($tb, $nb, 24, (Join-Path $lookDir "pair-update-$scene-$theme.png"))
+        Copy-Item $tf (Join-Path $lookDir "today-update-$scene-$theme.png")
+        $tb.Dispose()
+      } else { $pairU.missing = "no picture of today's $scene in $theme" }
+      # Where the parts are (Midnight), in logical pixels, beside today's.
+      if ($theme -eq "midnight") {
+        $cU = Client $hw
+        $where = { param($e) if (-not $e) { return $null }; $r = Rect-Of $e; @([math]::Round(($r.x - $cU.x) / $fac, 2), [math]::Round(($r.y - $cU.y) / $fac, 2), [math]::Round($r.w / $fac, 2), [math]::Round($r.h / $fac, 2)) }
+        $pairU.positions = [ordered]@{}
+        if ($scene -eq "topbar") {
+          $pairU.positions.banner = [ordered]@{ native = (& $where (Find-El $hw "What's new in 0.19" "Group")); today = $g.banner }
+          $pairU.positions.updateButton = [ordered]@{ native = (& $where (Find-El $hw "Update v0.20.0" "Button")); today = $g.updateButton }
+        } elseif ($scene -eq "overlay-failed") {
+          $pairU.positions.continueButton = [ordered]@{ native = (& $where (Find-El $hw "Continue" "Button")); today = $g.continueButton }
+        }
+      }
+      $nb.Dispose()
+      [void]$pairsU.Add($pairU)
+      Log ("look $pctText% update ${scene} ${theme}: " + ($pairU | ConvertTo-Json -Compress -Depth 6))
+    }
+  }
+  Request "whats-new off"; Request "update idle"
+  $report.look["update$pctText"] = $pairsU
+  $missingU = @($pairsU | Where-Object { $_.missing })
+  $saidU = ($pairsU | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
+  Check "L" "update-look-$pctText" "The update screens in the frame beside today's, at $pctText%" (Verdict ($missingU.Count -eq 0 -and $pairsU.Count -eq 12)) "share of pixels more than 24 of 255 apart in a channel, per region: $saidU"
+}
+
+# U: the update screens in the frame, on the fixture engine.
+function Run-Update-Proofs {
+  Start-Shell "update" "" @("--minimized")
+  Start-Sleep -Seconds 12
+  if ($script:proc.HasExited) { throw "the shell exited with $($script:proc.ExitCode)" }
+  $mem = New-Object System.Collections.ArrayList
+  [void]$mem.Add((Sample "update run: window never opened (12 s after a sign-in start)"))
+  Second-Launch
+  $script:h = Wait-Window; $hw = $script:h
+  Start-Sleep -Seconds 3
+  Mouse-Away; Start-Sleep -Seconds 2
+  [void]$mem.Add((Sample "update run: window open, nothing on offer"))
+  $longEllipsis = $ELLIPSIS
+
+  Try-Check "U" "topbar" "The What's new line and the update button in the top bar, and what they do" {
+    [void](Bring-Front $hw)
+    $focusCheck = Wait-Call "check background"
+    Request "page Home"; Request "update available"; Request "whats-new on"
+    $line = Find-El $hw "What's new in 0.19" "Group"
+    $upd = Find-El $hw "Update v0.20.0" "Button"; $start = Find-El $hw "Start" "Button"; $head = Find-El $hw "Home" "Text"
+    $placed = $false; $said = "line found: $([bool]$line), button found: $([bool]$upd)"
+    if ($line -and $upd -and $start -and $head) {
+      $lr = Rect-Of $line; $ur = Rect-Of $upd; $sr = Rect-Of $start; $hr = Rect-Of $head
+      $placed = ($lr.x -gt ($hr.x + $hr.w)) -and ([math]::Abs($lr.y - $hr.y) -le 2) -and (($ur.x + $ur.w) -lt $sr.x) -and ($ur.y -eq $sr.y) -and (($lr.x + $lr.w) -lt $ur.x)
+      $said = "the line at $(Rect-Text $lr) after the page's name at $(Rect-Text $hr); the button at $(Rect-Text $ur) before Start at $(Rect-Text $sr); the button says '$((Describe $upd).help)'"
+    }
+    [void](Shot-Client $hw "update-topbar")
+    $x = Find-El $hw "Dismiss what's new" "Button"; $p = Center $x; Click-At $p[0] $p[1]; Mouse-Away
+    $gone1 = -not (Find-El $hw "What's new in 0.19" "Group"); $heard1 = Wait-Call "dismiss-whats-new 0.19.0" 1; $page1 = Page-Title $hw
+    Request "whats-new on"
+    $see = Find-El $hw "See what changed" "Button"; $p = Center $see; Click-At $p[0] $p[1]; Mouse-Away
+    $page2 = Page-Title $hw; $gone2 = -not (Find-El $hw "What's new in 0.19" "Group"); $heard2 = Wait-Call "dismiss-whats-new 0.19.0" 2
+    $upd = Find-El $hw "Update v0.20.0" "Button"; $p = Center $upd; Click-At $p[0] $p[1]; Mouse-Away
+    $page3 = Page-Title $hw
+    $ok = $placed -and $gone1 -and $heard1 -and ($page1 -eq "Home") -and ($page2 -eq "About") -and $gone2 -and $heard2 -and ($page3 -eq "General") -and $focusCheck
+    Check "U" "topbar" "The What's new line and the update button in the top bar, and what they do" (Verdict $ok) "$said; placed as today: $placed. A real click on the line's close button removed it ($gone1), told the engine ($heard1) and left the page on '$page1'; shown again, a click on 'See what changed' opened '$page2', removed the line ($gone2) and told the engine ($heard2); a click on the update button opened '$page3'. The window coming to the front asked the engine for a check: $focusCheck"
+  }
+
+  Try-Check "U" "topbar-keyboard" "Tab reaches the line's buttons and the update button after the sidebar, before Start" {
+    [void](Bring-Front $hw)
+    Request "page Home"; Request "whats-new on"
+    Press K @("Ctrl"); Press Escape
+    for ($i = 0; $i -lt (4 + $PAGES.Count); $i++) { Press Tab }
+    $stopsU = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt 4; $i++) { Press Tab; [void]$stopsU.Add((Focused).name) }
+    $order = ($stopsU -join " | ") -eq "See what changed | Dismiss what's new | Update v0.20.0 | Start"
+    Press Tab @("Shift"); $back = (Focused).name
+    Press Enter; $pageK = Page-Title $hw
+    Check "U" "topbar-keyboard" "Tab reaches the line's buttons and the update button after the sidebar, before Start" (Verdict ($order -and $back -eq "Update v0.20.0" -and $pageK -eq "General")) "after the window's buttons, the search and the $($PAGES.Count) entries, Tab stopped on: $($stopsU -join ', '); Shift+Tab went back to '$back' and Enter opened '$pageK'"
+    Request "whats-new off"
+  }
+
+  Try-Check "U" "overlay-states" "The full-window screen in each state, over everything" {
+    [void](Bring-Front $hw)
+    Request "page Home"
+    $histP = Center (Entry $hw "History"); $minP = Center (Find-El $hw "Minimize" "Button")
+    $rows = New-Object System.Collections.ArrayList; $okS = $true
+    foreach ($st in $UPDATE_TITLES.Keys) {
+      Request "update $st"; Mouse-Away
+      $title = $UPDATE_TITLES[$st]
+      $grp = Find-El $hw $title "Group"
+      $prog = [bool](Find-El $hw "Update progress" "ProgressBar"); $cont = [bool](Find-El $hw "Continue" "Button")
+      $failedSt = $st -eq "overlay-failed"
+      $bmp = Shot-Client $hw "update-$st"; $colors = [Px]::Colors($bmp); $bmp.Dispose()
+      # The pointer reaches nothing under it: the sidebar, the title bar.
+      Click-At $histP[0] $histP[1]; $pageS = Page-Title $hw
+      Click-At $minP[0] $minP[1]; Start-Sleep -Milliseconds 400; $iconic = [W]::IsIconic($hw)
+      if ($iconic) { Second-Launch; Start-Sleep -Milliseconds 500 }
+      Mouse-Away
+      $rowOk = $grp -and ($prog -ne $failedSt) -and ($cont -eq $failedSt) -and ($pageS -eq "Home") -and (-not $iconic) -and ($colors -gt 12)
+      if (-not $rowOk) { $okS = $false }
+      [void]$rows.Add("${st}: '$title' shown $([bool]$grp), progress bar $prog, Continue $cont, a click on History left '$pageS', a click on Minimize minimized it: $iconic")
+    }
+    # Its background drags the window, as the title bar does.
+    $before = Outer $hw; $c = Client $hw
+    Drag-From ($c.x + 60) ($c.y + [int]($c.h / 2)) -120 50
+    $after = Outer $hw
+    $moved = ([math]::Abs(($after.x - $before.x) + 120) -le 2) -and ([math]::Abs(($after.y - $before.y) - 50) -le 2)
+    $c = Client $hw; Drag-From ($c.x + 60) ($c.y + [int]($c.h / 2)) 120 -50
+    Check "U" "overlay-states" "The full-window screen in each state, over everything" (Verdict ($okS -and $moved)) "$($rows -join '; '); a drag on its background moved the window from $(Rect-Text $before) to $(Rect-Text $after): $moved"
+  }
+
+  Try-Check "U" "overlay-keyboard" "The keyboard stays in the screen; Escape does nothing; one Tab reaches Continue" {
+    [void](Bring-Front $hw)
+    Request "page Home"
+    Press K @("Ctrl"); Type-Keys "mic"
+    Request "update overlay-downloading"
+    $behind = @($PAGES) + @("Search settings", "Minimize", "Maximize", "Close", "Start", "Update v0.20.0", "See what changed", "Dismiss what's new")
+    $stopsK = New-Object System.Collections.ArrayList
+    $f = Focused; [void]$stopsK.Add("at first $(Short $f)")
+    for ($i = 0; $i -lt 5; $i++) { Press Tab; [void]$stopsK.Add((Short (Focused))) }
+    for ($i = 0; $i -lt 3; $i++) { Press Tab @("Shift"); [void]$stopsK.Add((Short (Focused))) }
+    $leaked = @($stopsK | Where-Object { $n = $_; @($behind | Where-Object { $n -like "* '$_'" }).Count -gt 0 })
+    Press K @("Ctrl"); Type-Keys "zz"; $fk = Focused; $sv = Search-Value $hw
+    Press Enter; Press Escape; $pageK = Page-Title $hw
+    $still = [bool](Find-El $hw "Updating Scribe$longEllipsis" "Group")
+    Request "update overlay-failed"
+    $f0 = Focused
+    Press Escape; Press Enter
+    $stay = [bool](Find-El $hw "Update paused" "Group")
+    Press Tab; $f1 = Focused
+    [void](Shot-Client $hw "update-failed-continue-focused")
+    Press Tab; $f2 = Focused; Press Tab @("Shift"); $f3 = Focused
+    Press Enter; Start-Sleep -Milliseconds 300
+    $goneK = -not (Find-El $hw "Update paused" "Group"); $pageAfter = Page-Title $hw
+    Press K @("Ctrl"); $fs = Focused; Press Escape
+    # A second failure, dismissed with a real click.
+    Request "update overlay-failed-again"
+    $again = [bool](Find-El $hw "Update paused" "Group")
+    $cb = Find-El $hw "Continue" "Button"; $p = Center $cb; Click-At $p[0] $p[1]; Mouse-Away; Start-Sleep -Milliseconds 300
+    $goneClick = -not (Find-El $hw "Update paused" "Group")
+    $ok = ($leaked.Count -eq 0) -and ($fk.name -ne "Search settings") -and ($sv -notlike "*zz*") -and ($pageK -eq "Home") -and $still -and ($f0.name -ne "Continue") -and $stay -and ($f1.name -eq "Continue") -and ($f2.name -eq "Continue") -and ($f3.name -eq "Continue") -and $goneK -and ($pageAfter -eq "Home") -and ($fs.name -eq "Search settings") -and $again -and $goneClick
+    Check "U" "overlay-keyboard" "The keyboard stays in the screen; Escape does nothing; one Tab reaches Continue" (Verdict $ok) "downloading, with the search focused before it showed: the focus $($stopsK -join ' -> ') (behind the screen: $($leaked.Count)); Ctrl+K and typing left the focus on $(Short $fk) and the search '$sv'; Enter and Escape left the page on '$pageK' and the screen up: $still. Failed: at first $(Short $f0); Escape and Enter left it up: $stay; Tab reached $(Short $f1), Tab again $(Short $f2), Shift+Tab $(Short $f3); Enter on it removed the screen: $goneK (page '$pageAfter'), and Ctrl+K reached $(Short $fs) again. A second failure ($again) went with a real click on Continue: $goneClick"
+  }
+
+  Try-Check "U" "close-with-update" "With an update installing, the window still closes to the tray and opens on the screen again" {
+    [void](Bring-Front $hw)
+    Request "update overlay-restarting"
+    Press F4 @("Alt")
+    $destroyed = $true
+    try { [void](Wait-Until "the window to be destroyed" { [W]::Find([uint32]$script:proc.Id, $WINDOW_TITLE) -eq [IntPtr]::Zero } 15) } catch { $destroyed = $false }
+    $alive = -not $script:proc.HasExited
+    Second-Launch; $script:h = Wait-Window; $hw = $script:h; Start-Sleep -Seconds 1
+    $back = [bool](Find-El $hw "Restarting Scribe$longEllipsis" "Group")
+    Check "U" "close-with-update" "With an update installing, the window still closes to the tray and opens on the screen again" (Verdict ($destroyed -and $alive -and $back)) "Alt+F4 over the 'Restarting Scribe' screen destroyed the window: $destroyed, the shell kept running: $alive; a second launch opened it again on the screen: $back"
+  }
+  $hw = $script:h
+
+  Try-Check "U" "memory" "Memory with the window open, with and without an update pending" {
+    [void](Bring-Front $hw)
+    Request "update idle"; Request "whats-new off"; Mouse-Away; Start-Sleep -Seconds 3
+    [void]$mem.Add((Sample "update run: window open, nothing on offer (after the proofs)"))
+    Request "update available"; Request "whats-new on"; Start-Sleep -Seconds 3
+    [void]$mem.Add((Sample "update run: window open, an update on offer (line and button)"))
+    Request "update overlay-downloading"; Start-Sleep -Seconds 3
+    [void]$mem.Add((Sample "update run: window open, an update installing (the full-window screen)"))
+    Request "update idle"; Request "whats-new off"; Start-Sleep -Seconds 3
+    [void]$mem.Add((Sample "update run: window open, nothing on offer again"))
+    $report.memory.update = $mem
+    $never = $mem[0].privateWorkingSetMb
+    $okM = ($null -ne $never) -and ($never -le 2.7) -and (@($mem | Where-Object { $null -eq $_.privateWorkingSetMb }).Count -eq 0)
+    Check "U" "memory" "Memory with the window open, with and without an update pending" (Verdict $okM) "private working set in MB: $(($mem | ForEach-Object { "$($_.point) $($_.privateWorkingSetMb)" }) -join '; '). The window never opened: $never MB (Stage 3 measured 2.35; this check fails above 2.7)"
+  }
+  Stop-Shell
+}
+
 # =============================================================================
 function Run-Look {
   # Every theme at today's size, beside today's picture.
@@ -514,6 +764,7 @@ function Run-Look {
     Log ("look $pct% ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 5))
   }
   $report.look["scale$pct"] = $pairs
+  Look-Update $h $factor $pct $dir
   # Where the frame's parts are, in logical pixels from the client area's
   # top left, for the comparison with today's (geometry.json).
   $geo = [ordered]@{ entries = @(); windowButtons = @() }
@@ -905,6 +1156,11 @@ function Run-Proofs {
     Check "M" "memory" "Memory with the window never opened, open and closed" (Verdict ($destroyed -and $null -ne $idle.privateWorkingSetMb)) "private working set (Task Manager's Memory column) in MB: never opened $($idle.privateWorkingSetMb); open $($opens -join ', '); closed $($closes -join ', '); 25 s after the last close $($last.privateWorkingSetMb). Private bytes (commit): never opened $($idle.privateBytesMb), first open $($open.privateBytesMb), first closed $($closed.privateBytesMb), last $($last.privateBytesMb). Every close destroyed the window: $destroyed"
   }
   Stop-Shell
+
+  # ---- U: the update screens in the frame ----------------------------------------
+  Save-Report
+  Run-Update-Proofs
+  if ($script:proc) { Stop-Shell }
 
   # ---- F: a start nobody asked to see takes no focus ---------------------------
   Try-Check "F" "no-focus-steal" "Starting the shell leaves the focus where it was" {

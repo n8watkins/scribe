@@ -10,8 +10,20 @@
 //                            what the native window draws until Stage 4;
 //   <out>/geometry.json      where the frame's parts are, in CSS pixels.
 //
+// With --update-states (the engine states the native proofs show, from
+// `scribe-update-proof --states`), also the update screens in the window,
+// in Midnight and Daylight, the page's content hidden as above:
+//
+//   <out>/update/<scene>-<theme>.png   `topbar` (the "What's new" line and
+//                                      the "Update v…" button) and each
+//                                      full-window screen (`overlay-…`);
+//   <out>/update/geometry.json         where their parts are, in CSS pixels.
+//
+// The logo's pulse and the bar's sweep are stopped at the start of their
+// loop on this side (the native window's run on).
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
-//          --width 1120 --height 760 [--scale 1]
+//          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +36,7 @@ const OUT = arg("--out");
 const WIDTH = Number(arg("--width") ?? 1120);
 const HEIGHT = Number(arg("--height") ?? 760);
 const SCALE = Number(arg("--scale") ?? 1);
+const UPDATE_STATES = arg("--update-states");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -135,4 +148,63 @@ for (const theme of THEMES) {
   console.log(`today's frame, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
 }
 writeFileSync(path.join(OUT, "geometry.json"), JSON.stringify(geometry, null, 2));
+
+if (UPDATE_STATES) {
+  const { whatsNew, states } = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
+  const dir = path.join(OUT, "update");
+  mkdirSync(dir, { recursive: true });
+  const scenes = [
+    { name: "topbar", state: "available", whatsNew },
+    ...["overlay-preparing", "overlay-downloading", "overlay-downloading-unsized", "overlay-restarting", "overlay-failed"].map((name) => ({ name, state: name, whatsNew: null })),
+  ];
+  const updateGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of scenes) {
+      if (!states[scene.state]) throw new Error(`No engine state ${scene.state} in ${UPDATE_STATES}`);
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
+      await page.locator(ready).first().waitFor({ timeout: 15000 });
+      await page.evaluate(() => document.fonts.ready);
+      await page.mouse.move(WIDTH - 2, HEIGHT - 2);
+      await page.evaluate(() => {
+        const style = document.createElement("style");
+        style.id = "frame-only";
+        style.textContent = `.view, .view *, .toast-stack, .toast-stack *, .inline-error, .inline-error * { visibility: hidden !important; }
+          .update-overlay-logo, .update-overlay-progress-fill { animation-play-state: paused !important; animation-delay: 0s !important; }`;
+        document.head.append(style);
+        document.getAnimations().forEach((a) => { a.pause(); a.currentTime = 0; });
+      });
+      await page.waitForTimeout(900);
+      await page.screenshot({ path: path.join(dir, `${scene.name}-${theme}.png`) });
+      if (theme === "midnight") {
+        updateGeometry[scene.name] = await page.evaluate(() => {
+          const box = (el) => {
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
+          };
+          return {
+            heading: box(document.querySelector(".topbar h1")),
+            banner: box(document.querySelector(".whats-new-banner")),
+            updateButton: box(document.querySelector(".update-available-button")),
+            start: box(document.querySelector(".topbar-actions .primary-button")),
+            card: box(document.querySelector(".update-overlay-card")),
+            logo: box(document.querySelector(".update-overlay-logo")),
+            title: box(document.querySelector(".update-overlay-title")),
+            progress: box(document.querySelector(".update-overlay-progress")),
+            notes: box(document.querySelector(".update-overlay-notes")),
+            continueButton: box(document.querySelector(".update-overlay-continue")),
+          };
+        });
+      }
+      console.log(`today's update screens, ${scene.name}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(updateGeometry, null, 2));
+}
 await browser.close().catch(() => {});

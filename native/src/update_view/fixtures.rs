@@ -293,14 +293,49 @@ pub fn scene_named(name: &str) -> Option<Scene> {
 }
 
 /// The engine's update state a proof asks for by name: `idle` (nothing on
-/// offer), `available` (a newer release with its notes), or the state of
+/// offer), `available` (a newer release with its notes),
+/// `overlay-failed-again` (a second automatic install that failed for
+/// another reason: "Continue" dismisses one failure only), or the state of
 /// any scene (`overlay-failed`, `panel-msi`, ...).
 pub fn engine_state(name: &str) -> Option<UpdateSnapshot> {
     match name {
         "idle" => Some(snapshot()),
         "available" => Some(offering(NEWER, Some(NOTES))),
+        "overlay-failed-again" => Some(with_activity(
+            offering(NEWER, Some(NOTES)),
+            UpdateActivity::Failed {
+                version: Some(NEWER.to_string()),
+                message: "The update's signature could not be checked.".to_string(),
+                automatic: true,
+            },
+        )),
         _ => scene_named(name)?.model.snapshot().cloned(),
     }
+}
+
+/// The engine states the proofs show, by name, as JSON in the engine's own
+/// form (what today's frontend is fed for the pictures beside the native
+/// window, `native/gallery/web/frame-capture.mjs`), with the version whose
+/// "What's new" card they show.
+pub fn engine_states_json() -> serde_json::Value {
+    let names = [
+        "idle",
+        "available",
+        "overlay-preparing",
+        "overlay-downloading",
+        "overlay-downloading-unsized",
+        "overlay-restarting",
+        "overlay-failed",
+        "overlay-failed-again",
+    ];
+    let states: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .filter_map(|name| {
+            let state = engine_state(name)?;
+            Some((name.to_string(), serde_json::to_value(state).ok()?))
+        })
+        .collect();
+    serde_json::json!({ "whatsNew": CURRENT, "states": states })
 }
 
 /// An update engine for the proofs (`--frame-proof`, `scripts/frame.ps1`):
