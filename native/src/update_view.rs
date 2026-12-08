@@ -1226,10 +1226,13 @@ pub fn show(ui: &UpdateProofWindow, model: &UpdateModel) {
 }
 
 /// Hands the main window's update slots (`FrameSlots`, `ui/frame/slots.slint`)
-/// what they show: the "What's new" line, the top bar's update button and the
-/// full-window screen, each only while there is one.
+/// what they show: the Updates card (General), and the "What's new" line, the
+/// top bar's update button and the full-window screen, each only while there
+/// is one.
 pub fn show_in_frame(ui: &ScribeWindow, model: &UpdateModel) {
     let slots = ui.global::<FrameSlots>();
+    // The Updates card, which General places.
+    slots.set_panel_state(panel_state(&model.panel()));
     match model.banner() {
         Some(banner) => {
             slots.set_banner_state(BannerState {

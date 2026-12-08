@@ -1,0 +1,185 @@
+// The General page (Stage 4 of docs/NATIVE-PHASE3.md): today's `GeneralPage`
+// (app/src/views/pages.tsx), a two-column grid (`.view-grid.general-grid`)
+// of the "App" card (`AppBehaviorSettings`, views/Settings.tsx) and the
+// "Updates" card (`UpdatesPanel`, `ui/update/panel.slint`), built from the
+// kit.
+//
+// The page draws what `GeneralData` (the switches) and `FrameSlots` (the
+// Updates card, which the window keeps whether or not the page is open)
+// hold, and says what the user did through their callbacks; the shell's
+// Rust code (`src/pages/general/show.rs`, `window.rs`) fills them.
+//
+// The two cards are as tall as the taller one (a grid row stretches its
+// items), 8 px apart (6 px in Compact); a window 880 px wide or less puts
+// them one under the other (`@media (max-width: 880px)`). When they do not
+// fit, the page scrolls with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Card, SettingRow, Toggle, InlineNotice, NoticeKind, Button, ButtonKind,
+    ScrollArea,
+} from "../kit/kit.slint";
+import { UpdatesPanel } from "../update/panel.slint";
+import { FrameSlots } from "../frame/slots.slint";
+
+// The "App" card's switches, in today's order.
+export enum GeneralSwitch {
+    launch-at-startup, minimize-to-tray, open-hides, notifications, sounds, developer,
+}
+
+export global GeneralData {
+    // What each switch shows. A switch sets its own value when clicked (at
+    // once, as today's); a refused save sets it back from Rust.
+    in-out property <bool> launch-at-startup;
+    in-out property <bool> minimize-to-tray;
+    in-out property <bool> open-hides;
+    in-out property <bool> notifications;
+    in-out property <bool> sounds;
+    in-out property <bool> developer;
+    // A save is running: every switch waits (`savingSettings`).
+    in property <bool> saving;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+    callback flipped(GeneralSwitch, bool);
+    callback retry();
+}
+
+// One `.settings-row` with its switch at the right.
+component SwitchSetting inherits SettingRow {
+    in property <GeneralSwitch> switch;
+    in-out property <bool> on;
+    Toggle {
+        label: root.label;
+        checked <=> root.on;
+        enabled: !GeneralData.saving;
+        toggled(checked) => {
+            GeneralData.flipped(root.switch, checked);
+        }
+    }
+}
+
+component AppCard inherits Card {
+    title: "App";
+    icon: IconName.sliders;
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.launch-at-startup;
+        label: "Launch at startup";
+        description: "Start Scribe in the tray when you sign in to Windows. Also in the tray menu and in Windows Settings > Apps > Startup.";
+        on <=> GeneralData.launch-at-startup;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.minimize-to-tray;
+        label: "Minimize to tray";
+        description: "Closing the window keeps Scribe in the tray.";
+        on <=> GeneralData.minimize-to-tray;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.open-hides;
+        label: "Open Scribe hotkey hides it";
+        description: "The Open Scribe hotkey also hides this window.";
+        on <=> GeneralData.open-hides;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.notifications;
+        label: "Notifications";
+        description: "A short message when a dictation finishes or fails.";
+        on <=> GeneralData.notifications;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.sounds;
+        label: "Sounds";
+        description: "Play a tone when recording starts and stops.";
+        on <=> GeneralData.sounds;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: GeneralSwitch.developer;
+        label: "Developer settings";
+        description: "Adds a Developer page with diagnostics.";
+        on <=> GeneralData.developer;
+    }
+}
+
+export component GeneralPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: GeneralData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> card-width: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <length> row-height: max(app.preferred-height, updates.content-height);
+    property <length> content: root.top + (root.narrow ? app.preferred-height + root.gap + updates.content-height : root.row-height);
+
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding: the scroll area does too (16 px left
+    // and right, the scroll bar in the right padding's 10 px gutter,
+    // `scrollbar-gutter: stable`; to the window's bottom; and up to the top
+    // bar), so the cards' shadows are cut where today's are, not at the
+    // page's own box.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: GeneralData.error != "";
+            kind: NoticeKind.error;
+            text: GeneralData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    GeneralData.retry();
+                }
+            }
+        }
+        app := AppCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row-height;
+            compact: root.compact;
+        }
+        updates := UpdatesPanel {
+            x: root.left + (root.narrow ? 0px : root.card-width + root.gap);
+            y: root.above + root.top + (root.narrow ? app.preferred-height + root.gap : 0px);
+            width: root.card-width;
+            height: root.narrow ? self.content-height : root.row-height;
+            compact: root.compact;
+            state: FrameSlots.panel-state;
+            check => {
+                FrameSlots.check();
+            }
+            install => {
+                FrameSlots.install();
+            }
+            download => {
+                FrameSlots.download();
+            }
+            view-releases => {
+                FrameSlots.view-releases();
+            }
+            toggle-auto-check(on) => {
+                FrameSlots.toggle-auto-check(on);
+            }
+            toggle-auto-install(on) => {
+                FrameSlots.toggle-auto-install(on);
+            }
+            toggle-beta(on) => {
+                FrameSlots.toggle-beta(on);
+            }
+        }
+    }
+}
