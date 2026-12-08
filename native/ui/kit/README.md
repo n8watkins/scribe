@@ -43,6 +43,9 @@ The window puts one `TooltipLayer` last, so tooltips draw above everything.
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
+Microphone (Stage 4) added `font-size` and `font-weight` to `DropDown` (a `select` takes its label's font: the microphone's is 11 px at 760), let a `SettingRow`'s name wrap (today's `strong` wraps in a narrow row), named its "Off because …" note for a screen reader (today's `role="note"`), and fixed `FlowText` with a link after a paragraph of several lines (each line one line box tall, from the top: the second line used to be drawn far below the paragraph); no golden picture changed.
+A `Disclosure`'s content takes room while closed when its rows have a least height: put them under `if open:` (Microphone's "Advanced timing").
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).

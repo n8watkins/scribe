@@ -30,7 +30,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | GitHub backup, sign-in, restore | shared core | Unverified | Not started | `github_backup.rs`, `github_oauth.rs`, `note_sync.rs`; same code, but the sign-in opens the browser through the per-OS opener. Hands-on run on macOS and Linux would settle it (README calls those builds betas with little hands-on use). |
 | Local AI: transform selection, note analysis | shared core | Differs | Not started | `selection_transform.rs`, `note_analysis.rs`; selection capture is per-OS (`can_capture_selection` in `platform/*`), so Wayland and macOS permission limits apply. |
 | Start and stop sounds, error sound | shared core | Unverified | Not started | `sounds.rs` (cpal, no webview). Only Windows was hand-tried (owner heard it in Scribe Dev); a listen on macOS and Linux would settle it. |
-| Microphone choice, fallback, record and play test | shared core, page in web UI | Same | Not started | `audio.rs`, `test_audio.rs`, `views/Audio.tsx`. |
+| Microphone choice, fallback, record and play test | shared core, page in web UI | Same | Built (Stage 4, the Microphone page) | `audio.rs`, `test_audio.rs`, `views/Audio.tsx`. Slint: `native/src/pages/microphone*` on the real engine (`CoreMicrophone`); the test clip plays through the shell's clip player (History's), not the web view's audio element. See "Microphone, behavior by behavior" below. |
 | Microphone-off detection, cue, notification | shared core | Differs | Not started | `mic_check.rs`, `docs/MICROPHONE-OFF.md`. Muted and privacy-switch reasons come from Windows code (`platform/windows/mic_state.rs`); only Missing, Silent and Lost can fire on macOS and Linux, and messages say "in Windows". The live mute-switch check (silence in the first 0.3 s, 1.5 s of zeros mid-recording) runs on Windows only: it learns each microphone by its endpoint id, and macOS and Linux keys are names or routing aliases (`alsa:default`, `alsa:pipewire`, `alsa:pulse`, `cpal:<index>:<name>`), so there they keep the check at the stop. On macOS the silent message points to the microphone permission instead of a mute switch. A lost microphone mid-recording (stream error, no audio) is handled the same everywhere. |
 | Paste, type out, copy, clipboard restore | shared core | Differs | Not started | `output.rs`, `platform/{windows,macos,linux}.rs`. Windows: direct; macOS: needs Accessibility; Linux: XTEST on X11, RemoteDesktop portal on Wayland, else copy only. |
 | Paste permission prompts | web UI only | Differs | Not needed | macOS Accessibility and Wayland portal grant (`commands/output.rs`, `OutputSettings.tsx`); Windows needs none. |
@@ -60,7 +60,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
-| Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
+| Microphone page | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`MicrophonePage`), `views/Audio.tsx` (`MicrophoneView`: the Input card and the Recording card with Advanced timing); Slint `native/ui/pages/microphone.slint`, `native/src/pages/microphone*` on the real engine (`CoreMicrophone`: today's `patch_settings`, `list_microphones`, `record_test_clip`, `get_test_clip_audio`), proven on the fixture engine. Every behavior and how it compares is in "Microphone, behavior by behavior" below. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
 | Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
@@ -147,6 +147,51 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 | Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
 | Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
+
+## Microphone, behavior by behavior
+
+Every behavior of today's Microphone page (`MicrophonePage` in `views/pages.tsx`, `MicrophoneView` in `views/Audio.tsx`, `Waveform` in `components/transcript.tsx`, `MsInput` and `Toggle` in `components/primitives.tsx`, `SettingRow` and `BlockedNote` in `components/layout.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`), and what the native page does.
+Built in one pass (2026-12-08).
+"Proof" names where it is checked: `H`, `K`, `M` are the Windows proof's groups (`native/scripts/microphone.ps1`), "headless" is `native/tests/microphone.rs`, "unit" is `native/src/pages/microphone/tests.rs`, "pictures" is `native/tests/microphone_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "Chromium" is `native/gallery/web/microphone-compare.mjs` (today's page in headless Chromium beside the golden pictures, every box within 0.26 px), "look" is `microphone.ps1 -Look`.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Two cards side by side, "Input" and "Recording" (`minmax(0, 1.08fr) minmax(270px, 0.92fr)`), 8 px apart in every window size, each as tall as its own content | Done | pictures, Chromium, look |
+| One column in a window 880 px wide or less; the Input card's badge stays at the right of its title | Done | pictures (`narrow`), Chromium |
+| The Compact window's tighter cards and rows | Done | pictures (`compact`), Chromium |
+| The page scrolls when the cards do not fit | Different, as General: the page scrolls under a fixed top bar | pictures (`advanced`) |
+| The badge: Scanning while the devices are read, Ready, Needs attention on an error | Done | H input, H failing, unit, pictures (`error`) |
+| The line under "Input": "Default input device (Realtek(R) Audio)" for the default, the saved device's name without Windows' "Microphone (…)", "-" while unknown, "No microphone found" | Done | H input, H none, unit |
+| That line cut with "…", its whole name in a `title` tooltip | Different: no hover tooltip (a Slint window has none of its own); the whole name is the line's accessible name | not checked |
+| "Your saved microphone isn't connected, so Scribe records with the default microphone instead." (or "the first microphone it finds") | Done | H fallback, unit, pictures (`fallback`) |
+| The error line with Refresh (the devices could not be listed, a test failed, the engine's recording error), which reads the devices again | Done | H failing, H record-fails, headless, unit, pictures (`error`) |
+| The waveform: the pill's rolling bars fed the engine's levels, easing back to rest when the recording ends | Done (the pill's engine, `wave.rs`); the frames run only while the bars move, where today's animation frame runs all the time | unit, pictures (`testing`) |
+| The meter: the level, at least 4%, back to rest when the dictation state leaves Recording (a test clip leaves it where it was, as today) | Done | H level, unit |
+| The Microphone drop-down: "Default input device (…)", then every device as the engine names it, " (default)" after the default one; a saved, connected device is chosen, else the default | Done | H input, unit |
+| Its text at the label's 11 px and 760 (`font: inherit`) | Done (the kit's `DropDown` takes a size and weight) | pictures, Chromium |
+| Choosing saves `selectedMicId` (null for the default), reads the devices again, and waits while a save runs | Done | H choose-mouse, H choose-keys, headless, unit |
+| A device the engine marks unavailable is a disabled option | Not built: the engine never lists one (`is_available` is always true), and the kit's list has no disabled option | |
+| The open list | Different (approved): the kit's own list, not Chromium's | H choose-mouse |
+| Record test: a 1.6 s clip, "Testing..." while it records, off while testing, while the devices are read or after an error | Done | H record-play, headless, unit, pictures (`testing`) |
+| Record test also waits while the top bar's Start or Stop runs (`recordingBusy`) | Different: the native top bar has no busy state, so Record test does not wait on it; the engine refuses a test during a recording and the error line says so | not checked |
+| After a test, the devices and the settings are read again | Done | unit |
+| An off microphone (muted, blocked, missing, silent, lost) adds nothing: the engine already gave its cue and notification | Done | H record-fails, headless, unit |
+| Play test: the last clip, "Playing..." until it ends, off until a test was recorded on this visit of the page | Different: the clip plays through the shell's clip player on cpal, the engine's sound library (owner decision, "Clip playback" in `docs/NATIVE-PHASE3.md`), not the web view's audio element; not heard on a runner, whose player is the fixture's | H record-play, headless, unit |
+| A clip that cannot be played says why under the buttons | Done | not checked |
+| Leaving the page while a clip plays lets it finish | Done (the page does not stop the player) | not checked |
+| Silence trim, Auto-stop on silence, Live transcription: a flip shows at once and saves only that setting; every setting waits while a save runs | Done | H switches, headless, unit |
+| A refused save puts the setting back and shows the error line with Refresh until the next save | Done; the line is on the page above the cards, where today's sits under the top bar for every page (as General) | H save-error, headless, unit |
+| "Advanced timing", closed when the page opens | Done | H advanced, headless |
+| Its seven rows, with "Off because Auto-stop on silence is off.", "Off because Live transcription is off." or "Off because Split on pause is off." under a setting another turns off, which then takes no input | Done | H advanced, headless, unit, pictures (`blocked`) |
+| A long setting name wraps ("Silence stops any recording after (ms)") | Done (the kit's `SettingRow` name wraps) | Chromium (`advanced`) |
+| The millisecond fields: digits only, "≈ 1 min" under them as typed, saved on leaving the field or Enter, kept within their bounds (200 to 10000, 10000 to 25000, 60000 to 3600000, at least 1000, 1, and the shortest recording), an empty field back to the stored value | Done | H fields, headless, unit |
+| Enter in a field leaves it (blur) | Different: Enter saves and the focus stays in the field | H fields |
+| "More" after a description shows the rest of it in its place | Done | H more, headless |
+| "More" is named "More about <setting>" for a screen reader | Different: named "More" (the kit's link); the row it is in is named after the setting | K names |
+| A change made elsewhere (another window, the tray) moves the controls | Done (the engine's `SettingsChanged`) | headless, unit |
+| Each setting found by the settings search (Ctrl+K) | Opens Microphone and says the setting, but does not scroll to it or flash it | not checked |
+| Tab through the page in order | Built: the drop-down, Record test, Play test, the three switches, Advanced timing, then each row's field, "More" and switch | K tab-order |
+| A control Tab reaches below the fold is scrolled into view | Not built (as General) | not checked |
 
 ## Known gaps
 
