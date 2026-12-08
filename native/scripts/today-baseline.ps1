@@ -51,10 +51,11 @@ function Build-App([string]$scale) {
   }
   Push-Location app
   try {
+    # To the log, not into the function's output (the exe's path).
     npm run tauri -- build --no-bundle `
       --config src-tauri/tauri.dev-flavor.conf.json `
       --config src-tauri/tauri.e2e.conf.json `
-      --config $config
+      --config $config | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "The build of today's app failed (scale '$scale')" }
   }
   finally { Pop-Location }
