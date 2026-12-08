@@ -1,0 +1,521 @@
+//! The sidebar's settings search, as today's window has it
+//! (`app/src/lib/settingsSearch.ts`): every searchable setting with the page
+//! that holds it and the words people might type for it, and the scoring
+//! that ranks them. Plain data with no toolkit in it, tested on every
+//! system; a test reads `settingsSearch.ts`, so a setting added there and
+//! not here fails the build.
+#![forbid(unsafe_code)]
+
+use crate::nav::Page;
+
+/// One searchable setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The name shown in the results.
+    pub label: &'static str,
+    /// The page that holds it.
+    pub page: Page,
+    /// The row or panel to show on that page (a setting row's label or a
+    /// panel's title), when it is not `label`.
+    pub target: Option<&'static str>,
+    /// Other words that find it.
+    pub keywords: &'static str,
+}
+
+impl Entry {
+    /// What the page shows when the search lands on it.
+    pub fn target(&self) -> &'static str {
+        self.target.unwrap_or(self.label)
+    }
+}
+
+const fn e(label: &'static str, page: Page, keywords: &'static str) -> Entry {
+    Entry {
+        label,
+        page,
+        target: None,
+        keywords,
+    }
+}
+
+const fn t(label: &'static str, page: Page, target: &'static str, keywords: &'static str) -> Entry {
+    Entry {
+        label,
+        page,
+        target: Some(target),
+        keywords,
+    }
+}
+
+use Page::*;
+
+/// `SETTINGS_INDEX`, in its order (which follows the sidebar).
+pub const INDEX: &[Entry] = &[
+    t(
+        "Your stats",
+        Home,
+        "Your stats",
+        "statistics words per minute wpm count today total speed",
+    ),
+    t(
+        "Last transcript",
+        Home,
+        "Last transcript",
+        "buffer paste again copy recent dictation",
+    ),
+    t(
+        "Past dictations and notes",
+        History,
+        "History",
+        "history transcripts search notes archive combine",
+    ),
+    e(
+        "Transcribe a file",
+        TranscribeFile,
+        "audio video recording mp3 wav mp4 meeting import upload",
+    ),
+    e(
+        "After dictation",
+        Dictation,
+        "paste insert type output auto-insert copy clipboard save cursor",
+    ),
+    e(
+        "Insert method",
+        Dictation,
+        "paste clipboard type out keystrokes restore terminal remote desktop",
+    ),
+    e(
+        "Show floating pill",
+        Dictation,
+        "overlay indicator status bubble widget",
+    ),
+    e(
+        "Pill style",
+        Dictation,
+        "pill display mode waveform visualizer dot live text",
+    ),
+    e(
+        "Custom words",
+        Words,
+        "context hint vocabulary names jargon spelling dictionary prompt terms expect budget",
+    ),
+    e(
+        "Replacements",
+        Words,
+        "replace substitute autocorrect say get dictionary find fix",
+    ),
+    e("Remove filler words", Words, "um uh er hmm filler cleanup"),
+    e("Filler words", Words, "um uh er hmm list"),
+    e(
+        "Pause before removing (ms)",
+        Words,
+        "filler threshold milliseconds ms",
+    ),
+    e(
+        "Microphone",
+        Microphone,
+        "mic input device headset level test record playback",
+    ),
+    e("Silence trim", Microphone, "quiet trim cut"),
+    e(
+        "Auto-stop on silence",
+        Microphone,
+        "hands-free stop pause end automatically",
+    ),
+    e(
+        "Live transcription",
+        Microphone,
+        "real-time streaming incremental background",
+    ),
+    e(
+        "Auto-stop pause (ms)",
+        Microphone,
+        "silence milliseconds ms timing advanced",
+    ),
+    e(
+        "Split on pause",
+        Microphone,
+        "phrase segment sentence timing advanced",
+    ),
+    e(
+        "Pause before splitting (ms)",
+        Microphone,
+        "phrase segment milliseconds ms timing advanced",
+    ),
+    e(
+        "Longest phrase (ms)",
+        Microphone,
+        "phrase segment maximum length milliseconds ms timing advanced",
+    ),
+    e(
+        "Shortest recording (ms)",
+        Microphone,
+        "minimum duration length too short milliseconds ms advanced",
+    ),
+    e(
+        "Silence stops any recording after (ms)",
+        Microphone,
+        "maximum duration length long limit hold-to-talk stuck key minutes milliseconds ms advanced",
+    ),
+    e(
+        "Hard stop (ms)",
+        Microphone,
+        "maximum duration length limit cap ceiling safety stuck key forgotten minutes milliseconds ms advanced",
+    ),
+    e(
+        "Models",
+        ModelsLanguage,
+        "whisper download speech model accuracy speed size",
+    ),
+    e(
+        "Language",
+        ModelsLanguage,
+        "spoken multilingual english spanish french german auto-detect",
+    ),
+    e(
+        "Translate to English",
+        ModelsLanguage,
+        "translation multilingual",
+    ),
+    e(
+        "Use GPU acceleration",
+        ModelsLanguage,
+        "gpu graphics card vulkan speed fast cpu",
+    ),
+    e(
+        "Keep the speech model loaded",
+        ModelsLanguage,
+        "memory ram graphics gpu vram commit unload loaded idle warm instant startup model engine",
+    ),
+    e(
+        "Unload the model after",
+        ModelsLanguage,
+        "memory ram graphics gpu unload idle minutes timeout delay model engine",
+    ),
+    e(
+        "Hotkeys",
+        Hotkeys,
+        "shortcut shortcuts keyboard keys bindings rebind reset",
+    ),
+    e("Hold to talk", Hotkeys, "push-to-talk hotkey shortcut ptt"),
+    e(
+        "Toggle dictation",
+        Hotkeys,
+        "start stop hands-free hotkey shortcut backquote tilde",
+    ),
+    e(
+        "Paste last transcript",
+        Hotkeys,
+        "paste again hotkey shortcut buffer",
+    ),
+    e(
+        "Open Scribe",
+        Hotkeys,
+        "show window dashboard hotkey shortcut",
+    ),
+    e(
+        "Discard recording",
+        Hotkeys,
+        "cancel abort hotkey shortcut escape",
+    ),
+    t(
+        "Transform selection hotkey",
+        Hotkeys,
+        "Transform selection",
+        "rewrite ai shortcut",
+    ),
+    e(
+        "Use local AI",
+        LocalAi,
+        "ai llm lm studio ollama on off enable notes analysis transform summary",
+    ),
+    e(
+        "Server address",
+        LocalAi,
+        "endpoint url port lm studio ollama openai",
+    ),
+    t("AI model", LocalAi, "Model", "llm local model name"),
+    e(
+        "Analysis prompt",
+        LocalAi,
+        "notes summary action items instruction",
+    ),
+    e(
+        "Transform selection",
+        LocalAi,
+        "rewrite selected text edit ai instruction grammar translate",
+    ),
+    t(
+        "GitHub account",
+        GitHubBackup,
+        "Connection",
+        "sign in login connect disconnect sync backup",
+    ),
+    e("Repository", GitHubBackup, "repo github backup sync"),
+    e("Back up notes", GitHubBackup, "sync notes github backup"),
+    e(
+        "Back up all transcripts",
+        GitHubBackup,
+        "sync history github backup",
+    ),
+    e(
+        "Keep history",
+        YourData,
+        "save history privacy transcripts off",
+    ),
+    e(
+        "Keep dictations for",
+        YourData,
+        "transcript retention delete days auto-delete cleanup privacy",
+    ),
+    e(
+        "Keep notes for",
+        YourData,
+        "notes retention delete days auto-delete cleanup",
+    ),
+    e(
+        "Save audio clips",
+        YourData,
+        "raw audio recordings privacy keep playback wav",
+    ),
+    t(
+        "Folders on this device",
+        YourData,
+        "On this device",
+        "folder location path logs models data directory local",
+    ),
+    e(
+        "Export to a file",
+        YourData,
+        "export download markdown csv json backup",
+    ),
+    e(
+        "Restore from a backup",
+        YourData,
+        "import restore json backup",
+    ),
+    t(
+        "Delete data",
+        YourData,
+        "On this device",
+        "delete clear erase wipe remove history buffer",
+    ),
+    e(
+        "Color theme",
+        Appearance,
+        "theme dark light colors midnight pewter custom look",
+    ),
+    e(
+        "Pill colors",
+        Appearance,
+        "floating pill color waveform note background",
+    ),
+    e(
+        "Window size",
+        Appearance,
+        "default size resize window compact standard large preset",
+    ),
+    e(
+        "Launch at startup",
+        General,
+        "boot windows start login autostart sign in startup apps restart reboot tray",
+    ),
+    e("Minimize to tray", General, "tray system close background"),
+    e(
+        "Open Scribe hotkey hides it",
+        General,
+        "dashboard toggle minimize window hotkey shortcut",
+    ),
+    e("Notifications", General, "toasts alerts messages popups"),
+    e("Sounds", General, "tones beep audio cue chime"),
+    e("Developer settings", General, "debug diagnostics advanced"),
+    e(
+        "Updates",
+        General,
+        "update version install upgrade automatic check release",
+    ),
+    e(
+        "Release notes",
+        About,
+        "what's new whats new changelog changes version history",
+    ),
+    t(
+        "Copy diagnostics",
+        About,
+        "Diagnostics",
+        "bug report support logs troubleshoot debug problem error",
+    ),
+];
+
+/// How many results the list shows (`searchSettings`' `limit`).
+pub const LIMIT: usize = 8;
+
+/// The lowercased words of `text`, split on anything that is not a letter
+/// or a digit.
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// How well `query` matches `entry`, or 0 when it does not (`scoreEntry`):
+/// every word of the query must start a word of the label, the keywords or
+/// the page's name, and matches on the label rank above the others.
+pub fn score(entry: &Entry, query: &str) -> u32 {
+    let query_words = words(query);
+    if query_words.is_empty() {
+        return 0;
+    }
+    let label_words = words(entry.label);
+    let mut other_words = words(entry.keywords);
+    other_words.extend(words(entry.page.label()));
+    let mut score = 0;
+    for q in &query_words {
+        score += if label_words.iter().any(|w| w == q) {
+            30
+        } else if label_words.iter().any(|w| w.starts_with(q.as_str())) {
+            20
+        } else if other_words.iter().any(|w| w == q) {
+            12
+        } else if other_words.iter().any(|w| w.starts_with(q.as_str())) {
+            8
+        } else {
+            return 0;
+        };
+    }
+    let label = entry.label.to_lowercase();
+    let phrase = query.trim().to_lowercase();
+    if label == phrase {
+        score += 50;
+    } else if label.starts_with(&phrase) {
+        score += 25;
+    }
+    score
+}
+
+/// The settings that match `query`, best first, at most [`LIMIT`]; ties
+/// keep the index's order (`searchSettings`). Settings on a page the
+/// sidebar does not show are left out, so a result always lands somewhere
+/// (today's index has none on the Developer page).
+pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
+    let mut hits: Vec<(u32, usize, &'static Entry)> = INDEX
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| crate::nav::shown(entry.page, developer))
+        .map(|(position, entry)| (score(entry, query), position, entry))
+        .filter(|(score, _, _)| *score > 0)
+        .collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter()
+        .take(LIMIT)
+        .map(|(_, _, entry)| entry)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SETTINGS_SEARCH_TS: &str = include_str!("../../app/src/lib/settingsSearch.ts");
+
+    fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+        let start = line.find(&format!("{key}: \""))? + key.len() + 3;
+        let end = start + line[start..].find('"')?;
+        Some(&line[start..end])
+    }
+
+    #[test]
+    fn the_index_is_todays() {
+        let index_ts = &SETTINGS_SEARCH_TS[SETTINGS_SEARCH_TS
+            .find("export const SETTINGS_INDEX")
+            .unwrap()
+            ..SETTINGS_SEARCH_TS.find("function words").unwrap()];
+        let today: Vec<(String, String, Option<String>, String)> = index_ts
+            .lines()
+            .filter_map(|line| {
+                Some((
+                    field(line, "label")?.to_string(),
+                    field(line, "page")?.to_string(),
+                    field(line, "target").map(str::to_string),
+                    field(line, "keywords").unwrap_or_default().to_string(),
+                ))
+            })
+            .collect();
+        let ours: Vec<(String, String, Option<String>, String)> = INDEX
+            .iter()
+            .map(|entry| {
+                (
+                    entry.label.to_string(),
+                    entry.page.label().to_string(),
+                    entry.target.map(str::to_string),
+                    entry.keywords.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(ours.len(), today.len());
+        for (ours, today) in ours.iter().zip(&today) {
+            assert_eq!(ours, today);
+        }
+    }
+
+    fn labels(query: &str) -> Vec<&'static str> {
+        search(query, false)
+            .iter()
+            .map(|entry| entry.label)
+            .collect()
+    }
+
+    // The cases of `app/src/lib/settingsSearch.test.ts`, which pin the
+    // ranking the sidebar shows.
+    #[test]
+    fn the_ranking_is_todays() {
+        assert_eq!(labels("launch at startup")[0], "Launch at startup");
+        assert_eq!(labels("LANGUAGE")[0], "Language");
+        assert_eq!(labels("trans ret"), ["Keep dictations for"]);
+        assert!(labels("gpu").contains(&"Use GPU acceleration"));
+        for wanted in ["After dictation", "Insert method"] {
+            assert!(labels("clipboard").contains(&wanted));
+        }
+        for wanted in ["After dictation", "Paste last transcript"] {
+            assert!(labels("paste").contains(&wanted));
+        }
+        assert_eq!(
+            labels("retention"),
+            ["Keep dictations for", "Keep notes for"]
+        );
+        for wanted in ["Delete data", "Keep dictations for", "Keep notes for"] {
+            assert!(labels("delete").contains(&wanted));
+        }
+        assert!(labels("dark").contains(&"Color theme"));
+        assert!(labels("ollama").contains(&"Use local AI"));
+        for query in ["hotkey", "shortcut"] {
+            assert!(labels(query).contains(&"Hold to talk"));
+            assert!(labels(query).contains(&"Toggle dictation"));
+        }
+        assert_eq!(labels("shortcut")[0], "Hotkeys");
+        assert!(labels("retention zebra").is_empty());
+        assert_eq!(labels("notes retention"), ["Keep notes for"]);
+        assert!(labels("").is_empty());
+        assert!(labels("   ").is_empty());
+        assert!(labels("--").is_empty());
+        assert_eq!(labels("e").len(), LIMIT);
+        assert_eq!(search("minimize", false)[0].page, Page::General);
+        assert_eq!(search("diagnostics", false)[0].target(), "Diagnostics");
+    }
+
+    #[test]
+    fn every_word_must_match() {
+        let entry = INDEX
+            .iter()
+            .find(|e| e.label == "Minimize to tray")
+            .unwrap();
+        assert!(score(entry, "minimize tray") > score(entry, "tray"));
+        assert_eq!(score(entry, "minimize nothing"), 0);
+        // The exact label ranks above a label that only starts with it.
+        let mic = INDEX.iter().find(|e| e.label == "Microphone").unwrap();
+        assert_eq!(score(mic, "microphone"), 30 + 50);
+        assert_eq!(score(mic, "micro"), 20 + 25);
+    }
+}

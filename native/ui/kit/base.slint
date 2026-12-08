@@ -9,7 +9,7 @@ export enum IconName {
     none, mic, square, copy, external-link, clipboard-paste, trash, search, check, alert,
     sparkles, x, minus, play, info, chevron-down, calendar, plus, refresh, folder-open,
     gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
-    palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen,
+    palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -63,6 +63,8 @@ export component Icon {
         : root.name == IconName.circle-alert ? @image-url("icons/circle-alert.svg")
         : root.name == IconName.repeat ? @image-url("icons/repeat-2.svg")
         : root.name == IconName.notebook-pen ? @image-url("icons/notebook-pen.svg")
+        : root.name == IconName.eraser ? @image-url("icons/eraser.svg")
+        : root.name == IconName.download ? @image-url("icons/download.svg")
         : @image-url("icons/circle-check.svg");
     }
 }
@@ -116,6 +118,12 @@ export component Label {
         font-weight: root.font-weight;
         font-italic: root.italic;
         color: root.color;
+        // `Theme.text-stroke`, on regular text only: bold text already
+        // has today's weight (measured, Stage 3). A zero width would be a
+        // hairline, so no stroke at all then.
+        stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? root.color : transparent;
+        stroke-width: Theme.text-stroke;
+        stroke-style: center;
         letter-spacing: root.letter-spacing;
         horizontal-alignment: root.horizontal-alignment;
         vertical-alignment: top;
@@ -154,6 +162,9 @@ export component WrapLabel {
         font-weight: root.font-weight;
         font-italic: root.italic;
         color: root.color;
+        stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? root.color : transparent;
+        stroke-width: Theme.text-stroke;
+        stroke-style: center;
         horizontal-alignment: root.horizontal-alignment;
         vertical-alignment: top;
         line-height-factor: root.line-height / (Theme.ascent + Theme.descent);

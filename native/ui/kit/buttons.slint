@@ -36,7 +36,14 @@ export component Pressable {
         focus-on-click: false;
         focus-on-tab-navigation: root.tab-stop;
         focus-gained(reason) => {
-            root.keyboard = reason != FocusReason.pointer-click && !root.clicking;
+            // The window coming back to the front gives the focus back to
+            // the control that had it: the ring shows again only if it was
+            // showing (Chromium's `:focus-visible` too). Without this, a
+            // clicked title bar button wore the ring after the window was
+            // minimized and restored (Stage 3 proof).
+            if reason != FocusReason.window-activation {
+                root.keyboard = reason != FocusReason.pointer-click && !root.clicking;
+            }
             root.clicking = false;
         }
         key-pressed(event) => {

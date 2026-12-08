@@ -6,7 +6,8 @@ There is no Tauri and no web view in it.
 
 Stage 1a of Phase 3 (`docs/NATIVE-PHASE2.md` names the phases) made it: the proof that the engine runs under a native shell, with one window that shows live engine state.
 Stage 2 added the floating pill and the tray icon with its menu, both on the real engine (`docs/NATIVE-PHASE3.md`, "Stage 2 results").
-The main window and every page are later stages.
+Stage 3 added the main window's frame: the title bar, the sidebar, the settings search, the pop-up dialogs, closing to the tray and the saved place and size ("Stage 3 results").
+Every page is an empty, titled placeholder until Stage 4.
 Nothing here ships to users, and `release.yml` does not build it.
 
 macOS and Linux keep the Tauri app.
@@ -17,23 +18,25 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | Path | What |
 |---|---|
 | `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
-| `build.rs` | Compiles `ui/status.slint`, and fixes the version and flavor the shell reports. |
+| `build.rs` | Compiles `ui/shell.slint`, and fixes the version and flavor the shell reports. |
 | `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
 | `src/state.rs` | What the window shows, kept up to date from engine events. |
-| `src/window.rs`, `src/win.rs` | The Slint window, and the Windows calls that show and hide it (and the pill) without taking the focus; the subclass that keeps the pill's tool window style when winit rewrites it. |
+| `src/window.rs`, `src/win.rs` | The main window: built when it opens and destroyed when it closes, where it goes on screen, its theme, its pages, search and dialogs, and what closing it does. The Windows calls that show and hide it (and the pill) without taking the focus, the monitors' work areas, and the subclass that keeps the pill's tool window style when winit rewrites it. |
+| `ui/frame/`, `src/nav.rs`, `src/settings_search.rs`, `src/placement.rs` | The main window's frame (`frame.slint`: the title bar, the sidebar, the search, the dialogs, and in `slots.slint` the update screens' places, filled with Stage 5's "What's new" line, an "Update v…" button and the full-window update screen, which keeps the keyboard inside it); its pages and routes, its settings search, and its size and place, each copied from today's window and tested against it. |
 | `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
 | `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
 | `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
 | `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
-| `ui/status.slint` | The Stage 1a window. |
 | `ui/proofs.slint`, `src/proof.rs` | The Stage 1c proof screen (`--proof-screen`): a History-like list, a search field and an editor on fixture rows, built from the kit. See "The Windows proofs" below. |
 | `ui/shell.slint` | Exports every window: a build script compiles one Slint file into the crate. |
 | `scripts/dictation.ps1` | CI's hands-off dictation through the pill and the tray, with the test-only audio input (`--features e2e-audio`). It refuses to run anywhere but a GitHub-hosted runner. See "The Windows proofs" below. |
 | `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
+| `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse, and (`-Look`) its pictures beside today's. It refuses to run anywhere but a GitHub-hosted runner. |
 | `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
+| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
 
 ## It runs only in a data folder of its own
@@ -74,7 +77,6 @@ A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a rem
 ## The 19 `Host` calls
 
 Real means the call does on this shell what it does on the Tauri shell.
-Partial means it works for the one window Stage 1a has.
 Stub means a clearly named function that does nothing or refuses.
 
 | # | Call | State | What it does here |
@@ -85,9 +87,9 @@ Stub means a clearly named function that does nothing or refuses.
 | 4 | `update_tray_status` | Real | The tray tooltip's status word ("Scribe Dev - Recording"), also shown in the window. |
 | 5 | `update_engine_summary` | Real | The tray tooltip's speech-model line, also shown in the window. |
 | 6 | `sync_settings` | Real | The tray menu's "Launch at startup" check mark follows the stored setting. |
-| 7 | `open_dashboard` | Partial | Brings the one window to the front. The route is ignored: there are no pages yet. |
-| 8 | `toggle_dashboard` | Partial | Hides the one window when it is in front, else brings it to the front. |
-| 9 | `main_window_logical_size` | Real | The window's inner size, kept up to date by the window itself. |
+| 7 | `open_dashboard` | Real | Opens the main window in front, on the route's page (Home when none is named). The pages are placeholders until Stage 4. |
+| 8 | `toggle_dashboard` | Real | Closes the main window to the tray when it is in front, else opens it in front on Home. |
+| 9 | `main_window_logical_size` | Real | The open window's inner size, kept up to date by the window itself; none while it is closed. |
 | 10 | `app_version` | Real | Fixed at build time: `SCRIBE_NATIVE_VERSION`, else the engine crate's version. |
 | 11 | `exit` | Real | Asks the event loop to end; the exit path then runs `Core::shutdown`. Callable from any thread. |
 | 12 | `open_path` | Real | `scribe_desktop::open::path`. |
@@ -99,7 +101,7 @@ Stub means a clearly named function that does nothing or refuses.
 | 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
 | 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
 
-Fifteen are real (three of them only with `--hotkeys`), two are partial and two are stubs.
+Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
 
 ## Known gaps
 
@@ -115,8 +117,8 @@ Fifteen are real (three of them only with `--hotkeys`), two are partial and two 
   The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
-- Closing the status window still quits the shell, though the tray is there now: closing to the tray comes with the main window frame (Stage 3).
-- The tray's "Open History" and "Settings" bring the one window forward; the route is ignored until there are pages.
+- The main window's pages are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
+- The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
   The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
 - The pill saves its position after a drag only.
@@ -164,7 +166,7 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 ## The Windows proofs
 
 Stage 1c (`docs/NATIVE-PHASE3.md`) proves on a hosted Windows runner what the Slint trial left open.
-The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with three jobs; the third, Dictation, is Stage 2's.
+The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)", with four jobs; Dictation is Stage 2's and Frame Stage 3's.
 
 - **Window** builds the release exe and runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
   It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
@@ -176,6 +178,10 @@ The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"
   The icon is found where a person finds it: on the taskbar, or under "Show Hidden Icons", which the run opens with a click (Windows puts a new app's icon there, and reports that arrow's place for it, so `Shell_NotifyIconGetRect` cannot be clicked on).
   It is right-clicked there and the menu's items are clicked; the menu is read through Windows (`MN_GETHMENU`).
   Only when the taskbar shows no button for the icon is the menu opened with the message Windows sends the icon's window for a right click, and the report says so; the first menu check accepts only a real right-click.
+
+- **Frame** builds the release exe and runs `scripts/frame.ps1` on the main window with real keys and mouse, read back through UI Automation and the screen: the title bar (drag, double click, minimize, maximize, the close button's hover, a resize from the edge), every sidebar entry by keyboard and by mouse, the settings search, the dialogs, closing to the tray with the memory before, open and after, reopening where and how it was, a window last on a monitor that is gone, a start that takes no focus, 100, 125 and 150 percent, and High Contrast.
+  It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-frame` artifact, and fails when a check fails.
+  The Look job also draws the frame in all seven themes at today's size, at 100 and 150 percent, beside today's window (`gallery/web/frame-capture.mjs`, then `frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
 
 `gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
 
@@ -193,6 +199,7 @@ To have the open proof window told its scale changed, as a move to another monit
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
+| `--frame-proof` | The main window also takes requests from `frame-request.txt` in the data folder (a theme, a size, a page, a dialog, an update state, a "What's new" card), for `scripts/frame.ps1`. Its update screens run on the fixture update engine (`update_view::fixtures::FixtureEngine`), never the network, which writes the commands it hears to `update-calls.txt`. |
 | `--proof-screen` | The Stage 1c proof screen is this copy's window. Closing it destroys the window and leaves the shell running; `show` from a second launch opens it again; with `--minimized` it starts closed. |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 

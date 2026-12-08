@@ -1,0 +1,41 @@
+// Wrapping text for the update screens: the kit's `WrapLabel` with one
+// change. A word-wrapped Slint text that is given exactly N lines of height
+// sometimes draws N - 1 lines and an ellipsis (its line pitch is a float a
+// hair above the CSS line box), which showed as cut-off release notes. The
+// text here gets a quarter line more height than the box has, which never
+// shows (nothing is drawn below the last line) and never allows an extra
+// line.
+import { Theme } from "../kit/kit.slint";
+
+export component WrapText {
+    in property <string> text;
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
+    in property <brush> color: Theme.p.text;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <float> line-height: Theme.line-height;
+    property <length> line: root.font-size * root.line-height;
+    // Wraps at any width it is given: a long sentence must never make the
+    // card wider than its window.
+    min-width: 0px;
+    preferred-width: t.preferred-width;
+    min-height: root.line;
+    preferred-height: floor(t.preferred-height / root.line + 0.01) * root.line;
+    t := Text {
+        x: 0;
+        y: Theme.baseline-shift(root.font-size, root.line);
+        width: root.width;
+        height: root.height + root.line * 0.25;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.color;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: top;
+        line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
+        overflow: elide;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}

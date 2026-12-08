@@ -1,0 +1,87 @@
+// "What's new in 0.19" (`WhatsNewBanner` in `ReleaseNotes.tsx`,
+// `.whats-new-banner` in `release-notes.css`): one slim line in the title
+// bar row, shown once after an update, which never moves the page under it.
+// The frame decides where it sits (today: 16 px after the page title, taking
+// the free space) and whether it shows (`BannerState` is only handed over
+// while a card is pending).
+import { Theme, Icon, IconName, Label, LinkButton, Pressable, FocusRing } from "../kit/kit.slint";
+import { BannerState } from "types.slint";
+
+export component WhatsNewBanner {
+    in property <BannerState> state;
+    // "See what changed": opens About's release notes. The banner is
+    // dismissed along with it, as today's is.
+    callback open;
+    callback dismiss;
+    height: 26px;
+    preferred-width: 1px + 10px + 14px + 8px + message.preferred-width + 8px + more.preferred-width + 8px + 22px + 3px + 1px;
+    min-width: self.preferred-width;
+    accessible-role: groupbox;
+    accessible-label: root.state.text;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: root.height / 2;
+        border-color: Theme.p.accent-soft;
+        background: Theme.p.accent-glow;
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 4px;
+        padding-top: 1px;
+        padding-bottom: 1px;
+        spacing: 8px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            name: IconName.sparkles;
+            size: 14px;
+            colorize: Theme.p.accent-bright;
+        }
+        message := Label {
+            y: (parent.height - self.height) / 2;
+            text: root.state.text;
+            font-size: Theme.text-small;
+            color: Theme.p.text-secondary;
+            overflow: clip;
+        }
+        more := LinkButton {
+            y: (parent.height - self.height) / 2;
+            text: "See what changed";
+            font-size: Theme.text-small;
+            clicked => {
+                root.open();
+            }
+        }
+        close := Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: press.hovered ? rgba(148, 163, 184, 0.16) : transparent;
+            accessible-role: button;
+            accessible-label: "Dismiss what's new";
+            accessible-action-default => { press.clicked(); }
+            forward-focus: press;
+            animate background { duration: Theme.quick; easing: ease; }
+            press := Pressable {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    root.dismiss();
+                }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: IconName.x;
+                    size: 13px;
+                    colorize: press.hovered ? Theme.p.text : Theme.p.text-muted;
+                }
+                FocusRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: press.focus-visible;
+                    radius: 11px;
+                }
+            }
+        }
+    }
+}
