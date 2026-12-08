@@ -70,6 +70,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -346,7 +347,7 @@ function Sample([string]$point) {
 $script:target = $null
 function Start-Target {
   $info = Join-Path $work "target.json"
-  $script:targetProc = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", (Resolve-Path "app\e2e\windows\target.ps1").Path, "-Title", "Stand-in app", "-InfoPath", $info, "-Left", "40", "-Top", "40")
+  $script:targetProc = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", (Resolve-Path "app\e2e\windows\target.ps1").Path, "-Title", "Scribe-stand-in-app", "-InfoPath", $info, "-Left", "40", "-Top", "40")
   $json = Wait-Until "the stand-in app" { if (Test-Path $info) { Get-Content -Raw $info } } 60
   $script:target = $json | ConvertFrom-Json
   Log "stand-in app: form $($script:target.form), text box $($script:target.box)"
@@ -377,13 +378,28 @@ try {
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
 
+  # ---- the taskbar the tray icon lives in ---------------------------------------
+  # A runner's session may have no Explorer shell, and so no notification
+  # area: Windows then refuses every tray icon. This throwaway runner gets
+  # one, as a person's desktop has.
+  $report.machine.explorerRunning = [bool](Get-Process explorer -ErrorAction SilentlyContinue)
+  $report.machine.taskbarAtStart = [bool]([W]::FindWindow("Shell_TrayWnd", $null) -ne [IntPtr]::Zero)
+  if (-not $report.machine.taskbarAtStart) {
+    Start-Process explorer.exe
+    try { Wait-Until "the taskbar" { [W]::FindWindow("Shell_TrayWnd", $null) -ne [IntPtr]::Zero } 60 | Out-Null; Start-Sleep -Seconds 5 } catch { Note "no taskbar after starting Explorer: the tray checks will fail" }
+  }
+  $report.machine.taskbar = [bool]([W]::FindWindow("Shell_TrayWnd", $null) -ne [IntPtr]::Zero)
+  Log "Explorer running at start: $($report.machine.explorerRunning); taskbar at start: $($report.machine.taskbarAtStart); taskbar now: $($report.machine.taskbar)"
+
   # ---- start as at sign-in: the engine and the tray, no window ----------------
   Start-Shell @("--minimized")
   Try-Check "M" "idle" "Memory at idle: engine and tray, no window, pill never made" {
     Start-Sleep -Seconds 8
     $m = Sample "idle, started as at sign-in"
-    $windows = @($m.windows | Where-Object { $_.EndsWith("|1") })
-    Check "M" "idle" "Memory at idle: engine and tray, no window, pill never made" (Verdict ((-not $m.pillMade) -and $windows.Count -eq 0 -and $null -ne $m.privateWorkingSetMb)) "private working set $($m.privateWorkingSetMb) MB, private bytes $($m.privateBytesMb) MB; visible windows: $($windows.Count) ($($windows -join '; ')); pill made: $($m.pillMade); the speech engine apart: $(($m.speechProcesses | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
+    # The shell's own windows a person could see (its hidden helper windows,
+    # winit's event target and the single-copy guard's, are not).
+    $windows = @($m.windows | Where-Object { $_.EndsWith("|1") -and ($_.StartsWith("Scribe Dev (native shell)|") -or $_.StartsWith("$PILL_TITLE|")) })
+    Check "M" "idle" "Memory at idle: engine and tray, no window, pill never made" (Verdict ((-not $m.pillMade) -and $windows.Count -eq 0 -and $null -ne $m.privateWorkingSetMb)) "private working set $($m.privateWorkingSetMb) MB, private bytes $($m.privateBytesMb) MB; windows on screen: $($windows.Count); every top-level window: $($m.windows -join '; '); pill made: $($m.pillMade); the speech engine apart: $(($m.speechProcesses | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
   }
 
   # ---- T: the tray -------------------------------------------------------------
