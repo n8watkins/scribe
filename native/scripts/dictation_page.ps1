@@ -1,0 +1,380 @@
+# The Stage 4 proofs of the native Dictation page (docs/NATIVE-PHASE3.md,
+# Stage 4; docs/PARITY.md, "Dictation, behavior by behavior"), on a hosted
+# Windows runner: the release exe's real window on the fixture Dictation
+# engine (`--frame-proof`: settings kept in memory, every command it hears
+# written to dictation-page-calls.txt), driven with real keys and mouse
+# (SendInput) and read back through UI Automation and the screen.
+#
+# The page's files are named `dictation_page` (scripts/dictation.ps1 is
+# Stage 2's real dictation through the pill and the tray, not this page).
+#
+#   D  every behavior of today's page: "After dictation" by mouse and by the
+#      arrow keys (the Insert method row comes and goes with it), the insert
+#      method's list by mouse and by keyboard, the pill's switch and its
+#      style, a refused save with the error line and Refresh, each reaching
+#      the engine with today's settings patch;
+#   K  every control reached by Tab in today's order, and every control
+#      named for a screen reader;
+#   M  memory: the page open, after leaving it and after closing the window.
+#
+# With -Look it draws the page in each pictured state beside today's
+# (-Today\dictation_page, from native/gallery/web/frame-capture.mjs) in
+# Midnight and Daylight instead, and measures every box against today's.
+#
+# For a throwaway CI runner only: it takes the keyboard, the mouse and the
+# foreground. It refuses to run anywhere else.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\dictation_page.ps1 `
+#     -Exe native\target\release\scribe-native.exe -Out dictation_page-out
+#
+# Writes to -Out: report.json (every check with pass, fail or not-run and its
+# evidence, and the memory), pictures, accessibility trees and the shell's
+# logs. Exits 1 when a check failed, unless -ReportOnly.
+param(
+  [Parameter(Mandatory)] [string]$Exe,
+  [string]$Out = "dictation_page-out",
+  [switch]$Look,
+  [string]$Today = "",
+  [string]$Scale = "1",
+  [int]$Width = 1120,
+  [int]$Height = 760,
+  # With -Look: the native page's exact boxes (tests/dictation_page_pictures.rs
+  # with SCRIBE_DICTATION_PAGE_PICTURES and SCRIBE_DICTATION_PAGE_FONT=system).
+  [string]$NativeGeometry = "",
+  [switch]$ReportOnly,
+  [int]$LimitSeconds = 1800
+)
+$ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true") { throw "dictation_page.ps1 takes the keyboard, the mouse and the screen: it runs on a GitHub-hosted runner only" }
+
+$exePath = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force $Out | Out-Null
+$out = (Resolve-Path $Out).Path
+$work = Join-Path $env:RUNNER_TEMP ("scribe-native-dictation-page-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+New-Item -ItemType Directory -Force $work | Out-Null
+$started = Get-Date
+$WINDOW_TITLE = "Scribe Dev"
+$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+$LOG_NAME = "dictation_page.log"
+$report = [ordered]@{
+  machine = [ordered]@{}
+  checks = New-Object System.Collections.ArrayList
+  memory = New-Object System.Collections.ArrayList
+  look = [ordered]@{}
+  notes = New-Object System.Collections.ArrayList
+}
+. (Join-Path $PSScriptRoot "proof-kit.ps1")
+
+# ---- the page ------------------------------------------------------------------
+$METHOD_SAID = "Scribe pastes the text, then puts back whatever was on your clipboard. Dictations stay out of Windows clipboard history."
+function Calls { $f = Join-Path $script:dataDir "dictation-page-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
+function Heard([string]$call, [int]$count = 1) {
+  try { [void](Wait-Until "the Dictation engine to hear '$call'" { @(Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
+}
+function Last-Call { $c = @(Calls); if ($c.Count) { $c[-1] } else { "" } }
+function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $e; Click-At $p[0] $p[1] }
+function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
+function Open-Page($h, [string]$name) {
+  Click-El (Entry $h $name)
+  [void](Wait-Until "the $name page" { (Page-Title $h) -eq $name } 10)
+}
+# The page opened fresh on a fixture scene (another page first, so its
+# state starts over).
+function Fresh-Page($h, [string]$scene = "default") {
+  Open-Page $h "Home"
+  Request "dictation-page $scene"
+  Open-Page $h "Dictation"
+  [void](Wait-Until "the page's controls" { Find-El $h "After you dictate" "Group" } 10)
+  Mouse-Away
+}
+# A control by name, whatever UI Automation calls its type (a switch may be
+# a button or a check box).
+function Control($h, [string]$name, [string[]]$types) {
+  foreach ($t in $types) { $e = Find-El $h $name $t; if ($e) { return $e } }
+  $null
+}
+function Option($h, [string]$name) { Find-El $h $name "TabItem" }
+function Combo($h, [string]$name) { Find-El $h $name "ComboBox" }
+function Switch-El($h) { Control $h "Show floating pill" @("Button", "CheckBox") }
+function Chosen($h, [string]$name) {
+  $e = Option $h $name; if (-not $e) { return $false }
+  $p = $null
+  if ($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { return $p.Current.IsSelected }
+  if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { return $p.Current.ToggleState -eq "On" }
+  $false
+}
+function Toggled($e) {
+  if (-not $e) { return $null }
+  $p = $null
+  if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { return $p.Current.ToggleState -eq "On" }
+  $null
+}
+function Value-Of($e) { if ($e) { (Describe $e).value } else { "" } }
+# Picks a row of the open list of a drop-down with the mouse, where it is
+# drawn: under the field (UI Automation places a Slint pop-up's rows as if
+# it sat at the window's corner, as history.ps1 found for the calendar).
+function Pick-Row($h, $combo, [int]$index, [string]$name) {
+  $item = Find-Anywhere $h $name "ListItem"
+  if (-not $item) { throw "the list has no row '$name'" }
+  $rh = (Rect-Of $item).h
+  $r = Rect-Of $combo
+  Click-At ($r.x + [int]($r.w / 2)) ($r.y + $r.h + 2 + [int]($index * $rh + $rh / 2))
+}
+
+# ---- the proofs ------------------------------------------------------------------
+function Run-Proofs {
+  Start-Shell "dictation-page"
+  $h = Wait-Window; Start-Sleep -Seconds 3
+  [void](Bring-Front $h)
+  Fresh-Page $h
+
+  Try-Check "D" "page" "The two cards and four settings show today's words and the stored values" {
+    Dump-Tree $h "dictation-page"
+    Shot-Client $h "dictation-page" | ForEach-Object { $_.Dispose() }
+    $cards = @("After you dictate", "Floating pill" | Where-Object { Find-El $h $_ "Group" })
+    $rows = @("After dictation", "Insert method", "Show floating pill", "Pill style" | Where-Object { Find-El $h $_ "Group" })
+    $said = (Find-El $h "Insert method" "Group").Current.HelpText
+    $ok = $cards.Count -eq 2 -and $rows.Count -eq 4 -and (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Paste, keeps your clipboard" -and (Toggled (Switch-El $h)) -eq $true -and (Value-Of (Combo $h "Pill style")) -eq "Waveform and text" -and $said -eq $METHOD_SAID
+    Check "D" "page" "The two cards and four settings show today's words and the stored values" (Verdict $ok) "cards: $($cards -join ', '); rows: $($rows -join ', '); Insert at cursor chosen: $(Chosen $h 'Insert at cursor'); Insert method '$(Value-Of (Combo $h 'Insert method'))', said as '$said'; the pill's switch on: $(Toggled (Switch-El $h)); Pill style '$(Value-Of (Combo $h 'Pill style'))'"
+  }
+
+  Try-Check "K" "names" "Every control has a name a screen reader reads" {
+    $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox", "TabItem", "ListItem", "List") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
+    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($nameless.Count -eq 0)) "$(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
+  }
+
+  Try-Check "K" "tab-order" "Tab reaches every control in today's order, then leaves the page" {
+    Fresh-Page $h
+    # A click on the chosen option gives it the focus and changes nothing.
+    Click-El (Option $h "Insert at cursor")
+    $first = Focused
+    $stops = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt 4; $i++) { Press "Tab"; [void]$stops.Add((Focused).name) }
+    $want = @("Insert method", "Show floating pill", "Pill style")
+    $ok = $first.name -eq "Insert at cursor" -and ((@($stops | Select-Object -First 3) -join "|") -eq ($want -join "|")) -and $stops[3] -notin @("Insert at cursor", "Copy only", "Save only", "Insert method", "Show floating pill", "Pill style") -and @(Calls | Where-Object { $_ -like "set *" }).Count -eq 0
+    Check "K" "tab-order" "Tab reaches every control in today's order, then leaves the page" (Verdict $ok) "a click on Insert at cursor focused $(Short $first) and saved nothing; then Tab reached $($stops -join ', ')"
+  }
+
+  Try-Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" {
+    Fresh-Page $h
+    Click-El (Option $h "Copy only"); $copy = Heard "set outputMode=copy_clipboard"
+    Start-Sleep -Milliseconds 300
+    $gone = -not (Combo $h "Insert method")
+    $copySaid = (Find-El $h "After dictation" "Group").Current.HelpText
+    Shot-Client $h "dictation-page-copy" | ForEach-Object { $_.Dispose() }
+    Click-El (Option $h "Save only"); $save = Heard "set outputMode=save_only"
+    Click-El (Option $h "Insert at cursor"); $insert = Heard "set outputMode=auto_paste"
+    Start-Sleep -Milliseconds 300
+    $back = [bool](Combo $h "Insert method")
+    $ok = $copy -and $gone -and $save -and $insert -and $back -and $copySaid -eq "Your words go on the clipboard for you to paste. Ctrl + Alt + V also pastes the last one."
+    Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" (Verdict $ok) "Copy only saved: $copy, the Insert method row went: $gone, the words '$copySaid'; Save only saved: $save; Insert at cursor saved: $insert and the row came back: $back"
+  }
+
+  Try-Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" {
+    Fresh-Page $h
+    Click-El (Option $h "Insert at cursor")
+    Press "Right"; $copy = Heard "set outputMode=copy_clipboard"; $chosen = Chosen $h "Copy only"
+    Press "Right"; $save = Heard "set outputMode=save_only"
+    Press "Left"; Press "Left"; $insert = Heard "set outputMode=auto_paste"
+    Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" (Verdict ($copy -and $chosen -and $save -and $insert -and (Chosen $h "Insert at cursor"))) "Right saved Copy only: $copy (chosen: $chosen); Right again Save only: $save; Left twice back to Insert at cursor: $insert"
+  }
+
+  Try-Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" {
+    Fresh-Page $h
+    $combo = Combo $h "Insert method"
+    Click-El $combo; Start-Sleep -Milliseconds 600
+    Shot-Client $h "dictation-page-method-open" | ForEach-Object { $_.Dispose() }
+    Pick-Row $h $combo 2 "Type it out"
+    $typed = Heard "set pasteMethod=direct_insert"; Start-Sleep -Milliseconds 300
+    $value = Value-Of (Combo $h "Insert method")
+    $said = (Find-El $h "Insert method" "Group").Current.HelpText
+    $closed = -not (Find-Anywhere $h "Type it out" "ListItem")
+    Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" (Verdict ($typed -and $value -eq "Type it out" -and $said -like "Scribe types the text out key by key.*" -and $closed)) "a click on the third row saved it: $typed; the field says '$value', the words '$said'; the list closed: $closed"
+  }
+
+  Try-Check "D" "method-keys" "The insert method by keyboard: the arrow keys on the field, and Alt+Down, the arrows and Enter in its list" {
+    Fresh-Page $h
+    Click-El (Option $h "Insert at cursor"); Press "Tab"
+    $f = Focused
+    # Paste and keep differs from the default in the output mode only:
+    # today's sends only what changed.
+    Press "Down"; $keep = Heard "set outputMode=copy_and_paste"
+    Press "Down" @("Alt"); Start-Sleep -Milliseconds 500
+    $open = [bool](Find-Anywhere $h "Type it out" "ListItem")
+    Press "Down"; Press "Enter"; $typed = Heard "set outputMode=auto_paste pasteMethod=direct_insert"
+    Start-Sleep -Milliseconds 300
+    $value = Value-Of (Combo $h "Insert method")
+    Check "D" "method-keys" "The insert method by keyboard: the arrow keys on the field, and Alt+Down, the arrows and Enter in its list" (Verdict ($f.name -eq "Insert method" -and $keep -and $open -and $typed -and $value -eq "Type it out")) "Tab from the choice reached $(Short $f); Down saved paste and keep: $keep; Alt+Down opened the list: $open; Down and Enter saved Type it out: $typed; the field says '$value'"
+  }
+
+  Try-Check "D" "pill" "The pill's switch by mouse and by Space, and its style by the arrow keys and by mouse" {
+    Fresh-Page $h
+    Click-El (Switch-El $h); $off = Heard "set showFloatingPill=false"; Start-Sleep -Milliseconds 300
+    $offShown = (Toggled (Switch-El $h)) -eq $false
+    Shot-Client $h "dictation-page-pill-off" | ForEach-Object { $_.Dispose() }
+    $styleOn = (Combo $h "Pill style").Current.IsEnabled
+    Press "Space"; $on = Heard "set showFloatingPill=true"
+    Press "Tab"; $f = Focused
+    Press "Up"; $wave = Heard "set pillDisplayMode=visualizer"
+    $combo = Combo $h "Pill style"
+    Click-El $combo; Start-Sleep -Milliseconds 600
+    Pick-Row $h $combo 0 "Dot"; $dot = Heard "set pillDisplayMode=dot"
+    Start-Sleep -Milliseconds 300
+    $value = Value-Of (Combo $h "Pill style")
+    Check "D" "pill" "The pill's switch by mouse and by Space, and its style by the arrow keys and by mouse" (Verdict ($off -and $offShown -and $styleOn -and $on -and $f.name -eq "Pill style" -and $wave -and $dot -and $value -eq "Dot")) "a click turned the pill off: $off (the switch says off: $offShown; its style stays usable, as today's: $styleOn); Space turned it on: $on; Tab reached $(Short $f), Up saved Waveform: $wave; a click on the list's first row saved Dot: $dot; the field says '$value'"
+  }
+
+  Try-Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" {
+    Fresh-Page $h
+    Request "dictation-page-fail The settings could not be saved."
+    Click-El (Option $h "Save only"); Start-Sleep -Milliseconds 700
+    $said = Has-Text $h "The settings could not be saved."
+    $back = Chosen $h "Insert at cursor"
+    Shot-Client $h "dictation-page-error" | ForEach-Object { $_.Dispose() }
+    $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
+    Click-El (Find-El $h "Refresh" "Button"); $read = Heard "settings" ($reads + 1)
+    $kept = Has-Text $h "The settings could not be saved."
+    Click-El (Option $h "Copy only"); [void](Heard "set outputMode=copy_clipboard"); Start-Sleep -Milliseconds 300
+    $cleared = -not (Has-Text $h "The settings could not be saved.")
+    Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" (Verdict ($said -and $back -and $read -and $kept -and $cleared)) "the error line said it: $said; Insert at cursor chosen again: $back; Refresh read the settings: $read and kept the line: $kept; the next save cleared it: $cleared"
+  }
+  Stop-Shell
+
+  # ---- memory ----
+  Try-Check "M" "memory" "Memory: the page open, after leaving it, after closing the window" {
+    Start-Shell "memory" "" @("--minimized")
+    Start-Sleep -Seconds 12
+    $m0 = Sample "window never opened (12 s after a sign-in start)"
+    Second-Launch
+    $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
+    $m1 = Sample "window open on Home"
+    Open-Page $hm "Dictation"; Mouse-Away; Start-Sleep -Seconds 2
+    $m2 = Sample "Dictation open"
+    Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
+    $m3 = Sample "after leaving Dictation (Home open)"
+    Click-El (Find-El $hm "Close" "Button"); Start-Sleep -Seconds 5
+    $m4 = Sample "window closed, 5 s after"
+    foreach ($m in @($m0, $m1, $m2, $m3, $m4)) { [void]$report.memory.Add($m) }
+    $ok = $m2.windowExists -and -not $m4.windowExists
+    Check "M" "memory" "Memory: the page open, after leaving it, after closing the window" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
+    Stop-Shell
+  }
+}
+
+# ---- the look ------------------------------------------------------------------
+# The states today's capture pictures (gallery/web/dictation_page-scenes.mjs).
+$LOOK_SCENES = @("default", "type", "copy", "pill-off")
+# The boxes compared, by the names both sides write.
+$BOXES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
+  "Show floating pill (Groupbox)", "Pill style (Groupbox)", "Segmented 0", "Insert at cursor (Tab)", "Copy only (Tab)", "Save only (Tab)",
+  "Insert method (Combobox)", "Pill style (Combobox)", "Show floating pill (Switch)")
+function Run-Look {
+  $fac = [double]$Scale
+  $pct = [int]($fac * 100)
+  $todayDir = Join-Path $Today "dictation_page"
+  $geoFile = Join-Path $todayDir "geometry.json"
+  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
+  Start-Shell "look" $Scale
+  $h = Wait-Window; Start-Sleep -Seconds 4
+  Request "size $Width $Height"
+  Request "badge off"
+  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
+  Start-Sleep -Milliseconds 600
+  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
+  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
+  $pairs = New-Object System.Collections.ArrayList
+  $boxes = [ordered]@{}; $worst = 0.0; $unmeasured = @(); $worstAt = ""
+  foreach ($theme in @("midnight", "daylight")) {
+    Request "theme $theme"
+    foreach ($scene in $LOOK_SCENES) {
+      Request "page Home"; Request "dictation-page $scene"; Request "page Dictation"
+      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
+      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
+      $tf = Join-Path $todayDir "$scene-$theme.png"
+      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
+      $g = if ($tg) { $tg.$scene } else { $null }
+      if (Test-Path $tf) {
+        $tb = [Drawing.Bitmap]::FromFile($tf)
+        $pair.today = @($tb.Width, $tb.Height)
+        $tw = $tb.Width; $th = $tb.Height
+        $regions = [ordered]@{
+          whole = @(0, 0, $tw, $th)
+          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
+        }
+        if ($g) {
+          foreach ($k in @("After you dictate (Groupbox)", "Floating pill (Groupbox)")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } }
+        }
+        $pair.differing = [ordered]@{}
+        foreach ($k in $regions.Keys) {
+          $r = $regions[$k]; if (-not $r) { continue }
+          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
+          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
+        }
+        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
+        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
+        $tb.Dispose()
+      } else { $pair.missing = "no picture of today's $scene in $theme" }
+      # Box by box (Midnight), in device pixels: the native page's boxes as
+      # Slint lays them out in the shell's own font at this scale and size
+      # (tests/dictation_page_pictures.rs), today's from its CSS boxes, both
+      # times the scale, and how far each edge is apart.
+      if ($theme -eq "midnight") {
+        $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
+        $ng = if ($NativeGeometry -and (Test-Path $ngFile)) { Get-Content -Raw $ngFile | ConvertFrom-Json } else { $null }
+        $sb = [ordered]@{}
+        foreach ($k in $BOXES) {
+          $n0 = if ($ng) { $ng.$k } else { $null }; $t = if ($g) { $g.$k } else { $null }
+          # A box neither side has in this scene (the Insert method row under
+          # Copy only) is not a miss.
+          if (-not $n0 -and -not $t -and $ng -and $g) { continue }
+          if (-not $n0 -or -not $t) { $unmeasured += "$scene $k"; continue }
+          $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
+          $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
+          $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
+          foreach ($a in $apart) { if ([math]::Abs($a) -gt $worst) { $worst = [math]::Abs($a); $worstAt = "$scene $k" } }
+          $sb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
+        }
+        $boxes[$scene] = $sb
+      }
+      $nb.Dispose()
+      [void]$pairs.Add($pair)
+      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
+    }
+  }
+  $report.look["dictation_page$pct"] = $pairs
+  $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstBox = $worstAt; unmeasured = $unmeasured; scenes = $boxes }
+  $missing = @($pairs | Where-Object { $_.missing })
+  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
+  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
+  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
+  Stop-Shell
+}
+
+# ---- the run ---------------------------------------------------------------------
+try {
+  $os = Get-CimInstance Win32_OperatingSystem
+  $report.machine.os = "$($os.Caption) $($os.Version)"
+  try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Start-Sleep -Seconds 2 } catch { Note "the display resolution could not be set: $($_.Exception.Message)" }
+  $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $report.machine.screen = "$($screen.Width)x$($screen.Height)"
+  Log "machine: $($report.machine.os), screen $($report.machine.screen)"
+  if ($Look) { Run-Look } else { Run-Proofs }
+}
+catch {
+  Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
+  $report.stopped = "$($_.Exception.Message)"
+  try { if ($script:proc) { Stop-Shell } } catch {}
+}
+finally {
+  Save-Report
+}
+
+$failed = @($report.checks | Where-Object { $_.result -eq "fail" })
+$notRun = @($report.checks | Where-Object { $_.result -eq "not-run" })
+Log "$($report.checks.Count) checks: $(@($report.checks | Where-Object { $_.result -eq 'pass' }).Count) passed, $($failed.Count) failed, $($notRun.Count) not run"
+foreach ($f in $failed) { Log "FAILED $($f.proof) $($f.id): $($f.evidence)" }
+if ($report.stopped) { Log "the run stopped early: $($report.stopped)"; if (-not $ReportOnly) { exit 1 } }
+if ($failed.Count -and -not $ReportOnly) { exit 1 }
+exit 0
