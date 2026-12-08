@@ -591,7 +591,7 @@ Nothing was missing for the screens.
 Three things come from the shell instead, as the web view does: the bundled CHANGELOG (`include_str!`, for "What's new"), the three switches (a settings patch through `settings_store::patch_settings_now`) and the release page (`Host::open_url`, `https://github.com/n8watkins/scribe/` only).
 Not part of the screens: the shell's side of an install, which takes the verified setup on exit (`updates::launch_pending`); the shell still logs an error and exits if the engine hands one over ("Known gaps", `native/README.md`).
 
-### Placing them in the frame (a small follow-up after Stage 3 and Stage 4)
+### Placing them in the frame (done for the line and the screen, see "Update screens in the frame" below; the card waits for Stage 4)
 
 - `UpdateOverlay` goes over the whole window, first in what is drawn (`z`), with `drag-window` starting the window drag.
 - `WhatsNewBanner` goes in the title bar row, 16 px after the page title, taking the free space; `open` opens About's release notes.
@@ -607,3 +607,67 @@ Not part of the screens: the shell's side of an install, which takes the verifie
 - The screens at 125, 150 and 200 percent.
 - High Contrast and a screen reader reading the screens (Stage 6).
 - A real update: nothing here checks, downloads or installs anything.
+
+## Update screens in the frame (2026-12-08)
+
+Pull request #223.
+Stage 3's three slots (`native/ui/frame/slots.slint`) now hold Stage 5's components, fed by the real engine (`CoreUpdates`, started in `main.rs` through `MainWindow::start_updates`): the "What's new" line beside the page's name, an "Update v…" button first in the top bar (opens General; today's `title` is its accessible description), and the full-window screen over everything.
+The screen keeps the keyboard: it takes the focus from the page when it appears and again when its phase changes, Tab and Shift+Tab stay on its one stop (Continue on a failure, the notes box while it scrolls), Escape does nothing, and Ctrl+K does not reach the search; when it goes, the window takes the focus back.
+The failure screen no longer focuses Continue by itself: today's does not, and one Tab reaches it.
+The window coming to the front asks the engine for a check, as today's `focus` event does.
+The update screens are now in `shell.slint`'s compile unit (`build.rs`), so the frame and the proof window share one set of generated types.
+A proof run (`--frame-proof`) gets `FixtureEngine` instead of the real engine: no network, its state set by requests (`update <state>`, `whats-new on|off`), every command it hears written to `update-calls.txt`.
+
+### Proofs
+
+- Headless (`native/tests/window.rs`): the button and the line, their places and actions, the screen taking and keeping the keyboard, Escape, Continue, and closing to the tray mid-install.
+- Windows, "Native proofs, frame" (`frame.ps1`, checks U), run 48064443529, all 32 checks passed (26 of Stage 3 and 6 new): the line and the button placed as today, a real click on each does what today's does and reaches the engine; Tab reaches See what changed, the close button, Update and Start in that order after the sidebar; every phase of the screen shows, blocks clicks on the sidebar and the title bar, and drags the window from its background; with the search focused before it appears, eight Tabs never leave it and Ctrl+K does not reach the search; on a failure nothing is focused at first, Escape and Enter do nothing, Tab reaches Continue and stays, Enter or a real click dismisses it; Alt+F4 during an install closes to the tray and a second launch opens on the screen again.
+
+### The look beside today's
+
+The Look job draws the line and the button (`topbar`) and each phase of the screen in Midnight and Daylight beside today's window fed the same engine states (`frame-capture.mjs --update-states`), at 100 percent (1120 x 760) and 150 percent (960 x 660); share of pixels more than 24 of 255 apart in a channel:
+
+| Region | 100 percent | 150 percent |
+| --- | --- | --- |
+| Whole window, line and button | 0.74 to 1.07% | 1.07 to 1.47% |
+| Top bar | 4.32 to 7.90% | 6.12 to 10.11% |
+| The line | 15.8 to 16.1% | 16.8 to 17.6% |
+| The button | 8.6 to 10.1% | 14.7 to 15.6% |
+| Whole window, a screen | 0.38 to 1.52% | 0.42 to 2.07% |
+| The screen's card | 2.8 to 5.9% | 2.3 to 5.8% |
+| Its title | 16.5 to 18.2% | 12.9 to 14.6% |
+| Its logo | 8.7 to 9.8% | 5.4 to 6.1% |
+| Its notes box | 10.9 to 11.5% | 9.7 to 10.7% |
+| Its progress bar | 0 to 0.13% | 0.13 to 0.25% |
+| Continue | 4.3 to 4.9% | 3.8 to 4.5% |
+
+- The line, the button and Continue are within 0.7 logical px of today's places (at 150 percent today's line is 25.33 px tall, the native one 26).
+- The first run found the line 12 px left of today's (the top bar's own 12 px gap was missing) and the failure message on 3 lines where today has 4 (the `34ch` measure was rounded up per character); both are fixed.
+- What remains: glyphs (unhinted, as in Stage 3); the title is Segoe UI Bold where today's 600 is Segoe UI Semibold; the logo pulses on its own clock (today's is stopped at the start of its loop for the picture) and has no glow; the notes show inline marks as plain text.
+
+### Memory
+
+The same run, private working set, the shell's own process, no speech model, on the fixture engine:
+
+| When | MB |
+| --- | --- |
+| Started as at sign-in, window never opened | 2.27 (Stage 3's run: 2.32 in this run, 2.35 when measured first) |
+| Window open, nothing on offer (first opening) | 8.54 |
+| Window open, nothing on offer, after the proofs | 11.64 |
+| Window open, the line and the button | 11.68 |
+| Window open, the full-window screen (downloading, with notes) | 11.76 |
+| Window open, nothing on offer again | 11.66 |
+
+An update pending costs about 0.1 MB with the window open.
+The figures after the proofs are higher than the first opening's because the window had been driven through every state, opened twice and dragged; the four last points are comparable with each other only.
+
+### Not done
+
+- **Inline marks in the notes.** Slint 1.19's `StyledText` draws bold, code and links, but has no line height, so the notes would lose today's 1.5 line spacing; doing it right needs a flow of one styled text per word (as the kit's `FlowText`), which is a change of its own.
+
+### Not checked
+
+- The real engine's update state in the window on a runner: the proofs use the fixture engine; `CoreUpdates` is the same code Stage 5 tested through a fake.
+- The button's accessible description through UI Automation: the proof read an empty `HelpText`, so Slint may not pass the description on; Narrator by ear was not tried.
+- Today's in-app toast for a new version has no native counterpart (the native window has no toasts yet).
+- Anything on the owner's PC.
