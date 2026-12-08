@@ -44,6 +44,7 @@ const SETTINGS_ALLOW_LIST: &[&str] = &[
     "theme",
     "autoUpdateCheckEnabled",
     "autoInstallUpdates",
+    "betaUpdates",
     "minRecordingMs",
     "maxRecordingMs",
     "recordingCeilingMs",

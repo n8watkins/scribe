@@ -122,6 +122,9 @@ export type AppSettings = {
   developerSettingsEnabled: boolean;
   autoUpdateCheckEnabled: boolean;
   autoInstallUpdates: boolean;
+  /** "Get beta versions": update checks also read the beta channel's feed
+   * and take a release candidate when it is newer. Off by default. */
+  betaUpdates: boolean;
   /** Selected color theme key for the main window (e.g. "midnight", "ocean").
    * Maps to a CSS palette via `data-theme`; "midnight" is the default look.
    * "custom" derives its palette from `customTheme` (see deriveCustomThemeVars). */

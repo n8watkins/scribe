@@ -31,6 +31,7 @@ function snapshot(patch: Partial<UpdateSnapshot> = {}): UpdateSnapshot {
     currentVersion: "0.98.0",
     installInApp: true,
     manualReason: null,
+    betaChannel: true,
     lastChecked: null,
     available: {
       version: "0.99.0",
@@ -124,10 +125,58 @@ describe("UpdatesPanel", () => {
     expect(screen.getByText("You're on the latest version.")).toBeInTheDocument();
   });
 
+  it("offers beta versions, off by default, and saves the switch", async () => {
+    const onToggleBeta = vi.fn();
+    const { rerender } = render(<UpdatesPanel onToggleBeta={onToggleBeta} />);
+    await act(async () => {});
+    const toggle = () => screen.getByRole("button", { name: "Get beta versions" });
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText(/Try the next version early/)).toBeInTheDocument();
+    fireEvent.click(toggle());
+    expect(onToggleBeta).toHaveBeenCalledWith(true);
+
+    rerender(<UpdatesPanel betaEnabled onToggleBeta={onToggleBeta} />);
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    // Turning it off never goes back a version.
+    expect(
+      screen.getByText(/keeps this version until a regular release is newer/),
+    ).toBeInTheDocument();
+    fireEvent.click(toggle());
+    expect(onToggleBeta).toHaveBeenLastCalledWith(false);
+  });
+
+  it("drops a found beta version as soon as beta versions are turned off", async () => {
+    const candidate = { ...available, latestVersion: "0.99.0-rc.1" };
+    const { rerender } = render(<UpdatesPanel autoUpdateInfo={candidate} betaEnabled />);
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Install v0.99.0-rc.1" })).toBeInTheDocument();
+
+    rerender(<UpdatesPanel autoUpdateInfo={candidate} betaEnabled={false} />);
+    expect(screen.queryByRole("button", { name: "Install v0.99.0-rc.1" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/v0\.99\.0-rc\.1 is available/)).not.toBeInTheDocument();
+    // A regular release found by the same check is still offered.
+    rerender(<UpdatesPanel autoUpdateInfo={available} betaEnabled={false} />);
+    expect(screen.getByRole("button", { name: "Install v0.99.0" })).toBeInTheDocument();
+  });
+
+  it("hides beta versions where the engine does not offer them", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "update_state"
+        ? Promise.resolve(snapshot({ betaChannel: false }))
+        : Promise.reject(new Error(`unexpected ${command}`)),
+    );
+    render(<UpdatesPanel betaEnabled />);
+    await act(async () => {});
+    expect(screen.getByText("Install updates automatically")).toBeInTheDocument();
+    expect(screen.queryByText("Get beta versions")).not.toBeInTheDocument();
+  });
+
   it("links an MSI install to the release instead of installing", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       command === "update_state"
-        ? Promise.resolve(snapshot({ installInApp: false, manualReason: "msi" }))
+        ? Promise.resolve(
+            snapshot({ installInApp: false, manualReason: "msi", betaChannel: false }),
+          )
         : command === "open_release_page"
           ? Promise.resolve()
           : Promise.reject(new Error(`unexpected ${command}`)),

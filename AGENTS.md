@@ -10,6 +10,10 @@
 - Land changes through pull requests: a pre-push hook blocks pushing straight to main or a release branch, force pushes and moving release tags. Don't get around it with `--no-verify` or `RELEASE_KIT_ALLOW_DIRECT_PUSH=1` (that is for emergencies the owner asks for, and a Direct push alarm reports it either way).
 <!-- /release-kit -->
 
+## Beta versions and the stable gate
+
+- Release candidates go out through the beta channel before a stable release, and a stable tag publishes only while the repository variable `STABLE_GO` names its major.minor: see `docs/BETA.md`. `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live in `docs/BETA.md`, not in `RELEASING.md`.
+
 ## CI: macOS and Linux bundles
 
 - The macOS and Linux bundle builds and their install-and-launch smoke tests (`.github/workflows/macos.yml`, `linux.yml`) take about 17 minutes on macOS, so a pull request runs them only when it changes something that can affect them (owner decision, 2026-12-07).

@@ -2,7 +2,7 @@
 
 There is one user interface today: the Tauri app (web frontend in `app/src`, shell in `app/src-tauri`), on Windows, macOS and Linux.
 `docs/NATIVE-PHASE2.md` (Phase 2, in progress) replaced the Tauri plugins with native code in `crates/scribe-desktop` (logging, single instance, autostart, hotkeys, notifications, opener, updates), but every window, the tray and the pill are still Tauri.
-Phase 3 will add a Slint shell for Windows (`docs/NATIVE-PHASE2.md` intro; `docs/CORE-SPLIT.md` for the engine and shell seams); today Slint exists only as the trial `spikes/slint-trial` (`RESULTS.md` there), and "Scribe Dev" is the Tauri app on its own update feed (`docs/DEV_BUILDS.md`), not a Slint build.
+Phase 3 will add a Slint shell for Windows (`docs/NATIVE-PHASE2.md` intro; `docs/CORE-SPLIT.md` for the engine and shell seams); today Slint exists only as the trial `spikes/slint-trial` (`RESULTS.md` there); beta versions (`docs/BETA.md`) are the Tauri app too, and Scribe Dev, also a Tauri build, was retired on 2026-12-07 (`docs/DEV_BUILDS.md`).
 This file is the inventory the Slint shell must match, one row per user-facing feature or surface as the Tauri app has it today, and the record of where Windows, macOS and Linux differ.
 Behavior in the shared core (`crates/scribe-core`, `crates/scribe-desktop`) reaches every shell automatically; a row whose "Where it lives" says "web UI only" must be rebuilt in Slint.
 Until the Slint shell lands, a change must keep Windows, macOS and Linux behaving alike or record the difference here; from the day it lands, every user-facing change is made in both shells or recorded here as a gap, in the same pull request, by editing the row (or adding one).
@@ -46,6 +46,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Log file | scribe-desktop | Same | Not started | `scribe-desktop/src/logging.rs`. |
 | Start-failure guard and safe mode | scribe-desktop | Unverified | Not started | `start.rs`, `session.rs`; the session-end handling is described for Windows (`docs/NATIVE-PHASE2.md`); behavior on macOS and Linux is not stated. |
 | Update check, download, verify, install | shared core, panel in web UI | Differs | Not started | `scribe-core/src/updates.rs`: Windows installs in-app (plugin fallback in `update_fallback.rs`); MSI installs link to the release; macOS and Linux update by manual download. |
+| Beta versions ("Get beta versions" in General, Updates; the beta feed) | shared core, switch in web UI | Differs | Not started | `scribe-core/src/updates.rs` (`beta_channel_offered`, `choose`), `components/UpdatesPanel.tsx`, `docs/BETA.md`. Windows setup installs only: the beta release carries only the Windows setup, so MSI, macOS and Linux copies hide the switch and never read the beta feed. |
 | Update screens: About panel, overlay, "What's new" banner | web UI only | Differs | Not started | `UpdatesPanel.tsx`, `UpdateOverlay.tsx`, `ReleaseNotes.tsx`; macOS and Linux show the manual-download wording. |
 | Moving a Tauri install onto the Slint build | updater and installer | N/A | Not started | Windows only; proven only by a spike (`spikes/bundle-bridge/RESULTS.md`). |
 | Main window: custom title bar, sidebar of 14 pages | web UI only | Differs | Spike only (stock-widget test rig) | `app/src/App.tsx`, `lib/navigation.ts`; Windows adds native title bar styling (`style_native_titlebar`, `cfg(windows)` in `lib.rs`). |
@@ -84,6 +85,7 @@ Differs between systems:
 - Paste: macOS needs Accessibility, Linux needs the Wayland portal grant or falls back to copy only.
 - Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows".
 - Updates install in-app on Windows only; macOS, Linux and MSI installs update by hand.
+- Beta versions are offered only to Windows copies installed with the setup.
 - Start at sign-in differs per OS; the Startup apps switch sync is Windows only.
 - Notification sender rules differ per OS.
 - The pill may draw solid on Linux.

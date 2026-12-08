@@ -23,9 +23,10 @@ On top of that, Phase 2 keeps every format another copy of Scribe, the installer
 - the single-copy guard's names and message format on each system, so a new copy and an old copy still recognize each other, and `Scribe toggle` reaches the running copy whichever version it is;
 - the sign-in entry's name and place on each system, so the entry an older release wrote is still found, kept and repaired;
 - the notification's sender (the app identifier on Windows), so notifications keep Scribe's name and icon and the user's notification settings for Scribe still apply;
-- the update feed (`latest.json`, `latest-dev.json`), its URLs, the signing key installed copies trust, and the exact installer arguments the plugin uses, which the bundle bridge spike proved (`spikes/bundle-bridge/RESULTS.md`).
+- the update feed (`latest.json`; `latest-dev.json` while Scribe Dev existed), its URLs, the signing key installed copies trust, and the exact installer arguments the plugin uses, which the bundle bridge spike proved (`spikes/bundle-bridge/RESULTS.md`).
 
-The owner's standing decisions hold throughout: Windows first, with macOS and Linux built and tested on every change; "Minimize to tray" stays; the pill looks the same and never takes focus; Scribe keeps its custom title bar; existing installs update onto the Slint build with no manual step; the native build goes out on Scribe Dev first; the publisher is `n8builds.dev`.
+The owner's standing decisions hold throughout: Windows first, with macOS and Linux built and tested on every change; "Minimize to tray" stays; the pill looks the same and never takes focus; Scribe keeps its custom title bar; existing installs update onto the Slint build with no manual step; the native build goes out on the beta channel first (`docs/BETA.md`); the publisher is `n8builds.dev`.
+The beta channel replaced Scribe Dev as the place a build goes first on 2026-12-07, the owner's decision ("we're dropping dev, so we can drop dev and move to beta in the same release"; `docs/DEV_BUILDS.md`): a beta installs over the owner's real copy, which a separate app could not.
 None of these is touched by Phase 2, which changes no window, but each step's checks keep them true.
 
 ## Where the new code lives
@@ -159,7 +160,8 @@ Phase 2 adds these:
   The `scribe-desktop` tests run in the Windows backend job (`ci.yml`), the Linux job (`linux.yml`) and the macOS job (`macos.yml`).
   Tests that touch real system state use a test location (a registry key under `HKCU\Software\ScribeTest`, a temporary home, a test name for the mutex and the D-Bus name), never the real entry of an installed Scribe; the real places are exercised only by the end-to-end and installer jobs on throwaway runners.
 - **No test touches the owner's PC.**
-  Hands-on checks on the owner's Windows PC follow the `windows-testing` playbook and run on Scribe Dev, never on his stable install, unless the step's owner try says so.
+  Hands-on checks on the owner's Windows PC follow the `windows-testing` playbook.
+  Until 2026-12-07 they ran on Scribe Dev, never on his stable install; since then a build reaches his PC only as a beta version, installed over his own copy through the beta channel once CI has passed (`docs/BETA.md`).
 - **Windows-only code waits for Windows CI.**
   A Windows-target clippy does not work in WSL yet (`CORE-SPLIT.md`, "Checking Windows code locally"), so a step that changes Windows-only code is done only when the Windows backend job and the Windows end-to-end job pass.
 - **The startup-order test follows the changes.**
@@ -172,7 +174,7 @@ As `CORE-SPLIT.md`'s, plus:
 - the step's plugin is gone from `app/src-tauri/Cargo.toml`, `lib.rs`, the capabilities and `app/package.json` (except the updater plugin in step 7), and `cargo tree -p app -e normal` no longer lists it;
 - the step's compatibility tests pass on Windows, macOS and Linux CI;
 - the Windows end-to-end job, the Linux and macOS install-and-launch jobs, the installer upgrade job (`installer-upgrade.yml`, which runs when the configs or hooks change; run it by hand otherwise) and the step's own new checks pass;
-- the description says what a user of today's app could notice, and what the owner's Scribe Dev try is.
+- the description says what a user of today's app could notice, and what the owner's try is (on a beta version since 2026-12-07, on Scribe Dev before).
 
 ## The steps
 
@@ -196,8 +198,9 @@ Step 7 changes `App.tsx`, which step 5 also changes, and depends on step 5's not
 
 ### Which releases carry what
 
-Each step is published to Scribe Dev (`release.yml` with `flavor: dev`, `publish_dev: true`, from main) as soon as it is merged, and the owner tries it there first.
-Stable releases go out only on the owner's word, and the grouping, decided 2026-11-30 (each release goes to Scribe Dev first), is:
+Until 2026-12-07 each step was published to Scribe Dev (`release.yml` with `flavor: dev`, `publish_dev: true`, from main) as soon as it was merged, and the owner tried it there first.
+Since then (the owner's decision of 2026-12-07) a build goes out first as a beta version (`beta.yml`, `docs/BETA.md`), which the owner installs over his own copy, and a stable release follows his go word (the `STABLE_GO` gate).
+Stable releases go out only on the owner's word, and the grouping, decided 2026-11-30 (each release goes to the beta channel first, Scribe Dev before 2026-12-07), is:
 
 1. **Release A:** steps 0 to 3 (logging, the single-copy guard, the sign-in entry).
    Low risk, and a failure in any of them leaves dictation working.
@@ -209,7 +212,10 @@ Stable releases go out only on the owner's word, and the grouping, decided 2026-
 4. **Release D:** step 7, the native updater installs, with the plugin as a fallback.
    The D to E update is the first native install in the wild; from then on every update is one more.
 
-Phase 4 waits until the native updater (not the fallback) has installed at least two consecutive stable releases on the owner's PC, which the log shows (step 7), and one Scribe Dev update.
+As shipped: releases A, B and C went out together as v0.17.0 on 2026-12-07 (from `release/0.17`, steps 0 to 6, the native updater verifying only), and release D is v0.18.0 from main.
+
+Phase 4 waits until the native updater (not the fallback) has installed at least two consecutive stable releases on the owner's PC, which the log shows (step 7), and one beta version installed over his real copy.
+The gate named one Scribe Dev update until 2026-12-07, when the owner retired Scribe Dev for the beta channel.
 
 ### Step 0: `followups`
 
@@ -483,7 +489,7 @@ What CI cannot prove, and the owner's tries cover: the real signing key, the pub
 
 **Risk for today's users:** the highest of Phase 2.
 An updater that breaks after it has replaced the plugin can strand users on that release.
-That is why the plugin stays as a fallback in the Windows Tauri build until Phase 5 retires that build, why Release C proves the download and check first, why Scribe Dev runs without the fallback, and why "How a broken updater is recovered" below exists.
+That is why the plugin stays as a fallback in the Windows Tauri build until Phase 5 retires that build, why Release C proves the download and check first, why the Dev-flavored test builds run without the fallback, and why "How a broken updater is recovered" below exists.
 
 **Done when:** the native path installs in every `updater.yml` scenario, the fallback and the start guard work in theirs, the webview no longer imports an updater or process package, and "Definition of done for every step" holds.
 
@@ -512,6 +518,11 @@ From the least to the most work for a user:
 4. **A broken release is still the latest.**
    Publish a fixed release at once; never move or delete the broken tag (release-kit forbids it), because `latest.json` follows the newest release.
 
+5. **A broken beta version.**
+   Only copies with "Get beta versions" on take it (`docs/BETA.md`).
+   Publish the next beta (`rc.N+1`) or the final release, which every such copy takes as its next update; safe mode on a copy running a beta also reads the beta feed, so a beta that cannot start is repaired the same way.
+   A stable release waits for the owner's go word (the `STABLE_GO` gate), so a beta's problem is found before it reaches every copy.
+
 What is not recoverable without the user: an updater that installs a wrong or damaged setup.
 The signature check (with the signed version), the version comparison that refuses an older feed, and the refusal scenarios are the guard against that.
 The installer's `allowDowngrades: false` may add a second refusal; step 6's "feed older than the running version" scenario also runs the older setup by hand with `/S /UPDATE` and records whether the installer refuses it.
@@ -526,11 +537,11 @@ The last two rows are not decisions but things that happen as the releases land.
 | Where the updater crate lives | A new public repo `n8watkins/native-kit` with only `n8-update`, created when the first updater lane (step 6) starts (see "Sharing with Pulse and N8 Tray"). | none |
 | The start guard (safe mode), which overrides "install automatically" after two failed starts (the plan's choice 5) | Yes: after two failed starts in a row, the next start installs the newest version even with automatic installs off. Built in step 7, so the safety net exists in the release before the Slint switch. | none |
 | Updates and dictation | Updates wait until the current dictation ends: an update found or started mid-dictation is held until dictation is idle (step 7, item 7). | none |
-| Releases | Four stable releases, each via Scribe Dev first, as grouped in "Which releases carry what": A (steps 0 to 3: small fixes, logs, the one-copy guard, start at sign-in), B (steps 5 and 4: notifications and links, then hotkeys), C (step 6: the new updater only checks, beside the old one), D (step 7: the new updater installs, the old one kept as fallback). | `release A` (and so on), when the owner is ready for each stable release |
+| Releases | Four stable releases, each via the beta channel first (Scribe Dev until 2026-12-07), as grouped in "Which releases carry what": A (steps 0 to 3: small fixes, logs, the one-copy guard, start at sign-in), B (steps 5 and 4: notifications and links, then hotkeys), C (step 6: the new updater only checks, beside the old one), D (step 7: the new updater installs, the old one kept as fallback). | `release A` (and so on), when the owner is ready for each stable release |
 | macOS and Linux | They keep the Tauri Scribe. | none |
-| Scribe Dev tries | One per step, on the owner's PC, with Scribe Dev only (its own data and Ctrl+Shift+\`): step 1 "Open logs folder" shows today's log; step 2 a second start brings the window forward and `Scribe Dev toggle` dictates; step 3 "Launch at startup" on, sign out and in, Scribe Dev waits in the tray; step 4 dictation and a rebind from Settings; step 5 a notification shows "Scribe Dev" with its icon and a model's license link opens; steps 6 and 7 two Dev updates in a row, the second installed natively. | the try's result, or `skip try` |
+| Scribe Dev tries | One per step, on the owner's PC, with Scribe Dev only (its own data and Ctrl+Shift+\`): step 1 "Open logs folder" shows today's log; step 2 a second start brings the window forward and `Scribe Dev toggle` dictates; step 3 "Launch at startup" on, sign out and in, Scribe Dev waits in the tray; step 4 dictation and a rebind from Settings; step 5 a notification shows "Scribe Dev" with its icon and a model's license link opens; steps 6 and 7 two Dev updates in a row, the second installed natively. Since 2026-12-07 (Scribe Dev retired) the tries run on a beta version over the owner's own copy. | the try's result, or `skip try` |
 | Installs on the owner's stable copy | Let his own Scribe update through Releases C, D and E as any user's would, and send Diagnostics after each, which shows the path that installed it. | when each lands |
-| Phase 4's gate | The native updater, not the fallback, has installed two consecutive stable releases on his PC and one Scribe Dev update. | `gate ok` |
+| Phase 4's gate | The native updater, not the fallback, has installed two consecutive stable releases on his PC and one beta version over his real copy (one Scribe Dev update until 2026-12-07, when the owner retired Scribe Dev for the beta channel). | `gate ok` |
 
 Defaults taken (decided 2026-11-30 with the rest): the Windows sign-in entry is written quoted from step 3 on; releases are signed with their version from step 6 on; MSI copies get a download link, never an automatic install; the updater plugin stays as a fallback in the Windows Tauri build until Phase 5 retires that build (the Tauri shell itself stays for macOS and Linux for good).
 
@@ -548,9 +559,9 @@ Defaults taken (decided 2026-11-30 with the rest): the Windows sign-in entry is 
 - **Windows-only code is proven only on Windows CI.**
   Local checks in WSL never compile it (`CORE-SPLIT.md`, "Checking Windows code locally").
 - **The fallback can hide a broken native path.**
-  The log line, Diagnostics and Scribe Dev without a fallback make a fallback install visible.
+  The log line and Diagnostics make a fallback install visible, and the test jobs' Dev-flavored builds (no fallback) prove the native path alone.
 - **What CI cannot reach.**
-  The real key and feed, a non-elevated relaunch, SmartScreen and antivirus are proven only by real releases, which is why Scribe Dev and the owner's own installs come before Phase 4.
+  The real key and feed, a non-elevated relaunch, SmartScreen and antivirus are proven only by real releases, which is why a beta version over the owner's own copy, and his stable installs, come before Phase 4.
 - **Two shells for a while.**
   As the plan says, today's interface takes fixes only during Phases 2 and 3, and every replacement must work under both shells.
 - **A second repo to keep.**

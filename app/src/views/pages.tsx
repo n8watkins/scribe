@@ -284,6 +284,10 @@ export function GeneralPage({
         onToggleAutoInstall={(enabled) =>
           actions.updateSettings({ autoInstallUpdates: enabled })
         }
+        betaEnabled={settings.betaUpdates}
+        onToggleBeta={(enabled) =>
+          actions.updateSettings({ betaUpdates: enabled })
+        }
       />
     </section>
   );

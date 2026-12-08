@@ -556,6 +556,7 @@ mod tests {
                     current_version: "0.98.0".into(),
                     install_in_app: true,
                     manual_reason: None,
+                    beta_channel: true,
                     last_checked: None,
                     available: None,
                     activity: crate::updates::UpdateActivity::Installing {
@@ -568,6 +569,7 @@ mod tests {
                     "currentVersion": "0.98.0",
                     "installInApp": true,
                     "manualReason": null,
+                    "betaChannel": true,
                     "lastChecked": null,
                     "available": null,
                     "activity": {"kind": "installing", "version": "0.99.0", "automatic": true}
