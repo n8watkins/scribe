@@ -194,11 +194,68 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window)));
+            if theme_name == "midnight"
+                && let Some(folder) = std::env::var_os("SCRIBE_HISTORY_PICTURES")
+            {
+                write_geometry(
+                    &ui,
+                    &Path::new(&folder).join(format!("{scene}-geometry.json")),
+                );
+            }
             main.close();
             advance(Duration::from_millis(50));
         }
     }
     pictures
+}
+
+/// Where the page's controls and rows are (logical px), by what a screen
+/// reader calls them, for the comparison with today's geometry
+/// (`native/gallery/web/history-compare.mjs`).
+fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    let mut found = serde_json::Map::new();
+    let mut put = |key: String, e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
+    };
+    for label in [
+        "History",
+        "Search transcripts",
+        "Clear all",
+        "Settings",
+        "Filter from date",
+        "Filter to date",
+        "Sort transcripts",
+        "Select all",
+        "Transcript archive",
+        "Previous",
+        "Next",
+        "Combined transcript preview",
+        "Delete this transcript?",
+    ] {
+        for e in ElementHandle::find_by_accessible_label(ui, label) {
+            let role = e
+                .accessible_role()
+                .map(|r| format!("{r:?}"))
+                .unwrap_or_default();
+            put(format!("{label} ({role})"), &e);
+        }
+    }
+    for (i, e) in ElementHandle::find_by_element_type_name(ui, "HistoryItem").enumerate() {
+        put(format!("row {i}"), &e);
+    }
+    for e in ElementHandle::find_by_element_type_name(ui, "Button")
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    {
+        if let Some(label) = e.accessible_label()
+            && label.starts_with("Combine")
+        {
+            put(format!("{label} (Button)"), &e);
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

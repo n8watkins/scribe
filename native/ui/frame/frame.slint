@@ -14,7 +14,7 @@ import { Sidebar, NavGroup, NavEntry } from "sidebar.slint";
 import { SearchResults, SearchHit } from "search.slint";
 import { DialogHost, DialogSpec } from "dialogs.slint";
 import { FrameSlots, TopbarBanner, TopbarUpdate, UpdateOverlay } from "slots.slint";
-import { PageHost, PageKind } from "../pages/host.slint";
+import { PageHost, PageOverlays, PageKind } from "../pages/host.slint";
 
 export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind }
 
@@ -265,8 +265,6 @@ export component ScribeWindow inherits Window {
                             width: 100%;
                             height: 100%;
                             kind: root.page-kind;
-                            window-width: root.width;
-                            window-height: root.height;
                         }
                         // Where the search went, until the page can show the
                         // setting itself (Stage 4): said, not drawn.
@@ -294,6 +292,14 @@ export component ScribeWindow inherits Window {
         choose(index) => {
             root.choose-hit(index);
         }
+    }
+
+    // A page's pop-up over the whole window (History's combine preview,
+    // `z-index: 40` today), under the dialogs.
+    PageOverlays {
+        width: 100%;
+        height: 100%;
+        kind: root.page-kind;
     }
 
     if root.dialog-open: DialogHost {

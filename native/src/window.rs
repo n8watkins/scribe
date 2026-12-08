@@ -46,8 +46,8 @@ use crate::pages::{
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
 use crate::ui::{
-    CustomColors, DialogSpec, Dictation, FrameSlots, IconName, NavEntry, NavGroup, ScribeWindow,
-    SearchHit, Theme, ThemeName,
+    CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName, NavEntry, NavGroup,
+    ScribeWindow, SearchHit, Theme, ThemeName,
 };
 use crate::update_view::fixtures::{self, FixtureEngine};
 use crate::update_view::{self, CoreUpdates, UpdateEngine, UpdateScreens};
@@ -59,9 +59,11 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// colors>`, `developer on|off`, `dialog confirm|danger|info`, `size <w>
 /// <h>`, `page <name>`, and for the update screens `update <state>` (a
 /// name [`fixtures::engine_state`] knows) and `whats-new on|off`; for the
-/// History page `history empty|filled|long` (the fixture's transcripts),
-/// `history-fail <message>` (its next command fails), `history-analysis
-/// on|off`, `history-disabled on|off` and `history-player hold|run`. Read and
+/// History page `history empty|filled|fifty|long` (the fixture's
+/// transcripts), `history-fail <message>` (its next command fails),
+/// `history-analysis on|off`, `history-disabled on|off`, `history-player
+/// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
+/// `history-combine <id> <id>` and `history-delete <id>`. Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -1372,6 +1374,37 @@ impl Inner {
                     }
                     None => log::warn!("Proof run: no History scene {scene}"),
                 },
+                // The page's states for pictures, through the same
+                // callbacks its controls call: a search, an open row, two
+                // rows combined, a row's delete dialog.
+                ("history-query", words) => {
+                    let text = words.join(" ");
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        let data = ui.global::<HistoryData>();
+                        data.set_query(text.as_str().into());
+                        data.invoke_query_edited(text.into());
+                    }
+                }
+                ("history-open", [id]) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        ui.global::<HistoryData>()
+                            .invoke_toggle_expand((*id).into());
+                    }
+                }
+                ("history-combine", ids) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        let data = ui.global::<HistoryData>();
+                        for id in ids {
+                            data.invoke_toggle_select((*id).into());
+                        }
+                        data.invoke_combine();
+                    }
+                }
+                ("history-delete", [id]) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        ui.global::<HistoryData>().invoke_delete((*id).into());
+                    }
+                }
                 ("history-fail", words) => {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));

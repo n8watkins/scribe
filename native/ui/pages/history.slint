@@ -251,20 +251,29 @@ component Analysis {
         padding-left: 10px;
         padding-right: 8px;
         spacing: 3px;
-        HorizontalLayout {
-            spacing: 4px;
-            alignment: start;
-            Icon {
-                y: (parent.height - self.height) / 2;
-                name: IconName.sparkles;
-                size: 11px;
-                colorize: Theme.p.accent-bright;
-            }
-            Label {
-                text: root.model;
-                font-size: 10px;
-                letter-spacing: 0.4px;
-                color: Theme.p.accent-bright;
+        // The label is an inline box in a line of the row's 13 px text
+        // (1.45 lines, 18.85 px), on that line's baseline.
+        Rectangle {
+            property <length> strut: Theme.text-body * Theme.line-height;
+            property <length> small: 10px * Theme.line-height;
+            height: self.strut;
+            HorizontalLayout {
+                y: Theme.css-baseline(Theme.text-body, parent.strut) - Theme.css-baseline(10px, parent.small);
+                height: parent.small;
+                spacing: 4px;
+                alignment: start;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: IconName.sparkles;
+                    size: 11px;
+                    colorize: Theme.p.accent-bright;
+                }
+                Label {
+                    text: root.model;
+                    font-size: 10px;
+                    letter-spacing: 0.4px;
+                    color: Theme.p.accent-bright;
+                }
             }
         }
         Paragraphs {
@@ -332,7 +341,9 @@ component HistoryItem {
         body := VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0;
-            alignment: start;
+            // `align-items: center`: beside the taller buttons the text sits
+            // in the middle.
+            alignment: center;
             // The date leads the row (`.history-row-date`; the shared
             // `.history-row span` rule makes it 11.5 px and muted).
             Label {
@@ -545,16 +556,22 @@ component HistoryItem {
 // and Cancel. A click on the scrim closes it. While it is open the keyboard
 // stays in it: it takes the focus without showing it on a control (today's
 // moves no focus), and the first Tab reaches the text.
-component CombinePreview {
+export component CombinePreview {
     property <length> panel-width: min(640px, root.width - 48px);
     property <length> panel-height: min(root.height * 0.7, 560px, root.height - 48px);
     init => {
         trap.focus();
     }
     Rectangle {
+        width: 100%;
+        height: 100%;
+        // `.combine-overlay`; its 2 px backdrop blur is a flat color, as the
+        // frame's dialog scrim (approved).
         background: rgba(2, 6, 14, 0.62);
     }
     TouchArea {
+        width: 100%;
+        height: 100%;
         clicked => {
             HistoryData.close-combine();
         }
@@ -664,10 +681,10 @@ component CombinePreview {
     }
 }
 
+// The page. Its combine preview covers the whole window, so the frame draws
+// it (`PageOverlays` in `host.slint`): Slint draws nothing of an element
+// outside its parent's box.
 export component HistoryPage {
-    // The window's size, for the combine preview, which covers the window.
-    in property <length> window-width;
-    in property <length> window-height;
     property <length> row-gap: 6px;
 
     VerticalLayout {
@@ -862,7 +879,9 @@ export component HistoryPage {
             }
             if HistoryData.rows.length > 0: list := ScrollArea {
                 vertical-stretch: 1;
-                content-height: rows.preferred-height;
+                // Today's list is a grid that fills its box: rows that do
+                // not fill it grow, each by the same amount.
+                content-height: max(rows.preferred-height, self.visible-height);
                 accessible-role: AccessibleRole.list;
                 accessible-label: HistoryData.heading;
                 accessible-item-count: HistoryData.rows.length;
@@ -875,11 +894,16 @@ export component HistoryPage {
                     }
                 }
                 rows := VerticalLayout {
+                    x: 0;
+                    y: 0;
                     // `.history-scroll { padding-right: 2px }`.
                     width: list.width - Theme.scrollbar - 2px;
+                    height: max(self.preferred-height, list.visible-height);
                     spacing: root.row-gap;
-                    alignment: start;
+                    alignment: stretch;
                     for row[i] in HistoryData.rows: item := HistoryItem {
+                        vertical-stretch: 1;
+                        max-height: 100000px;
                         entry: row;
                         accessible-item-index: i;
                         reveal => {
@@ -920,14 +944,5 @@ export component HistoryPage {
                 vertical-stretch: 1;
             }
         }
-    }
-
-    // Over the whole window: the page's own top left corner is moved back
-    // to the window's.
-    if HistoryData.combine-open: CombinePreview {
-        x: -root.absolute-position.x;
-        y: -root.absolute-position.y;
-        width: root.window-width;
-        height: root.window-height;
     }
 }

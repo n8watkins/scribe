@@ -232,6 +232,7 @@ impl HistoryController {
         });
         let query = lock(&self.inner.model).query_at(offset);
         let engine = &self.inner.engine;
+        let began = std::time::Instant::now();
         let mut result = engine.search(&query);
         // A page past the end (rows deleted elsewhere): the one before it.
         if let Ok(found) = &result
@@ -245,6 +246,16 @@ impl HistoryController {
         }
         if !self.current(generation) {
             return;
+        }
+        if let Ok(found) = &result {
+            // How long the engine took, for the proofs' timings; never what
+            // was searched for (the user's words).
+            log::info!(
+                "History: {} found, the page from {} shown, searched in {} ms",
+                found.total,
+                found.offset,
+                began.elapsed().as_millis()
+            );
         }
         self.change(|m| {
             match result {

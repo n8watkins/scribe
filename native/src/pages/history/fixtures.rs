@@ -5,8 +5,8 @@
 //!
 //! A proof run (`--frame-proof`) gets these instead of the real engine, and
 //! its requests pick a scene (`history <scene>`, `window.rs`): `empty`,
-//! `filled` (twelve entries, as many as today's gallery shows) or `long`
-//! (5,000). Every command the engine and the player hear is written, one
+//! `filled` (twelve entries, as many as today's gallery shows), `fifty` or
+//! `long` (5,000). Every command the engine and the player hear is written, one
 //! per line, to their journal (`history-calls.txt` in the data folder), so
 //! a proof can tell that a button reached the engine.
 
@@ -130,6 +130,7 @@ pub fn scene_size(name: &str) -> Option<usize> {
     match name {
         "empty" => Some(0),
         "filled" => Some(12),
+        "fifty" => Some(50),
         "long" => Some(5_000),
         _ => None,
     }
