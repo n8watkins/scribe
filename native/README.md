@@ -7,7 +7,7 @@ There is no Tauri and no web view in it.
 Stage 1a of Phase 3 (`docs/NATIVE-PHASE2.md` names the phases) made it: the proof that the engine runs under a native shell, with one window that shows live engine state.
 Stage 2 added the floating pill and the tray icon with its menu, both on the real engine (`docs/NATIVE-PHASE3.md`, "Stage 2 results").
 Stage 3 added the main window's frame: the title bar, the sidebar, the settings search, the pop-up dialogs, closing to the tray and the saved place and size ("Stage 3 results").
-Every page is an empty, titled placeholder until Stage 4.
+Stage 4 builds the pages, History first ("Stage 4, History"); every other page is still an empty, titled placeholder.
 Nothing here ships to users, and `release.yml` does not build it.
 
 macOS and Linux keep the Tauri app.
@@ -37,6 +37,8 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse, and (`-Look`) its pictures beside today's. It refuses to run anywhere but a GitHub-hosted runner. |
 | `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
 | `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
+| `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures), `scripts/history.ps1` (Windows) and `gallery/web/history-compare.mjs` (beside today's in headless Chromium). |
+| `scripts/proof-kit.ps1` | What the main window's Windows proofs share (`frame.ps1`, `history.ps1`): the Windows calls, the report, keys and mouse, the shell, UI Automation, pictures and memory. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
 
 ## It runs only in a data folder of its own
@@ -117,7 +119,8 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
   The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
-- The main window's pages are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
+- The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
+- History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
   The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
@@ -183,6 +186,10 @@ The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"
   It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-frame` artifact, and fails when a check fails.
   The Look job also draws the frame in all seven themes at today's size, at 100 and 150 percent, beside today's window (`gallery/web/frame-capture.mjs`, then `frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
 
+- **History** builds the release exe and runs `scripts/history.ps1` on the History page with real keys and mouse, on the fixture History engine a proof run gets: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
+  It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-history` artifact, and fails when a check fails.
+  The Look job also draws the page in each pictured state beside today's at 100 and 150 percent (`frame-capture.mjs --history`, then `history.ps1 -Look`), into `history/` of its artifact.
+
 `gallery/web/proofs-page.mjs` builds the owner's page from the two artifacts of a run (`gh run download <run id>`).
 
 The proof screen's keyboard path is also tested headless on every platform (`tests/proof.rs`).
@@ -199,7 +206,7 @@ To have the open proof window told its scale changed, as a move to another monit
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
-| `--frame-proof` | The main window also takes requests from `frame-request.txt` in the data folder (a theme, a size, a page, a dialog, an update state, a "What's new" card), for `scripts/frame.ps1`. Its update screens run on the fixture update engine (`update_view::fixtures::FixtureEngine`), never the network, which writes the commands it hears to `update-calls.txt`. |
+| `--frame-proof` | The main window also takes requests from `frame-request.txt` in the data folder (a theme, a size, a page, a dialog, an update state, a "What's new" card, a History scene and state; `window::REQUEST_FILE` lists them), for `scripts/frame.ps1` and `scripts/history.ps1`. Its update screens run on the fixture update engine (`update_view::fixtures::FixtureEngine`), never the network, which writes the commands it hears to `update-calls.txt`; its History page on the fixture History engine and player (`pages::history::fixtures`), never a real history, which write theirs to `history-calls.txt`. |
 | `--proof-screen` | The Stage 1c proof screen is this copy's window. Closing it destroys the window and leaves the shell running; `show` from a second launch opens it again; with `--minimized` it starts closed. |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 

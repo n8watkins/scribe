@@ -1,0 +1,39 @@
+// Where the frame (`frame/frame.slint`) shows a page: the page that is open,
+// built only while it is open, so leaving it frees its elements. Stage 4
+// adds one line here per page; until a page exists its place stays an empty,
+// titled placeholder.
+//
+// Each page is a component of its own in `pages/<page>.slint` with a global
+// (`<Page>Data`) that carries what it shows and what the user did; the
+// shell's Rust code fills the global (`src/pages/<page>/show.rs`) and says
+// which page is open (`PageKind`).
+//
+// A page's own pop-up that covers the whole window (History's combine
+// preview) goes in `PageOverlays`, which the frame draws over everything but
+// its dialogs and the update screen: Slint draws nothing of an element
+// outside its parent's box, so the page itself cannot.
+import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
+export { HistoryData, HistoryRow } from "history.slint";
+
+// The pages that exist, by what the frame shows for them.
+export enum PageKind { none, history }
+
+export component PageHost {
+    in property <PageKind> kind;
+    // A window 660 px tall or less (today's `@media (max-height: 660px)`,
+    // the Compact size): tighter cards.
+    in property <bool> compact;
+    if root.kind == PageKind.history: HistoryPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+    }
+}
+
+export component PageOverlays {
+    in property <PageKind> kind;
+    if root.kind == PageKind.history && HistoryData.combine-open: CombinePreview {
+        width: 100%;
+        height: 100%;
+    }
+}

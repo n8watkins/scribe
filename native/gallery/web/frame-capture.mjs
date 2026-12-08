@@ -22,12 +22,27 @@
 // The logo's pulse and the bar's sweep are stopped at the start of their
 // loop on this side (the native window's run on).
 //
+// With --history (the native History page's fixtures, from
+// `scribe-history-fixtures`), also the History page in Midnight and
+// Daylight, fed the same invented transcripts, in each state the native
+// proof pictures (native/scripts/history.ps1 -Look):
+//
+//   <out>/history/<scene>-<theme>.png   empty, filled, search ("two"),
+//                                       search-none, open (the entry with
+//                                       line breaks, searched for and
+//                                       opened), combine (the first two
+//                                       rows), delete (the first row's);
+//   <out>/history/geometry.json         where the page's parts are, in CSS
+//                                       pixels, and the rows' text styles.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
+//          [--history <file> [--only-history]]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
+import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -37,6 +52,9 @@ const WIDTH = Number(arg("--width") ?? 1120);
 const HEIGHT = Number(arg("--height") ?? 760);
 const SCALE = Number(arg("--scale") ?? 1);
 const UPDATE_STATES = arg("--update-states");
+const HISTORY = arg("--history");
+// Only the History page (the 125 percent look, which has no frame pictures).
+const ONLY_HISTORY = args.includes("--only-history");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -61,7 +79,7 @@ await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEI
 
 const geometry = {};
 let script = null;
-for (const theme of THEMES) {
+for (const theme of ONLY_HISTORY ? [] : THEMES) {
   if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
   const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
   const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
@@ -147,9 +165,9 @@ for (const theme of THEMES) {
   }
   console.log(`today's frame, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
 }
-writeFileSync(path.join(OUT, "geometry.json"), JSON.stringify(geometry, null, 2));
+if (!ONLY_HISTORY) writeFileSync(path.join(OUT, "geometry.json"), JSON.stringify(geometry, null, 2));
 
-if (UPDATE_STATES) {
+if (UPDATE_STATES && !ONLY_HISTORY) {
   const { whatsNew, states } = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
   const dir = path.join(OUT, "update");
   mkdirSync(dir, { recursive: true });
@@ -206,5 +224,32 @@ if (UPDATE_STATES) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(updateGeometry, null, 2));
+}
+
+if (HISTORY) {
+  const fixtures = JSON.parse(readFileSync(HISTORY, "utf8"));
+  const dir = path.join(OUT, "history");
+  mkdirSync(dir, { recursive: true });
+  const historyGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of HISTORY_SCENES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const historyTranscripts = transcriptsFor(scene, fixtures);
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stage(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") historyGeometry[scene] = await historyGeometryOf(page);
+      console.log(`today's History, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 await browser.close().catch(() => {});

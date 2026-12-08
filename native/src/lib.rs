@@ -11,6 +11,7 @@ pub mod data_folder;
 pub mod engine;
 pub mod host;
 pub mod nav;
+pub mod pages;
 pub mod pill;
 pub mod pill_window;
 pub mod place;

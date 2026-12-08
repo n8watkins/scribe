@@ -66,6 +66,10 @@ export component Checkbox {
     in property <string> label;
     in property <length> size: 15px;
     callback toggled(bool);
+    out property <bool> has-focus: press.has-focus;
+    // The owner keeps `checked` (a list row's selection): a click only says
+    // what it should become, and `checked` keeps its binding.
+    in property <bool> controlled;
     width: root.size;
     height: root.size;
     accessible-role: checkbox;
@@ -80,8 +84,12 @@ export component Checkbox {
         width: 100%;
         height: 100%;
         clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+            if root.controlled {
+                root.toggled(!root.checked);
+            } else {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
         }
         // `input:focus { box-shadow: 0 0 0 2px var(--scribe-accent-ring) }`.
         if press.has-focus: Rectangle {

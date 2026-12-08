@@ -179,16 +179,16 @@ export component InlineNotice {
     accessible-label: root.text;
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: root.error ? Theme.red(0.24) : Theme.line(0.14);
         background: root.error ? Theme.deep-red(0.14) : Theme.inset(0.32);
     }
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        padding-top: root.error ? 8px : 9px;
-        padding-bottom: root.error ? 8px : 9px;
+        padding-left: 10px + Theme.hairline;
+        padding-right: 10px + Theme.hairline;
+        padding-top: (root.error ? 7px : 8px) + Theme.hairline;
+        padding-bottom: (root.error ? 7px : 8px) + Theme.hairline;
         spacing: 8px;
         Icon {
             y: (parent.height - self.height) / 2;

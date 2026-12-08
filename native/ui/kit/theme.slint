@@ -375,6 +375,16 @@ export global Theme {
     in-out property <float> mono-ascent: 1884 / 2048;
     in-out property <float> mono-descent: 514 / 2048;
 
+    // The window's scale (device pixels per logical pixel), which the shell
+    // sets. Chromium draws a border of 1 CSS px as whole device pixels, at
+    // least one (floored): at 125% and 150% it is one device pixel, 0.8 and
+    // 0.67 px, and every box whose size counts its border is that much
+    // smaller (Stage 4 measured History's tab strip, cards, search field and
+    // buttons at 150%). `hairline` is that border: a kit control draws its
+    // 1 px border with it and counts it in its size.
+    in-out property <float> device-scale: 1;
+    out property <length> hairline: max(1, floor(root.device-scale + 0.001)) * 1px / max(0.5, root.device-scale);
+
     // The active palette: every widget reads `Theme.p.<name>`.
     out property <Palette> p: name == ThemeName.ocean ? Presets.ocean
         : name == ThemeName.slate ? Presets.slate

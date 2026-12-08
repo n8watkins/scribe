@@ -1,6 +1,9 @@
 // Everything the shell's Rust code builds windows from: one file, because
 // a build script compiles one Slint file into the crate (`build.rs`).
-export { ScribeWindow, Dictation, NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots } from "frame/frame.slint";
+export { ScribeWindow, Dictation, NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind } from "frame/frame.slint";
+// The pages (Stage 4): what each shows, as the shell fills it.
+export { HistoryData, HistoryRow } from "pages/host.slint";
+export { Day } from "kit/kit.slint";
 export { ProofWindow, ProofRow } from "proofs.slint";
 export { PillWindow, PillLayout, PillTone } from "pill.slint";
 export { Theme, ThemeName, CustomColors, IconName } from "kit/kit.slint";

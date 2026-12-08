@@ -4929,9 +4929,12 @@ dependencies = [
 name = "scribe-native"
 version = "0.0.0"
 dependencies = [
+ "arboard",
  "chrono",
+ "cpal",
  "dirs",
  "global-hotkey",
+ "hound",
  "i-slint-backend-testing",
  "log",
  "png",

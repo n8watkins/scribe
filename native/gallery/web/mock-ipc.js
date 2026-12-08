@@ -122,8 +122,13 @@
     ["Testing one two three. This is a quick microphone check after switching to the USB headset.", false, 5800],
     ["Book the dentist appointment, call the bank about the card, and pick up the package from the post office before Saturday.", true, 8600],
   ];
-  const transcripts =
-    S.history === "empty"
+  // The native History page's fixtures (`scribe-history-fixtures`), when the
+  // pictures beside it ask for them: searched as the engine's database
+  // searches (`search_transcripts`), not as the gallery's list below.
+  const fixtureHistory = Array.isArray(S.historyTranscripts) ? S.historyTranscripts : null;
+  const transcripts = fixtureHistory
+    ? fixtureHistory
+    : S.history === "empty"
       ? []
       : texts.map(([text, isNote, mins], i) => {
           const words = text.split(/\s+/).length;
@@ -225,10 +230,34 @@
     get_last_transcript: () => transcripts.find((t) => !t.isNote) || null,
     list_recent_transcripts: (a) => transcripts.slice(0, (a && a.limit) || 8),
     search_transcripts: (a) => {
+      if (fixtureHistory) {
+        // `db.rs`: notes only on the Notes tab, `LIKE` without case, the
+        // date bounds as text, the three sorts, then the page.
+        let list = transcripts.filter((t) => !a.notesOnly || t.isNote);
+        if (a.query) list = list.filter((t) => t.text.toLowerCase().includes(a.query.toLowerCase()));
+        if (a.from) list = list.filter((t) => t.createdAt >= a.from);
+        if (a.to) list = list.filter((t) => t.createdAt < a.to);
+        const by = {
+          newest: (x, y) => (x.createdAt < y.createdAt ? 1 : -1),
+          oldest: (x, y) => (x.createdAt < y.createdAt ? -1 : 1),
+          longest: (x, y) => y.characterCount - x.characterCount || (x.createdAt < y.createdAt ? 1 : -1),
+        }[a.sort || "newest"];
+        list = [...list].sort(by);
+        const limit = a.limit || 20;
+        const offset = a.offset || 0;
+        return { transcripts: list.slice(offset, offset + limit), total: list.length, limit, offset };
+      }
       let list = transcripts.filter((t) => (a.notesOnly ? t.isNote : !t.isNote));
       if (a.query) list = list.filter((t) => t.text.toLowerCase().includes(a.query.toLowerCase()));
       return { transcripts: list, total: list.length, limit: a.limit || 50, offset: a.offset || 0 };
     },
+    combine_transcripts: (a) =>
+      (a.ids || [])
+        .map((id) => transcripts.find((t) => t.id === id))
+        .filter(Boolean)
+        .sort((x, y) => (x.createdAt < y.createdAt ? -1 : 1))
+        .map((t) => t.text)
+        .join(a.separator || "\n\n"),
     get_transcript: (a) => transcripts.find((t) => t.id === a.id) || null,
     get_basic_stats: () => stats,
     refresh_basic_stats: () => stats,

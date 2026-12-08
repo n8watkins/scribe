@@ -118,6 +118,8 @@ Then three batches, which can run side by side once History has settled the kit:
 By source size the largest pages are Models, History and GitHub backup.
 The owner sees one hosted side-by-side page per batch, and approves it before the next batch merges.
 
+Status: History is built (pull request #224); see "Stage 4, History", whose "Pattern for the other pages" the batches follow.
+
 ### Stage 5: update screens
 
 One lane, beside Stage 4.
@@ -607,6 +609,111 @@ Not part of the screens: the shell's side of an install, which takes the verifie
 - The screens at 125, 150 and 200 percent.
 - High Contrast and a screen reader reading the screens (Stage 6).
 - A real update: nothing here checks, downloads or installs anything.
+
+## Stage 4, History (2026-12-08)
+
+Pull request #224.
+The History page is built in the native main window: today's `HistoryPage` (`app/src/views/pages.tsx`) with its Dictations and Notes tabs and `HistoryView` (`views/History.tsx`, `components/transcript.tsx`), on the real engine through a trait (`HistoryEngine`; `CoreHistory` runs the bodies of the Tauri commands it stands for), with a fixture engine for the proofs.
+`docs/PARITY.md`, "History, behavior by behavior", lists every behavior of today's page and what the native page does: all are done except one left out ("Sync to GitHub", until the shell's GitHub credential is its own) and four that differ (clips play through the shell's own player, the date fields take keys rather than typed digits, the combine preview keeps the keyboard, dates are always en-US).
+
+### What today's page is, read from the code
+
+- It has **no in-app editor**: editing an entry is "Open in external editor", which writes a copy to the engine's editor folder and opens it in the system's text app.
+  The plan's "editor" was the Slint trial's; the native page does what today's does.
+  "An entry open" is See more, and the only text area on the page is the combine preview's.
+- It has **no date groups**: one list, 25 entries a page, with Previous and Next.
+  So a long history is paged, not scrolled through: no list on the page ever holds more than 25 rows, and the native page needs no virtualized list.
+- The Dictations tab lists every entry, notes included (the engine's search filters only for the Notes tab), and "Clear all" there keeps the notes.
+- The list is a grid that fills its card: with few entries each row grows by the same amount, content centered.
+
+### How it is built
+
+- `native/ui/pages/history.slint`: the page and the `HistoryData` global it draws from and calls back through; `ui/pages/host.slint` shows it in the frame's page area by `PageKind`, and its combine preview over the whole window (`PageOverlays`: Slint draws nothing of an element outside its parent's box, so a page cannot cover the window itself).
+- `native/src/pages/history.rs`: `HistoryController`, the model and one engine thread per open page that runs every engine call in order, so the interface never waits on the database; a newer search makes an older answer moot; typing waits today's 180 ms.
+  `engine.rs` (the trait, `CoreHistory`), `model.rs` (today's words: dates, counts, durations, the details line, the dialogs' text), `show.rs` (onto Slint; the rows are one `VecModel` updated in place, so a row keeps its element and its focus across a reload), `player.rs` (clips on cpal and hound, the engine's libraries), `fixtures.rs` (invented transcripts, a fixture engine and player that write what they hear to `history-calls.txt`).
+- `window.rs` builds the controller when History opens and drops it when another page opens or the window closes; a confirm dialog can now stay open showing "Working…" until the page's action is done, as today's.
+- The engine gave everything the page needs; nothing in `crates/` changed.
+  The clip player is the shell's because the engine's sound path plays only its cues.
+
+### Proofs
+
+- **Windows, real keys and mouse** ("Native proofs, History", `native/scripts/history.ps1`), run 48121370055: 19 of 19 checks passed.
+  Every behavior by keyboard or mouse (list, search, date filter, From and To limiting each other's calendar, sort, See more, selection and combine with Save and Copy, Copy, Open, Insert, playback with its end, delete and Clear all with their dialogs, the error line, the Notes tab and Analyze, Settings), every control and row named for a screen reader, and Tab through the whole page: 74 stops in today's order (the tabs, the search, Clear all, Settings, From, To, Sort, Select all, then each row's check box, See more, Play, Copy, Open, Insert and Delete), each row's control inside the list's view when it had the focus, and the last Tab leaving the page.
+- **Headless**: `native/tests/history.rs` (the page in the main window on the testing platform, through the accessibility tree and keys), `native/tests/history_engine.rs` (`CoreHistory` on the real engine in a temporary folder: search with its filters and paging, the clip, combine and save, delete, clearing notes and history), 15 unit tests (`src/pages/history/tests.rs`), and 14 golden pictures (`native/tests/history_pictures.rs`, `tests/history-goldens/`).
+- **5,000 entries** (the fixture engine, the same run): History opened on "1-25 of 5000" in 748 ms and each Next in 484 to 500 ms, both counted from the click and including about 440 ms of the script's own pauses around a click; 30 wheel notches scrolled the list in 958 ms; "kite workshop" typed key by key found 996 entries, shown 19 ms after the last key's pause; the window answered every one of 48 messages sent while it paged, scrolled and searched within 0 ms (none waited); the engine's 53 searches took at most 1 ms.
+
+### Memory
+
+The same run, the shell's own process, private working set (Task Manager's "Memory"), on the fixture engine with no speech model:
+
+| When | MB | Commit MB |
+| --- | --- | --- |
+| Started as at sign-in, window never opened | 2.31 | 3.30 |
+| Window open on Home | 8.54 | 9.71 |
+| Home, the 50-entry fixture loaded | 8.51 | 9.66 |
+| History open, 50 entries | 13.35 | 14.70 |
+| Home, the 5,000-entry fixture loaded, History left | 12.82 | 14.32 |
+| History open, 5,000 entries | 16.31 | 17.76 |
+| After leaving History again | 14.08 | 15.47 |
+| Window closed, 5 s after | 8.97 | 10.52 |
+
+- Controlled: one process, one data folder, no model and no dictation, the window at its first size, the pointer away from it, each point sampled five times 0.6 s apart (the median).
+  Not controlled: the fixture engine keeps its invented transcripts in this process (a real history stays in the database file), so the 5,000-entry points carry the fixture's own few megabytes; the 5,000 are sampled with History closed to show it.
+- Opening History costs about 4.8 MB (50 entries, 25 rows shown) and about 3.5 MB with 5,000 (still 25 rows); leaving it gives back about 2.2 MB at once, and closing the window brings the process to 8.97 MB, the 5,000-entry fixture still loaded.
+- Never opened stays at 2.31 MB (2.25 in the first run), inside the 2.27 to 2.35 MB measured before: the page, its player and its clipboard library cost nothing until History opens.
+
+### The look beside today's
+
+The Look job draws the page in each pictured state beside today's real app in WebView2 fed the same invented transcripts (`frame-capture.mjs --history`, `history.ps1 -Look`), in Midnight and Pewter, at 100 percent (1120 x 760), 125 percent (1120 x 760) and 150 percent (960 x 660, the Compact size, whose tighter cards the page follows).
+Both windows are the same size at every scale (at 150 percent 1440 x 990 device pixels each).
+Share of pixels more than 24 of 255 apart in a channel, run 48115047542, the range over the two themes:
+
+| State | Whole, 100% | Whole, 125% | Whole, 150% | First row, 100% | First row, 150% |
+| --- | --- | --- | --- | --- | --- |
+| Empty | 1.23% | 1.39 to 1.42% | 1.53 to 1.56% | | |
+| Filled | 3.98 to 4.01% | 3.95 to 4.02% | 2.61 to 2.97% | 6.56 to 6.78% | 3.50 to 4.65% |
+| Search, two found | 2.28 to 2.29% | 2.49 to 2.51% | 2.75 to 2.76% | 2.85 to 2.87% | 3.23 to 3.36% |
+| Search, none | 1.23 to 1.24% | 1.40 to 1.43% | 1.54 to 1.57% | | |
+| An entry open | 1.66 to 1.67% | 1.80 to 1.81% | 1.78 to 1.86% | 1.32 to 1.35% | 0.93 to 1.22% |
+| Combine preview | 2.43 to 2.97% | 2.65 to 2.99% | 2.51 to 2.74% | 2.82 to 6.18% | 2.93 to 3.41% |
+| Delete dialog | 2.74 to 2.80% | 2.54 to 2.57% | 2.77 to 2.85% | 2.30 to 2.31% | 4.94 to 5.12% |
+
+- **Every box within a device pixel.** The Look job also lays the page out headless in the shell's own font (Segoe UI) at each scale and window size (`tests/history_pictures.rs`, `SCRIBE_HISTORY_FONT=system`) and compares 17 boxes with today's, edge by edge in device pixels: the tab strip, the open tab, both cards, the search field, Clear all, Settings, From, To, Sort and its drop-down, Combine, Select all, the list, the first two rows and Previous.
+  The worst edge is 0.24 device px at 100 percent, 1.00 at 125 (the rows' right edge) and 0.39 at 150; the check fails above one device pixel.
+  UI Automation's boxes (whole pixels) are kept beside them in the report.
+- **What was wrong at 150 percent, and why.** WebView2 draws a 1 CSS px border as one whole device pixel at 125 and 150 percent (0.8 and 0.67 px), so every box that counts its border is smaller: today's tab strip is 39.33 px tall where the native one was 40, its toolbar card 82.67 where the native one was 84, its search field 29.33 where it was 30, and every button 0.67 px narrower.
+  On top of that the Compact window puts today's two cards 6 px apart (`.view-grid { gap: 6px }`), where the native page kept 8.
+  Before (run 48090810612, the reviewed pull request): Select all was 4 px and the list 4.7 px lower than today's at 150 percent, the toolbar card about 2.7 px taller, Clear all and Settings up to 2.3 device px off.
+  The kit now draws a border as `Theme.hairline` (one device pixel, at least one; 1 px at 100 and 200 percent, so no golden picture changed) and counts it in every size and padding that includes a border (`Button`, `IconButton`, `TextField`, `Editor`, `SearchField`, `DateFilter`, `DropDown`, `Tabs`, `Card`, `SettingRow`, `SettingBlock`, `ListRow`, `InlineNotice`), and the page's own cards, rows, chip and preview do the same; the shell sets `Theme.device-scale`.
+  In headless Chromium the same borders are not snapped (its 125 and 150 percent are emulated), which is why the Linux comparison stays at 100 percent.
+- What still differs: the letters (unhinted and gray-edged here, ClearType there, as in Stage 3), the date field's calendar glyph (Chromium draws Windows' own), and under the preview and the dialog the scrim, which is a flat color where today's blurs (approved).
+- In headless Chromium with the same font on both sides (Inter; `native/gallery/web/history-compare.mjs`, the job "Native proofs, History beside today's (Linux)") the whole window differs in 0.54 to 2.13% of its pixels, every state and theme, and the boxes are within 0.05 px.
+
+What the comparisons found and this pull request fixed: the list's rows centered one pixel right (a Slint element with a width and no `x` is centered), a row's text at its top where today's centers it beside its buttons, rows that did not grow to fill the list as today's grid does, the note's model label on its own line height instead of the row's 13 px line, a text with line breaks measured one line high and a clamped text measured one line high (both now drawn per line), the combine preview's scrim cut to the page's box, the Compact window's tighter cards and the frame's 8 px under the top bar there, and the kit's `TextButton`, which a screen reader could not click.
+
+### Pattern for the other pages
+
+- **Read today's page first and list its behaviors** in `docs/PARITY.md` before building: History's plan named an editor that today's page does not have.
+- **One Slint file and one global per page**: `ui/pages/<page>.slint` draws only what `<Page>Data` holds and calls back through it; add a `PageKind` and one line to `PageHost` (and to `PageOverlays` for a pop-up over the window).
+- **Engine behind a trait, one module**: `src/pages/<page>/engine.rs` with the real engine's answers copying the Tauri command bodies, a fixture engine in `fixtures.rs` that writes what it hears to a journal, invented data only.
+- **A model with no toolkit** (`model.rs`) holding today's words and rules, unit-tested; a controller with one engine thread per open page, dropped when the page closes; `show.rs` updates list models in place.
+- **Kit first**: a control the page needs goes in the kit with its README line; page-only pieces (History's select-all chip, its rows) stay in the page's file.
+- **Borders are whole device pixels**: draw a 1 px border with `Theme.hairline` and count `Theme.hairline` in any size or padding that includes the border, never a literal `1px`; check every page at 125 and 150 percent, not only 100.
+- **Known Slint traps**: give an element in a layout or flickable its `x` and `y`; a component's own layout caps its height (set `max-height` to let a list row stretch); `WrapLabel` with `max-lines` and a text with line breaks measure one line high; nothing is drawn outside a parent's box.
+- **Proofs per page**: headless (`tests/<page>.rs`), the real engine (`tests/<page>_engine.rs`), golden pictures (`tests/<page>_pictures.rs`), a Windows script on `scripts/proof-kit.ps1` with requests through `--frame-proof`, and the pictures beside today's: `gallery/web/<page>-scenes.mjs` reaches each state in today's app for both the Windows capture and the headless comparison.
+- **Measure, then look**: dump the native boxes (`SCRIBE_HISTORY_PICTURES` writes them) beside today's geometry before reading pictures; most of History's differences were found as numbers first.
+
+### Found, not fixed
+
+- UI Automation places the days of a date field's calendar as if the pop-up sat at the window's top left corner: Slint leaves the pop-up's offset out of its children's bounds (the month arrows, oddly, are placed right). A screen reader's "where is this" and a click on those bounds miss; the proof clicks where the days are drawn. This is Slint's to fix, and it will touch every page with a pop-up.
+
+### Not checked
+
+- A clip heard through a real sound device: the runner's player is the fixture's, and the real player's decoding and resampling are unit-tested only.
+- The real engine in the Windows proof (it runs the fixture engine); `CoreHistory` is proven headless on the real engine instead, without the commands that reach the system (copy, insert, open in an editor).
+- A new dictation reloading the open page, a reload keeping the scrolled position and the focused control, a page past the end after rows went elsewhere, and "History is disabled": built, not proven.
+- The other four themes and custom colors on Windows; Narrator by ear; the page on a real 150 percent display (the runs set Slint's scale).
+- Anything on the owner's PC.
 
 ## Update screens in the frame (2026-12-08)
 
