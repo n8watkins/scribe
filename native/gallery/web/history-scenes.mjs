@@ -27,7 +27,11 @@ export async function stage(page, scene, width, height) {
     else await page.locator(".view-history .empty-state").first().waitFor({ timeout: 15000 });
   }
   if (scene === "open") {
-    await rows.nth(3).locator(".see-toggle").click();
+    // The entry with line breaks, alone: open, its three lines show where
+    // the clamp ran them into one.
+    await page.locator(".search-field input").fill("Recipe");
+    await page.waitForFunction(() => document.querySelectorAll(".history-row").length === 1, null, { timeout: 15000 });
+    await rows.nth(0).locator(".see-toggle").click();
     // The click focuses See more and Chromium scrolls the list 2 px to show
     // all of it; the native list does not move under a click, so both are
     // pictured at the top.

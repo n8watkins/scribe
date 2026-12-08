@@ -387,7 +387,7 @@ function Look-Scene($h, [string]$scene) {
   switch ($scene) {
     "search" { Request "history-query two" }
     "search-none" { Request "history-query nothing like this" }
-    "open" { Request "history-open fx00004" }
+    "open" { Request "history-query Recipe"; Start-Sleep -Milliseconds 600; Request "history-open fx00007" }
     "combine" { Request "history-combine fx00001 fx00002" }
     "delete" { Request "history-delete fx00001" }
   }

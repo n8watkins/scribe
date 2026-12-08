@@ -28,8 +28,9 @@
 // proof pictures (native/scripts/history.ps1 -Look):
 //
 //   <out>/history/<scene>-<theme>.png   empty, filled, search ("two"),
-//                                       search-none, open (the fourth row's
-//                                       See more), combine (the first two
+//                                       search-none, open (the entry with
+//                                       line breaks, searched for and
+//                                       opened), combine (the first two
 //                                       rows), delete (the first row's);
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.

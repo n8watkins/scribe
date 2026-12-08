@@ -180,7 +180,13 @@ fn draw_all() -> Vec<(String, Picture)> {
                     page.set_query("nothing like this");
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                "open" => page.toggle_expanded("fx00004"),
+                // The entry with line breaks, alone, open.
+                "open" => {
+                    data.set_query("Recipe".into());
+                    page.set_query("Recipe");
+                    std::thread::sleep(Duration::from_millis(250));
+                    page.toggle_expanded("fx00007");
+                }
                 "combine" => {
                     page.toggle_select("fx00001");
                     page.toggle_select("fx00002");
