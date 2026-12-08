@@ -184,13 +184,17 @@ fn color_saves_queue_and_the_last_answer_settles_them() {
         .unwrap();
     assert_eq!(model.saving, 2);
     // The first answer knows only its own change: the second stays shown.
-    let mut first_stored = AppearanceSettings::default();
-    first_stored.pill_normal = "#111111".into();
+    let first_stored = AppearanceSettings {
+        pill_normal: "#111111".into(),
+        ..AppearanceSettings::default()
+    };
     model.saved(first, Ok(first_stored));
     assert_eq!(model.settings.pill_background, "#222222");
-    let mut both = AppearanceSettings::default();
-    both.pill_normal = "#111111".into();
-    both.pill_background = "#222222".into();
+    let both = AppearanceSettings {
+        pill_normal: "#111111".into(),
+        pill_background: "#222222".into(),
+        ..AppearanceSettings::default()
+    };
     model.saved(second, Ok(both.clone()));
     assert_eq!(model.saving, 0);
     assert_eq!(model.settings, both);

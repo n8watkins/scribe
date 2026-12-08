@@ -43,6 +43,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -251,5 +252,39 @@ if (HISTORY) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
+}
+
+// The Appearance page, with every frame capture (not the History-only 125
+// percent one), in each scene the native proof pictures
+// (native/scripts/appearance.ps1 -Look): the page as it opens in Midnight
+// and Daylight, and with Custom chosen in the custom theme above.
+//
+//   <out>/appearance/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                          custom-custom;
+//   <out>/appearance/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+if (!ONLY_HISTORY) {
+  const dir = path.join(OUT, "appearance");
+  mkdirSync(dir, { recursive: true });
+  const appearanceGeometry = {};
+  for (const { scene, themes } of APPEARANCE_SCENES) {
+    for (const theme of themes) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageAppearance(page, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme !== "daylight") appearanceGeometry[scene] = await appearanceGeometryOf(page);
+      console.log(`today's Appearance, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 await browser.close().catch(() => {});
