@@ -820,6 +820,17 @@ def log_text() -> str:
     return "\n".join(parts)
 
 
+# Logged when a dictation ends with nothing heard: no voice in the recording
+# (crates/scribe-core/src/dictation.rs, before any speech model runs), or the
+# model's text came back empty.
+NOTHING_HEARD_LOGS = ("No voice in session", "Transcription empty")
+
+
+def nothing_heard_count() -> int:
+    text = log_text()
+    return sum(text.count(marker) for marker in NOTHING_HEARD_LOGS)
+
+
 CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
 
 
@@ -2625,7 +2636,7 @@ class Run:
         def dictate(game: Target) -> None:
             shutil.copyfile(self.faint_noise_clip(), self.clip_path)
             count, played = transcript_count(), clips_finished()
-            empties = log_text().count("Transcription empty")
+            empties = nothing_heard_count()
             self.mark("start the dictation")
             start()
             wait_recording()
@@ -2635,7 +2646,7 @@ class Run:
             self.mark("stop sent")
             wait_until(
                 "Scribe to hear nothing and go back to Idle",
-                lambda: log_text().count("Transcription empty") > empties,
+                lambda: nothing_heard_count() > empties,
                 30,
             )
             wait_idle()
@@ -2801,14 +2812,14 @@ class Run:
         target = self.targets["A"]
         self.prepare(target, "clipboard before a click on the pill")
         shutil.copyfile(self.faint_noise_clip(), self.clip_path)
-        empties = log_text().count("Transcription empty")
+        empties = nothing_heard_count()
         press("toggleDictation")
         wait_recording()
         pill = wait_until("the pill to show", self.pill_window, 10)
         style = ex_style(pill)
         check(not style & WS_EX_TRANSPARENT, f"The pill lets clicks through over a normal window ({ex_style_names(style)})")
         click(*self.pill_center(pill))
-        wait_until("the click to stop the dictation", lambda: log_text().count("Transcription empty") > empties, 15)
+        wait_until("the click to stop the dictation", lambda: nothing_heard_count() > empties, 15)
         wait_idle()
 
     def pill_drag_over_a_window_moves_it(self) -> None:
