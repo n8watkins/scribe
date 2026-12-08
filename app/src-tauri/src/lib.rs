@@ -5,6 +5,7 @@
 pub mod commands;
 pub mod engine_shutdown;
 pub mod instance_guard;
+pub mod pill_window;
 pub mod tauri_host;
 pub mod tray;
 pub mod update_fallback;
@@ -258,6 +259,9 @@ fn create_config_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
                 tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?;
             if at_sign_in && window_config.label == "main" {
                 builder = builder.visible(false);
+            }
+            if window_config.label == "pill" {
+                builder = pill_window::configure(builder);
             }
             builder.build()?;
         }
@@ -982,6 +986,7 @@ pub fn run() {
             commands::system::open_link,
             // shell
             commands::shell::open_dashboard,
+            commands::shell::set_pill_visible,
             commands::shell::save_window_size,
             commands::shell::update_state,
             commands::shell::update_check,
@@ -1145,7 +1150,7 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 83] = [
+    const COMMANDS: [&str; 84] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",
@@ -1220,6 +1225,7 @@ mod command_list_tests {
         "search_transcripts",
         "select_model",
         "set_hotkey_trigger",
+        "set_pill_visible",
         "start_recording",
         "stop_dictation",
         "transcribe_file",

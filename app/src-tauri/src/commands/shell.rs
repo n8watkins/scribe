@@ -9,6 +9,21 @@ pub fn open_dashboard(core: tauri::State<'_, Core>) -> Result<(), CommandError> 
     core.host().open_dashboard(None)
 }
 
+/// Shows or hides the floating pill (the calling window) without ever
+/// activating it, so the app the user dictates into keeps the foreground
+/// (`crate::pill_window`). On the main thread, where the window lives.
+#[tauri::command]
+pub fn set_pill_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), CommandError> {
+    if window.label() != "pill" {
+        return Err(CommandError::new(
+            "not_the_pill",
+            "Only the floating pill shows and hides itself this way.",
+        ));
+    }
+    crate::pill_window::set_visible(&window, visible)
+        .map_err(|error| CommandError::new("pill_window_failed", error))
+}
+
 /// Saves the main window's current inner size, in logical pixels, as the size
 /// Scribe opens at (Appearance > Window size). Restored at launch by
 /// `window_size::restore`.

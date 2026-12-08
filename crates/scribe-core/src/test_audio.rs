@@ -92,7 +92,9 @@ pub struct Clip {
 ///
 /// - `muted`, `access-off`, `desktop-apps-blocked`: the press-time check
 ///   reports that (see `crate::mic_check`);
-/// - `missing`: there is no microphone at all.
+/// - `missing`: there is no microphone at all;
+/// - `fallback`: the selected microphone is not connected, so the clip
+///   stands in for the one Scribe records with instead.
 ///
 /// No file (or anything else in it) is a working microphone. A microphone
 /// that sends only silence needs no word: a clip of exact zeros is one.
@@ -101,6 +103,7 @@ pub enum SimulatedMic {
     #[default]
     Working,
     Off(MicOff),
+    Fallback,
 }
 
 impl SimulatedMic {
@@ -125,12 +128,18 @@ impl SimulatedMic {
             "access-off" => Self::Off(MicOff::AccessOff),
             "desktop-apps-blocked" => Self::Off(MicOff::DesktopAppsBlocked),
             "missing" => Self::Off(MicOff::Missing),
+            "fallback" => Self::Fallback,
             _ => Self::Working,
         }
     }
 
     pub fn is_missing(self) -> bool {
         self == Self::Off(MicOff::Missing)
+    }
+
+    /// The selected microphone is not connected and another one records.
+    pub fn is_fallback(self) -> bool {
+        self == Self::Fallback
     }
 }
 
@@ -310,6 +319,7 @@ mod tests {
             ),
             ("access-off", SimulatedMic::Off(MicOff::AccessOff)),
             ("missing", SimulatedMic::Off(MicOff::Missing)),
+            ("fallback", SimulatedMic::Fallback),
             ("", SimulatedMic::Working),
             ("something else", SimulatedMic::Working),
         ] {

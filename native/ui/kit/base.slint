@@ -9,7 +9,7 @@ export enum IconName {
     none, mic, square, copy, external-link, clipboard-paste, trash, search, check, alert,
     sparkles, x, minus, play, info, chevron-down, calendar, plus, refresh, folder-open,
     gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
-    palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser,
+    palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -64,6 +64,7 @@ export component Icon {
         : root.name == IconName.repeat ? @image-url("icons/repeat-2.svg")
         : root.name == IconName.notebook-pen ? @image-url("icons/notebook-pen.svg")
         : root.name == IconName.eraser ? @image-url("icons/eraser.svg")
+        : root.name == IconName.download ? @image-url("icons/download.svg")
         : @image-url("icons/circle-check.svg");
     }
 }
