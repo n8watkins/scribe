@@ -44,6 +44,9 @@ path = "src/main.rs"
 # hands-off dictation run on a CI runner (scripts/dictation.ps1). As in the
 # Tauri app, no build anybody runs turns it on.
 e2e-audio = ["scribe-core/e2e-audio"]
+# The bundled fonts of the update screens' golden pictures (Stage 5). Only
+# the tests turn it on, through the dev-dependency below.
+update-pictures = []
 
 [dependencies]
 scribe-core = { path = "../crates/scribe-core" }
@@ -54,6 +57,9 @@ serde_json = "1"
 # The folders an installed Scribe uses, which this shell refuses to run in
 # (src/data_folder.rs). The engine's major.
 dirs = "7"
+# "Last checked" in the user's zone (src/update_view.rs), and engine events
+# with a time in them (src/pill.rs tests); the engine's major.
+chrono = "0.4"
 # Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
 # the winit backend with the software renderer only: no Skia (Traybay's D41).
 slint = { version = "=1.19.1", default-features = false, features = [
@@ -84,10 +90,11 @@ tray-icon = { version = "=0.27.0", default-features = false }
 png = "0.18.1"
 
 [dev-dependencies]
+# This crate with the pictures' fonts, for its own tests only (a build
+# nobody runs tests with never has them).
+scribe-native = { path = ".", features = ["update-pictures"] }
 tempfile = "3"
 serde_json = "1"
-# Engine events with a time in them (src/pill.rs tests); the engine's major.
-chrono = "0.4"
 # Key names for the host's hotkey tests (the engine's version).
 global-hotkey = "0.8"
 # The proof screen's picture (tests/proof_picture.rs); the gallery's version.

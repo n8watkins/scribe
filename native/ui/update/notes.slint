@@ -1,0 +1,146 @@
+// Release notes (`ReleaseNotesBody` in `app/src/components/ReleaseNotes.tsx`,
+// `release-notes.css`) and the bordered box that holds them while an update
+// is on offer (`.update-notes`).
+//
+// Differences from today, listed in `docs/PARITY.md`: **bold**, `code` and
+// links inside a line are shown as plain text (a Slint text has one style;
+// today's inline pieces would need one text per word), and a heading arrives
+// already in capitals (`text-transform: uppercase`), which Slint has no
+// property for.
+import { Theme, WrapLabel, FocusRing, Pressable, ScrollArea } from "../kit/kit.slint";
+import { NoteKind, NoteLine } from "types.slint";
+
+// `.release-notes`: blocks 8 px apart, a list's items 4 px apart, 13 px at
+// 1.5 lines; a heading is 12 px at 600 in capitals with 4 px more above it.
+export component ReleaseNotes {
+    in property <[NoteLine]> lines;
+    property <length> text-size: Theme.text-body;
+    preferred-height: layout.preferred-height;
+    min-height: layout.min-height;
+
+    layout := VerticalLayout {
+        spacing: 0px;
+        for line[i] in root.lines: VerticalLayout {
+            padding-top: i == 0 ? 0px
+                : line.kind == NoteKind.bullet && root.lines[i - 1].kind == NoteKind.bullet ? 4px
+                : line.kind == NoteKind.heading ? 12px
+                : 8px;
+            if line.kind == NoteKind.heading: WrapLabel {
+                text: line.text;
+                font-size: 12px;
+                font-weight: 600;
+                line-height: 1.5;
+                color: Theme.p.text-muted;
+            }
+            if line.kind == NoteKind.paragraph: WrapLabel {
+                text: line.text;
+                font-size: root.text-size;
+                line-height: 1.5;
+                color: Theme.p.text-secondary;
+            }
+            if line.kind == NoteKind.bullet: Rectangle {
+                height: item.preferred-height;
+                // The list's own padding (`padding-left: 18px`), and the
+                // disc in front of the first line.
+                Rectangle {
+                    x: 6.5px;
+                    y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: Theme.p.text-secondary;
+                }
+                item := WrapLabel {
+                    x: 18px;
+                    width: parent.width - 18px;
+                    text: line.text;
+                    font-size: root.text-size;
+                    line-height: 1.5;
+                    color: Theme.p.text-secondary;
+                }
+            }
+        }
+    }
+}
+
+// `.update-notes`: a bordered, rounded box (10 px) on the sunken surface,
+// 12 x 14 px of padding, at most `limit` tall (180 px), the rest
+// scrolled behind today's scroll bar. When it scrolls it is one Tab stop
+// and the arrow keys, Page Up, Page Down, Home and End scroll it, as a
+// scrollable region does in the browser.
+export component NotesBox {
+    in property <[NoteLine]> lines;
+    in property <length> limit: 180px;
+    in property <string> label: "Release notes";
+    property <length> inner: notes.preferred-height + 24px;
+    property <bool> scrolls: root.inner + 2px > root.limit;
+    property <length> step: 40px;
+    min-height: min(root.inner + 2px, root.limit);
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    forward-focus: stop;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: 10px;
+        border-color: Theme.p.border;
+        background: Theme.p.surface-sunken;
+    }
+    stop := Pressable {
+        enabled: root.scrolls;
+        tab-stop: root.scrolls;
+        width: 100%;
+        height: 100%;
+        key(event) => {
+            if !root.scrolls {
+                return reject;
+            }
+            if event.text == Key.DownArrow {
+                area.scroll-y = max(area.scroll-y - root.step, -(area.content-height - area.visible-height));
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                area.scroll-y = min(area.scroll-y + root.step, 0px);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                area.scroll-y = max(area.scroll-y - area.visible-height, -(area.content-height - area.visible-height));
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                area.scroll-y = min(area.scroll-y + area.visible-height, 0px);
+                return accept;
+            }
+            if event.text == Key.Home {
+                area.scroll-y = 0px;
+                return accept;
+            }
+            if event.text == Key.End {
+                area.scroll-y = -(area.content-height - area.visible-height);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := ScrollArea {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        content-height: root.inner;
+        notes := ReleaseNotes {
+            x: 14px;
+            y: 12px;
+            width: area.width - Theme.scrollbar - 28px;
+            lines: root.lines;
+        }
+    }
+    FocusRing {
+        width: 100%;
+        height: 100%;
+        shown: stop.focus-visible;
+        radius: 10px;
+    }
+}

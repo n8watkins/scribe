@@ -1,0 +1,218 @@
+// The full-window update screen (`UpdateOverlay.tsx`, `update-overlay.css`),
+// shown while Scribe installs an update nobody clicked (the launch install)
+// and when that install fails.
+//
+// It covers the whole window the way today's does (`position: fixed; inset:
+// 0`): the pointer reaches nothing behind it, the title bar's buttons
+// included, and its background is a drag region for the window
+// (`drag-window`, which the frame answers by starting a drag; the Stage 3
+// frame owns that call). The keyboard is not trapped, as today's is not:
+// there is no Escape and no autofocus; the only control is "Continue" on a
+// failure, reached with Tab.
+import { Theme, Label, WrapLabel, Button, ButtonKind } from "../kit/kit.slint";
+import { OverlayState, OverlayPhase } from "types.slint";
+import { NotesBox } from "notes.slint";
+
+export component UpdateOverlay {
+    in property <OverlayState> state;
+    // "Continue" on a failure: back to the app.
+    callback dismiss;
+    // The pointer went down on the screen's own background: the window is
+    // dragged from here, as `-webkit-app-region: drag` does.
+    callback drag-window;
+    property <bool> failed: root.state.phase == OverlayPhase.error;
+    // The logo's pulse and the sweep of an unsized bar, each a 0 to 1 loop.
+    property <float> pulse;
+    property <float> sweep;
+    // `34ch`: 34 times the width of a zero in the detail's font.
+    property <length> measure: zero.preferred-width * 34;
+    // The card: 440 px at most, 32 px from the window's edges.
+    property <length> card-width: min(440px, root.width - 64px);
+    accessible-role: groupbox;
+    accessible-label: root.state.title;
+    accessible-description: root.state.detail;
+    // Each loop runs once started: the pulse from `init`, the sweep from the
+    // bar that needs it.
+    animate pulse { duration: 2400ms; iteration-count: -1; easing: linear; }
+    animate sweep { duration: 1250ms; iteration-count: -1; easing: ease-in-out; }
+
+    init => {
+        root.pulse = 1;
+    }
+
+    // `background`: the theme's color with its two glows, each a circle of
+    // 32rem and 30rem (rem is 13 px) fading to nothing from a corner.
+    Rectangle {
+        background: Theme.p.bg;
+        clip: true;
+        Rectangle {
+            x: -416px;
+            y: -416px;
+            width: 832px;
+            height: 832px;
+            background: @radial-gradient(circle, Theme.p.glow-1 0%, Theme.p.glow-1.with-alpha(0) 70.7%);
+        }
+        Rectangle {
+            x: root.width - 390px;
+            y: root.height - 390px;
+            width: 780px;
+            height: 780px;
+            background: @radial-gradient(circle, Theme.p.glow-2 0%, Theme.p.glow-2.with-alpha(0) 70.7%);
+        }
+    }
+    // Everything under the screen stays out of the pointer's reach, and
+    // the background drags the window.
+    TouchArea {
+        mouse-cursor: default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.drag-window();
+            }
+        }
+    }
+    zero := Label {
+        visible: false;
+        width: 0px;
+        text: "0";
+        font-size: Theme.text-body;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            card := Rectangle {
+                width: root.card-width;
+                preferred-height: stack.preferred-height;
+                Rectangle {
+                    border-radius: 16px;
+                    background: Theme.p.bg-elevated;
+                    drop-shadow-offset-y: 30px;
+                    drop-shadow-blur: 80px;
+                    drop-shadow-color: rgba(0, 0, 0, 0.55);
+                }
+                Rectangle {
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: root.failed ? rgba(248, 113, 113, 0.34) : Theme.p.accent-soft;
+                    background: Theme.card-gradient;
+                }
+                stack := VerticalLayout {
+                    padding-top: 35px;
+                    padding-bottom: 31px;
+                    padding-left: 33px;
+                    padding-right: 33px;
+                    spacing: 14px;
+                    // The logo: 60 px, rounded, with a soft glow, pulsing
+                    // while the update runs.
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 60px;
+                            height: 60px;
+                            logo := Image {
+                                width: 100%;
+                                height: 100%;
+                                source: @image-url("../../../app/src/assets/scribe-icon.png");
+                                accessible-role: none;
+                                opacity: root.failed ? 1 : 0.92 + 0.08 * (1 - abs(2 * root.pulse - 1));
+                                transform-scale: root.failed ? 1 : 1 + 0.05 * (1 - abs(2 * root.pulse - 1));
+                            }
+                        }
+                    }
+                    Label {
+                        text: root.state.title;
+                        font-size: 19px;
+                        font-weight: 600;
+                        letter-spacing: -0.19px;
+                        color: Theme.p.text;
+                        horizontal-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        WrapLabel {
+                            width: min(root.measure, stack.width - 66px);
+                            text: root.state.detail;
+                            font-size: Theme.text-body;
+                            line-height: 1.5;
+                            color: Theme.p.text-secondary;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if !root.failed: VerticalLayout {
+                        padding-top: 6px;
+                        track := Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: rgba(148, 163, 184, 0.16);
+                            clip: true;
+                            accessible-role: progress-indicator;
+                            accessible-label: "Update progress";
+                            accessible-value-minimum: 0;
+                            accessible-value-maximum: 100;
+                            accessible-value: root.state.indeterminate ? "" : round(root.state.progress * 100) + "%";
+                            if !root.state.indeterminate: Rectangle {
+                                x: 0;
+                                width: parent.width * clamp(root.state.progress, 0, 1);
+                                border-radius: 4px;
+                                background: @linear-gradient(90deg, Theme.p.accent 0%, #818cf8 100%);
+                                drop-shadow-blur: 14px;
+                                drop-shadow-color: rgba(34, 211, 238, 0.4);
+                                animate width { duration: 200ms; easing: ease; }
+                            }
+                            if root.state.indeterminate: Rectangle {
+                                width: parent.width * 0.4;
+                                x: (-1.1 + 4.2 * root.sweep) * self.width;
+                                border-radius: 4px;
+                                background: @linear-gradient(90deg, Theme.p.accent 0%, #818cf8 100%);
+                                drop-shadow-blur: 14px;
+                                drop-shadow-color: rgba(34, 211, 238, 0.4);
+                                init => {
+                                    root.sweep = 1;
+                                }
+                            }
+                        }
+                    }
+                    if !root.failed && root.state.notes.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        WrapLabel {
+                            text: root.state.notes-title;
+                            font-size: Theme.text-body;
+                            font-weight: Theme.weight-strong;
+                            color: Theme.p.text;
+                        }
+                        NotesBox {
+                            lines: root.state.notes;
+                            label: root.state.notes-title;
+                        }
+                    }
+                    if !root.failed: VerticalLayout {
+                        padding-top: 2px;
+                        WrapLabel {
+                            text: root.state.hint;
+                            font-size: 11.5px;
+                            color: Theme.p.text-faint;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.failed: VerticalLayout {
+                        padding-top: 4px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Button {
+                                kind: ButtonKind.primary;
+                                text: "Continue";
+                                min-width: 132px;
+                                clicked => {
+                                    root.dismiss();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

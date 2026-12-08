@@ -1,0 +1,106 @@
+// A window that shows the update screens on their own: the proof screen of
+// Stage 5 (the way `ui/proofs.slint` shows the Stage 1c list), which the
+// golden pictures, the keyboard tests and the Windows proof draw. It is not
+// a page of the app: the frame (Stage 3) and General (Stage 4) place the
+// same components themselves.
+import { Theme, ThemeName, CustomColors } from "../kit/kit.slint";
+import { PanelState, OverlayState, BannerState } from "types.slint";
+import { UpdatesPanel } from "panel.slint";
+import { UpdateOverlay } from "overlay.slint";
+import { WhatsNewBanner } from "banner.slint";
+
+export { Theme, ThemeName, CustomColors }
+
+export component UpdateProofWindow inherits Window {
+    in property <PanelState> panel-state;
+    in property <OverlayState> overlay-state;
+    in property <BannerState> banner-state;
+    in property <bool> show-panel: true;
+    in property <bool> show-banner;
+    in property <bool> show-overlay;
+    // Room around the screens, as the kit's gallery gives a control.
+    out property <length> pad: 10px;
+    // What the screens need at the width the window has.
+    out property <length> content-height: column.preferred-height;
+
+    callback check;
+    callback install;
+    callback download;
+    callback view-releases;
+    callback toggle-auto-check(bool);
+    callback toggle-auto-install(bool);
+    callback toggle-beta(bool);
+    callback open-whats-new;
+    callback dismiss-whats-new;
+    callback dismiss-overlay;
+    callback drag-window;
+    // The inner size in logical pixels, each time it changes.
+    callback resized(width: length, height: length);
+
+    title: "Scribe update screens";
+    background: Theme.p.bg;
+    preferred-width: 960px;
+    preferred-height: 680px;
+    min-width: 480px;
+    min-height: 240px;
+
+    changed width => {
+        root.resized(root.width, root.height);
+    }
+    changed height => {
+        root.resized(root.width, root.height);
+    }
+
+    column := VerticalLayout {
+        padding: root.pad;
+        spacing: 10px;
+        alignment: start;
+        if root.show-banner: HorizontalLayout {
+            alignment: start;
+            WhatsNewBanner {
+                state: root.banner-state;
+                open => {
+                    root.open-whats-new();
+                }
+                dismiss => {
+                    root.dismiss-whats-new();
+                }
+            }
+        }
+        if root.show-panel: UpdatesPanel {
+            state: root.panel-state;
+            check => {
+                root.check();
+            }
+            install => {
+                root.install();
+            }
+            download => {
+                root.download();
+            }
+            view-releases => {
+                root.view-releases();
+            }
+            toggle-auto-check(value) => {
+                root.toggle-auto-check(value);
+            }
+            toggle-auto-install(value) => {
+                root.toggle-auto-install(value);
+            }
+            toggle-beta(value) => {
+                root.toggle-beta(value);
+            }
+        }
+    }
+    if root.show-overlay: UpdateOverlay {
+        width: 100%;
+        height: 100%;
+        state: root.overlay-state;
+        dismiss => {
+            root.dismiss-overlay();
+        }
+        drag-window => {
+            root.drag-window();
+        }
+    }
+}

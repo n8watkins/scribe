@@ -1,0 +1,222 @@
+// General > Updates (`UpdatesPanel.tsx`, with `.about-block`, `.about-autocheck`
+// and `.about-autoinstall-hint` in `App.css` and `views/about.css`): whether
+// Scribe is current, the notes of a newer version, the install (or download)
+// button, the check and releases buttons, and the switches.
+//
+// Today's block is a grid with a 6 px gap and margins on some items; the
+// margins add to the gap, so each item here carries its gap and margin as
+// the padding above it.
+import {
+    Theme, Label, WrapLabel, IconName, Button, ButtonKind, Toggle, Card,
+} from "../kit/kit.slint";
+import { PanelState, UpdateAction } from "types.slint";
+import { NotesBox } from "notes.slint";
+
+// `.about-autocheck`: 13 px text at the left, a switch at the right. With
+// `divider` there is a line above it and 10 px of padding (the first switch
+// under the buttons, and "Get beta versions").
+component SwitchRow {
+    in property <string> label;
+    in property <bool> divider;
+    in property <bool> enabled: true;
+    // What the state says. A switch flips itself when clicked; the state
+    // that comes back (the engine's answer, or its refusal) is what is
+    // drawn, so the switch takes it again whenever it changes.
+    in property <bool> value;
+    callback toggled(bool);
+    min-height: root.divider ? 31px : 20px;
+    preferred-height: self.min-height;
+
+    changed value => {
+        toggle.checked = root.value;
+    }
+
+    if root.divider: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line(0.12);
+    }
+    HorizontalLayout {
+        y: root.divider ? 11px : 0px;
+        height: 20px;
+        spacing: 12px;
+        Label {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            text: root.label;
+            font-size: Theme.text-body;
+            color: Theme.p.text-secondary;
+        }
+        toggle := Toggle {
+            checked: root.value;
+            enabled: root.enabled;
+            label: root.label;
+            toggled(checked) => {
+                root.toggled(checked);
+            }
+        }
+    }
+}
+
+export component UpdatesPanel {
+    in property <PanelState> state;
+    callback check;
+    callback install;
+    callback download;
+    callback view-releases;
+    callback toggle-auto-check(bool);
+    callback toggle-auto-install(bool);
+    callback toggle-beta(bool);
+    // The card's height at its width, for a parent that lays it out by hand.
+    out property <length> content-height: card.preferred-height;
+    preferred-height: root.content-height;
+
+    card := Card {
+        title: "Updates";
+        icon: IconName.refresh;
+        Rectangle {
+            preferred-height: stack.preferred-height;
+            Rectangle {
+                border-width: 1px;
+                border-radius: Theme.radius-control;
+                border-color: Theme.line(0.13);
+                background: Theme.inset(0.32);
+            }
+            stack := VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 11px;
+                padding-right: 11px;
+                spacing: 0px;
+                WrapLabel {
+                    text: root.state.status;
+                    font-size: Theme.text-body;
+                    font-weight: Theme.weight-strong;
+                    color: Theme.p.text;
+                }
+                if root.state.notes.length > 0: VerticalLayout {
+                    padding-top: 10px;
+                    NotesBox {
+                        lines: root.state.notes;
+                        label: "Release notes";
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 8px;
+                    WrapLabel {
+                        text: root.state.poll;
+                        font-size: Theme.text-compact;
+                        color: Theme.p.text-muted;
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 6px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        if root.state.action != UpdateAction.none: Button {
+                            kind: ButtonKind.primary;
+                            icon: IconName.download;
+                            icon-size: 15px;
+                            text: root.state.action-text;
+                            enabled: !root.state.action-busy;
+                            min-width: max(140px, self.preferred-width);
+                            clicked => {
+                                if root.state.action == UpdateAction.install {
+                                    root.install();
+                                } else {
+                                    root.download();
+                                }
+                            }
+                        }
+                        Button {
+                            kind: ButtonKind.secondary;
+                            text: root.state.check-text;
+                            enabled: !root.state.checking;
+                            min-width: max(140px, self.preferred-width);
+                            clicked => {
+                                root.check();
+                            }
+                        }
+                        Button {
+                            kind: ButtonKind.ghost;
+                            icon: IconName.external-link;
+                            icon-size: 15px;
+                            text: "View releases";
+                            min-width: max(140px, self.preferred-width);
+                            clicked => {
+                                root.view-releases();
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 16px;
+                    SwitchRow {
+                        divider: true;
+                        label: "Automatically check for updates";
+                        value: root.state.auto-check;
+                        toggled(checked) => {
+                            root.toggle-auto-check(checked);
+                        }
+                    }
+                }
+                if root.state.in-app: VerticalLayout {
+                    padding-top: 14px;
+                    SwitchRow {
+                        label: "Install updates automatically";
+                        value: root.state.auto-install;
+                        enabled: root.state.auto-install-enabled;
+                        toggled(checked) => {
+                            root.toggle-auto-install(checked);
+                        }
+                    }
+                }
+                if root.state.in-app && root.state.blocked != "": VerticalLayout {
+                    padding-top: 9px;
+                    WrapLabel {
+                        text: root.state.blocked;
+                        font-size: 12px;
+                        line-height: 1.35;
+                        color: Theme.p.warning;
+                    }
+                }
+                if root.state.in-app && root.state.blocked == "": VerticalLayout {
+                    padding-top: 11px;
+                    WrapLabel {
+                        text: root.state.hint;
+                        font-size: Theme.text-compact;
+                        color: Theme.p.text-muted;
+                    }
+                }
+                if root.state.in-app && root.state.beta-offered: VerticalLayout {
+                    padding-top: 16px;
+                    SwitchRow {
+                        divider: true;
+                        label: "Get beta versions";
+                        value: root.state.beta;
+                        toggled(checked) => {
+                            root.toggle-beta(checked);
+                        }
+                    }
+                }
+                if root.state.in-app && root.state.beta-offered: VerticalLayout {
+                    padding-top: 11px;
+                    WrapLabel {
+                        text: root.state.beta-hint;
+                        font-size: Theme.text-compact;
+                        color: Theme.p.text-muted;
+                    }
+                }
+                if !root.state.in-app && root.state.manual-hint != "": VerticalLayout {
+                    padding-top: 11px;
+                    WrapLabel {
+                        text: root.state.manual-hint;
+                        font-size: Theme.text-compact;
+                        color: Theme.p.text-muted;
+                    }
+                }
+            }
+        }
+    }
+}
