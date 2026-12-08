@@ -181,12 +181,13 @@ fn icon(name: &str) -> IconName {
     }
 }
 
-/// The sidebar's groups as the window shows them.
+/// The sidebar's groups as the window shows them: their headings in
+/// capitals (`.nav-group-label { text-transform: uppercase }`).
 pub fn nav_model(developer: bool) -> ModelRc<NavGroup> {
     let groups: Vec<NavGroup> = nav::groups(developer)
         .into_iter()
         .map(|group| NavGroup {
-            title: group.title.into(),
+            title: group.title.to_uppercase().into(),
             entries: ModelRc::new(VecModel::from(
                 group
                     .pages
@@ -538,12 +539,39 @@ impl Inner {
         ui.set_dictation(dictation);
         ui.set_can_start(can_start);
         let maximize = self.place(&ui, &look);
-        ui.show()?;
-        if maximize {
-            ui.window().set_maximized(true);
+        if on_winit() {
+            watch_ctrl_k(&ui);
         }
-        if focus {
-            reveal(&ui);
+        ui.show()?;
+        if on_winit() {
+            // winit makes the native window on its next turn of the event
+            // loop, not in `show`: maximizing it and bringing it forward wait
+            // for it (the Stage 3 proof saw a window shown behind, unasked).
+            let weak = ui.as_weak();
+            let spawned = slint::spawn_local(async move {
+                use slint::winit_030::WinitWindowAccessor;
+                let Some(ui) = weak.upgrade() else { return };
+                if let Err(error) = ui.window().winit_window().await {
+                    log::warn!("The main window was never made: {error}");
+                    return;
+                }
+                if maximize {
+                    ui.window().set_maximized(true);
+                }
+                if focus {
+                    reveal(&ui);
+                }
+            });
+            if let Err(error) = spawned {
+                log::warn!("The main window could not be brought forward: {error}");
+            }
+        } else {
+            if maximize {
+                ui.window().set_maximized(true);
+            }
+            if focus {
+                reveal(&ui);
+            }
         }
         ui.set_device_scale(ui.window().scale_factor());
         let shown = ui.window().size().to_logical(ui.window().scale_factor());
@@ -859,6 +887,13 @@ impl Inner {
                     look.developer = *on == "on";
                     self.set_look(look);
                 }
+                // The "DEV" badge, off for pictures beside today's stable
+                // window.
+                ("badge", [on]) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        ui.set_show_badge(*on == "on");
+                    }
+                }
                 ("page", words) => {
                     if let Some(page) = Page::from_label(&words.join(" ")) {
                         self.navigate(page);
@@ -912,6 +947,36 @@ impl Inner {
             }
         }
     }
+}
+
+/// Ctrl+K goes to the settings search wherever the focus is, or when
+/// nothing in the window has it (a removed entry, a window just clicked
+/// on), which Slint's key handlers never hear. The window's own handler
+/// (`frame.slint`) covers Slint's test platform.
+fn watch_ctrl_k(ui: &ScribeWindow) {
+    use slint::winit_030::winit::event::{ElementState, WindowEvent};
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState};
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+    let weak = ui.as_weak();
+    let mut modifiers = ModifiersState::empty();
+    ui.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && modifiers.control_key()
+                    && !modifiers.alt_key()
+                    && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("k") || c == "\u{b}") =>
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_focus_search();
+                }
+                return EventResult::PreventDefault;
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
 }
 
 /// Asks the window to close as Windows does (Alt+F4, the taskbar), so every

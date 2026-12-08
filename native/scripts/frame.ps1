@@ -420,6 +420,9 @@ function Run-Look {
   Start-Shell "look" $Scale
   $h = Wait-Window; Start-Sleep -Seconds 4
   Request "size $Width $Height"
+  # Today's pictures are of a window without the "DEV" badge (the fixture
+  # says Scribe).
+  Request "badge off"
   $wantW = [int][math]::Round($Width * $factor); $wantH = [int][math]::Round($Height * $factor)
   [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
   Start-Sleep -Milliseconds 600
@@ -531,10 +534,17 @@ function Run-Proofs {
   Try-Check "T" "drag" "Dragging the title bar moves the window" {
     [void](Bring-Front $h)
     $before = Outer $h; $c = Client $h
-    Drag-From ($c.x + 400) ($c.y + 16) -150 -90
+    # Left and down: a drag up to the screen's top edge would snap the
+    # window to maximized, as Windows does.
+    Drag-From ($c.x + 400) ($c.y + 16) -150 60
     $after = Outer $h
     $dx = $after.x - $before.x; $dy = $after.y - $before.y
-    Check "T" "drag" "Dragging the title bar moves the window" (Verdict (([math]::Abs($dx + 150) -le 2) -and ([math]::Abs($dy + 90) -le 2) -and $after.w -eq $before.w)) "a real drag of 150 px left and 90 px up from the title bar moved the window from $(Rect-Text $before) to $(Rect-Text $after) ($dx, $dy)"
+    $moved = ([math]::Abs($dx + 150) -le 2) -and ([math]::Abs($dy - 60) -le 2) -and $after.w -eq $before.w
+    # And back, so the window is where it opened.
+    $c = Client $h
+    Drag-From ($c.x + 400) ($c.y + 16) 150 -60
+    $back = Outer $h
+    Check "T" "drag" "Dragging the title bar moves the window" (Verdict ($moved -and $back.x -eq $before.x -and $back.y -eq $before.y)) "a real drag of 150 px left and 60 px down from the title bar moved the window from $(Rect-Text $before) to $(Rect-Text $after) ($dx, $dy); a drag back put it at $(Rect-Text $back)"
   }
   Try-Check "T" "double-click" "A double click on the title bar maximizes and restores" {
     $c = Client $h
@@ -708,6 +718,12 @@ function Run-Proofs {
   # ---- C: closing to the tray --------------------------------------------------
   Try-Check "C" "close-to-tray" "Closing hides to the tray and destroys the window" {
     [void](Bring-Front $h)
+    # Somewhere else than where a first opening puts it, and smaller, so the
+    # reopening shows it was remembered.
+    $c = Client $h
+    Drag-From ($c.x + 400) ($c.y + 16) -170 40
+    $c = Client $h
+    Drag-From ($c.x + $c.w - 2) ($c.y + [int]($c.h / 2)) -120 0
     $page = Page-Title $h
     $before = Outer $h
     $close = Find-El $h "Close" "Button"; $p = Center $close; Click-At $p[0] $p[1]
@@ -719,7 +735,8 @@ function Run-Proofs {
     $script:h = Wait-Window; $h = $script:h; Start-Sleep -Seconds 1
     $after = Outer $h; $pageAfter = Page-Title $h; $front = [W]::GetForegroundWindow() -eq $h
     $same = ($after.x -eq $before.x) -and ($after.y -eq $before.y) -and ($after.w -eq $before.w) -and ($after.h -eq $before.h)
-    Check "C" "close-to-tray" "Closing hides to the tray and destroys the window" (Verdict ($alive -and $same -and $pageAfter -eq $page -and $front)) "a real click on the title bar's X destroyed the window (no window of that title is left) and the shell kept running: $alive; a second launch opened it again in front ($front) at $(Rect-Text $after) (it was at $(Rect-Text $before)) on '$pageAfter' (it showed '$page')"
+    $wa = [W]::WorkArea(); $firstX = [int](($wa.R - $wa.L - $before.w) / 2)
+    Check "C" "close-to-tray" "Closing hides to the tray and destroys the window" (Verdict ($alive -and $same -and $pageAfter -eq $page -and $front -and $before.x -ne $firstX)) "moved and resized by real drags, then a real click on the title bar's X destroyed the window (no window of that title is left) and the shell kept running: $alive; a second launch opened it again in front ($front) at $(Rect-Text $after) (it was at $(Rect-Text $before)) on '$pageAfter' (it showed '$page')"
   }
   $h = $script:h
   Try-Check "C" "maximized" "A window closed maximized opens maximized" {

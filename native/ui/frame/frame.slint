@@ -24,6 +24,8 @@ export enum Dictation { idle, recording, busy }
 export component ScribeWindow inherits Window {
     // "Scribe Dev" on a Dev build ("DEV" beside the name in the title bar).
     in property <bool> dev;
+    // The proofs turn the badge off for pictures beside today's window.
+    in property <bool> show-badge: true;
     in property <float> device-scale: 1;
     in property <[NavGroup]> groups;
     // The open page (`Page::index`) and its name.
@@ -125,7 +127,7 @@ export component ScribeWindow inherits Window {
 
         VerticalLayout {
             title-bar := TitleBar {
-                dev: root.dev;
+                dev: root.dev && root.show-badge;
                 device-scale: root.device-scale;
                 minimize => {
                     root.minimized = true;
