@@ -13,9 +13,10 @@
 //!   for files and the GPU probe) go through [`WarmTranscriber::run_exclusive`],
 //!   which unloads the resident model first.
 //! - "Keep the speech model loaded" (on by default, per engine): the model is
-//!   loaded at startup and stays loaded. Off: it is unloaded a minute after
-//!   the last dictation and loaded again when the next recording starts, so
-//!   the load overlaps with speaking.
+//!   loaded at startup and stays loaded. Off: it is unloaded 1, 5 or 15
+//!   minutes after the last dictation ("Unload the model after") and loaded
+//!   again when the next recording starts, so the load overlaps with
+//!   speaking.
 //! - The vocabulary prompt is sent per request, so prompt changes never
 //!   require a restart.
 //! - The server is started through `child_guard`, so it dies with Scribe even
@@ -48,6 +49,7 @@ use crate::{
     host::{no_main_window, Host},
     models::{self, EngineKind},
     parakeet::ParakeetProcess,
+    process_info::ProcessMemory,
     settings::AppSettings,
     speech_engine::{EngineConfig, EngineStatus, Ensured, LoadState, Measurements, Resident, Slot},
     whisper::{self, WhisperRequest, WhisperTranscription},
@@ -58,10 +60,6 @@ pub const ENGINE_STATUS_EVENT: &str = "scribe:engine-status";
 
 const SERVER_HOST: &str = "127.0.0.1";
 const SERVER_EXECUTABLE: &str = "whisper-server.exe";
-/// With "Keep the speech model loaded" off, unload this long after the last
-/// dictation. Long enough that a quick follow-up dictation stays instant,
-/// short enough that the memory comes back soon after you stop.
-const UNLOAD_AFTER_IDLE: Duration = Duration::from_secs(60);
 /// How often the watchdog checks idleness and samples memory.
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 /// Memory changes smaller than this don't re-publish the status.
@@ -242,6 +240,9 @@ struct Selection {
     model_id: Option<String>,
     model_name: Option<String>,
     keep_loaded: bool,
+    /// How long after the last dictation the model is unloaded; None keeps
+    /// it loaded.
+    unload_after: Option<Duration>,
 }
 
 impl Selection {
@@ -253,13 +254,28 @@ impl Selection {
         let engine = model
             .map(|model| model.engine)
             .unwrap_or(EngineKind::Whisper);
+        let keep_loaded = keep_loaded(settings, engine);
         Self {
             engine,
             model_id: model.map(|model| model.id.to_string()),
             model_name: model.map(|model| model.status_name()),
-            keep_loaded: keep_loaded(settings, engine),
+            keep_loaded,
+            unload_after: (!keep_loaded).then(|| unload_after(settings)),
         }
     }
+}
+
+/// With "Keep the speech model loaded" off, how long after the last
+/// dictation the model is unloaded. An out-of-range value (a hand-edited
+/// database) falls back to the minute it always was.
+fn unload_after(settings: &AppSettings) -> Duration {
+    let minutes = settings.unload_model_after_minutes;
+    let minutes = if crate::settings::UNLOAD_MODEL_AFTER_MINUTES.contains(&minutes) {
+        minutes
+    } else {
+        1
+    };
+    Duration::from_secs(u64::from(minutes) * 60)
 }
 
 /// The "Keep the speech model loaded" switch for `engine`.
@@ -279,7 +295,7 @@ struct Live {
     loading: Option<String>,
     /// The loaded model's id and process id.
     loaded: Option<(String, u32)>,
-    memory_bytes: Option<u64>,
+    memory: Option<ProcessMemory>,
     published: Option<EngineStatus>,
 }
 
@@ -717,11 +733,12 @@ impl WarmTranscriber {
             match self.transcribe_via_parakeet(&mut inner, config, request) {
                 Ok(text) => {
                     inner.last_used = Some(Instant::now());
-                    let memory = inner.slot.resident().and_then(|resident| {
-                        crate::process_info::resident_memory_bytes(resident.pid())
-                    });
-                    if let Some(bytes) = memory {
-                        inner.measurements.record_memory(&config.model_id, bytes);
+                    let memory = inner
+                        .slot
+                        .resident()
+                        .and_then(|resident| crate::process_info::memory(resident.pid()));
+                    if let Some(memory) = memory {
+                        inner.measurements.record_memory(&config.model_id, memory);
                     }
                     drop(inner);
                     self.publish(memory);
@@ -802,7 +819,7 @@ impl WarmTranscriber {
         }
     }
 
-    fn publish(&self, memory: Option<u64>) {
+    fn publish(&self, memory: Option<ProcessMemory>) {
         self.shared.publish(memory);
     }
 
@@ -836,12 +853,15 @@ impl WarmTranscriber {
                 inner.failures.record_success();
                 inner.last_used = Some(Instant::now());
                 // The first inference allocates working buffers: sample now so
-                // the status and the measurement include them.
-                let memory = inner.slot.resident().and_then(|resident| {
-                    crate::process_info::resident_memory_bytes(resident.pid())
-                });
-                if let Some(bytes) = memory {
-                    inner.measurements.record_memory(&desired.model_id, bytes);
+                // the status and the measurement include them. (RAM and commit
+                // only: the card memory is read by the watchdog, off this
+                // path.)
+                let memory = inner
+                    .slot
+                    .resident()
+                    .and_then(|resident| crate::process_info::memory(resident.pid()));
+                if let Some(memory) = memory {
+                    inner.measurements.record_memory(&desired.model_id, memory);
                 }
                 drop(inner);
                 self.publish(memory);
@@ -964,19 +984,108 @@ impl WarmTranscriber {
     fn start_watchdog(&self) {
         let weak_inner = Arc::downgrade(&self.inner);
         let weak_shared = Arc::downgrade(&self.shared);
+        let mut card_reads = CardReads::default();
         spawn_named("speech-engine-watchdog", move || loop {
             std::thread::sleep(WATCHDOG_INTERVAL);
             let (Some(inner), Some(shared)) = (weak_inner.upgrade(), weak_shared.upgrade()) else {
                 return;
             };
             // Busy (a transcription or a load): look again next time.
-            let mut inner = match inner.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => continue,
+            let Some((pid, last_used)) = try_lock(&inner).and_then(|mut guard| {
+                let pid = watchdog_tick(&shared, &mut guard)?;
+                Some((pid, guard.last_used))
+            }) else {
+                continue;
             };
-            watchdog_tick(&shared, &mut inner);
+            // RAM and commit cost microseconds: every tick. The card memory
+            // is a system-wide performance-counter query: only when
+            // `card_reads` says so, and without the engine lock, so a
+            // dictation starting now never waits for it.
+            let Some(mut sample) = crate::process_info::memory(pid) else {
+                continue;
+            };
+            let now = Instant::now();
+            if card_reads.due(pid, last_used, now) {
+                card_reads.read(last_used, now);
+                sample.gpu_bytes = crate::process_info::gpu_memory_bytes(pid);
+            }
+            let Some(mut guard) = try_lock(&inner) else {
+                continue;
+            };
+            // Recorded only if that process is still the loaded one.
+            let Some(model_id) = guard
+                .slot
+                .resident()
+                .filter(|resident| resident.pid() == pid)
+                .map(|resident| resident.config().model_id.clone())
+            else {
+                continue;
+            };
+            guard.measurements.record_memory(&model_id, sample);
+            let measured = guard.measurements.get(&model_id);
+            drop(guard);
+            shared.publish_if_memory_moved(sample, measured);
         });
+    }
+}
+
+/// How long a newly loaded engine settles before its card memory is read.
+const CARD_READ_SETTLE: Duration = Duration::from_secs(5);
+/// The least time between two card memory reads of one engine.
+const CARD_READ_MIN_GAP: Duration = Duration::from_secs(60);
+
+/// When the watchdog reads the loaded engine's graphics card memory. The
+/// figure barely moves while a model sits loaded, and reading it is a
+/// performance-counter query over every process on the machine, so it is
+/// read once a few seconds after a load, then again only after dictations
+/// (which can grow the working buffers), at most once a minute. An idle
+/// loaded model is never read again.
+#[derive(Debug, Default)]
+struct CardReads {
+    /// The engine process these reads are about; a new one starts over.
+    pid: Option<u32>,
+    first_seen: Option<Instant>,
+    last_read: Option<Instant>,
+    /// The engine's last use as of the last read.
+    use_at_read: Option<Instant>,
+}
+
+impl CardReads {
+    /// Whether to read engine `pid`'s card memory at `now`, given its last
+    /// use (a load or a dictation).
+    fn due(&mut self, pid: u32, last_used: Option<Instant>, now: Instant) -> bool {
+        if self.pid != Some(pid) {
+            *self = Self {
+                pid: Some(pid),
+                first_seen: Some(now),
+                ..Self::default()
+            };
+        }
+        match self.last_read {
+            None => self
+                .first_seen
+                .is_some_and(|seen| now.saturating_duration_since(seen) >= CARD_READ_SETTLE),
+            Some(read) => {
+                let used_since =
+                    last_used.is_some_and(|used| self.use_at_read.is_none_or(|seen| used > seen));
+                used_since && now.saturating_duration_since(read) >= CARD_READ_MIN_GAP
+            }
+        }
+    }
+
+    /// Notes a read at `now`, when the engine was last used at `last_used`.
+    fn read(&mut self, last_used: Option<Instant>, now: Instant) {
+        self.last_read = Some(now);
+        self.use_at_read = last_used;
+    }
+}
+
+/// The engine lock unless someone holds it right now.
+fn try_lock(inner: &Mutex<Inner>) -> Option<MutexGuard<'_, Inner>> {
+    match inner.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -996,40 +1105,49 @@ fn unload_on_settings_change(
     !resident_ok || switched_off || desired != Some(loaded)
 }
 
-fn watchdog_tick(shared: &Shared, inner: &mut Inner) {
-    let Some(resident) = inner.slot.resident_mut() else {
-        return;
-    };
+/// Stops an engine that exited, unloads an idle one, and otherwise returns
+/// the pid of the loaded engine, whose memory the caller samples.
+fn watchdog_tick(shared: &Shared, inner: &mut Inner) -> Option<u32> {
+    let resident = inner.slot.resident_mut()?;
     if resident.has_exited() {
         log::warn!("The speech engine exited on its own");
         inner.slot.unload();
         shared.after_unload();
         shared.publish(None);
-        return;
+        return None;
     }
     let pid = resident.pid();
     let model_id = resident.config().model_id.clone();
-    let keep = lock(&shared.live)
+    let unload_after = lock(&shared.live)
         .selection
         .as_ref()
-        .is_none_or(|selection| selection.keep_loaded);
+        .and_then(|selection| selection.unload_after);
+    let Some(unload_after) = unload_after else {
+        return Some(pid);
+    };
     let idle = inner
         .last_used
-        .is_none_or(|used| used.elapsed() >= UNLOAD_AFTER_IDLE);
-    if !keep && idle && !dictation_in_progress(shared) {
+        .is_none_or(|used| used.elapsed() >= unload_after);
+    if idle && !dictation_in_progress(shared) {
         log::info!(
             "Unloading {} after {} s without dictation (Keep the speech model loaded is off)",
             model_id,
-            UNLOAD_AFTER_IDLE.as_secs()
+            unload_after.as_secs()
         );
         inner.slot.unload();
         shared.after_unload();
         shared.publish(None);
-        return;
+        return None;
     }
-    if let Some(bytes) = crate::process_info::resident_memory_bytes(pid) {
-        inner.measurements.record_memory(&model_id, bytes);
-        shared.publish_if_memory_moved(bytes, inner.measurements.get(&model_id));
+    Some(pid)
+}
+
+/// A fresh RAM and commit reading keeps the last card memory reading: only
+/// the watchdog reads that one.
+fn with_known_gpu(sample: ProcessMemory, known: Option<ProcessMemory>) -> ProcessMemory {
+    ProcessMemory {
+        gpu_bytes: sample.gpu_bytes.or(known.and_then(|known| known.gpu_bytes)),
+        ..sample
     }
 }
 
@@ -1037,15 +1155,17 @@ impl Shared {
     fn after_unload(&self) {
         let mut live = lock(&self.live);
         live.loaded = None;
-        live.memory_bytes = None;
+        live.memory = None;
     }
 
     /// Recomputes the status and, when it changed, emits it and updates the
-    /// tray. `memory` replaces the cached memory figure when given.
-    fn publish(&self, memory: Option<u64>) {
+    /// tray. `memory` replaces the cached memory figures when given.
+    fn publish(&self, memory: Option<ProcessMemory>) {
         let mut live = lock(&self.live);
-        if memory.is_some() && live.loaded.is_some() {
-            live.memory_bytes = memory;
+        if let Some(sample) = memory {
+            if live.loaded.is_some() {
+                live.memory = Some(with_known_gpu(sample, live.memory));
+            }
         }
         let measured = live.published.as_ref().and_then(|p| p.measured);
         self.publish_locked(&mut live, measured);
@@ -1053,15 +1173,16 @@ impl Shared {
 
     fn publish_if_memory_moved(
         &self,
-        bytes: u64,
+        sample: ProcessMemory,
         measured: Option<crate::speech_engine::Measurement>,
     ) {
         let mut live = lock(&self.live);
+        let sample = with_known_gpu(sample, live.memory);
         let moved = live
-            .memory_bytes
-            .is_none_or(|known| known.abs_diff(bytes) >= MEMORY_REPORT_STEP);
+            .memory
+            .is_none_or(|known| sample.moved_from(&known, MEMORY_REPORT_STEP));
         if moved {
-            live.memory_bytes = Some(bytes);
+            live.memory = Some(sample);
         }
         let measured_changed = live.published.as_ref().and_then(|p| p.measured) != measured;
         if moved || measured_changed {
@@ -1141,6 +1262,7 @@ fn build_status(live: &Live, measured: Option<crate::speech_engine::Measurement>
         model_id: None,
         model_name: None,
         keep_loaded: true,
+        unload_after: None,
     });
     let selected = selection.model_id.as_deref();
     let loaded_here = live
@@ -1165,7 +1287,7 @@ fn build_status(live: &Live, measured: Option<crate::speech_engine::Measurement>
         model_id: selection.model_id,
         model_name: selection.model_name,
         state,
-        memory_bytes: if loaded_here { live.memory_bytes } else { None },
+        memory: if loaded_here { live.memory } else { None },
         keep_loaded: selection.keep_loaded,
         measured,
     }
@@ -1220,23 +1342,29 @@ fn load(
             let load_ms = started.elapsed().as_millis() as u64;
             let pid = inner.slot.resident().map(|r| r.pid()).unwrap_or_default();
             inner.measurements.record_load(&config.model_id, load_ms);
-            let memory = crate::process_info::resident_memory_bytes(pid);
-            if let Some(bytes) = memory {
-                inner.measurements.record_memory(&config.model_id, bytes);
+            // RAM and commit now; the watchdog adds the card memory within
+            // a few seconds, off the dictation's path.
+            let memory = crate::process_info::memory(pid);
+            if let Some(memory) = memory {
+                inner.measurements.record_memory(&config.model_id, memory);
             }
             {
                 let mut live = lock(&shared.live);
                 live.loaded = Some((config.model_id.clone(), pid));
-                live.memory_bytes = memory;
+                live.memory = memory;
             }
             shared.publish_with_measurement(inner.measurements.get(&config.model_id));
-            log::info!(
-                "Loaded {} in {} ms ({} in memory)",
-                config.model_id,
-                load_ms,
-                memory
+            let fmt = |bytes: Option<u64>| {
+                bytes
                     .map(crate::speech_engine::format_bytes)
                     .unwrap_or_else(|| "unknown".into())
+            };
+            log::info!(
+                "Loaded {} in {} ms ({} RAM, {} commit)",
+                config.model_id,
+                load_ms,
+                fmt(memory.and_then(|memory| memory.ram_bytes)),
+                fmt(memory.and_then(|memory| memory.commit_bytes)),
             );
             Ok(())
         }
@@ -1415,8 +1543,10 @@ fn spawn_server_process(
     command
         .args(args)
         .stdin(Stdio::null())
+        // Transcribed text would go to stdout, so it is never read; stderr
+        // (startup, warnings, crashes) goes to Scribe's log (engine_log.rs).
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     whisper::suppress_console_window(&mut command);
 
     // Pin a specific Vulkan device for the resident server (multi-GPU boxes);
@@ -1424,12 +1554,19 @@ fn spawn_server_process(
     if let Some(devices) = vk_visible_devices {
         command.env("GGML_VK_VISIBLE_DEVICES", devices);
     }
+    // Not GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM: measured on an RX 7800 XT
+    // (whisper.cpp 1.9.1, small.en, 8 runs each, 2026-12-07) it left commit
+    // and card memory as they were, added about 80 MB of RAM and shared GPU
+    // memory (staging buffers) and made transcription 5-18% slower.
 
     // Dies with Scribe however Scribe ends, and is noted so a later start
     // can stop it if it ever survives (src/child_guard.rs).
-    let child = crate::child_guard::spawn(command)
+    let mut child = crate::child_guard::spawn(command)
         .map_err(|error| format!("Could not start whisper-server. {}", error))?;
     crate::child_guard::track(child.id());
+    if let Some(stderr) = child.stderr.take() {
+        crate::engine_log::forward_stderr("whisper-server", stderr);
+    }
     Ok(child)
 }
 
@@ -1893,6 +2030,89 @@ mod tests {
         assert_eq!(first.len(), 65);
         assert!(first[1..].chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_unload_delay_follows_the_switch_and_the_choice() {
+        let mut settings = AppSettings::default();
+        // On (the default): never unloaded for being idle.
+        assert_eq!(Selection::from_settings(&settings).unload_after, None);
+
+        settings.keep_whisper_loaded = false;
+        assert_eq!(
+            Selection::from_settings(&settings).unload_after,
+            Some(Duration::from_secs(60))
+        );
+        settings.unload_model_after_minutes = 15;
+        assert_eq!(
+            Selection::from_settings(&settings).unload_after,
+            Some(Duration::from_secs(15 * 60))
+        );
+        // A value no build offers falls back to the minute.
+        settings.unload_model_after_minutes = 3;
+        assert_eq!(
+            Selection::from_settings(&settings).unload_after,
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn card_memory_is_read_after_a_load_and_after_dictations_at_most_once_a_minute() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut reads = CardReads::default();
+        let loaded = Some(start);
+        // Each watchdog tick (every 5 s) asks; count the reads over time.
+        let tick = |reads: &mut CardReads, pid: u32, used: Option<Instant>, secs: u64| {
+            let due = reads.due(pid, used, at(secs));
+            if due {
+                reads.read(used, at(secs));
+            }
+            due
+        };
+
+        // Not while the load settles; once it has.
+        assert!(!tick(&mut reads, 7, loaded, 0));
+        assert!(tick(&mut reads, 7, loaded, 5));
+        // An idle loaded model is never read again, however long it sits.
+        assert!((2..=720).all(|n| !tick(&mut reads, 7, loaded, n * 5)));
+
+        // A dictation at 3,600 s: read on the next tick...
+        let dictated = Some(at(3_600));
+        assert!(tick(&mut reads, 7, dictated, 3_605));
+        // ...and a burst of dictations right after waits out the minute.
+        let again = Some(at(3_610));
+        assert!(!tick(&mut reads, 7, again, 3_615));
+        assert!(!tick(&mut reads, 7, again, 3_660));
+        assert!(tick(&mut reads, 7, again, 3_665));
+        assert!(!tick(&mut reads, 7, again, 3_730));
+
+        // A new engine process (a reload) starts over with a settle.
+        let reloaded = Some(at(4_000));
+        assert!(!tick(&mut reads, 8, reloaded, 4_000));
+        assert!(tick(&mut reads, 8, reloaded, 4_005));
+    }
+
+    #[test]
+    fn a_fresh_reading_keeps_the_last_card_memory() {
+        let known = ProcessMemory {
+            ram_bytes: Some(80),
+            gpu_bytes: Some(800),
+            commit_bytes: Some(1_200),
+        };
+        let fresh = ProcessMemory {
+            ram_bytes: Some(90),
+            gpu_bytes: None,
+            commit_bytes: Some(1_250),
+        };
+        assert_eq!(
+            with_known_gpu(fresh, Some(known)),
+            ProcessMemory {
+                gpu_bytes: Some(800),
+                ..fresh
+            }
+        );
+        assert_eq!(with_known_gpu(fresh, None), fresh);
     }
 
     #[test]

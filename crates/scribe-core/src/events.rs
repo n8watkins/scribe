@@ -417,11 +417,19 @@ mod tests {
                     model_id: Some("parakeet-v3".into()),
                     model_name: Some("Parakeet v3".into()),
                     state: LoadState::Loaded,
-                    memory_bytes: Some(900),
+                    memory: Some(crate::process_info::ProcessMemory {
+                        ram_bytes: Some(90),
+                        gpu_bytes: Some(800),
+                        commit_bytes: Some(1_200),
+                    }),
                     keep_loaded: true,
                     measured: Some(Measurement {
                         load_ms: Some(1500),
-                        memory_bytes: Some(800),
+                        memory: Some(crate::process_info::ProcessMemory {
+                            ram_bytes: Some(95),
+                            gpu_bytes: None,
+                            commit_bytes: Some(1_250),
+                        }),
                     }),
                 }),
                 "scribe:engine-status",
@@ -430,9 +438,12 @@ mod tests {
                     "modelId": "parakeet-v3",
                     "modelName": "Parakeet v3",
                     "state": "loaded",
-                    "memoryBytes": 900,
+                    "memory": {"ramBytes": 90, "gpuBytes": 800, "commitBytes": 1200},
                     "keepLoaded": true,
-                    "measured": {"loadMs": 1500, "memoryBytes": 800}
+                    "measured": {
+                        "loadMs": 1500,
+                        "memory": {"ramBytes": 95, "gpuBytes": null, "commitBytes": 1250}
+                    }
                 }),
             ),
             (

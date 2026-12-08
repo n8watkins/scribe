@@ -175,6 +175,9 @@ export type AppSettings = {
   keepWhisperLoaded: boolean;
   /** Keep the Parakeet model loaded between dictations (default on). */
   keepParakeetLoaded: boolean;
+  /** With "Keep the speech model loaded" off: minutes after the last
+   * dictation before the model is unloaded (1, 5 or 15). Both engines. */
+  unloadModelAfterMinutes: UnloadModelAfterMinutes;
   vocabularyPrompt: string;
   textReplacements: TextReplacement[];
   outputMode: OutputMode;
@@ -357,10 +360,25 @@ export type EngineLoadState =
   | "loaded"
   | "per_dictation";
 
+/** The choices for "Unload the model after", in minutes. */
+export const UNLOAD_MODEL_AFTER_MINUTES = [1, 5, 15] as const;
+export type UnloadModelAfterMinutes = (typeof UNLOAD_MODEL_AFTER_MINUTES)[number];
+
+/** The memory an engine process holds, each kind on its own (never added
+ * up): `ramBytes` is RAM only it uses (Task Manager's "Memory" column on
+ * Windows), `gpuBytes` dedicated graphics card memory (Windows only),
+ * `commitBytes` the memory Windows has promised it, in RAM or the page file
+ * (Task Manager's "Commit size"; Windows only, not RAM in use). */
+export type EngineMemory = {
+  ramBytes: number | null;
+  gpuBytes: number | null;
+  commitBytes: number | null;
+};
+
 /** What the active model measured on this machine. */
 export type EngineMeasurement = {
   loadMs: number | null;
-  memoryBytes: number | null;
+  memory: EngineMemory | null;
 };
 
 /** The active speech model and whether it is loaded (Home, Models, tray). */
@@ -369,7 +387,7 @@ export type EngineStatus = {
   modelId: string | null;
   modelName: string | null;
   state: EngineLoadState;
-  memoryBytes: number | null;
+  memory: EngineMemory | null;
   keepLoaded: boolean;
   measured: EngineMeasurement | null;
 };

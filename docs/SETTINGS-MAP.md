@@ -55,12 +55,25 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Connects to: the resident engine process and its memory.
 - Engine: one switch per engine, and the Models page shows the one for the engine in use.
 - Off or unavailable:
-  - Off, the model loads at the start of each dictation and unloads after an idle spell.
+  - Off, the model loads at the start of each dictation and unloads after an idle spell (Unload the model after).
   - Whisper can't stay loaded on macOS and Linux; it runs once per dictation there.
 - Implications:
   - On, dictation starts at once and the memory stays in use.
   - Off, memory is freed and the first dictation after a pause is slower (base.en loads in about 0.5 s on the owner's PC, small.en in about 1 s).
-- UI label: the Models page shows the measured memory and load time. On macOS and Linux it says Whisper loads for each dictation.
+- UI label: the Models page shows the measured memory and load time.
+  RAM, graphics card memory and, behind More, Windows' commit are named apart and never added up.
+  With Whisper Small on the owner's RX 7800 XT that is about 86 MB of RAM, 815 MB of graphics memory and 1.2 GB of commit (2026-12-07).
+  On macOS and Linux it says Whisper loads for each dictation.
+
+### Unload the model after (`unloadModelAfterMinutes`)
+
+- Connects to: the speech engine watchdog in `whisper_server.rs`.
+- Engine: one choice for both engines: 1 (the default, the only delay before this setting existed), 5 or 15 minutes.
+- Off or unavailable:
+  - Shown only while Keep the speech model loaded is off for the engine in use, and not where the engine loads for each dictation.
+- Implications:
+  - Longer keeps a burst of dictations instant at the cost of holding the memory for that long after the last one.
+- UI label: a dropdown under Keep the speech model loaded on the Models page.
 
 ## Words
 

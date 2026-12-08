@@ -145,13 +145,19 @@ pub struct AppSettings {
     pub gpu_device_index: Option<u32>,
     /// "Keep the speech model loaded" for Whisper. On (the default), the
     /// model stays loaded in its own process so every dictation starts
-    /// instantly. Off, Scribe unloads it a minute after the last dictation and
-    /// loads it again when the next one starts.
+    /// instantly. Off, Scribe unloads it a while after the last dictation
+    /// (`unload_model_after_minutes`) and loads it again when the next one
+    /// starts.
     #[serde(default = "default_keep_model_loaded")]
     pub keep_whisper_loaded: bool,
     /// The same choice for Parakeet, remembered separately.
     #[serde(default = "default_keep_model_loaded")]
     pub keep_parakeet_loaded: bool,
+    /// With "Keep the speech model loaded" off: how many minutes after the
+    /// last dictation the model is unloaded, one of
+    /// [`UNLOAD_MODEL_AFTER_MINUTES`]. One choice for both engines.
+    #[serde(default = "default_unload_model_after_minutes")]
+    pub unload_model_after_minutes: u32,
     /// Custom vocabulary / spelling hints passed to whisper.cpp via
     /// `--prompt` when non-empty.
     #[serde(default)]
@@ -319,6 +325,14 @@ fn default_silence_auto_stop_ms() -> u32 {
 
 fn default_keep_model_loaded() -> bool {
     true
+}
+
+/// The choices for "Unload the model after", in minutes. A minute was the
+/// only delay before 0.19, so it stays the default.
+pub const UNLOAD_MODEL_AFTER_MINUTES: [u32; 3] = [1, 5, 15];
+
+fn default_unload_model_after_minutes() -> u32 {
+    1
 }
 
 fn default_incremental_transcription_enabled() -> bool {
@@ -842,6 +856,7 @@ impl Default for AppSettings {
             gpu_device_index: None,
             keep_whisper_loaded: default_keep_model_loaded(),
             keep_parakeet_loaded: default_keep_model_loaded(),
+            unload_model_after_minutes: default_unload_model_after_minutes(),
             vocabulary_prompt: String::new(),
             text_replacements: Vec::new(),
             output_mode: OutputMode::AutoPaste,
@@ -1009,6 +1024,12 @@ impl AppSettings {
         if !self.language.is_known() {
             return Err(SettingsValidationError::new(
                 "language must be \"auto\" or a supported ISO-639-1 code.",
+            ));
+        }
+
+        if !UNLOAD_MODEL_AFTER_MINUTES.contains(&self.unload_model_after_minutes) {
+            return Err(SettingsValidationError::new(
+                "unloadModelAfterMinutes must be 1, 5 or 15.",
             ));
         }
 
@@ -1533,8 +1554,11 @@ mod tests {
         let object = json.as_object_mut().unwrap();
         object.remove("keepWhisperLoaded");
         object.remove("keepParakeetLoaded");
+        object.remove("unloadModelAfterMinutes");
         let settings: AppSettings = serde_json::from_value(json).unwrap();
         assert!(settings.keep_whisper_loaded && settings.keep_parakeet_loaded);
+        // ... and, with the switch off, the minute they always had.
+        assert_eq!(settings.unload_model_after_minutes, 1);
 
         // Round-trips as snake_case.
         assert_eq!(
@@ -1559,6 +1583,24 @@ mod tests {
 
         settings.notes_analysis_prompt = "  ".to_string();
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn validates_unload_model_after_choices() {
+        for minutes in UNLOAD_MODEL_AFTER_MINUTES {
+            let settings = AppSettings {
+                unload_model_after_minutes: minutes,
+                ..AppSettings::default()
+            };
+            assert!(settings.validate().is_ok(), "{minutes}");
+        }
+        for minutes in [0, 2, 60] {
+            let settings = AppSettings {
+                unload_model_after_minutes: minutes,
+                ..AppSettings::default()
+            };
+            assert!(settings.validate().is_err(), "{minutes}");
+        }
     }
 
     #[test]
