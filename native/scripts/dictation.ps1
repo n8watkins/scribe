@@ -283,7 +283,11 @@ function Pill-Shown { $h = Pill; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible
 function Pill-Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect((Pill), [ref]$r); [ordered]@{ x = $r.L; y = $r.T; w = $r.R - $r.L; h = $r.B - $r.T } }
 $UIA = [Windows.Automation.AutomationElement]
 $Desc = [Windows.Automation.TreeScope]::Descendants
-function All-Els($h) { @($UIA::FromHandle($h).FindAll($Desc, [Windows.Automation.Condition]::TrueCondition)) }
+# Every element under a window handle or under an element.
+function All-Els($h) {
+  $root = if ($h -is [Windows.Automation.AutomationElement]) { $h } else { $UIA::FromHandle($h) }
+  @($root.FindAll($Desc, [Windows.Automation.Condition]::TrueCondition))
+}
 function Pill-Names { $h = Pill; if ($h -eq [IntPtr]::Zero) { return @() }; @(foreach ($e in (All-Els $h)) { try { $e.Current.Name } catch {} }) }
 function Pill-Says([string]$name) { (Pill-Names) -contains $name }
 function Pill-El([string]$name) { foreach ($e in (All-Els (Pill))) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
@@ -372,7 +376,9 @@ function Tray-Button([bool]$open = $true) {
       foreach ($w in (Explorer-Popups)) { $b = Named-Button $w; if ($b) { $b.where = "under Show Hidden Icons ($($w.Current.ClassName))"; return $b } }
     } 5
   } catch {
-    Log "after a click on Show Hidden Icons, Explorer shows: $((Explorer-Popups | ForEach-Object { "$($_.Current.ClassName) '$($_.Current.Name)'" }) -join '; ')"
+    Log "after a click on Show Hidden Icons, Explorer shows: $((Explorer-Popups | ForEach-Object { "$($_.Current.ClassName) '$($_.Current.Name)'" }) -join '; ') (overflow-tree.txt)"
+    $tree = foreach ($w in (Explorer-Popups)) { foreach ($e in (All-Els $w)) { try { $b = $e.Current.BoundingRectangle; "{0} | '{1}' | {2},{3} {4}x{5}" -f $e.Current.ControlType.ProgrammaticName, ($e.Current.Name -replace "`r?`n", ' / '), $b.X, $b.Y, $b.Width, $b.Height } catch {} } }
+    Add-Content (Join-Path $out "overflow-tree.txt") (@("---- $(Get-Date -Format HH:mm:ss)") + @($tree)) -Encoding utf8
     $null
   }
 }
