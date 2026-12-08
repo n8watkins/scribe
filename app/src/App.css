@@ -2408,6 +2408,24 @@ textarea {
   flex: 0 0 auto;
 }
 
+.toast-notice .toast-action {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding: 3px 8px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.toast-notice .toast-action:hover,
+.toast-notice .toast-action:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+}
+
 code {
   display: block;
   max-width: 100%;

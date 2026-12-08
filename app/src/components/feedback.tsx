@@ -13,6 +13,11 @@ export function Toast({ notice }: { notice: ToastNotice }) {
         <CheckCircle2 aria-hidden="true" size={16} />
       )}
       <span>{notice.message}</span>
+      {notice.action ? (
+        <button type="button" className="toast-action" onClick={notice.action.run}>
+          {notice.action.label}
+        </button>
+      ) : null}
     </div>
   );
 }

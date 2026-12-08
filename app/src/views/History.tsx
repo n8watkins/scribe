@@ -23,11 +23,14 @@ import {
   deleteTranscript,
   getTranscriptAudio,
   githubSyncNow,
+  nothingHeardRecording,
   openTranscriptExternally,
   pasteTranscript,
   saveCombinedTranscript,
   searchTranscripts,
+  transcribeNothingHeard,
   type DashboardData,
+  type NothingHeardRecording,
   type Transcript,
   type TranscriptSort,
 } from "../backend";
@@ -55,6 +58,78 @@ function localDayBound(date: string, dayOffset: number): string | undefined {
     Number(month) - 1,
     Number(day) + dayOffset,
   ).toISOString();
+}
+
+/// The last recording that ended "Nothing heard": Scribe keeps its audio, so a
+/// quiet word judged "nothing" can still be transcribed and saved here.
+function NothingHeardRow({
+  onTranscribed,
+  refreshKey,
+}: {
+  onTranscribed: () => void;
+  refreshKey: number;
+}) {
+  const [kept, setKept] = useState<NothingHeardRecording | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    nothingHeardRecording()
+      .then((recording) => {
+        if (current) {
+          setKept(recording);
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setKept(null);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [refreshKey, notice]);
+
+  if (!kept && !notice) {
+    return null;
+  }
+  const when = kept ? new Date(kept.recordedAt).toLocaleString() : "";
+  const seconds = kept ? Math.max(1, Math.round(kept.durationMs / 1000)) : 0;
+  return (
+    <div className="nothing-heard-row">
+      {kept ? (
+        <>
+          <span className="muted">
+            Last recording with nothing heard: {when}, {seconds} s.
+          </span>
+          <button
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setNotice(null);
+              transcribeNothingHeard()
+                .then((result) => {
+                  setNotice(
+                    result
+                      ? "Transcribed and saved to History."
+                      : "Still nothing heard in that recording.",
+                  );
+                  onTranscribed();
+                })
+                .catch((cause) => setNotice(commandErrorMessage(cause)))
+                .finally(() => setBusy(false));
+            }}
+            type="button"
+          >
+            {busy ? "Transcribing…" : "Transcribe anyway"}
+          </button>
+        </>
+      ) : null}
+      {notice ? <span className="muted">{notice}</span> : null}
+    </div>
+  );
 }
 
 export function HistoryView({
@@ -540,6 +615,12 @@ export function HistoryView({
           <p className="muted" style={{ margin: "8px 2px 0" }}>
             {syncNotice}
           </p>
+        ) : null}
+        {!notesOnly ? (
+          <NothingHeardRow
+            onTranscribed={() => void loadHistory(0)}
+            refreshKey={total}
+          />
         ) : null}
       </article>
 

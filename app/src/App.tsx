@@ -25,6 +25,7 @@ import {
   startRecording,
   SETTINGS_CHANGED_EVENT,
   stopDictation,
+  transcribeNothingHeard,
   updateSettings,
   type AppSettings,
   type AppStateSnapshot,
@@ -496,8 +497,33 @@ function App() {
           pushToast({ tone: "error", message: event.payload.message });
           scheduleRefresh();
         }),
-        listen<{ message: string }>("scribe:dictation-empty", (event) => {
-          if (Date.now() >= suppressRoutineNoticesUntilRef.current) {
+        listen<{ message: string; recoverable?: boolean }>("scribe:dictation-empty", (event) => {
+          if (event.payload.recoverable) {
+            // The audio was kept: always offer to transcribe it anyway, so a
+            // quiet word judged "nothing" is never lost.
+            pushToast({
+              tone: "info",
+              message: event.payload.message,
+              action: {
+                label: "Transcribe anyway",
+                run: () => {
+                  transcribeNothingHeard()
+                    .then((result) =>
+                      pushToast({
+                        tone: result ? "success" : "info",
+                        message: result
+                          ? `Saved to History: “${result.transcript.text}”`
+                          : "Still nothing heard in that recording.",
+                      }),
+                    )
+                    .catch((error: unknown) =>
+                      pushToast({ tone: "error", message: commandErrorMessage(error) }),
+                    )
+                    .finally(scheduleRefresh);
+                },
+              },
+            });
+          } else if (Date.now() >= suppressRoutineNoticesUntilRef.current) {
             showNotice(event.payload.message, "info");
           }
           scheduleRefresh();
