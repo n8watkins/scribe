@@ -274,7 +274,7 @@ On the runner, with the real engine started and no speech model loaded:
 | --- | --- | --- |
 | Started as at sign-in, window never opened | about 2.2 MB | about 3.3 MB |
 | Proof window open | about 6.3 MB | about 7.5 MB |
-| Window closed (destroyed) | 4.1 to 4.6 MB | 5.3 to 5.9 MB |
+| Window closed (destroyed) | 4.1 to 4.6 MB | 5.3 to 6.0 MB |
 
 Opening the window costs about 4 MB and closing it gives about 2 MB back; three open and close cycles did not grow it.
 The window is destroyed on close (no window of that title is left in the process).
