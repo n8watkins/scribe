@@ -199,7 +199,7 @@ Step 7 changes `App.tsx`, which step 5 also changes, and depends on step 5's not
 ### Which releases carry what
 
 Until 2026-12-07 each step was published to Scribe Dev (`release.yml` with `flavor: dev`, `publish_dev: true`, from main) as soon as it was merged, and the owner tried it there first.
-Since then (the owner's decision of 2026-12-07) a build goes out first as a beta version (`beta.yml`, `docs/BETA.md`), which the owner installs over his own copy, and a stable release follows his go word (the `STABLE_GO` gate).
+Since then (the owner's decision of 2026-12-07) a build goes out first as a beta version (`beta.yml`, `docs/BETA.md`), which the owner installs over his own copy, and a stable release follows his go word, given as his approval of the release run in GitHub (`docs/BETA.md`, "The owner's approval").
 Stable releases go out only on the owner's word, and the grouping, decided 2026-11-30 (each release goes to the beta channel first, Scribe Dev before 2026-12-07), is:
 
 1. **Release A:** steps 0 to 3 (logging, the single-copy guard, the sign-in entry).
@@ -521,7 +521,7 @@ From the least to the most work for a user:
 5. **A broken beta version.**
    Only copies with "Get beta versions" on take it (`docs/BETA.md`).
    Publish the next beta (`rc.N+1`) or the final release, which every such copy takes as its next update; safe mode on a copy running a beta also reads the beta feed, so a beta that cannot start is repaired the same way.
-   A stable release waits for the owner's go word (the `STABLE_GO` gate), so a beta's problem is found before it reaches every copy.
+   A stable release waits for the owner's go word (his approval in GitHub), so a beta's problem is found before it reaches every copy.
 
 What is not recoverable without the user: an updater that installs a wrong or damaged setup.
 The signature check (with the signed version), the version comparison that refuses an older feed, and the refusal scenarios are the guard against that.
