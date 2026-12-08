@@ -28,16 +28,20 @@ pub mod win;
 pub mod window;
 
 /// Slint's generated code for `ui/shell.slint` (the main window, the
-/// Stage 1c proof screen and the pill), in a module of its own.
+/// Stage 1c proof screen, the pill and the update screens), in a module of
+/// its own.
 pub mod ui {
     slint::include_modules!();
 }
 
-/// Slint's generated code for `ui/update/screens.slint`: the update screens
-/// (Stage 5) and the window that shows them on their own. A compile unit of
-/// its own, so `shell.slint` stays the frame's (`build.rs`).
+/// The update screens' part of [`ui`] (Stage 5): what they are handed, and
+/// the window that shows them on their own. The main window places the same
+/// components (`ui/frame/slots.slint`).
 pub mod update_ui {
-    include!(concat!(env!("OUT_DIR"), "/screens.rs"));
+    pub use crate::ui::{
+        BannerState, CustomColors, NoteKind, NoteLine, OverlayPhase, OverlayState, PanelState,
+        Theme, ThemeName, UpdateAction, UpdateProofWindow,
+    };
 }
 
 /// The bundled fonts of the update screens' golden pictures.

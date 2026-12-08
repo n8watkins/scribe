@@ -240,8 +240,10 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
 
     // Failed: Continue is the one control; Tab reaches it, Enter and Space
     // use it, Escape does not.
+    // (Alone: this proof window does not keep the keyboard inside the
+    // screen, the main window does, `tests/window.rs`.)
     let (ui, log) = window("overlay-failed");
-    ui.set_show_panel(true);
+    ui.set_show_panel(false);
     slint::platform::update_timers_and_animations();
     named(&ui, "Update paused", AccessibleRole::Groupbox);
     let proceed = named(&ui, "Continue", AccessibleRole::Button);
@@ -250,7 +252,11 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
         take(&log).is_empty(),
         "Escape does not dismiss it, as today"
     );
-    // It has the keyboard when it appears (today one Tab reaches it).
+    // Nothing has the keyboard when it appears, as today: Enter does
+    // nothing until one Tab reaches "Continue".
+    press(&ui, Key::Return);
+    assert!(take(&log).is_empty(), "Continue is not focused at first");
+    tab(&ui);
     press(&ui, Key::Return);
     assert_eq!(take(&log), ["continue"]);
     press(&ui, " ");

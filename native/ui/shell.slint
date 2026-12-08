@@ -4,3 +4,10 @@ export { ScribeWindow, Dictation, NavGroup, NavEntry, SearchHit, DialogSpec, Fra
 export { ProofWindow, ProofRow } from "proofs.slint";
 export { PillWindow, PillLayout, PillTone } from "pill.slint";
 export { Theme, ThemeName, CustomColors, IconName } from "kit/kit.slint";
+// The update screens (Stage 5): what they are handed, and the window that
+// shows them on their own for the golden pictures, the keyboard tests and
+// the Windows proof. The frame places the same components itself
+// (`frame/slots.slint`), so they are one compile unit with it and share its
+// types; `src/lib.rs` names them `update_ui`.
+export { NoteKind, NoteLine, UpdateAction, PanelState, OverlayPhase, OverlayState, BannerState } from "update/types.slint";
+export { UpdateProofWindow } from "update/screens.slint";

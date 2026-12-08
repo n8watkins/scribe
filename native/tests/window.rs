@@ -10,11 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_core::events::CoreEvent;
 use scribe_core::settings::AppSettings;
 use scribe_native::{
     host::WindowPort,
     nav::Page,
     state::ShellState,
+    update_view::{
+        UpdateScreens,
+        fixtures::{self, FixtureEngine},
+    },
     window::{Dialog, MainWindow},
 };
 use slint::ComponentHandle;
@@ -268,6 +273,161 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(search_value(&ui), "w");
     press(&ui, Key::Escape);
 
+    // ---- the update screens in the frame's slots ----
+    let engine = Arc::new(FixtureEngine::new(None));
+    let screens = UpdateScreens::new(engine.clone());
+    main.attach_updates(screens.clone());
+    slint::platform::update_timers_and_animations();
+    assert!(!says(&ui, "What's new in 0.19") && !says(&ui, "Update v0.20.0"));
+    let offer = |state: &str| {
+        let snapshot = fixtures::engine_state(state).expect(state);
+        engine.set_snapshot(snapshot.clone());
+        screens.on_event(&CoreEvent::UpdateState(snapshot));
+        slint::platform::update_timers_and_animations();
+    };
+    let button = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    };
+    // An update on offer: "Update v0.20.0" first among the top bar's
+    // buttons, saying what it does; it opens General.
+    offer("available");
+    let update = button("Update v0.20.0").expect("the top bar's update button");
+    let start = button("Start").expect("Start");
+    assert_eq!(
+        update.accessible_description().as_deref(),
+        Some("Scribe v0.20.0 is available. Open General to install it")
+    );
+    assert!(update.absolute_position().x + update.size().width < start.absolute_position().x);
+    assert_eq!(update.absolute_position().y, start.absolute_position().y);
+    main.navigate(Page::Home);
+    update.invoke_accessible_default_action();
+    assert_eq!(ui.get_page_title(), "General");
+    // The engine's calls run on threads of their own.
+    let heard = |call: &str| {
+        for _ in 0..200 {
+            if engine.calls().iter().any(|c| c == call) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    // A "What's new" card pending: the line beside the page's name, at the
+    // top of the row; its close button dismisses it for good.
+    engine.set_whats_new(Some(fixtures::CURRENT.to_string()));
+    screens.load();
+    slint::platform::update_timers_and_animations();
+    let line = find(&ui, "What's new in 0.19").expect("the What's new line");
+    let heading = ElementHandle::find_by_accessible_label(&ui, "General")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        .expect("the page's name");
+    assert_eq!(line.absolute_position().y, heading.absolute_position().y);
+    let gap = line.absolute_position().x - (heading.absolute_position().x + heading.size().width);
+    assert!(
+        (gap - 16.0).abs() < 0.01,
+        "16 px after the page's name: {gap}"
+    );
+    assert!(line.absolute_position().x + line.size().width < update.absolute_position().x);
+    button("Dismiss what's new")
+        .unwrap()
+        .invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    assert!(!says(&ui, "What's new in 0.19"));
+    assert!(heard("dismiss-whats-new 0.19.0"));
+    assert_eq!(
+        ui.get_page_title(),
+        "General",
+        "closing the line goes nowhere"
+    );
+    // "See what changed" opens About and dismisses the line too.
+    engine.set_whats_new(Some(fixtures::CURRENT.to_string()));
+    screens.load();
+    slint::platform::update_timers_and_animations();
+    button("See what changed")
+        .unwrap()
+        .invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_page_title(), "About");
+    assert!(!says(&ui, "What's new in 0.19"));
+    assert_eq!(
+        engine
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("dismiss-whats-new"))
+            .count(),
+        2
+    );
+
+    // The full-window screen of an install nobody clicked: it takes the
+    // keyboard from the page, keeps it, and Escape does nothing.
+    ctrl_k(&ui);
+    type_text(&ui, "mic");
+    offer("overlay-downloading");
+    assert!(says(&ui, "Updating Scribe\u{2026}"));
+    type_text(&ui, "x");
+    assert!(
+        !search_value(&ui).contains('x'),
+        "the search lost the keyboard"
+    );
+    for _ in 0..6 {
+        press(&ui, Key::Tab);
+    }
+    press(&ui, Key::Return);
+    press(&ui, " ");
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    assert_eq!(
+        ui.get_page_title(),
+        "About",
+        "Tab reaches nothing behind it"
+    );
+    ctrl_k(&ui);
+    type_text(&ui, "y");
+    assert!(
+        !search_value(&ui).contains('y'),
+        "Ctrl+K does not reach the search"
+    );
+    press(&ui, Key::Escape);
+    assert!(says(&ui, "Updating Scribe\u{2026}"), "Escape leaves it");
+    // Failed: nothing is focused at first (Enter does nothing); one Tab
+    // reaches Continue, more Tabs stay on it, and Enter dismisses it.
+    offer("overlay-failed");
+    assert!(says(&ui, "Update paused"));
+    press(&ui, Key::Return);
+    press(&ui, Key::Escape);
+    assert!(says(&ui, "Update paused"), "Enter and Escape leave it");
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    assert!(!says(&ui, "Update paused"), "Continue dismissed it");
+    assert_eq!(ui.get_page_title(), "About");
+    assert!(screens.model().overlay().is_none());
+    // The window has the keyboard back: Ctrl+K reaches the search.
+    ctrl_k(&ui);
+    type_text(&ui, "w");
+    assert!(search_value(&ui).ends_with('w'), "{}", search_value(&ui));
+    press(&ui, Key::Escape);
+    // An install under way when the window closes: it closes to the tray,
+    // and opens again on the screen.
+    offer("overlay-restarting");
+    assert!(says(&ui, "Restarting Scribe\u{2026}"));
+    ui.window()
+        .dispatch_event_with_result(WindowEvent::CloseRequested)
+        .unwrap();
+    settle();
+    assert!(!main.is_open(), "closed to the tray with an update pending");
+    assert_eq!(*quits.borrow(), 0);
+    drop(ui);
+    main.open(None).unwrap();
+    let ui = main.window().unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(says(&ui, "Restarting Scribe\u{2026}"), "the screen is back");
+    assert!(says(&ui, "Update v0.20.0"));
+    offer("available");
+    assert!(!says(&ui, "Restarting Scribe\u{2026}"));
+
     // ---- closing: to the tray, and the window is destroyed ----
     ask(combine());
     ui.window()
@@ -285,7 +445,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     // Opened again: on the page it showed.
     main.open(None).unwrap();
     let ui = main.window().unwrap();
-    assert_eq!(ui.get_page_title(), "Your data");
+    assert_eq!(ui.get_page_title(), "About");
     // With "Minimize to tray" off, closing quits.
     main.apply_settings(&AppSettings {
         minimize_to_tray: false,

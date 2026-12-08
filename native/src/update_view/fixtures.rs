@@ -4,12 +4,17 @@
 //! no clock: "last checked" is a fixed time in a fixed zone.
 #![forbid(unsafe_code)]
 
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use chrono::{FixedOffset, TimeZone, Utc};
+use scribe_core::error::CommandError;
 use scribe_core::updates::{
     AvailableUpdate, ManualReason, UpdateActivity, UpdateCheckResult, UpdateSnapshot,
 };
 
-use super::{UpdateModel, UpdateSettings};
+use super::{UpdateEngine, UpdateModel, UpdateSetting, UpdateSettings, lock};
 
 /// Which screen a scene shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,4 +290,140 @@ pub fn scenes() -> Vec<Scene> {
 /// The scene called `name`.
 pub fn scene_named(name: &str) -> Option<Scene> {
     scenes().into_iter().find(|s| s.name == name)
+}
+
+/// The engine's update state a proof asks for by name: `idle` (nothing on
+/// offer), `available` (a newer release with its notes), or the state of
+/// any scene (`overlay-failed`, `panel-msi`, ...).
+pub fn engine_state(name: &str) -> Option<UpdateSnapshot> {
+    match name {
+        "idle" => Some(snapshot()),
+        "available" => Some(offering(NEWER, Some(NOTES))),
+        _ => scene_named(name)?.model.snapshot().cloned(),
+    }
+}
+
+/// An update engine for the proofs (`--frame-proof`, `scripts/frame.ps1`):
+/// it answers from the state it is given, never reaches the network, and
+/// writes every command it hears, one per line, to its journal file (and
+/// keeps them for [`FixtureEngine::calls`]), so a proof can tell that a
+/// button reached the engine. It starts idle, with no "What's new" card.
+pub struct FixtureEngine {
+    snapshot: Mutex<UpdateSnapshot>,
+    whats_new: Mutex<Option<String>>,
+    settings: Mutex<UpdateSettings>,
+    calls: Mutex<Vec<String>>,
+    journal: Option<PathBuf>,
+}
+
+impl FixtureEngine {
+    pub fn new(journal: Option<PathBuf>) -> Self {
+        Self {
+            snapshot: Mutex::new(snapshot()),
+            whats_new: Mutex::new(None),
+            settings: Mutex::new(UpdateSettings::default()),
+            calls: Mutex::new(Vec::new()),
+            journal,
+        }
+    }
+
+    /// What the engine says from now on (a `CoreEvent::UpdateState` with it
+    /// is the caller's to send).
+    pub fn set_snapshot(&self, snapshot: UpdateSnapshot) {
+        *lock(&self.snapshot) = snapshot;
+    }
+
+    /// The version whose "What's new" card is pending, or none.
+    pub fn set_whats_new(&self, version: Option<String>) {
+        *lock(&self.whats_new) = version;
+    }
+
+    /// Every command heard so far, in order.
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+
+    fn record(&self, call: String) {
+        log::info!("Fixture update engine: {call}");
+        if let Some(path) = &self.journal {
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{call}"));
+            if let Err(error) = written {
+                log::warn!(
+                    "The fixture engine could not write {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        lock(&self.calls).push(call);
+    }
+}
+
+impl UpdateEngine for FixtureEngine {
+    fn snapshot(&self) -> UpdateSnapshot {
+        lock(&self.snapshot).clone()
+    }
+
+    fn check(&self, background: bool) -> Result<UpdateCheckResult, CommandError> {
+        self.record(
+            if background {
+                "check background"
+            } else {
+                "check"
+            }
+            .to_string(),
+        );
+        let snapshot = self.snapshot();
+        let available = snapshot.available.clone();
+        Ok(UpdateCheckResult {
+            current_version: snapshot.current_version.clone(),
+            latest_version: available
+                .as_ref()
+                .map_or_else(|| snapshot.current_version.clone(), |a| a.version.clone()),
+            update_available: available.is_some(),
+            release_url: available.as_ref().map_or_else(
+                || "https://github.com/n8watkins/scribe/releases".to_string(),
+                |a| a.release_url.clone(),
+            ),
+            release_notes: available.and_then(|a| a.notes),
+        })
+    }
+
+    fn install(&self) -> Result<(), CommandError> {
+        self.record("install".to_string());
+        Ok(())
+    }
+
+    fn whats_new_pending(&self) -> Result<Option<String>, CommandError> {
+        Ok(lock(&self.whats_new).clone())
+    }
+
+    fn dismiss_whats_new(&self, version: &str) -> Result<(), CommandError> {
+        self.record(format!("dismiss-whats-new {version}"));
+        *lock(&self.whats_new) = None;
+        Ok(())
+    }
+
+    fn open_release_page(&self, url: &str) -> Result<(), CommandError> {
+        self.record(format!("open {url}"));
+        Ok(())
+    }
+
+    fn settings(&self) -> Result<UpdateSettings, CommandError> {
+        Ok(*lock(&self.settings))
+    }
+
+    fn set_setting(&self, setting: UpdateSetting, value: bool) -> Result<(), CommandError> {
+        self.record(format!("set {} {value}", setting.key()));
+        let mut settings = lock(&self.settings);
+        match setting {
+            UpdateSetting::AutoCheck => settings.auto_check = value,
+            UpdateSetting::AutoInstall => settings.auto_install = value,
+            UpdateSetting::Beta => settings.beta = value,
+        }
+        Ok(())
+    }
 }

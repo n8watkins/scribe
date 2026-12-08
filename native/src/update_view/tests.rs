@@ -652,3 +652,84 @@ fn every_fixture_scene_has_a_name_once() {
     names.dedup();
     assert_eq!(names.len(), scenes.len());
 }
+
+// ---- the top bar's update button -----------------------------------------------------------
+
+#[test]
+fn the_top_bar_offers_the_engines_newer_release() {
+    let mut model = UpdateModel::new();
+    assert!(model.topbar().is_none(), "no state yet");
+    model.set_snapshot(fixtures::snapshot());
+    assert!(model.topbar().is_none(), "nothing on offer");
+    model.set_snapshot(fixtures::offering(NEWER, None));
+    assert_eq!(
+        model.topbar(),
+        Some(TopbarView {
+            text: "Update v0.20.0".into(),
+            hint: "Scribe v0.20.0 is available. Open General to install it".into(),
+        })
+    );
+    // A copy that cannot install itself downloads instead.
+    model.set_snapshot(UpdateSnapshot {
+        install_in_app: false,
+        ..fixtures::offering(NEWER, None)
+    });
+    assert_eq!(
+        model.topbar().map(|t| t.hint),
+        Some("Scribe v0.20.0 is available. Open General to download it".into())
+    );
+    // As today's `updateInfoFrom`: the engine's offer, beta or not, and
+    // whatever an install is doing.
+    model.set_snapshot(UpdateSnapshot {
+        activity: UpdateActivity::Installing {
+            version: BETA.into(),
+            automatic: true,
+        },
+        ..fixtures::offering(BETA, None)
+    });
+    assert_eq!(
+        model.topbar().map(|t| t.text),
+        Some(format!("Update v{BETA}"))
+    );
+}
+
+// ---- the proofs' engine ------------------------------------------------------------------------
+
+#[test]
+fn the_fixture_engine_answers_from_its_state_and_writes_what_it_hears() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("calls.txt");
+    let engine = Arc::new(fixtures::FixtureEngine::new(Some(journal.clone())));
+    let screens = UpdateScreens::new(engine.clone());
+    assert!(screens.model().topbar().is_none(), "it starts idle");
+    let offered = fixtures::engine_state("available").unwrap();
+    engine.set_snapshot(offered.clone());
+    screens.on_event(&CoreEvent::UpdateState(offered));
+    assert!(screens.model().topbar().is_some());
+    engine.set_whats_new(Some(CURRENT.into()));
+    screens.load();
+    assert!(screens.model().banner().is_some());
+    assert_eq!(engine.check(true).unwrap().latest_version, NEWER);
+    engine.dismiss_whats_new(CURRENT).unwrap();
+    assert_eq!(engine.whats_new_pending().unwrap(), None);
+    assert_eq!(
+        engine.calls(),
+        ["check background", "dismiss-whats-new 0.19.0"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap(),
+        "check background\ndismiss-whats-new 0.19.0\n"
+    );
+    // Every overlay scene names an engine state.
+    for name in [
+        "idle",
+        "overlay-preparing",
+        "overlay-downloading",
+        "overlay-downloading-unsized",
+        "overlay-restarting",
+        "overlay-failed",
+    ] {
+        assert!(fixtures::engine_state(name).is_some(), "{name}");
+    }
+    assert!(fixtures::engine_state("nope").is_none());
+}

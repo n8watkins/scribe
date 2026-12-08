@@ -6,9 +6,10 @@
 // 0`): the pointer reaches nothing behind it, the title bar's buttons
 // included, and its background is a drag region for the window
 // (`drag-window`, which the frame answers by starting a drag; the Stage 3
-// frame owns that call). The keyboard is not trapped, as today's is not:
-// there is no Escape and no autofocus; the only control is "Continue" on a
-// failure, reached with Tab.
+// frame owns that call). There is no Escape and no autofocus, as today:
+// "Continue" on a failure, or the notes box when it scrolls, is reached
+// with Tab. The frame keeps the keyboard inside the screen
+// (`ui/frame/slots.slint`) and sends a Tab here (`focus-first`).
 import { Theme, Label, Button, ButtonKind } from "../kit/kit.slint";
 import { OverlayState, OverlayPhase } from "types.slint";
 import { WrapText } from "text.slint";
@@ -21,6 +22,13 @@ export component UpdateOverlay {
     // The pointer went down on the screen's own background: the window is
     // dragged from here, as `-webkit-app-region: drag` does.
     callback drag-window;
+    // The screen's one Tab stop takes the focus: "Continue" on a failure,
+    // the notes box while it scrolls; nothing else is focusable here.
+    public function focus-first() {
+        root.focus-asked += 1;
+    }
+    // Counted up by `focus-first`; the control that is shown hears it.
+    property <int> focus-asked;
     property <bool> failed: root.state.phase == OverlayPhase.error;
     // The logo's pulse and the sweep of an unsized bar, each a 0 to 1 loop.
     property <float> pulse;
@@ -185,6 +193,10 @@ export component UpdateOverlay {
                             color: Theme.p.text;
                         }
                         NotesBox {
+                            property <int> asked: root.focus-asked;
+                            changed asked => {
+                                self.focus-if-scrolling();
+                            }
                             lines: root.state.notes;
                             label: root.state.notes-title;
                         }
@@ -206,12 +218,10 @@ export component UpdateOverlay {
                                 kind: ButtonKind.primary;
                                 text: "Continue";
                                 min-width: 132px;
-                                // Today's screen is the first thing in the
-                                // page, so one Tab reaches "Continue". Slint
-                                // orders focus by where an element is drawn
-                                // (the screen is over the page, so last), so
-                                // the button takes the focus when it shows.
-                                init => {
+                                // Not focused when it shows: today's is not
+                                // either, and one Tab reaches it.
+                                property <int> asked: root.focus-asked;
+                                changed asked => {
                                     self.focus();
                                 }
                                 clicked => {

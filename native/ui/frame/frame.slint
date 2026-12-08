@@ -79,6 +79,17 @@ export component ScribeWindow inherits Window {
         root.resized(root.width, root.height);
     }
 
+    // The update screen took the focus when it appeared
+    // (`slots.slint`); when it goes, the window takes it back, as after a
+    // dialog: nothing is focused, as in today's page once its screen is
+    // gone.
+    property <bool> overlay-up: FrameSlots.overlay-shown;
+    changed overlay-up => {
+        if !self.overlay-up {
+            keys.focus();
+        }
+    }
+
     public function focus-search() {
         if !root.dialog-open && !FrameSlots.overlay-shown {
             sidebar.focus-search();
@@ -281,6 +292,8 @@ export component ScribeWindow inherits Window {
         }
     }
 
+    // The full-window update screen, over everything, dialogs included, as
+    // today's (`z-index: 200`).
     UpdateOverlay {
         width: 100%;
         height: 100%;
