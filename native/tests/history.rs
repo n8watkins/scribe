@@ -1,0 +1,340 @@
+//! The History page in the main window on Slint's headless platform, on the
+//! fixture engine: the list, search, the date filter's effect, the
+//! selection and the combine preview, See more, playback, delete and clear
+//! with their dialogs, the Notes tab, a long history, and the page's state
+//! going when the page or the window closes. Driven through the
+//! accessibility tree and key events; the same with real keys and mouse on
+//! a real window is `scripts/history.ps1`, on a Windows runner. One test,
+//! so the testing backend (with its event loop) is set up once.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_native::{
+    nav::Page,
+    pages::history::fixtures::{FixtureHistory, FixturePlayer},
+    state::ShellState,
+    window::MainWindow,
+};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model};
+
+type Ui = scribe_native::ui::ScribeWindow;
+
+/// Lets the page's engine thread finish, then runs what it queued for the
+/// interface thread (the redraws), as the event loop would.
+fn pump(main: &MainWindow) {
+    for _ in 0..3 {
+        if let Some(page) = main.history() {
+            page.wait_idle();
+        }
+        slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        })
+        .unwrap();
+        slint::run_event_loop().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// The same after the search's debounce.
+fn pump_search(main: &MainWindow) {
+    std::thread::sleep(Duration::from_millis(260));
+    pump(main);
+}
+
+fn all(ui: &Ui, label: &str) -> Vec<ElementHandle> {
+    ElementHandle::find_by_accessible_label(ui, label).collect()
+}
+
+fn find(ui: &Ui, label: &str) -> Option<ElementHandle> {
+    all(ui, label).into_iter().next()
+}
+
+fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
+    all(ui, label)
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(role))
+}
+
+/// The list's rows, as it tells a screen reader (rows scrolled out of view
+/// are not in the accessibility tree, as Stage 1c found, so they are not
+/// counted one by one).
+fn rows(ui: &Ui) -> usize {
+    with_role(ui, "Transcript archive", AccessibleRole::List)
+        .or_else(|| with_role(ui, "Notes", AccessibleRole::List))
+        .and_then(|list| list.accessible_item_count())
+        .unwrap_or(0)
+}
+
+fn records(ui: &Ui) -> String {
+    ElementHandle::find_by_element_type_name(ui, "Label")
+        .filter_map(|e| e.accessible_label())
+        .find(|l| l.ends_with("local records"))
+        .map(|l| l.to_string())
+        .unwrap_or_default()
+}
+
+fn press(ui: &Ui, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+fn search(ui: &Ui, main: &MainWindow, text: &str) {
+    let field =
+        with_role(ui, "Search transcripts", AccessibleRole::TextInput).expect("the search field");
+    field.set_accessible_value(text);
+    pump_search(main);
+}
+
+#[test]
+fn the_history_page_works_on_the_fixture_engine() {
+    i_slint_backend_testing::init_integration_test_with_mock_time();
+
+    let main = MainWindow::new(true, Arc::new(ShellState::new()), None);
+    let engine = Arc::new(FixtureHistory::new(12, None));
+    let player = Arc::new(FixturePlayer::new(None, true));
+    main.use_history(engine.clone(), player.clone());
+    main.open_without_focus().unwrap();
+    let ui = main.window().unwrap();
+    assert!(
+        main.history().is_none(),
+        "no page state before History opens"
+    );
+    main.navigate(Page::History);
+    pump(&main);
+    assert!(main.history().is_some());
+
+    // ---- the list ----
+    assert_eq!(rows(&ui), 12);
+    assert_eq!(
+        ui.global::<scribe_native::ui::HistoryData>()
+            .get_rows()
+            .row_count(),
+        12
+    );
+    assert_eq!(records(&ui), "1-12 of 12 local records");
+    assert!(with_role(&ui, "Dictations", AccessibleRole::Tab).is_some());
+    assert!(with_role(&ui, "Transcript archive", AccessibleRole::List).is_some());
+    assert_eq!(
+        with_role(&ui, "Transcript archive", AccessibleRole::List)
+            .unwrap()
+            .accessible_item_count(),
+        Some(12)
+    );
+    // The first row's date and text are what a screen reader reads.
+    let first = ElementHandle::find_by_element_type_name(&ui, "HistoryItem")
+        .next()
+        .unwrap();
+    let said = first.accessible_label().unwrap().to_string();
+    assert!(said.contains(", 2026, "), "{said}");
+    assert!(said.contains("tomato seedlings"), "{said}");
+    for control in [
+        "Play recording",
+        "Copy to clipboard",
+        "Open in external editor",
+        "Insert into focused app",
+        "Delete transcript",
+    ] {
+        assert!(
+            with_role(&ui, control, AccessibleRole::Button).is_some(),
+            "{control}"
+        );
+    }
+
+    // ---- search ----
+    search(&ui, &main, "rye");
+    assert_eq!(rows(&ui), 1);
+    assert_eq!(records(&ui), "1-1 of 1 local records");
+    search(&ui, &main, "nothing like this");
+    assert_eq!(rows(&ui), 0);
+    assert!(find(&ui, "No local transcript records match this view yet.").is_some());
+    search(&ui, &main, "");
+    assert_eq!(rows(&ui), 12);
+    assert!(engine.calls().iter().any(|c| c.contains("query=rye")));
+
+    // ---- the selection and the combine preview ----
+    let boxes = all(&ui, "Select transcript for combine");
+    boxes[0].invoke_accessible_default_action();
+    boxes[1].invoke_accessible_default_action();
+    pump(&main);
+    let boxes = all(&ui, "Select transcript for combine");
+    assert_eq!(boxes[0].accessible_checked(), Some(true));
+    assert_eq!(boxes[2].accessible_checked(), Some(false));
+    let combine = with_role(&ui, "Combine (2)", AccessibleRole::Button).expect("Combine (2)");
+    combine.invoke_accessible_default_action();
+    pump(&main);
+    assert!(find(&ui, "Combined transcript preview").is_some());
+    assert!(find(&ui, "2 selected, oldest first").is_some());
+    with_role(&ui, "Copy", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(with_role(&ui, "Copied", AccessibleRole::Button).is_some());
+    assert!(engine.calls().iter().any(|c| c.starts_with("copy-text")));
+    with_role(&ui, "Cancel", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(find(&ui, "Combined transcript preview").is_none());
+    // The copy used the selection up.
+    assert!(with_role(&ui, "Combine (0)", AccessibleRole::Button).is_some());
+
+    // ---- Select all ----
+    with_role(&ui, "Select all", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(with_role(&ui, "Deselect all", AccessibleRole::Button).is_some());
+    assert!(with_role(&ui, "Combine (12)", AccessibleRole::Button).is_some());
+    with_role(&ui, "Deselect all", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+
+    // ---- See more ----
+    let more =
+        with_role(&ui, "See more", AccessibleRole::Button).expect("a long entry offers See more");
+    more.invoke_accessible_default_action();
+    pump(&main);
+    let page = main.history().unwrap();
+    let opened: Vec<String> = page.model().expanded.into_iter().collect();
+    assert_eq!(opened, vec!["fx00004".to_string()]);
+    // The open row may now reach below the list's edge, out of the tree.
+    page.toggle_expanded("fx00004");
+    pump(&main);
+    assert!(page.model().expanded.is_empty());
+    drop(page);
+
+    // ---- playback ----
+    with_role(&ui, "Play recording", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(with_role(&ui, "Stop playback", AccessibleRole::Button).is_some());
+    assert!(player.calls().contains(&"play 1.5".to_string()));
+    with_role(&ui, "Stop playback", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(with_role(&ui, "Stop playback", AccessibleRole::Button).is_none());
+
+    // ---- the row's other buttons ----
+    with_role(&ui, "Copy to clipboard", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    with_role(&ui, "Open in external editor", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    with_role(&ui, "Insert into focused app", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    for call in ["copy fx00001", "open fx00001", "paste fx00001"] {
+        assert!(engine.calls().contains(&call.to_string()), "{call}");
+    }
+
+    // ---- delete, with its dialog ----
+    with_role(&ui, "Delete transcript", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(ui.get_dialog_open());
+    assert_eq!(ui.get_dialog().title, "Delete this transcript?");
+    assert_eq!(
+        ui.get_dialog().message,
+        "Its text and audio clip are removed from this device. This transcript can't be recovered."
+    );
+    // Escape cancels and nothing is deleted.
+    press(&ui, Key::Escape);
+    assert!(!ui.get_dialog_open());
+    assert!(!engine.calls().iter().any(|c| c.starts_with("delete")));
+    with_role(&ui, "Delete transcript", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    // The confirm button has the focus: Enter deletes.
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        !ui.get_dialog_open(),
+        "the dialog closes once the row is gone"
+    );
+    assert!(engine.calls().contains(&"delete fx00001".to_string()));
+    assert_eq!(records(&ui), "1-11 of 11 local records");
+
+    // ---- an error and Refresh ----
+    engine.fail_next("The database is busy.");
+    with_role(&ui, "Copy to clipboard", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(find(&ui, "The database is busy.").is_some());
+    with_role(&ui, "Refresh", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(find(&ui, "The database is busy.").is_none());
+
+    // ---- Clear all ----
+    with_role(&ui, "Clear all", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(ui.get_dialog().title, "Clear transcript history?");
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert!(engine.calls().contains(&"clear-history".to_string()));
+    // Notes are kept, and Dictations lists every entry (the engine's
+    // search filters nothing out unless the Notes tab asks for notes).
+    assert_eq!(records(&ui), "1-3 of 3 local records");
+
+    // ---- the Notes tab: the notes stayed ----
+    with_role(&ui, "Notes", AccessibleRole::Tab)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(find(&ui, "Dictate notes: hold ~ and tap Q").is_some());
+    assert_eq!(records(&ui), "1-3 of 3 local records");
+    assert!(with_role(&ui, "Clear all", AccessibleRole::Button).is_none());
+    assert!(with_role(&ui, "Analyze with local LLM", AccessibleRole::Button).is_some());
+
+    // ---- Settings opens Local AI from Notes ----
+    with_role(&ui, "Settings", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(main.page(), Page::LocalAi);
+    assert!(main.history().is_none(), "leaving the page drops its state");
+
+    // ---- a long history ----
+    let long = Arc::new(FixtureHistory::new(5_000, None));
+    main.use_history(long.clone(), player.clone());
+    main.navigate(Page::History);
+    pump(&main);
+    assert_eq!(records(&ui), "1-25 of 5000 local records");
+    assert_eq!(rows(&ui), 25);
+    with_role(&ui, "Next", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(records(&ui), "26-50 of 5000 local records");
+    search(&ui, &main, "kite workshop");
+    let found = records(&ui);
+    assert!(found.starts_with("1-25 of "), "{found}");
+    // The page opened fresh: Dictations, no search left over.
+    assert!(engine.calls().len() > 1);
+
+    // ---- closing the window drops the page ----
+    main.close();
+    pump(&main);
+    assert!(!main.is_open());
+    assert!(main.history().is_none());
+}

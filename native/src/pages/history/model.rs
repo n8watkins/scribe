@@ -152,6 +152,15 @@ pub fn clamp_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A text's lines, each drawn as a wrapping paragraph (Slint measures a
+/// text with line breaks in it one line high).
+pub fn lines(text: &str) -> Vec<String> {
+    text.trim_end_matches(['\r', '\n'])
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .collect()
+}
+
 /// `deleteTranscriptMessage`.
 pub fn delete_message(transcript: &Transcript) -> String {
     let what = if transcript.is_note {
@@ -449,6 +458,7 @@ impl HistoryModel {
             first: index == 0,
             date: format_date_time(t.created_at, self.zone),
             clamp_text: clamp_text(&t.text),
+            paragraphs: lines(&t.text),
             text: t.text.clone(),
             meta: transcript_meta(t),
             can_expand: expandable,
@@ -478,6 +488,7 @@ impl HistoryModel {
                 "Analyze with local LLM"
             }
             .into(),
+            analysis_lines: t.analysis.as_deref().map(lines).unwrap_or_default(),
             analysis: t.analysis.clone().unwrap_or_default(),
             analysis_model: t
                 .analysis_model
@@ -495,6 +506,9 @@ pub struct RowView {
     pub first: bool,
     pub date: String,
     pub clamp_text: String,
+    /// The text's lines as `white-space: pre-wrap` keeps them (an empty
+    /// one is a blank line), for the open row.
+    pub paragraphs: Vec<String>,
     pub text: String,
     pub meta: String,
     pub can_expand: bool,
@@ -509,6 +523,7 @@ pub struct RowView {
     pub analyze_label: String,
     /// Empty when there is none.
     pub analysis: String,
+    pub analysis_lines: Vec<String>,
     pub analysis_model: String,
 }
 

@@ -84,7 +84,27 @@ fn row(view: &RowView) -> HistoryRow {
         analyze_label: view.analyze_label.as_str().into(),
         analysis: view.analysis.as_str().into(),
         analysis_model: view.analysis_model.to_uppercase().into(),
+        paragraphs: strings(&view.paragraphs),
+        analysis_lines: strings(&view.analysis_lines),
     }
+}
+
+fn strings(lines: &[String]) -> ModelRc<slint::SharedString> {
+    ModelRc::new(VecModel::from(
+        lines
+            .iter()
+            .map(|l| slint::SharedString::from(l.as_str()))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Whether two rows show the same: the line lists are models (compared by
+/// identity), and follow `text` and `analysis`, which are compared.
+fn same_row(old: &HistoryRow, new: &HistoryRow) -> bool {
+    let mut probe = new.clone();
+    probe.paragraphs = old.paragraphs.clone();
+    probe.analysis_lines = old.analysis_lines.clone();
+    probe == *old
 }
 
 /// Brings the list's rows to `rows`, keeping every row element whose
@@ -97,7 +117,7 @@ fn sync_rows(model: &VecModel<HistoryRow>, rows: Vec<HistoryRow>) {
             .all(|(i, r)| model.row_data(i).is_some_and(|old| old.id == r.id));
     if same_ids {
         for (i, r) in rows.into_iter().enumerate() {
-            if model.row_data(i).as_ref() != Some(&r) {
+            if !model.row_data(i).is_some_and(|old| same_row(&old, &r)) {
                 model.set_row_data(i, r);
             }
         }

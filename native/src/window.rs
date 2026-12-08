@@ -38,7 +38,7 @@ use crate::pages::{
         HistoryController, WeakHistory,
         engine::{CoreHistory, HistoryEngine},
         fixtures::{FixtureHistory, FixturePlayer},
-        model::Confirm,
+        model::{Confirm, Zone},
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
@@ -348,6 +348,8 @@ struct Inner {
     player: RefCell<Option<Arc<SoundPlayer>>>,
     /// An engine and player a test gives the page instead.
     history_source: RefCell<Option<HistorySource>>,
+    /// The time zone History shows dates in: the computer's, or a test's.
+    history_zone: Cell<Zone>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -399,6 +401,7 @@ impl MainWindow {
             history_fixture: RefCell::new(None),
             player: RefCell::new(None),
             history_source: RefCell::new(None),
+            history_zone: Cell::new(Zone::Local),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -575,6 +578,12 @@ impl MainWindow {
         *self.inner.history_source.borrow_mut() = Some((engine, player));
     }
 
+    /// History shows its dates in `zone` from its next opening on (golden
+    /// pictures that are the same on every machine).
+    pub fn set_history_zone(&self, zone: Zone) {
+        self.inner.history_zone.set(zone);
+    }
+
     /// The History page's controller while the page is open.
     pub fn history(&self) -> Option<HistoryController> {
         self.inner.history.borrow().clone()
@@ -671,7 +680,12 @@ impl Inner {
                 log::warn!("The History page has no engine yet");
                 return;
             };
-            let controller = HistoryController::new(engine, player);
+            let controller = HistoryController::with(
+                engine,
+                player,
+                self.history_zone.get(),
+                pages::history::DEBOUNCE,
+            );
             pages::history::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
                 .history_events

@@ -303,6 +303,8 @@ export component TextButton {
     preferred-width: label.preferred-width;
     accessible-role: button;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.clicked(); }
     forward-focus: press;
 
     press := Pressable {
