@@ -164,6 +164,26 @@ pub fn apply_look(ui: &ScribeWindow, look: &Look) {
     theme.set_custom(custom_colors(&look.custom));
 }
 
+/// The text stroke (`Theme.text-stroke`, logical pixels) that brings
+/// regular text to the weight WebView2 draws it at, at a window scale:
+/// half a device pixel below 125%, three eighths from there up (Slint
+/// rounds a stroke to eighths of a device pixel). Measured on Windows in
+/// the Stage 3 look proof: without it the sidebar's entries had 67% (at
+/// 100%) and 79% (at 150%) of today's ink, and dimmer; with it 97% and
+/// 102%. Only the shell's Windows window uses it: the golden pictures
+/// are drawn without.
+pub fn text_stroke(scale: f32) -> f32 {
+    let device = if scale < 1.25 { 0.5 } else { 0.375 };
+    device / scale.max(0.5)
+}
+
+fn set_text_stroke(ui: &ScribeWindow) {
+    if on_winit() && cfg!(windows) {
+        ui.global::<Theme>()
+            .set_text_stroke(text_stroke(ui.window().scale_factor()));
+    }
+}
+
 fn icon(name: &str) -> IconName {
     match name {
         "gauge" => IconName::Gauge,
@@ -580,6 +600,7 @@ impl Inner {
                     log::warn!("The main window was never made: {error}");
                     return;
                 }
+                set_text_stroke(&ui);
                 #[cfg(windows)]
                 if let Some(window) = crate::win::hwnd_of(ui.window()) {
                     crate::win::frame_window(window);
@@ -758,6 +779,7 @@ impl Inner {
             *size.lock().unwrap_or_else(PoisonError::into_inner) = logical(width, height);
             if let Some(ui) = window.upgrade() {
                 ui.set_device_scale(ui.window().scale_factor());
+                set_text_stroke(&ui);
             }
         });
         let get = me.clone();
@@ -1233,6 +1255,15 @@ mod tests {
         assert_eq!(dictation_of("Error"), (Dictation::Idle, true));
         assert_eq!(dictation_of("Recording"), (Dictation::Recording, false));
         assert_eq!(dictation_of("Transcribing"), (Dictation::Idle, false));
+    }
+
+    #[test]
+    fn the_text_stroke_is_whole_eighths_of_a_device_pixel() {
+        for (scale, device) in [(1.0, 0.5), (1.25, 0.375), (1.5, 0.375), (2.0, 0.375)] {
+            let stroke = text_stroke(scale);
+            assert!((stroke * scale - device).abs() < 1e-6, "{scale}: {stroke}");
+            assert_eq!((stroke * scale * 8.0).fract(), 0.0);
+        }
     }
 
     #[test]

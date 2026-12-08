@@ -573,18 +573,19 @@ function Run-Look {
       $nativeInk = & $measure $nb
       $d = [Px]::Diff($todayBmp, $nb, 0, $barH, $sideW, ($todayBmp.Height - $barH), 24).Split(",")
       $runs = New-Object System.Collections.ArrayList
-      $inkToday = 0; $inkNative = 0; $worstWidth = 0
+      $inkToday = 0; $inkNative = 0; $worstWidth = 0; $entryToday = 0; $entryNative = 0
       foreach ($k in $todayInk.Keys) {
         if (-not $nativeInk.Contains($k)) { continue }
         $t = $todayInk[$k]; $n = $nativeInk[$k]
         $dw = ($n[1] - $n[0]) - ($t[1] - $t[0]); $dl = $n[0] - $t[0]
         $inkToday += $t[2]; $inkNative += $n[2]
+        if (-not $k.StartsWith("group") -and $k -ne "search placeholder") { $entryToday += $t[2]; $entryNative += $n[2] }
         if ([math]::Abs($dw) -gt [math]::Abs($worstWidth)) { $worstWidth = $dw }
         [void]$runs.Add([ordered]@{ line = $k; todayLeft = $t[0]; todayWidth = ($t[1] - $t[0] + 1); nativeLeft = $n[0]; nativeWidth = ($n[1] - $n[0] + 1); widthDelta = $dw; leftDelta = $dl; todayInkPixels = $t[2]; nativeInkPixels = $n[2]; todayInkBrightness = $t[3]; nativeInkBrightness = $n[3] })
       }
-      $entry = [ordered]@{ stroke = [double]$stroke; sidebarDifferingPercent = [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2); inkPixelsNativeOverToday = if ($inkToday) { [math]::Round($inkNative / $inkToday, 3) } else { 0 }; widestRunDelta = $worstWidth; runs = $runs }
+      $entry = [ordered]@{ stroke = [double]$stroke; sidebarDifferingPercent = [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2); inkPixelsNativeOverToday = if ($inkToday) { [math]::Round($inkNative / $inkToday, 3) } else { 0 }; entryInkNativeOverToday = if ($entryToday) { [math]::Round($entryNative / $entryToday, 3) } else { 0 }; widestRunDelta = $worstWidth; runs = $runs }
       [void]$sweep.Add($entry)
-      Log "look $pct% text, stroke $stroke px: sidebar $($entry.sidebarDifferingPercent)% of pixels differ; native ink pixels / today's $($entry.inkPixelsNativeOverToday); widest run difference $worstWidth px"
+      Log "look $pct% text, stroke $stroke logical px: sidebar $($entry.sidebarDifferingPercent)% of pixels differ; native ink pixels / today's $($entry.inkPixelsNativeOverToday) (entries $($entry.entryInkNativeOverToday)); widest run difference $worstWidth px"
       $nb.Dispose()
     }
     $todayBmp.Dispose()
@@ -617,7 +618,9 @@ function Run-Proofs {
     $want = Expected-Size ($wa.R - $wa.L) ($wa.B - $wa.T)
     $script:logicalW = $c.w
     $o = Outer $h
-    $centered = ([math]::Abs(($o.x - $wa.L) - (($wa.R - $wa.L) - $o.w) / 2) -le 2) -and ([math]::Abs(($o.y - $wa.T) - (($wa.B - $wa.T) - $o.h) / 2) -le 2)
+    # What is seen (the client area) is centered; the window's rectangle
+    # also holds its invisible borders.
+    $centered = ([math]::Abs(($c.x - $wa.L) - (($wa.R - $wa.L) - $c.w) / 2) -le 2) -and ([math]::Abs(($c.y - $wa.T) - (($wa.B - $wa.T) - $c.h) / 2) -le 2)
     $report.frame.firstOpening = [ordered]@{ client = @($c.w, $c.h); outer = $o; workArea = @($wa.L, $wa.T, $wa.R, $wa.B); expected = $want }
     $ok = $front -and ($c.w -eq $want[0]) -and ($c.h -eq $want[1]) -and $centered
     Check "C" "opens-in-front" "A second launch opens the window in front" (Verdict $ok) "foreground: $front; client area $($c.w)x$($c.h) (a first opening on a $($wa.R - $wa.L)x$($wa.B - $wa.T) work area wants $($want -join 'x')); outer $(Rect-Text $o), centered in the work area: $centered"
