@@ -144,7 +144,7 @@ Phase 4 then carries these jobs:
 - the bridge job on the real app;
 - deleting the leftover WebView data folder (N8 Tray D47);
 - a release pipeline that builds the native app for Windows and the Tauri app for macOS and Linux;
-- the order: a beta version over the owner's own copy first, then stable behind the per-version go variable `STABLE_GO` (Traybay's D47, D49; `docs/BETA.md`).
+- the order: a beta version over the owner's own copy first, then stable behind the owner's approval of each release run in GitHub (`docs/BETA.md`, "The owner's approval").
 
 **Phase 5 retires only the Windows web view build.**
 It removes the Windows Tauri build and the updater plugin fallback after a stable stretch on the native build.

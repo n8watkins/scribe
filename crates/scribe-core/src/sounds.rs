@@ -62,8 +62,9 @@ pub enum Cue {
     /// Falling two-tone blip: a recording stopped.
     Stop,
     /// Low falling two-tone buzz: the microphone is off (muted, blocked,
-    /// missing or silent), or a dictation heard nothing. Played after any cue
-    /// still sounding, never on top of it.
+    /// missing or silent from start to stop). Not played when a working
+    /// microphone simply heard no speech. Played after any cue still
+    /// sounding, never on top of it.
     Error,
 }
 

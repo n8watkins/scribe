@@ -52,7 +52,7 @@ That switch is off for every new and existing copy.
 
 ## Publishing a beta
 
-Betas, like stable releases, are published only on the owner's word.
+Betas, like stable releases, are published only on the owner's word, which he gives by approving the run in GitHub (see "The owner's approval").
 
 1. Pick a commit of main whose required checks passed (the Actions tab, or `gh run list -R n8watkins/scribe --branch main`).
 2. Try it as a dry run first.
@@ -76,8 +76,9 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
-It builds with the Release workflow's own Windows build and install test (`release.yml`, called with `flavor: beta`), setup only.
-Only a publishing run passes the updater key to it, and the signature is checked against the key in `tauri.conf.json` before anything is uploaded.
+It builds with the Release workflow's own Windows build and install test (`release.yml`, called with `flavor: beta`), setup only, with no key.
+Then a publishing run's job "Sign with the updater key" waits for the owner's approval in GitHub (see "The owner's approval"), and the signature is checked against the key in `tauri.conf.json` before anything is uploaded.
+A dry run signs with a throwaway key instead and waits for no one.
 On the `beta` release it adds `Scribe_<version>_x64-setup.exe`, its `.sig`, `scribe-<version>.cdx.json`, `Scribe_<version>_SHA256SUMS.txt` and `feed-<version>.json` (the lasting copy of that beta's feed).
 Then it replaces `latest-beta.json`, the only file that is ever replaced.
 
@@ -95,21 +96,53 @@ A new run with the same version builds and signs again, gets different bytes, an
 - **What does not repair it:** if neither feed names anything newer than the broken beta, safe mode finds nothing and Scribe starts as before; safe mode also tries each version once.
   Then the way out is to publish a newer version, or for the user to install one from the releases page by hand.
 
-## The stable gate
+## The owner's approval
 
-A stable release reaches every copy, so it waits for the owner's go word, given after he has run a beta of that version over his own copy.
-The Release workflow on main and on any branch cut from it after this change publishes a tag only while the repository variable `STABLE_GO` is the tag's major.minor: `0.18` for `v0.18.0` and its patches `v0.18.1` and so on.
-There, a tag for any other version fails its first job ("Stable go word") with the reason, and nothing is built or published.
-A go word for one minor version never opens the next.
-The gate lives in the workflow file of the tagged commit, so it binds only tags on commits that carry it: a tag cut from an older branch, such as `release/0.17`, runs that branch's own `release.yml`, which has no gate and publishes without looking at `STABLE_GO`.
+Every stable release and every published beta waits for the owner's click in GitHub, and nothing else can sign an update.
 
-The owner sets it once per minor version, in the repository's Settings (Secrets and variables, Actions, Variables) or with:
+- The updater key (`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) is a secret of the GitHub environment `release`, not of the repository.
+  GitHub hands an environment's secrets only to a job that names the environment, and holds such a job until a required reviewer approves it.
+- The environment's only required reviewer is the owner, admins cannot bypass it, and only the branch `main` and tags `v*` may use it.
+- One job per workflow names it: "Sign with the updater key" in `release.yml` (a release tag's run) and in `beta.yml` (a publishing run).
+  Building, install tests and the macOS and Linux bundles run first without waiting, so the owner approves something already built and tested.
+- A workflow that does not name the environment cannot read the key, so it fails at signing instead of signing: an old workflow file on another branch (such as `release/0.17`), a workflow added on a branch, or one that forgets the environment.
+  A branch other than main that names the environment is refused by GitHub's deployment rule.
+- The first job of a release tag's run ("The owner's approval is set up", `.github/scripts/release-environment.sh`), and the check job of a publishing beta run, refuse to go on unless the environment exists with those rules: GitHub would otherwise make an environment with no rules the first time a job named it.
 
-```sh
-gh variable set STABLE_GO -R n8watkins/scribe --body 0.18
-```
+### What the owner sees
 
-If a tag was pushed before the word, set the variable and re-run the failed Release run.
+1. A release tag (from `npm run release -- --push`) or a publishing beta run builds and tests as before.
+2. The run then pauses at "Sign with the updater key", shown as "Waiting", and GitHub emails the owner (and notifies the GitHub mobile app).
+3. Before approving, he checks what he is approving, on the run's page: the tag (a release run's name is its tag, such as `v0.18.0`) or the beta version, and the commit, which must be the one he expects on main.
+   Any `v*` tag, on any commit, starts that commit's own `release.yml`, and after the click that workflow gets the key; so an approval is for this tag on this commit, not for "a release".
+4. He clicks **Review deployments**, ticks `release`, and clicks **Approve and deploy**.
+   One approval covers the whole run: it signs, writes the feed and publishes.
+   **Reject** stops the run with nothing signed or published.
+5. An approval that never comes leaves the run waiting for up to 30 days, then it fails; nothing is published, and "Re-run failed jobs" asks again.
+   The built and tested files the signing job uses are kept 30 days, so an approval within that window always finds them.
+   An approval later than that (after a re-run that asks again) finds them gone and fails without signing anything: start the release again (for a tag, "Re-run all jobs" builds everything again; for a beta, a new run with the next `rc.N`).
+   "Re-run failed jobs" after a failed publish reuses the signed files and does not ask again; re-running the signing job asks again.
+
+A stable release becomes GitHub's "latest" release, which the stable feed (`releases/latest/download/latest.json`) follows, only when its version is the highest stable version published: a patch of an older minor (a `v0.17.1` after `v0.18.0`) is published without taking "latest", so the feed never offers an older version.
+
+A dry run (a beta with `dry_run=true`, or "Run workflow" on Release from any branch) signs with a throwaway key and waits for no one.
+
+The approval replaces the repository variable `STABLE_GO`, the per-minor gate the beta channel started with: anyone who can push could set that variable, so it was a reminder rather than a gate, and a word for one minor opened every patch of it.
+The click is per release and only the owner can give it.
+Trying a beta over his own copy before he approves a stable release stays the rule.
+
+### Setting it up (the owner, once)
+
+These steps need the owner's own hands: agents are not allowed to change environments or move the key.
+
+1. Create the environment with the owner as its only required reviewer (no other user, no team), "Prevent self-review" off (he starts the runs he approves), no admin bypass, and custom deployment rules (Settings, Environments, New environment `release`; or the API).
+   `.github/scripts/release-environment.sh` refuses anything else.
+2. Add the deployment rules: the branch `main` and the tag pattern `v*`.
+3. Put the key and its password into the environment from `pass`, then check they are listed there.
+4. Only then delete the two repository secrets of the same names, so no other workflow can read the key.
+
+The exact commands are in the pull request that added this section ("ci(release): stable releases wait for the owner's approval in GitHub").
+Until step 4, the signing jobs read the repository secrets (an environment's job sees both), so releases keep working while the key is moved.
 
 ## macOS and Linux
 

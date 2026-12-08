@@ -10,9 +10,9 @@
 - Land changes through pull requests: a pre-push hook blocks pushing straight to main or a release branch, force pushes and moving release tags. Don't get around it with `--no-verify` or `RELEASE_KIT_ALLOW_DIRECT_PUSH=1` (that is for emergencies the owner asks for, and a Direct push alarm reports it either way).
 <!-- /release-kit -->
 
-## Beta versions and the stable gate
+## Beta versions and the owner's approval
 
-- Release candidates go out through the beta channel before a stable release, and a stable tag publishes only while the repository variable `STABLE_GO` names its major.minor: see `docs/BETA.md`. `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live in `docs/BETA.md`, not in `RELEASING.md`.
+- Release candidates go out through the beta channel before a stable release, and every stable release and published beta waits in GitHub for the owner's approval: the updater key is a secret of the `release` environment, which only the "Sign with the updater key" jobs name. Never approve a deployment, change that environment or move the key yourself; see `docs/BETA.md`, "The owner's approval". `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live in `docs/BETA.md`, not in `RELEASING.md`.
 
 ## CI: macOS and Linux bundles
 
