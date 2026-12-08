@@ -66,6 +66,7 @@ env:
   # names (native/README.md, "How to add a page's checks").
   NATIVE_PAGES: |
     history
+    general
 
   # Rust caches are saved from main only, one per system for all the native
   # jobs (`shared-key: native`): a pull request restores main's and saves
@@ -482,14 +483,26 @@ jobs:
           key: ${{ needs.baseline.outputs.key }}
           fail-on-cache-miss: true
 
+      # A page listed before its proof script exists (its golden pictures and
+      # tests, which the shell and kit jobs run, come first) has nothing to
+      # run here yet; the job passes and says so.
+      - name: Does the page have its proof script yet
+        id: script
+        shell: pwsh
+        run: |
+          $has = Test-Path "native\scripts\$env:PAGE.ps1"
+          if (-not $has) { Write-Host "::notice::native/scripts/$env:PAGE.ps1 does not exist yet: no proof or look for this page" }
+          "has=$($has.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       # Windows PowerShell: its UI Automation and clipboard assemblies are
       # the ones the script loads.
       - name: The page by keyboard and mouse, its timings and memory
+        if: steps.script.outputs.has == 'true'
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File "native\scripts\$env:PAGE.ps1" -Exe native\target\release\scribe-native.exe -Out "proofs-$env:PAGE"
 
       - name: The page beside today's
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.script.outputs.has == 'true' }}
         shell: pwsh
         run: |
           $geometry = "$env:LOOK\native-geometry"
@@ -503,7 +516,7 @@ jobs:
           }
 
       - name: The page's look checks
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.script.outputs.has == 'true' }}
         shell: pwsh
         run: |
           $failed = @()
