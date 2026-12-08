@@ -430,3 +430,79 @@ Recorded in `docs/PARITY.md` (the pill and tray rows) and `native/README.md` ("K
 
 A hands-on check on a real PC needs the native exe started with a data folder of its own (`native/README.md`, "It runs only in a data folder of its own") and `--hotkeys`, a microphone, and the owner at the keyboard for a few dictations into Notepad: watching that the pill appears without taking the focus, looks like today's over his wallpaper, can be dragged and copied from, and that the tray icon's menu works from where Windows put it.
 It belongs in the Stage 6 checklist.
+
+## Stage 5 results (2026-12-08)
+
+Pull request #222.
+The update screens are built as screens only, on the engine's update state (#195): `native/ui/update/` (the Slint components), `native/src/update_view.rs` (the engine's `UpdateSnapshot` turned into what they show, in today's words, and the user's actions sent to the engine's commands), and `native/src/bin/scribe-update-proof.rs` (a proof program that draws each state in a real window).
+`native/README.md` lists the files.
+
+### What is built
+
+- **The Updates card** (`panel.slint`): checking, up to date, update available with notes, downloading with progress, waiting for a dictation, installing and restarting, failed with the engine's reason (Install is the retry), a failed check with its reason, automatic checks off, "Get beta versions" (only when the engine offers it), and the MSI copy that downloads instead of installing.
+  Today's web view shows it in General, under Updates, not in About; the About tab only holds the release notes, which are Stage 4's.
+- **The full-window update screen** (`overlay.slint`): preparing, downloading (with and without a size), restarting, and a failure with Continue.
+  It blocks the pointer for everything under it, the title bar's buttons included, as today's does, and its background is a drag region (`drag-window`, which the frame answers).
+- **The "What's new" line** (`banner.slint`) with "See what changed" and its close button.
+- **Release notes** (`notes.slint`), shared by the card and the screen, in today's box (180 px at most, scrolled behind today's scroll bar, one Tab stop when it scrolls).
+- Every state is a fixture (`update_view/fixtures.rs`): 21 states, no network, no engine.
+
+### Proofs
+
+- 102 unit tests in the library, among them 37 for the rules and the actions (`update_view/tests.rs`: the notes parser, the wording of every state, which button, which phase, and the actions reaching a fake engine's commands: check, install, open the release page, the three switches with their refusal, the "What's new" dismissal and the focus check).
+- 147 golden pictures, 21 states in 7 themes (`native/tests/update-goldens/`, checked by `tests/update_pictures.rs` in the native shell's job; Inter, as the kit's gallery).
+- A keyboard and accessibility test (`tests/update_screens.rs`): Tab reaches every control in reading order, Enter and Space activate each, Escape does nothing, a busy button stays quiet, the buttons wrap onto a second row in a narrow card, the screen blocks the pointer, and the controls have the names a screen reader reads.
+  It runs on Slint's headless platform; the Windows run (`scribe-update-proof`) draws real windows but does not press real keys, which is not checked (see below).
+- The comparison with today's screens (`native/gallery/web/update-compare.mjs`, the job "Native proofs, update screens beside today's (Linux)", artifact `native-proofs-update-compare`): today's frontend in headless Chromium, fed the same state, at today's default window (1120 by 760 CSS pixels; the card 445 wide), in Inter on both sides.
+  It writes a side-by-side picture of every state and theme and a report.
+
+Measured on the pull request's own pictures (share of pixels that differ by more than 24 of 255 in a channel; 147 pairs, none missing):
+
+| Screen | States | Share of pixels | Size |
+| --- | --- | --- | --- |
+| Updates card with notes and a long list | available | 2.5% to 3.2% | 1 px taller |
+| Updates card, one-paragraph notes | available-short, downloading, waiting, installing, failed, beta on, MSI | 0.2% to 0.6% | same |
+| Updates card, nothing on offer | idle, checking, up to date, bare, check failed, checks off, beta offered | 1.4% to 2.5% | same or 1 px taller |
+| Full-window screen | preparing, downloading, unsized, restarting, failed | 0.1% to 0.5% | same |
+| "What's new" line | one | 6.8% to 7.7% | 1 px wider |
+
+### Differences from today's screens
+
+- **Inline marks in the notes.** `**bold**`, `` `code` `` and `[links](https://...)` show as plain text in the same color (a Slint text has one style).
+  This is the largest visible difference (the card with the long notes is where it shows, and a link in a note is no longer clickable).
+  The way to close it is a text made of one piece per word, as the kit's `FlowText` does, for the notes (a later change).
+- **Headings** are capitalized in Rust (`text-transform: uppercase` has no Slint property).
+- **Text positions.** Where the card has no notes, the text from the switches down sits a pixel lower than today's in most themes, and the card is a pixel taller: today's browser snaps each box to a pixel from its own fractional heights (18.85, 15.39 lines), and Slint rounds each nested element on its own.
+  The same shows in the notes box in two states (a line count of 17 against 16, from the code chip) and in the full-window screen's hint line (1 px).
+- **The "What's new" line** is 1 px wider and its text 1 px to the left of today's, because a Slint text's measured width is rounded up to a whole pixel.
+- **"Continue" takes the focus when the failure screen shows.**
+  Today's screen is the first element of the page, so one Tab reaches Continue; in Slint the screen is drawn over the page and so comes last in the Tab order, and the failure screen's button takes the focus itself instead (with the kit's focus ring showing, which today's does not until Tab).
+  The installing screens have nothing to focus, as today's.
+  Nothing else is trapped: the keyboard reaches what is under the screen, as today's does (not blocked, only the pointer).
+- **The logo's pulse and the bar's sweep** are linear loops (today's ease in and out); the pictures pin both at 625 ms into the loop.
+- **"Last checked"** is the 12-hour en-US form ("12:03:41 PM"); today's is the browser's own `toLocaleTimeString`, in the user's regional format.
+  Windows' own format would come from the system, which the shell does not read yet.
+- **A heading's text weight** is 600 in notes and Slint's 600 is drawn from the font's variable axis; with Segoe UI (fixed weights) it falls to 700. Not checked on Windows against today's.
+
+### What the engine does not provide
+
+Nothing was missing for the screens.
+Three things come from the shell instead, as the web view does: the bundled CHANGELOG (`include_str!`, for "What's new"), the three switches (a settings patch through `settings_store::patch_settings_now`) and the release page (`Host::open_url`, `https://github.com/n8watkins/scribe/` only).
+Not part of the screens: the shell's side of an install, which takes the verified setup on exit (`updates::launch_pending`); the shell still logs an error and exits if the engine hands one over ("Known gaps", `native/README.md`).
+
+### Placing them in the frame (a small follow-up after Stage 3 and Stage 4)
+
+- `UpdateOverlay` goes over the whole window, first in what is drawn (`z`), with `drag-window` starting the window drag.
+- `WhatsNewBanner` goes in the title bar row, 16 px after the page title, taking the free space; `open` opens About's release notes.
+- `UpdatesPanel` is a row of General's grid.
+- `update_view::bind` shows the three for one window (`UpdateProofWindow`); the frame's own window needs the same few lines with its own generated types (`show`, in `update_view.rs`, and the setters it calls).
+- The window's focus event calls `UpdateScreens::focus_check`, which is the engine's background check.
+- The frame calls `UpdateScreens::load` once off the interface thread and `on_event` for every `CoreEvent`.
+
+### Not checked
+
+- Real keys on a real window: Tab, Enter, Space in the Windows run (the headless test covers the same paths).
+- The screens in Segoe UI against today's in WebView2: `scribe-update-proof` draws every state in a real Windows window (artifact `native-proofs-update-windows`), but no comparison with today's app in Windows fonts was made.
+- The screens at 125, 150 and 200 percent.
+- High Contrast and a screen reader reading the screens (Stage 6).
+- A real update: nothing here checks, downloads or installs anything.
