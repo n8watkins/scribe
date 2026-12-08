@@ -14,19 +14,30 @@
 // outside its parent's box, so the page itself cannot.
 import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow } from "history.slint";
+import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
+export { GeneralData, GeneralSwitch }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history }
+export enum PageKind { none, history, general }
 
 export component PageHost {
     in property <PageKind> kind;
     // A window 660 px tall or less (today's `@media (max-height: 660px)`,
     // the Compact size): tighter cards.
     in property <bool> compact;
+    // A window 880 px wide or less (today's `@media (max-width: 880px)`):
+    // one column.
+    in property <bool> narrow;
     if root.kind == PageKind.history: HistoryPage {
         width: 100%;
         height: 100%;
         compact: root.compact;
+    }
+    if root.kind == PageKind.general: GeneralPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
     }
 }
 
