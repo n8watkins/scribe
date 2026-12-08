@@ -10,6 +10,10 @@ name: Native proofs (Windows)
 #           reach of the list, text entry in the editor, scaling from 100 to
 #           200 percent, and memory with the window open and closed
 #           (native/scripts/proofs.ps1).
+#   frame   Stage 3: the main window's frame with real keys and mouse: the
+#           title bar, the sidebar, the settings search, the dialogs,
+#           closing to the tray and the memory it gives back, reopening,
+#           scaling and High Contrast (native/scripts/frame.ps1).
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1).
@@ -71,6 +75,46 @@ jobs:
         with:
           name: native-proofs-window
           path: proofs-window/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 3: the main window's frame, with real keys and mouse: the title
+  # bar, every sidebar entry, the settings search, the dialogs, closing to
+  # the tray (and the memory that gives back), reopening where it was, a
+  # start that takes no focus, 125 and 150 percent, and High Contrast
+  # (native/scripts/frame.ps1).
+  frame:
+    name: Native proofs, frame (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the release exe
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+
+      - name: Title bar, sidebar, search, dialogs, close to tray, scaling and High Contrast
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-frame
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-frame
+          path: proofs-frame/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -271,8 +315,8 @@ jobs:
       - name: Resolve the native lock for Scribe's own crates
         run: cargo fetch --manifest-path native/Cargo.toml
 
-      - name: Build the kit's gallery
-        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native-gallery
+      - name: Build the kit's gallery and the shell
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native-gallery -p scribe-native
 
       - name: Install Playwright's library
         shell: pwsh
@@ -282,6 +326,27 @@ jobs:
           npm install --prefix $dir --ignore-scripts --no-audit --no-fund "playwright-core@$env:PLAYWRIGHT_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
           "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Stage 3: today's whole window and the native frame, in every theme,
+      # at the same size (Standard, 1120 x 760), and how far they differ;
+      # today's with its page hidden too, since the native pages are empty
+      # until Stage 4 (frame-capture.mjs, frame.ps1 -Look).
+      - name: The frame beside today's window at 100%
+        shell: pwsh
+        run: |
+          $today = "$env:LOOK\frame\today-100"
+          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+          try {
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1
+            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
 
       # Every control and state from today's app, then the same from the
       # kit over the same backdrops and in the fonts WebView2 drew, in the
@@ -329,6 +394,25 @@ jobs:
           }
           finally { Pop-Location }
           Capture "150" "1.5"
+
+      # The app built above draws at 150%: the frame again at that scale, at
+      # Compact's 960 x 660 so that 1.5 times it fits the runner's display.
+      - name: The frame beside today's window at 150%
+        shell: pwsh
+        run: |
+          $today = "$env:LOOK\frame\today-150"
+          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+          try {
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5
+            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
 
       - name: Measure every pair
         shell: pwsh

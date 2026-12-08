@@ -218,7 +218,16 @@ export component ScribeWindow inherits Window {
                         vertical-stretch: 1;
                         accessible-role: groupbox;
                         accessible-label: root.page-title;
-                        accessible-description: root.landed-on == "" ? "" : "Search went to: " + root.landed-on;
+                        // Where the search went, until the page can show the
+                        // setting itself (Stage 4): said, not drawn.
+                        if root.landed-on != "": Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: 1px;
+                            height: 1px;
+                            accessible-role: text;
+                            accessible-label: "Search went to: " + root.landed-on;
+                        }
                     }
                 }
             }
