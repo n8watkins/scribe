@@ -17,7 +17,7 @@ Phase 4 puts the Slint build in front of real installs, Windows first, and waits
 It is not Phase 5 either, which retires only the Windows web view build.
 It changes nothing on macOS and Linux, which keep the Tauri app for good.
 
-The inventory has 57 rows: 49 not started, 5 with a trial behind them (`spikes/slint-trial`, fixture data and no engine), and 3 not needed on Windows.
+When this plan was written the inventory had 57 rows (Stage 3 split the settings search and the dialogs into rows of their own): 49 not started, 5 with a trial behind them (`spikes/slint-trial`, fixture data and no engine), and 3 not needed on Windows.
 The engine reaches its shell through one interface of 19 calls (`trait Host` in `crates/scribe-core/src/host.rs`), and the web view reaches the engine through about 84 commands.
 The Slint shell needs an answer for each.
 Phase 2 gives Phase 3 the system pieces for free: logging, the single-copy guard, start at sign-in, hotkeys, notifications, opening links, sounds, and the updater with safe mode.
@@ -293,7 +293,8 @@ What the runs found:
 - **Today's app is drawn in Segoe UI on Windows, not Segoe UI Variable.**
   The style asks for `Inter, "Segoe UI Variable", "Segoe UI"`, but the variable font's family names are "Segoe UI Variable Text", "Display" and "Small", so Chromium does not find it and takes Segoe UI.
   A PC with Inter installed shows Inter.
-  The comparison draws the kit in Segoe UI too; the kit's default font is still "Segoe UI Variable Text".
+  The comparison draws the kit in Segoe UI too.
+  The owner decided on 2026-12-08 that the native font is Segoe UI, what today's app draws in, and Stage 3 made it the kit's default (`Theme.font-family`, with `Theme.static-weights` on).
 - **Bold weights.** Segoe UI has fixed weights.
   For the kit's 750 to 780, DirectWrite takes Bold and Slint takes Black, which made the kit's buttons, segments and badges heavier and several pixels wider.
   `Theme.static-weights` now makes the kit ask for the weight DirectWrite takes.
