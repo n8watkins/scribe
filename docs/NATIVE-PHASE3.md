@@ -214,6 +214,15 @@ What keeping two interfaces costs afterwards:
 - Releases have one version line and two build paths, with a per-version go variable for stable.
 - `native-kit` needs a tag bump for each updater fix.
 
+## How the native checks run, and how to add a page's checks
+
+All native checks are in `.github/workflows/native-proofs.yml`; `native/README.md`, "How the native checks run, and how to add a page's checks", has the rules in full.
+The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
+A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof and look only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
+Main runs everything after any change to `native/` or `crates/`, and its "Native checks" job fails the commit's check when anything failed.
+A native-only pull request skips the app's jobs in `ci.yml`.
+Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus files named after the page (`native/scripts/<page>.ps1` and the others the README lists), so the 13 page pull requests touch the workflow by a line each.
+
 ## What is not known
 
 - True idle memory with the engine in the process on the owner's PC.

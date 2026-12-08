@@ -21,6 +21,7 @@
 - Pushes to main and manual runs always run them, so main always has a build of record. They are not required checks, so a skipped run never blocks a merge.
 - If you change the Windows version of something, make the matching change in the Tauri version: that change touches the listed paths, so the bundles build and are smoke-tested before merge.
 - Run `node .github/scripts/check-bundle-paths.mjs` after editing the list: it checks both workflows agree and that example paths land on the right side.
+- Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
 
 ## Two user interfaces
 
