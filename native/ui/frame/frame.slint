@@ -1,0 +1,306 @@
+// The main window's frame (Stage 3 of docs/NATIVE-PHASE3.md): today's
+// window (App.tsx, App.css) with every page empty. The title bar, the
+// sidebar with the settings search, and the page's top bar with its name
+// and the Start button; the page itself is a titled placeholder until
+// Stage 4 builds it. Pop-up dialogs open over all of it, and the update
+// screens have their places (`slots.slint`).
+//
+// The window has no frame of its own (`decorations: false` today): the
+// title bar is drawn here, Windows drags it, and the window is resized from
+// its edges.
+import { Theme, Label, Button, ButtonKind, IconName, TooltipLayer } from "../kit/kit.slint";
+import { TitleBar } from "titlebar.slint";
+import { Sidebar, NavGroup, NavEntry } from "sidebar.slint";
+import { SearchResults, SearchHit } from "search.slint";
+import { DialogHost, DialogSpec } from "dialogs.slint";
+import { FrameSlots, TopbarBanner, TopbarUpdate, UpdateOverlay } from "slots.slint";
+
+export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots }
+
+// What the Start button shows (`.topbar-actions` in App.tsx): Start while
+// nothing records, Stop and Discard while recording.
+export enum Dictation { idle, recording, busy }
+
+export component ScribeWindow inherits Window {
+    // "Scribe Dev" on a Dev build ("DEV" beside the name in the title bar).
+    in property <bool> dev;
+    // The proofs turn the badge off for pictures beside today's window.
+    in property <bool> show-badge: true;
+    in property <float> device-scale: 1;
+    in property <[NavGroup]> groups;
+    // The open page (`Page::index`) and its name.
+    in-out property <int> page;
+    in property <string> page-title;
+    // The setting the search went to, which the page will show (Stage 4).
+    // Until then it is said to a screen reader only.
+    in property <string> landed-on;
+    // The search's results.
+    in property <[SearchHit]> hits;
+    in property <Dictation> dictation;
+    in property <bool> can-start: true;
+    // A dialog is open, and what it says.
+    in-out property <bool> dialog-open;
+    in property <DialogSpec> dialog;
+
+    callback navigate(int);
+    callback search(string);
+    callback choose-hit(int);
+    callback start();
+    callback stop();
+    callback discard();
+    callback close-clicked();
+    // The left button went down on the title bar: a drag, or the second
+    // press of a double click (the shell tells them apart).
+    callback title-pressed();
+    callback dialog-answered(bool);
+    // The inner size in logical pixels, each time it changes.
+    callback resized(length, length);
+
+    no-frame: true;
+    // Today's window can be grabbed a few pixels in from its edges (tao's
+    // undecorated resize border).
+    resize-border-width: 5px;
+    min-width: 820px;
+    min-height: 540px;
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    icon: @image-url("../../../app/src-tauri/icons/32x32.png");
+    title: root.dev ? "Scribe Dev" : "Scribe";
+    background: Theme.p.bg;
+    default-font-family: Theme.font-family;
+    // Nothing has the focus at first, as in today's page; the window's own
+    // key handler holds it, so Ctrl+K works before anything was clicked.
+    forward-focus: keys;
+
+    changed width => {
+        root.resized(root.width, root.height);
+    }
+    changed height => {
+        root.resized(root.width, root.height);
+    }
+
+    // The update screen took the focus when it appeared
+    // (`slots.slint`); when it goes, the window takes it back, as after a
+    // dialog: nothing is focused, as in today's page once its screen is
+    // gone.
+    property <bool> overlay-up: FrameSlots.overlay-shown;
+    changed overlay-up => {
+        if !self.overlay-up {
+            keys.focus();
+        }
+    }
+
+    public function focus-search() {
+        if !root.dialog-open && !FrameSlots.overlay-shown {
+            sidebar.focus-search();
+        }
+    }
+    // Ctrl+K. With Ctrl held Windows gives the key's control character
+    // (U+000B for K), which is what winit passes on.
+    pure function ctrl-k(event: KeyEvent) -> bool {
+        return event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K" || event.text == "\u{b}");
+    }
+
+    // A result was chosen: the search empties and lets go of the focus.
+    public function search-done() {
+        sidebar.search-done();
+    }
+
+    // The page's two glows (`body`'s background): the first accent glow
+    // from the top left corner, fading out over 28rem (364 px), the second
+    // from the top right over 24rem (312 px).
+    Rectangle {
+        background: @radial-gradient(circle 364px at 0px 0px, Theme.p.glow-1 0%, Theme.p.glow-1.with-alpha(0) 100%);
+    }
+    Rectangle {
+        background: @radial-gradient(circle 312px at root.width 0px, Theme.p.glow-2 0%, Theme.p.glow-2.with-alpha(0) 100%);
+    }
+
+    // Ctrl+K from anywhere sends the focus to the search; nothing else
+    // passes through here.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Before the focused control sees it, so Ctrl+K reaches the search
+        // from a field too (a field would take the K).
+        capture-key-pressed(event) => {
+            if root.ctrl-k(event) {
+                root.focus-search();
+                return accept;
+            }
+            return reject;
+        }
+        // And when the window itself holds the focus.
+        key-pressed(event) => {
+            if root.ctrl-k(event) {
+                root.focus-search();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Placed and sized by the window, not the other way round (the
+        // page's padding reads the window's height).
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            title-bar := TitleBar {
+                dev: root.dev && root.show-badge;
+                device-scale: root.device-scale;
+                minimize => {
+                    root.minimized = true;
+                }
+                maximize => {
+                    root.maximized = !root.maximized;
+                }
+                close => {
+                    root.close-clicked();
+                }
+                drag => {
+                    root.title-pressed();
+                }
+            }
+            HorizontalLayout {
+                sidebar := Sidebar {
+                    groups: root.groups;
+                    page: root.page;
+                    hit-count: root.hits.length;
+                    navigate(page) => {
+                        root.navigate(page);
+                    }
+                    search-edited(text) => {
+                        root.search(text);
+                    }
+                    choose-hit(index) => {
+                        root.choose-hit(index);
+                    }
+                    search-left => {
+                        keys.focus();
+                    }
+                }
+                // `.dashboard`: 14 px of padding top and bottom, 16 px on
+                // (the media rule below aside)
+                // the left, and on the right 6 px plus the scroll bar's
+                // always-kept 10 px.
+                // A window 660 px tall or less (Compact) has 10 px instead
+                // (`@media (max-height: 660px)`).
+                main := VerticalLayout {
+                    padding-top: root.height <= 660px ? 10px : 14px;
+                    padding-bottom: root.height <= 660px ? 10px : 14px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    // `.topbar`: the page's name at the top left, what is
+                    // new beside it, and the buttons on the right.
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            // The "What's new" line's `margin-left: 16px`
+                            // after the top bar's own 12 px gap (the look
+                            // proof measured it 12 px short at 16).
+                            spacing: 28px;
+                            alignment: LayoutAlignment.start;
+                            // `.topbar h1`: 15.5 px at 780 (Bold where the
+                            // font has fixed weights), 1.2 lines.
+                            heading := Label {
+                                y: 0;
+                                height: 15.5px * 1.2;
+                                text: root.page-title;
+                                font-size: 15.5px;
+                                font-weight: Theme.weight-segment;
+                                line-height: 1.2;
+                                color: Theme.p.text;
+                                accessible-role: text;
+                                accessible-label: root.page-title;
+                            }
+                            TopbarBanner { }
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: end;
+                            TopbarUpdate { }
+                            if root.dictation != Dictation.recording: Button {
+                                text: root.dictation == Dictation.busy ? "Working..." : "Start";
+                                icon: IconName.mic;
+                                kind: ButtonKind.primary;
+                                enabled: root.can-start && root.dictation == Dictation.idle;
+                                clicked => {
+                                    root.start();
+                                }
+                            }
+                            if root.dictation == Dictation.recording: Button {
+                                text: "Stop";
+                                icon: IconName.square;
+                                kind: ButtonKind.stop;
+                                clicked => {
+                                    root.stop();
+                                }
+                            }
+                            if root.dictation == Dictation.recording: Button {
+                                text: "Discard";
+                                icon: IconName.eraser;
+                                icon-size: 13px;
+                                kind: ButtonKind.ghost;
+                                clicked => {
+                                    root.discard();
+                                }
+                            }
+                        }
+                    }
+                    // The page: empty until Stage 4.
+                    page-area := Rectangle {
+                        vertical-stretch: 1;
+                        accessible-role: groupbox;
+                        accessible-label: root.page-title;
+                        // Where the search went, until the page can show the
+                        // setting itself (Stage 4): said, not drawn.
+                        if root.landed-on != "": Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: 1px;
+                            height: 1px;
+                            accessible-role: text;
+                            accessible-label: "Search went to: " + root.landed-on;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The search's results, under the field and over the sidebar.
+    if sidebar.search-has-focus && sidebar.query != "": SearchResults {
+        x: sidebar.search-x;
+        y: sidebar.search-y + 32px;
+        width: sidebar.search-width;
+        hits: root.hits;
+        active <=> sidebar.active-hit;
+        choose(index) => {
+            root.choose-hit(index);
+        }
+    }
+
+    if root.dialog-open: DialogHost {
+        width: 100%;
+        height: 100%;
+        spec: root.dialog;
+        answered(yes) => {
+            // The window takes the focus back from the closed dialog.
+            keys.focus();
+            root.dialog-answered(yes);
+        }
+    }
+
+    // The full-window update screen, over everything, dialogs included, as
+    // today's (`z-index: 200`).
+    UpdateOverlay {
+        width: 100%;
+        height: 100%;
+    }
+
+    TooltipLayer { }
+}

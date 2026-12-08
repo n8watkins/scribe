@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.20.0 - 2026-12-08
+
+Dictating over a full-screen game no longer minimizes it. The items under New are groundwork for the coming native Windows version and do not change the app yet.
+
+### New
+
+- Floating pill and tray on the real engine ([#217](https://github.com/n8watkins/scribe/pull/217))
+- Update screens for the native shell ([#222](https://github.com/n8watkins/scribe/pull/222))
+- The main window frame ([#221](https://github.com/n8watkins/scribe/pull/221))
+- Update banner and overlay in the main window ([#223](https://github.com/n8watkins/scribe/pull/223))
+
+### Fixed
+
+- Dictating over a full-screen game no longer minimizes it. Over a full-screen app the pill is display only, and the hotkey stops the dictation.
+
 ## 0.19.0 - 2026-12-07
 
 ### New

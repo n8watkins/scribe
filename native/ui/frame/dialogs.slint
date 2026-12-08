@@ -1,0 +1,198 @@
+// The window's pop-up dialogs (`ConfirmDialog` and `InfoDialog` in
+// app/src/components/modal.tsx): a scrim over the whole window with the
+// dialog in its middle. The confirm button takes the focus when it opens;
+// Tab and Shift+Tab stay inside the dialog; Escape and a click on the scrim
+// cancel, as today. Pages ask for one through the shell
+// (`native/src/window.rs`, `Dialog`), which hears the answer.
+import { Theme, ModalScrim, Dialog, Button, ButtonKind, OutsetStopButton } from "../kit/kit.slint";
+
+// What a dialog says and offers.
+export struct DialogSpec {
+    title: string,
+    message: string,
+    // The confirm button's words ("Close" on an information dialog).
+    confirm: string,
+    // The cancel button's words; empty on an information dialog, which has
+    // only its Close button.
+    cancel: string,
+    // Red outline and tile, and the stop button's colors for confirm.
+    danger: bool,
+    // The buttons are off while the answer is being acted on ("Working…").
+    busy: bool,
+}
+
+// Cancel and a primary confirm.
+component ConfirmActions {
+    in property <DialogSpec> spec;
+    callback answered(bool);
+    // The confirm button takes the focus as the dialog opens.
+    init => {
+        confirm.focus();
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !root.spec.busy {
+                    root.answered(false);
+                }
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if cancel.has-focus {
+                    confirm.focus();
+                } else {
+                    cancel.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cancel := Button {
+                text: root.spec.cancel;
+                kind: ButtonKind.ghost;
+                enabled: !root.spec.busy;
+                clicked => {
+                    root.answered(false);
+                }
+            }
+            confirm := Button {
+                text: root.spec.busy ? "Working…" : root.spec.confirm;
+                kind: ButtonKind.primary;
+                enabled: !root.spec.busy;
+                clicked => {
+                    root.answered(true);
+                }
+            }
+        }
+    }
+}
+
+// Cancel and a red confirm. Today's danger confirm has `.stop-button` alone,
+// so it keeps the browser's own button shape (the kit's OutsetStopButton).
+component DangerActions {
+    in property <DialogSpec> spec;
+    callback answered(bool);
+    init => {
+        confirm.focus();
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !root.spec.busy {
+                    root.answered(false);
+                }
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if cancel.has-focus {
+                    confirm.focus();
+                } else {
+                    cancel.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cancel := Button {
+                text: root.spec.cancel;
+                kind: ButtonKind.ghost;
+                enabled: !root.spec.busy;
+                clicked => {
+                    root.answered(false);
+                }
+            }
+            confirm := OutsetStopButton {
+                text: root.spec.busy ? "Working…" : root.spec.confirm;
+                enabled: !root.spec.busy;
+                clicked => {
+                    root.answered(true);
+                }
+            }
+        }
+    }
+}
+
+// The one Close button of an information dialog.
+component InfoActions {
+    in property <DialogSpec> spec;
+    callback answered(bool);
+    init => {
+        close.focus();
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.answered(true);
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close.focus();
+                return accept;
+            }
+            return reject;
+        }
+        HorizontalLayout {
+            close := Button {
+                text: root.spec.confirm;
+                kind: ButtonKind.primary;
+                clicked => {
+                    root.answered(true);
+                }
+            }
+        }
+    }
+}
+
+export component DialogHost {
+    in property <DialogSpec> spec;
+    // How it was closed: true for confirm (or Close), false for cancel.
+    callback answered(bool);
+    property <bool> info: root.spec.cancel == "";
+
+    ModalScrim {
+        // Over the whole window, title bar included.
+        width: 100%;
+        height: 100%;
+        dismissed => {
+            if root.info {
+                root.answered(true);
+            } else if !root.spec.busy {
+                root.answered(false);
+            }
+        }
+        Dialog {
+            title: root.spec.title;
+            message: root.spec.message;
+            danger: root.spec.danger && !root.info;
+            show-icon: !root.info;
+            if root.info: InfoActions {
+                spec: root.spec;
+                answered(yes) => {
+                    root.answered(yes);
+                }
+            }
+            if !root.info && !root.spec.danger: ConfirmActions {
+                spec: root.spec;
+                answered(yes) => {
+                    root.answered(yes);
+                }
+            }
+            if !root.info && root.spec.danger: DangerActions {
+                spec: root.spec;
+                answered(yes) => {
+                    root.answered(yes);
+                }
+            }
+        }
+    }
+}

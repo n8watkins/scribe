@@ -10,10 +10,13 @@ pub mod args;
 pub mod data_folder;
 pub mod engine;
 pub mod host;
+pub mod nav;
 pub mod pill;
 pub mod pill_window;
 pub mod place;
+pub mod placement;
 pub mod proof;
+pub mod settings_search;
 pub mod shutdown;
 pub mod state;
 #[cfg(windows)]
@@ -24,11 +27,30 @@ pub mod wave;
 pub mod win;
 pub mod window;
 
-/// Slint's generated code for `ui/shell.slint` (the status window, the
-/// Stage 1c proof screen and the pill), in a module of its own.
+/// Slint's generated code for `ui/shell.slint` (the main window, the
+/// Stage 1c proof screen, the pill and the update screens), in a module of
+/// its own.
 pub mod ui {
     slint::include_modules!();
 }
+
+/// The update screens' part of [`ui`] (Stage 5): what they are handed, and
+/// the window that shows them on their own. The main window places the same
+/// components (`ui/frame/slots.slint`).
+pub mod update_ui {
+    pub use crate::ui::{
+        BannerState, CustomColors, NoteKind, NoteLine, OverlayPhase, OverlayState, PanelState,
+        Theme, ThemeName, UpdateAction, UpdateProofWindow,
+    };
+}
+
+/// The bundled fonts of the update screens' golden pictures.
+#[cfg(feature = "update-pictures")]
+pub mod update_fonts {
+    include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
+}
+
+pub mod update_view;
 
 /// The single-copy name for a data folder: one per folder, so two test
 /// copies never meet, and never an installed Scribe's (`<identifier>-sim`

@@ -1,0 +1,18 @@
+// The bundled fonts of the golden pictures (the same files the kit's gallery
+// uses), compiled in only by the tests (`update-pictures` feature, which
+// the crate turns on for itself in dev builds): the shipped shell draws in
+// Segoe UI and carries no font.
+import "../../gallery/fonts/Inter-VariableFont.ttf";
+import "../../gallery/fonts/DejaVuSansMono-Bold.ttf";
+
+export component UpdateFonts inherits Window {
+    Text {
+        text: "x";
+        font-family: "Inter";
+    }
+    Text {
+        text: "x";
+        font-family: "DejaVu Sans Mono";
+        font-weight: 700;
+    }
+}

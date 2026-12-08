@@ -1,0 +1,131 @@
+// Where the frame shows the update screens of Stage 5 (docs/NATIVE-PHASE3.md),
+// which are components of their own in `native/ui/update/`. The frame
+// (`frame.slint`) puts each of these where today's window shows its
+// counterpart:
+//
+//   TopbarBanner      the "What's new" line, in the page's top bar between
+//                     the page's name and its buttons (`WhatsNewBanner` in
+//                     App.tsx). It takes the room it needs and pushes the
+//                     buttons right, as today's `margin: 0 auto 0 16px`.
+//   TopbarUpdate      the "Update v…" button, first among the top bar's
+//                     buttons (`.update-available-button`).
+//   UpdateOverlay     the full-window update screen (`UpdateOverlay`), over
+//                     everything, the title bar included.
+//
+// `FrameSlots` is how the shell's Rust code reaches them (`update_view::
+// show_in_frame` writes it, `window.rs` answers its callbacks): it is
+// exported from `shell.slint`, so `ui.global::<FrameSlots>()` works on the
+// main window. Each slot is empty and takes no room while it has nothing
+// to show.
+import { Button, ButtonKind, IconName } from "../kit/kit.slint";
+import { BannerState, OverlayState, OverlayPhase } from "../update/types.slint";
+import { WhatsNewBanner } from "../update/banner.slint";
+import { UpdateOverlay as UpdateScreen } from "../update/overlay.slint";
+
+export global FrameSlots {
+    // The frame opens the About page (the line's "See what changed").
+    callback open-about();
+    // The frame opens the General page (the update button).
+    callback open-general();
+
+    // The "What's new" line, while its card is pending.
+    in-out property <bool> banner-shown;
+    in-out property <BannerState> banner-state;
+    // Its close button, and "See what changed", which closes it too.
+    callback dismiss-whats-new();
+
+    // The "Update v…" button, while the engine knows of a newer release:
+    // its words and what it says it does (today's `title`, here what a
+    // screen reader reads with it).
+    in-out property <bool> update-shown;
+    in-out property <string> update-text;
+    in-out property <string> update-hint;
+
+    // Whether the full-window update screen shows, and what it says. While
+    // it shows, the keyboard stays inside it: the frame keeps Ctrl+K and
+    // the Tab key from the page behind it.
+    in-out property <bool> overlay-shown;
+    in-out property <OverlayState> overlay-state;
+    // "Continue" on a failed screen.
+    callback dismiss-overlay();
+    // The pointer went down on the screen's background: the window is
+    // dragged from there, as from the title bar.
+    callback drag-window();
+}
+
+export component TopbarBanner {
+    // At the top of the top bar's row, as today's `align-items: flex-start`.
+    VerticalLayout {
+        alignment: start;
+        if FrameSlots.banner-shown: WhatsNewBanner {
+            state: FrameSlots.banner-state;
+            open => {
+                // As today's `onOpen` then `dismiss`.
+                FrameSlots.open-about();
+                FrameSlots.dismiss-whats-new();
+            }
+            dismiss => {
+                FrameSlots.dismiss-whats-new();
+            }
+        }
+    }
+}
+
+export component TopbarUpdate {
+    HorizontalLayout {
+        if FrameSlots.update-shown: Button {
+            text: FrameSlots.update-text;
+            icon: IconName.download;
+            kind: ButtonKind.update;
+            accessible-description: FrameSlots.update-hint;
+            clicked => {
+                FrameSlots.open-general();
+            }
+        }
+    }
+}
+
+export component UpdateOverlay {
+    // Over the whole window. The screen blocks the pointer itself; this
+    // scope keeps the keyboard: it takes the focus from the page when the
+    // screen appears, a Tab or Shift+Tab goes to the screen's one Tab stop
+    // (or stays where it is when there is none), and Escape does nothing,
+    // as on today's screen.
+    if FrameSlots.overlay-shown: trap := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        init => {
+            self.focus();
+        }
+        // A new phase draws other controls, and the one that had the focus
+        // may be gone (the notes box of a download that failed): the scope
+        // takes the focus back, so the keyboard stays inside.
+        property <OverlayPhase> phase: FrameSlots.overlay-state.phase;
+        changed phase => {
+            self.focus();
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                screen.focus-first();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                return accept;
+            }
+            return reject;
+        }
+        screen := UpdateScreen {
+            width: 100%;
+            height: 100%;
+            state: FrameSlots.overlay-state;
+            dismiss => {
+                FrameSlots.dismiss-overlay();
+            }
+            drag-window => {
+                FrameSlots.drag-window();
+            }
+        }
+    }
+}

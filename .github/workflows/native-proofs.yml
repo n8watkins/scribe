@@ -10,6 +10,11 @@ name: Native proofs (Windows)
 #           reach of the list, text entry in the editor, scaling from 100 to
 #           200 percent, and memory with the window open and closed
 #           (native/scripts/proofs.ps1).
+#   frame   Stage 3: the main window's frame with real keys and mouse: the
+#           title bar, the sidebar, the settings search, the dialogs,
+#           closing to the tray and the memory it gives back, reopening,
+#           scaling and High Contrast; and Stage 5's update screens in it
+#           (native/scripts/frame.ps1).
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1).
@@ -71,6 +76,46 @@ jobs:
         with:
           name: native-proofs-window
           path: proofs-window/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 3: the main window's frame, with real keys and mouse: the title
+  # bar, every sidebar entry, the settings search, the dialogs, closing to
+  # the tray (and the memory that gives back), reopening where it was, a
+  # start that takes no focus, 125 and 150 percent, and High Contrast
+  # (native/scripts/frame.ps1).
+  frame:
+    name: Native proofs, frame (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-proofs
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the release exe
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+
+      - name: Title bar, sidebar, search, dialogs, close to tray, scaling and High Contrast
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-frame
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-frame
+          path: proofs-frame/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -271,8 +316,8 @@ jobs:
       - name: Resolve the native lock for Scribe's own crates
         run: cargo fetch --manifest-path native/Cargo.toml
 
-      - name: Build the kit's gallery
-        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native-gallery
+      - name: Build the kit's gallery and the shell
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native-gallery -p scribe-native
 
       - name: Install Playwright's library
         shell: pwsh
@@ -282,6 +327,38 @@ jobs:
           npm install --prefix $dir --ignore-scripts --no-audit --no-fund "playwright-core@$env:PLAYWRIGHT_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Installing playwright-core failed" }
           "PLAYWRIGHT=$dir\node_modules\playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The engine states the native window's update screens are shown in
+      # (the fixture engine of a proof run), for today's frontend.
+      - name: Write the update states
+        shell: pwsh
+        run: |
+          $states = "$env:RUNNER_TEMP\update-states.json"
+          native\target\release\scribe-update-proof.exe --states $states
+          if ($LASTEXITCODE -ne 0) { throw "Writing the update states failed" }
+          "UPDATE_STATES=$states" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Stage 3: today's whole window and the native frame, in every theme,
+      # at the same size (Standard, 1120 x 760), and how far they differ;
+      # today's with its page hidden too, since the native pages are empty
+      # until Stage 4 (frame-capture.mjs, frame.ps1 -Look). And the update
+      # screens in the frame, beside today's in the same states.
+      - name: The frame beside today's window at 100%
+        shell: pwsh
+        run: |
+          $today = "$env:LOOK\frame\today-100"
+          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+          try {
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 1120 --height 760 --scale 1 --update-states $env:UPDATE_STATES
+            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1 -Width 1120 -Height 760 -Out "$env:LOOK\frame\100"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
 
       # Every control and state from today's app, then the same from the
       # kit over the same backdrops and in the fonts WebView2 drew, in the
@@ -330,6 +407,25 @@ jobs:
           finally { Pop-Location }
           Capture "150" "1.5"
 
+      # The app built above draws at 150%: the frame again at that scale, at
+      # Compact's 960 x 660 so that 1.5 times it fits the runner's display.
+      - name: The frame beside today's window at 150%
+        shell: pwsh
+        run: |
+          $today = "$env:LOOK\frame\today-150"
+          $app = Start-Process -FilePath $env:SCRIBE_EXE -PassThru
+          try {
+            node native/gallery/web/frame-capture.mjs --cdp "http://127.0.0.1:$env:WEBVIEW2_DEBUG_PORT" --out $today --width 960 --height 660 --scale 1.5 --update-states $env:UPDATE_STATES
+            if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed" }
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Get-Process -Name "Scribe Dev" -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\frame.ps1 -Exe native\target\release\scribe-native.exe -Look -Today $today -Scale 1.5 -Width 960 -Height 660 -Out "$env:LOOK\frame\150"
+          if ($LASTEXITCODE -ne 0) { throw "The native frame's pictures failed" }
+
       - name: Measure every pair
         shell: pwsh
         run: |
@@ -344,5 +440,124 @@ jobs:
         with:
           name: native-proofs-look
           path: proofs-look/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 5: the update screens drawn by the native shell's own components
+  # (golden-picture fonts, Linux, no window system) beside today's screens
+  # from the real frontend in headless Chromium, fed the same engine state
+  # (native/gallery/web/update-compare.mjs). A comparison with its measured
+  # differences, not a gate: the gate is the golden pictures
+  # (native/tests/update_pictures.rs, in the native shell's job).
+  update-compare:
+    name: Native proofs, update screens beside today's (Linux)
+    # Not ubuntu-latest: Playwright does not support its browser on Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_VERSION: "1.60.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-update-compare
+          workspaces: native
+          cache-on-failure: true
+
+      # Slint's font loader links fontconfig on Linux; the engine the tests
+      # build on needs the sound, D-Bus, TLS and key-sending libraries
+      # (linux.yml installs the same for the Tauri app's backend).
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+
+      - name: Install application dependencies
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild
+
+      - name: Install Playwright and its browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          # The browser's download host times out now and then.
+          for attempt in 1 2 3; do
+            "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 20
+          done
+          echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Draw the native screens and write the scenes
+        run: |
+          mkdir -p "$RUNNER_TEMP/update"
+          SCRIBE_UPDATE_PICTURES="$RUNNER_TEMP/update/native" SCRIBE_UPDATE_SCENES="$RUNNER_TEMP/update/scenes.json" \
+            cargo test --manifest-path native/Cargo.toml --locked --test update_pictures
+
+      - name: Draw today's screens and compare
+        run: |
+          node native/gallery/web/update-compare.mjs --scenes "$RUNNER_TEMP/update/scenes.json" --native "$RUNNER_TEMP/update/native" --out "$GITHUB_WORKSPACE/proofs-update-compare"
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-update-compare
+          path: proofs-update-compare/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 5: the update screens in real windows of the real backend on the
+  # hosted Windows runner, in the fonts Windows has, from the fixtures (no
+  # engine, no network): one picture per state.
+  update-windows:
+    name: Native proofs, update screens (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          key: native-update-windows
+          workspaces: native
+          cache-on-failure: true
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Build the proof program
+        run: cargo build --manifest-path native/Cargo.toml --locked --release --bin scribe-update-proof
+
+      - name: Draw every state in a real window
+        shell: pwsh
+        run: |
+          foreach ($theme in @("midnight", "daylight")) {
+            native/target/release/scribe-update-proof.exe --out "proofs-update-windows/$theme" --theme $theme
+            if ($LASTEXITCODE -ne 0) { throw "Drawing the update screens failed ($theme)" }
+          }
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-update-windows
+          path: proofs-update-windows/
           retention-days: 30
           if-no-files-found: ignore
