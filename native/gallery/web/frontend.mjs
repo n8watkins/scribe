@@ -40,7 +40,10 @@ export async function serve(port) {
 export async function launch() {
   const { chromium } = playwright();
   // Playwright hides scroll bars by default; today's are part of the look.
+  // PLAYWRIGHT_CHANNEL=msedge uses the Edge a Windows runner has, so no
+  // browser is downloaded there.
   return chromium.launch({
+    channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
     headless: true,
     args: ["--mute-audio", "--font-render-hinting=none", "--disable-lcd-text"],
     ignoreDefaultArgs: ["--hide-scrollbars"],
@@ -67,4 +70,105 @@ export async function nav(page, label) {
   await page.locator("nav.nav-list button.nav-item", { hasText: label }).first().click();
   await page.mouse.move(1, 679);
   await page.waitForTimeout(300);
+}
+
+// ---- today's real app ----
+// Scribe's own exe on Windows, its WebView2 reached through the debugging
+// port a test build opens (app/e2e/windows/webview_debug_config.py). The
+// page is the app's real, built frontend in the app's real window, drawn by
+// WebView2 with the fonts Windows has; only the backend's answers are the
+// fixture's (mock-ipc.js, `realShell`), so every control and state exists.
+
+/** Connects to the running app's WebView2. */
+export async function attach(cdpUrl) {
+  const { chromium } = playwright();
+  let last;
+  for (let i = 0; i < 60; i++) {
+    try {
+      return await chromium.connectOverCDP(cdpUrl);
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  throw new Error(`No WebView2 answered on ${cdpUrl}: ${last?.message}`);
+}
+
+const attached = new WeakMap();
+
+/**
+ * The app's main window as a page in `scenario`, laid out at 960 x 680 CSS
+ * pixels and drawn at `scale` device pixels each, whatever the size of the
+ * window on the runner's screen. Reloads the page with the scenario; the
+ * same page serves every scenario in turn.
+ */
+export async function attachApp(browser, scenario = {}, scale = 1) {
+  const context = browser.contexts()[0];
+  if (!context) throw new Error("The app's WebView2 has no browser context");
+  let page;
+  for (let i = 0; i < 60 && !page; i++) {
+    // The pill is a second page of the same browser.
+    page = context.pages().find((p) => !p.url().includes("view=pill") && /^https?:\/\/tauri\.localhost\//.test(p.url()));
+    if (!page) await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!page) throw new Error(`No page is Scribe's main window: ${context.pages().map((p) => p.url()).join(", ")}`);
+  let state = attached.get(page);
+  if (!state) {
+    state = { cdp: await context.newCDPSession(page), script: null };
+    attached.set(page, state);
+    page.on("pageerror", (e) => console.error("page error:", e.message));
+  }
+  const { cdp } = state;
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 960, height: 680, deviceScaleFactor: scale, mobile: false });
+  // `:focus` and its ring are drawn although the window is not the one in
+  // front on the runner's desktop.
+  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  if (state.script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: state.script });
+  const source = `window.__SCRIBE_SCENARIO=${JSON.stringify({ ...scenario, realShell: true })};\n${MOCK}`;
+  state.script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+  await page.reload();
+  await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(800);
+  const answered = await page.evaluate(() => (window.__SCRIBE_ANSWERED || []).length);
+  if (!answered) throw new Error("The fixture answered no command in the real app: its page is talking to the real backend");
+  return page;
+}
+
+/**
+ * The fonts WebView2 really drew `selector`'s text in (the platform's names
+ * for them), and the ascent and descent it uses for that element's font, in
+ * units of 2048 to the em (the canvas measures them at 2048 px).
+ */
+export async function drawnFont(page, selector) {
+  const cdp = attached.get(page)?.cdp ?? (await page.context().newCDPSession(page));
+  // The element that holds the text itself: the fonts are reported for an
+  // element's own text.
+  const marked = await page.evaluate((sel) => {
+    const root = document.querySelector(sel);
+    if (!root) return false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.textContent.trim()) continue;
+      document.querySelectorAll("[data-font-probe]").forEach((e) => e.removeAttribute("data-font-probe"));
+      n.parentElement.setAttribute("data-font-probe", "");
+      return true;
+    }
+    return false;
+  }, selector);
+  if (!marked) throw new Error(`No text in ${selector}`);
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "[data-font-probe]" });
+  if (!nodeId) throw new Error(`No element matches ${selector}`);
+  const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+  const measured = await page.evaluate(() => {
+    const style = getComputedStyle(document.querySelector("[data-font-probe]"));
+    const g = document.createElement("canvas").getContext("2d");
+    g.font = `${style.fontStyle} ${style.fontWeight} 2048px ${style.fontFamily}`;
+    const m = g.measureText("Hxg");
+    return { css: style.fontFamily, weight: style.fontWeight, size: style.fontSize, ascent: m.fontBoundingBoxAscent, descent: m.fontBoundingBoxDescent };
+  });
+  return { ...measured, units: 2048, platform: fonts.map((f) => ({ family: f.familyName, postScriptName: f.postScriptName, glyphs: f.glyphCount })) };
 }

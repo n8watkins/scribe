@@ -404,6 +404,95 @@ fn render(window: &MinimalSoftwareWindow, width: u32, height: u32) -> Vec<u8> {
     pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect()
 }
 
+/// A font family and where its ascent and descent are, as fractions of the
+/// font size (the kit's `Theme.ascent` and `Theme.descent`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    pub family: String,
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+/// The fonts the cells are drawn in: the interface font and the key caps'.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fonts {
+    pub ui: Font,
+    pub mono: Font,
+}
+
+impl Default for Fonts {
+    /// The bundled fonts of the golden pictures, the same on every machine.
+    fn default() -> Self {
+        Fonts {
+            // Inter's ascent and descent (`hhea`): 1984 and 494 of 2048.
+            ui: Font {
+                family: "Inter".into(),
+                ascent: 1984.0 / 2048.0,
+                descent: 494.0 / 2048.0,
+            },
+            // DejaVu Sans Mono's (`hhea`): 1901 and 483 of 2048.
+            mono: Font {
+                family: "DejaVu Sans Mono".into(),
+                ascent: 1901.0 / 2048.0,
+                descent: 483.0 / 2048.0,
+            },
+        }
+    }
+}
+
+thread_local! {
+    static FONTS: RefCell<Fonts> = RefCell::new(Fonts::default());
+}
+
+/// Draws every later cell on this thread in `fonts` instead of the bundled
+/// ones: the Windows comparison draws the kit in the fonts Windows has
+/// (Segoe UI Variable and Consolas), with the ascent and descent today's
+/// window measures for them.
+pub fn use_fonts(fonts: Fonts) {
+    FONTS.with(|f| *f.borrow_mut() = fonts);
+}
+
+/// What Slint draws for a font family on this machine.
+pub struct FontProbe {
+    /// The width of the probe text at 40 px, in pixels, at weights 400, 700
+    /// and 800 (the kit's range). Equal widths mean the weight is not drawn.
+    pub widths: [f32; 3],
+    /// Whether the family is drawn differently from a family that does not
+    /// exist, which is drawn in Slint's fallback font. False means Slint did
+    /// not find the family, or found it and it is the fallback font itself.
+    pub differs_from_fallback: bool,
+}
+
+fn probe_picture(family: &str, weight: i32) -> Result<(Vec<u8>, f32), String> {
+    let windows = headless()?;
+    let ui = ui::FontProbe::new().map_err(|e| e.to_string())?;
+    let window = windows
+        .borrow_mut()
+        .pop()
+        .ok_or("the probe has no window")?;
+    ui.set_family(family.into());
+    ui.set_weight(weight);
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.set_size(PhysicalSize::new(640, 64));
+    ui.show().map_err(|e| e.to_string())?;
+    let rgb = render(&window, 640, 64);
+    let width = ui.get_text_width();
+    ui.hide().map_err(|e| e.to_string())?;
+    Ok((rgb, width))
+}
+
+/// Asks Slint for `family` and says what came back (see [`FontProbe`]).
+pub fn probe_font(family: &str) -> Result<FontProbe, String> {
+    let (fallback, _) = probe_picture("No Such Font Family 5d1c", 400)?;
+    let (regular, w400) = probe_picture(family, 400)?;
+    let (_, w700) = probe_picture(family, 700)?;
+    let (_, w800) = probe_picture(family, 800)?;
+    Ok(FontProbe {
+        widths: [w400, w700, w800],
+        differs_from_fallback: regular != fallback,
+    })
+}
+
 /// Draws one cell: `control` in `state`, in `look`, at a display `scale`,
 /// over `backdrop` (the theme's card base when `None`).
 pub fn render_cell(
@@ -419,14 +508,13 @@ pub fn render_cell(
     let theme = ui.global::<ui::Theme>();
     theme.set_name(look.theme());
     theme.set_custom(custom_colors());
-    theme.set_font_family("Inter".into());
-    // Inter's ascent and descent (`hhea`): 1984 and 494 of 2048 units.
-    theme.set_ascent(1984.0 / 2048.0);
-    theme.set_descent(494.0 / 2048.0);
-    // DejaVu Sans Mono's (`hhea`): 1901 and 483 of 2048.
-    theme.set_mono_family("DejaVu Sans Mono".into());
-    theme.set_mono_ascent(1901.0 / 2048.0);
-    theme.set_mono_descent(483.0 / 2048.0);
+    let fonts = FONTS.with(|f| f.borrow().clone());
+    theme.set_font_family(fonts.ui.family.as_str().into());
+    theme.set_ascent(fonts.ui.ascent);
+    theme.set_descent(fonts.ui.descent);
+    theme.set_mono_family(fonts.mono.family.as_str().into());
+    theme.set_mono_ascent(fonts.mono.ascent);
+    theme.set_mono_descent(fonts.mono.descent);
     ui.set_control(control.into());
     ui.set_state(state.into());
     // What the cell is drawn over is what a disabled control fades toward.

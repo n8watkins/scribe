@@ -6,15 +6,25 @@
 // comparison render).
 //
 // Usage: node capture.mjs --out <folder> [--scale 2] [--theme midnight] [--only <control>]
+//          [--port <n>] [--cdp http://127.0.0.1:9222]
+//
+// With --cdp the controls come from today's real app instead: Scribe's own
+// exe on Windows, its WebView2 reached through the debugging port of a test
+// build (frontend.mjs, `attachApp`), drawn in the fonts Windows has. It
+// then also writes `<out>/fonts.json`: the font families WebView2 drew and
+// their ascent and descent, for the gallery to draw the kit in the same
+// (`scribe-native-gallery --fonts`), and a control that cannot be captured
+// is listed in `<out>/failures.json` instead of ending the run.
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { launch, nav, openApp, serve } from "./frontend.mjs";
+import { attach, attachApp, drawnFont, launch, nav, openApp, serve } from "./frontend.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
 const OUT = arg("--out");
 if (!OUT) throw new Error("usage: node capture.mjs --out <folder> [--scale 2] [--theme <name>] [--only <control>]");
 const SCALE = Number(arg("--scale") ?? 1);
+const CDP = arg("--cdp");
 const PORT = Number(arg("--port") ?? 4712);
 // The padding around a control, as the gallery's cells have (`pad`).
 const PAD = 10;
@@ -58,9 +68,17 @@ ${inside ? `[data-kit-capture] ${inside} { visibility: hidden !important; }` : "
 async function shoot(page, box, spec, file) {
   const top = spec.top ?? 0;
   await page.waitForTimeout(260);
+  // The picture starts on the device pixel the control's box is painted
+  // from, minus the padding. A box often sits at a fraction of a device
+  // pixel (always possible at 150%); Chromium paints it from the nearest
+  // whole one, and the kit's picture has its control exactly `PAD` in. Without
+  // this the two pictures would be framed up to a pixel apart.
+  const snap = (v) => Math.round(v * SCALE) / SCALE;
+  const x = snap(box.x) - PAD;
+  const y = snap(box.y) - PAD - top;
   await page.screenshot({
     path: file,
-    clip: { x: box.x - PAD, y: box.y - PAD - top, width: box.width + 2 * PAD, height: box.height + 2 * PAD + top },
+    clip: { x, y, width: snap(box.x + box.width) + PAD - x, height: snap(box.y + box.height) + PAD - y },
   });
 }
 
@@ -68,12 +86,36 @@ async function shoot(page, box, spec, file) {
 // they found it; a control with a `before` (which changes the page) gets
 // its page closed after it.
 const pages = new Map();
+// The real app has one page: it is reloaded when the scenario changes.
+const live = { key: null, page: null };
+
+async function pageFor(browser, scenario) {
+  const key = JSON.stringify(scenario);
+  if (CDP) {
+    if (live.key !== key) {
+      live.key = null;
+      live.page = await attachApp(browser, scenario, SCALE);
+      live.key = key;
+    }
+    return live.page;
+  }
+  if (!pages.has(key)) pages.set(key, await openApp(browser, PORT, scenario, SCALE));
+  return pages.get(key);
+}
+
+// The page is not as it was found: the next control gets a fresh one.
+async function discard(scenario, page) {
+  if (CDP) {
+    live.key = null;
+    return;
+  }
+  pages.delete(JSON.stringify(scenario));
+  await page.context().close();
+}
 
 async function captureControl(browser, name, spec, theme) {
   const scenario = { developer: true, theme, customTheme: CUSTOM, ...(spec.scenario ?? {}) };
-  const key = JSON.stringify(scenario);
-  if (!pages.has(key)) pages.set(key, await openApp(browser, PORT, scenario, SCALE));
-  const page = pages.get(key);
+  const page = await pageFor(browser, scenario);
   const results = {};
   try {
     const loc = await prepare(page, spec);
@@ -117,14 +159,10 @@ async function captureControl(browser, name, spec, theme) {
     await loc.evaluate((el) => el.removeAttribute("data-kit-capture"));
     await page.evaluate(() => document.getElementById("kit-capture-style")?.remove());
   } catch (e) {
-    pages.delete(key);
-    await page.context().close();
+    await discard(scenario, page);
     throw e;
   }
-  if (spec.before) {
-    pages.delete(key);
-    await page.context().close();
-  }
+  if (spec.before) await discard(scenario, page);
   return results;
 }
 
@@ -155,22 +193,61 @@ async function backdrops(browser, files) {
 
 const only = arg("--only")?.split(",");
 const themes = arg("--theme") ? [arg("--theme")] : THEMES;
-const vite = await serve(PORT);
-const browser = await launch();
+const vite = CDP ? null : await serve(PORT);
+const browser = CDP ? await attach(CDP) : await launch();
+// Reading pixels back needs a page of our own; the app's WebView2 is not
+// asked to open one.
+const reader = CDP ? await launch() : browser;
+const failures = [];
 try {
+  mkdirSync(OUT, { recursive: true });
+  if (CDP) {
+    // What WebView2 really drew the interface and the key caps in.
+    const page = await pageFor(browser, { developer: true, theme: themes[0], customTheme: CUSTOM });
+    await nav(page, "Home");
+    const ui = await drawnFont(page, "nav.nav-list button.nav-item");
+    const mono = await drawnFont(page, "main kbd");
+    const families = (font, more) => [...new Set([...font.platform.map((f) => f.family), ...more])];
+    const fonts = {
+      ui: { ...ui, families: families(ui, ["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"]) },
+      mono: { ...mono, families: families(mono, ["Consolas"]) },
+      userAgent: await page.evaluate(() => navigator.userAgent),
+      url: page.url(),
+    };
+    writeFileSync(path.join(OUT, "fonts.json"), JSON.stringify(fonts, null, 1));
+    console.log(`Interface font ${JSON.stringify(ui.platform)}, ascent ${ui.ascent} and descent ${ui.descent} of 2048; key caps ${JSON.stringify(mono.platform)}`);
+  }
   const rests = {};
   for (const theme of themes) {
     for (const [name, spec] of Object.entries(CONTROLS)) {
       if (only && !only.includes(name)) continue;
-      const shots = await captureControl(browser, name, spec, theme);
+      let shots;
+      try {
+        shots = await captureControl(browser, name, spec, theme);
+      } catch (e) {
+        // On the real app one control that cannot be reached must not cost
+        // the run's other pictures.
+        if (!CDP) throw e;
+        failures.push({ control: name, theme, error: String(e.message ?? e).split("\n")[0] });
+        console.error(`${theme} ${name}: NOT CAPTURED: ${e.message}`);
+        continue;
+      }
       for (const state of spec.states) rests[`${name}/${state}-${theme}`] = { file: shots[spec.states[0]], top: spec.top ?? 0 };
       console.log(`${theme} ${name}: ${Object.keys(shots).length} states`);
     }
   }
   const file = path.join(OUT, "backdrops.json");
   const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  writeFileSync(file, JSON.stringify({ ...known, ...(await backdrops(browser, rests)) }, null, 1));
+  writeFileSync(file, JSON.stringify({ ...known, ...(await backdrops(reader, rests)) }, null, 1));
+  if (CDP) {
+    // As the backdrops: a run per theme adds to the same folder.
+    const failed = path.join(OUT, "failures.json");
+    const earlier = existsSync(failed) ? JSON.parse(readFileSync(failed, "utf8")) : [];
+    writeFileSync(failed, JSON.stringify([...earlier, ...failures], null, 1));
+  }
 } finally {
+  if (reader !== browser) await reader.close();
+  // Attached to the real app, this only disconnects.
   await browser.close();
-  vite.kill();
+  vite?.kill();
 }
