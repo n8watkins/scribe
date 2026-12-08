@@ -265,6 +265,9 @@ function Run-Look {
   Request "badge off"
   [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
   Start-Sleep -Milliseconds 600
+  # The custom colors today's pictures are taken in
+  # (gallery/web/appearance-scenes.mjs, `CUSTOM`).
+  Request "appearance-custom #1a1410 #2a2018 #f59e0b #fef3c7 #d6b98c"
   [void](Bring-Front $h)
   Open-Page $h "Appearance"
   $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null

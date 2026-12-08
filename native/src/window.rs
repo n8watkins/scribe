@@ -74,8 +74,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `history-analysis on|off`, `history-disabled on|off`, `history-player
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the
-/// Appearance page `appearance-fail <message>` (its next command fails).
-/// Read and
+/// Appearance page `appearance-fail <message>` (its next command fails) and
+/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -1644,6 +1644,19 @@ impl Inner {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
                 },
+                ("appearance-custom", [background, surface, accent, text, muted]) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.appearance_engine();
+                    if let Some(fixture) = self.appearance_fixture.borrow().as_ref() {
+                        fixture.set_custom(CustomTheme {
+                            background: (*background).to_string(),
+                            surface: (*surface).to_string(),
+                            accent: (*accent).to_string(),
+                            text: (*text).to_string(),
+                            text_muted: (*muted).to_string(),
+                        });
+                    }
+                }
                 ("history-analysis" | "history-disabled", [on]) => {
                     let on = *on == "on";
                     self.history_fixture_do(|engine, _| {

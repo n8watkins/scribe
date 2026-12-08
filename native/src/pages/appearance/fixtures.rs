@@ -13,7 +13,12 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use scribe_core::{error::CommandError, events::CoreEvent, settings::AppSettings, settings_store};
+use scribe_core::{
+    error::CommandError,
+    events::CoreEvent,
+    settings::{AppSettings, CustomTheme},
+    settings_store,
+};
 
 use super::engine::{AppearanceEngine, AppearanceSettings, Change};
 
@@ -58,6 +63,12 @@ impl FixtureAppearance {
 
     pub fn set_settings(&self, settings: AppSettings) {
         *lock(&self.settings) = settings;
+    }
+
+    /// The stored custom colors (a proof's look, beside today's in the
+    /// same colors).
+    pub fn set_custom(&self, custom: CustomTheme) {
+        lock(&self.settings).custom_theme = custom;
     }
 
     /// The next command fails with `message`.
