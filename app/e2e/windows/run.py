@@ -22,6 +22,7 @@ import base64
 import ctypes
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -884,11 +885,15 @@ def log_lines(*markers: str) -> list[str]:
 class Target:
     """A stand-in app window (target.ps1) in its own process."""
 
-    def __init__(self, name: str, work: Path, left: int, top: int = 40, paste_delay_ms: int = 0) -> None:
+    def __init__(
+        self, name: str, work: Path, left: int, top: int = 40, paste_delay_ms: int = 0, game: bool = False
+    ) -> None:
         self.name = name
         self.title = f"Scribe E2E target {name}"
         info = work / f"target-{name}.json"
         info.unlink(missing_ok=True)
+        # A -Game target logs every activation change here (target.ps1).
+        self.events_path = Path(f"{info}.events")
         self.process = subprocess.Popen(
             [
                 "powershell.exe",
@@ -908,6 +913,7 @@ class Target:
                 str(top),
                 "-PasteDelayMs",
                 str(paste_delay_ms),
+                *(["-Game"] if game else []),
             ]
         )
         data = json.loads(wait_until(f"target window {name} to open", lambda: info.exists() and info.read_text(), 60))
@@ -947,9 +953,200 @@ class Target:
         click((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
         wait_until(f"target {self.name} to take focus", self.has_focus, timeout=5)
 
+    def activation_events(self) -> list[str]:
+        """A -Game target's activation changes so far, oldest first."""
+        try:
+            return [line.strip() for line in self.events_path.read_text(encoding="ascii").splitlines() if line.strip()]
+        except OSError:
+            return []
+
     def close(self) -> None:
         if self.process.poll() is None:
             self.process.kill()
+
+
+# --------------------------------------------------------------------------
+# Who has the foreground
+# --------------------------------------------------------------------------
+
+WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE = 0x8, 0x80, 0x40000, 0x08000000
+EX_STYLE_NAMES = {
+    WS_EX_TOPMOST: "WS_EX_TOPMOST",
+    WS_EX_TOOLWINDOW: "WS_EX_TOOLWINDOW",
+    WS_EX_APPWINDOW: "WS_EX_APPWINDOW",
+    WS_EX_NOACTIVATE: "WS_EX_NOACTIVATE",
+}
+GWL_EXSTYLE = -20
+GA_ROOT = 2
+EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART = 0x0003, 0x0016
+EVENT_OBJECT_SHOW, EVENT_OBJECT_FOCUS = 0x8002, 0x8005
+WINEVENT_SKIPOWNPROCESS = 0x2
+WM_QUIT = 0x0012
+WINEVENTPROC = ctypes.WINFUNCTYPE(
+    None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD
+)
+user32.SetWinEventHook.argtypes = [
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HMODULE,
+    WINEVENTPROC,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.DWORD,
+]
+user32.SetWinEventHook.restype = wintypes.HANDLE
+user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+
+def ex_style(hwnd: int) -> int:
+    return user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
+
+
+def ex_style_names(style: int) -> list[str]:
+    return [name for flag, name in EX_STYLE_NAMES.items() if style & flag]
+
+
+def describe_window(hwnd: int | None) -> str:
+    if not hwnd:
+        return "no window"
+    kind = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, kind, 256)
+    return f"0x{hwnd:X} {kind.value!r} {window_title(hwnd)!r} (pid {window_pid(hwnd)})"
+
+
+def thread_active_window(thread: int) -> int:
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+        return 0
+    return info.hwndActive or 0
+
+
+class FocusWatch:
+    """Watches who has the foreground while a dictation runs in front of
+    `keep` (a stand-in app): every foreground change and every window Scribe
+    shows or focuses, through WinEvent hooks on a thread of its own, and the
+    foreground window and Scribe's own active window sampled every 2 ms, which
+    catches an activation too brief for a poll of status.json to see.
+
+    A dictation app must never take the foreground: a game in exclusive full
+    screen minimizes the moment it loses activation. So any Scribe window in
+    the foreground, any Scribe window that becomes active or takes the
+    keyboard focus, the stand-in app minimized, and any Scribe window shown
+    that could be activated (without WS_EX_NOACTIVATE) or that shows in the
+    taskbar or Alt+Tab (WS_EX_APPWINDOW, or no WS_EX_TOOLWINDOW) is a fault."""
+
+    def __init__(self, scribe_pid: int, scribe_thread: int, keep: int) -> None:
+        self.pid = scribe_pid
+        self.scribe_thread = scribe_thread
+        self.keep = keep
+        self.started = time.monotonic()
+        self.timeline: list[str] = []
+        self.faults: list[str] = []
+        self.shown: dict[int, str] = {}
+        self.lock = threading.Lock()
+        self.active_before = thread_active_window(scribe_thread)
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self.hook_thread_id = 0
+        self._hooks = threading.Thread(target=self._hook_loop, daemon=True)
+        self._hooks.start()
+        self._ready.wait(5)
+        self._sampler = threading.Thread(target=self._sample, daemon=True)
+        self._sampler.start()
+
+    def _note(self, line: str, fault: bool = False) -> None:
+        stamp = f"+{(time.monotonic() - self.started) * 1000:7.1f} ms"
+        with self.lock:
+            self.timeline.append(f"{stamp} {'FAULT ' if fault else ''}{line}")
+            if fault:
+                self.faults.append(f"{stamp} {line}")
+
+    def _is_scribe(self, hwnd: int | None) -> bool:
+        return bool(hwnd) and window_pid(hwnd) == self.pid
+
+    def _on_event(self, _hook, event, hwnd, id_object, id_child, _thread, _time) -> None:
+        try:
+            if event == EVENT_SYSTEM_FOREGROUND:
+                self._note(f"foreground event: {describe_window(hwnd)}", fault=hwnd != self.keep)
+            elif event == EVENT_SYSTEM_MINIMIZESTART:
+                self._note(f"minimized: {describe_window(hwnd)}", fault=hwnd == self.keep)
+            elif event == EVENT_OBJECT_SHOW:
+                if id_object != 0 or id_child != 0 or not self._is_scribe(hwnd):
+                    return
+                if user32.GetAncestor(hwnd, GA_ROOT) != hwnd:
+                    return
+                style = ex_style(hwnd)
+                names = ex_style_names(style)
+                self.shown[hwnd] = f"{describe_window(hwnd)} {names}"
+                problems = []
+                if not style & WS_EX_NOACTIVATE:
+                    problems.append("can be activated (no WS_EX_NOACTIVATE)")
+                if style & WS_EX_APPWINDOW or not style & WS_EX_TOOLWINDOW:
+                    problems.append("shows in the taskbar and Alt+Tab (WS_EX_APPWINDOW or no WS_EX_TOOLWINDOW)")
+                detail = f"; it {' and '.join(problems)}" if problems else ""
+                self._note(f"Scribe showed {describe_window(hwnd)} with {names}{detail}", fault=bool(problems))
+            elif event == EVENT_OBJECT_FOCUS:
+                if self._is_scribe(hwnd):
+                    self._note(f"Scribe took the keyboard focus: {describe_window(hwnd)}", fault=True)
+        except Exception as error:  # a hook callback must never raise into Windows
+            self._note(f"hook callback failed: {error}")
+
+    def _hook_loop(self) -> None:
+        self.hook_thread_id = kernel32.GetCurrentThreadId()
+        self._callback = WINEVENTPROC(self._on_event)
+        hooks = [
+            user32.SetWinEventHook(event, event, None, self._callback, 0, 0, WINEVENT_SKIPOWNPROCESS)
+            for event in (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART, EVENT_OBJECT_SHOW, EVENT_OBJECT_FOCUS)
+        ]
+        if not all(hooks):
+            self._note(f"could not set every WinEvent hook: {hooks}", fault=True)
+        self._ready.set()
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        for hook in hooks:
+            if hook:
+                user32.UnhookWinEvent(hook)
+
+    def _sample(self) -> None:
+        last_foreground, last_active = user32.GetForegroundWindow(), self.active_before
+        self._note(
+            f"start: foreground {describe_window(last_foreground)}; Scribe's active window {describe_window(self.active_before)}",
+            fault=last_foreground != self.keep,
+        )
+        while not self._stop.is_set():
+            foreground = user32.GetForegroundWindow()
+            if foreground != last_foreground:
+                last_foreground = foreground
+                self._note(f"foreground is now {describe_window(foreground)}", fault=foreground != self.keep)
+            active = thread_active_window(self.scribe_thread)
+            if active != last_active:
+                last_active = active
+                self._note(
+                    f"Scribe's active window is now {describe_window(active)}",
+                    fault=bool(active) and active != self.active_before,
+                )
+            time.sleep(0.002)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._sampler.join(5)
+        if self.hook_thread_id:
+            user32.PostThreadMessageW(self.hook_thread_id, WM_QUIT, 0, 0)
+        self._hooks.join(5)
+        if user32.GetForegroundWindow() != self.keep:
+            self._note(f"end: the foreground is {describe_window(user32.GetForegroundWindow())}, not the app", fault=True)
+        if user32.IsIconic(self.keep):
+            self._note("end: the app is minimized", fault=True)
 
 
 class FakeLocalAi:
@@ -2155,6 +2352,149 @@ class Run:
         wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
         check(len(log_lines(MIC_OFF_LOG)) == before, "Scribe said the microphone was off")
 
+    # -- a dictation never takes the foreground ----------------------------
+    #
+    # The owner pressed the toggle key over a full-screen game and the game
+    # minimized: it had lost activation to Scribe. Each scenario dictates in
+    # front of a stand-in game (target.ps1 -Game: full screen, topmost, and it
+    # minimizes itself when it loses activation, as a game in exclusive full
+    # screen does) while FocusWatch records every foreground change and every
+    # window Scribe shows. A hosted runner can't run a Direct3D game in
+    # exclusive full screen, so the stand-in reproduces its reaction to a lost
+    # activation, not the display mode itself.
+
+    def scribe_thread(self) -> int:
+        """The thread that owns Scribe's windows (the dashboard and the pill)."""
+        return user32.GetWindowThreadProcessId(self.dashboard, None)
+
+    def faint_noise_clip(self) -> Path:
+        """1.2 s of faint noise: a press with nothing said. Not exact zeros
+        (that is the silent-microphone path) and far below the speech level,
+        so Scribe hears nothing and goes back to Idle, as in the owner's log."""
+        path = self.work / "faint-noise.wav"
+        if not path.exists():
+            rng = random.Random(7)
+            frames = b"".join(struct.pack("<h", rng.randint(-60, 60)) for _ in range(int(16_000 * 1.2)))
+            with wave.open(str(path), "wb") as writer:
+                writer.setnchannels(1)
+                writer.setsampwidth(2)
+                writer.setframerate(16_000)
+                writer.writeframes(frames)
+        return path
+
+    def in_front_of_a_game(self, describe: str, dictate) -> None:
+        """Runs `dictate(game)` with a stand-in game in front and fails on
+        anything that took activation from it (FocusWatch says what counts)."""
+        self.games = getattr(self, "games", 0) + 1
+        game = Target(f"Game{self.games}", self.work, 0, 0, game=True)
+        try:
+            self.prepare(game, f"clipboard before {describe}")
+            stays("the stand-in game to keep the foreground", lambda: user32.GetForegroundWindow() == game.form, 0.5)
+            events_before = len(game.activation_events())
+            watch = FocusWatch(self.app.process.pid, self.scribe_thread(), game.form)
+            try:
+                dictate(game)
+            finally:
+                watch.stop()
+            print(f"Focus timeline, {describe}:")
+            for line in watch.timeline:
+                print(f"  {line}")
+            events = game.activation_events()[events_before:]
+            faults = list(watch.faults)
+            if "deactivated" in events:
+                faults.append(f"the stand-in game lost activation and minimized itself (its events: {events})")
+            check(not faults, f"Scribe took the foreground during {describe}: " + " | ".join(faults))
+            check(
+                watch.shown,
+                f"Scribe showed no window during {describe}, so the floating pill (on in these settings) never ran",
+            )
+            print(f"Scribe windows shown during {describe}: {list(watch.shown.values())}")
+        finally:
+            game.close()
+
+    def empty_dictation(self, start, stop):
+        """A dictation started with `start` and ended with `stop` within a
+        couple of seconds, with nothing said."""
+
+        def dictate(game: Target) -> None:
+            shutil.copyfile(self.faint_noise_clip(), self.clip_path)
+            count, played = transcript_count(), clips_finished()
+            empties = log_text().count("Transcription empty")
+            start()
+            wait_recording()
+            wait_clip_played(played)
+            stop()
+            wait_until(
+                "Scribe to hear nothing and go back to Idle",
+                lambda: log_text().count("Transcription empty") > empties,
+                30,
+            )
+            wait_idle()
+            # The pill hides once Scribe is Idle again; watch past that too.
+            stays("nothing saved or typed", lambda: transcript_count() == count and game.text == "", 2.5)
+
+        return dictate
+
+    def empty_toggle_keeps_the_game_in_front(self) -> None:
+        """The owner's case: the toggle on, then off within two seconds,
+        nothing heard."""
+        self.in_front_of_a_game(
+            "an empty toggle",
+            self.empty_dictation(lambda: press("toggleDictation"), lambda: press("toggleDictation")),
+        )
+
+    def pasted_dictation_keeps_the_game_in_front(self) -> None:
+        """A toggle with speech: the dictation is typed into the game's box,
+        which never loses activation."""
+
+        def dictate(game: Target) -> None:
+            transcript = self.toggle_dictation("jfk")
+            check_words(transcript["text"], JFK_WORDS, "The transcript")
+            wait_until("the transcript in the game's box", lambda: game.text.strip() == transcript["text"].strip(), 10)
+
+        self.in_front_of_a_game("a dictation that pastes", dictate)
+
+    def microphone_fallback_keeps_the_game_in_front(self) -> None:
+        """The selected microphone is not connected, so Scribe records with
+        another one and says so (as on the owner's PC): still nothing takes
+        the foreground."""
+        warning = "is not connected; recording with"
+        before = log_text().count(warning)
+        self.simulate_mic("fallback")
+        try:
+            self.in_front_of_a_game(
+                "an empty toggle on the fallback microphone",
+                self.empty_dictation(lambda: press("toggleDictation"), lambda: press("toggleDictation")),
+            )
+        finally:
+            self.simulate_mic(None)
+        check(log_text().count(warning) > before, "Scribe never recorded with the fallback microphone")
+
+    def dashboard_open_keeps_the_game_in_front(self) -> None:
+        """The same with the dashboard open behind the game rather than closed
+        to the tray: the dashboard must not come forward either."""
+        window = self.dashboard
+        self.app.second_copy()
+        wait_until("the dashboard to open", lambda: user32.IsWindowVisible(window), 10)
+        try:
+            self.in_front_of_a_game(
+                "an empty toggle with the dashboard open",
+                self.empty_dictation(lambda: press("toggleDictation"), lambda: press("toggleDictation")),
+            )
+        finally:
+            self.close_to_tray()
+
+    def bare_toggle_keeps_the_game_in_front(self) -> None:
+        """The owner's own binding: the shipped bare toggle key on Release
+        (Backquote on his PC), tapped on and off with nothing said."""
+        toggle = self.chord("toggleDictation")
+        check(toggle.bare_key, f"Expected the shipped bare toggle key, the binding is {toggle}")
+        self.in_front_of_a_game(
+            f"an empty toggle on the bare key {toggle}",
+            self.empty_dictation(lambda: self.tap_watched_toggle(toggle), lambda: self.tap_watched_toggle(toggle)),
+        )
+        self.wait_q_free()
+
     def transform_selection(self) -> None:
         target = self.targets["A"]
         sentinel = "clipboard before transform"
@@ -3035,6 +3375,7 @@ class Run:
             ("Default hotkeys (this build's own): modifier-only hold to talk, toggle and discard", self.dev_default_hotkeys),
             ("Default hotkeys (shipped): load them, the toggle-key watcher starts", self.production_default_hotkeys),
             ("Default hotkeys: bare toggle key on Release types nothing and pastes the dictation", self.bare_key_toggle),
+            ("Default hotkeys: over a full-screen game, the bare toggle key never takes the foreground", self.bare_toggle_keeps_the_game_in_front),
             ("Default hotkeys: hold the toggle key and tap Q for a note", self.note_chord),
             ("Default hotkeys: modifier-only hold to talk, a short tap starts nothing", self.production_chord_hold),
             ("Default hotkeys: toggle on the Press trigger", self.press_trigger_toggle),
@@ -3074,6 +3415,10 @@ class Run:
                     ("No microphone: toggle records nothing and says why", self.missing_mic),
                     ("A microphone that sent only digital silence: no transcript, says check the mute switch", self.silent_mic),
                     ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
+                    ("Over a full-screen game: an empty toggle never takes the foreground", self.empty_toggle_keeps_the_game_in_front),
+                    ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
+                    ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),
+                    ("Over a full-screen game: the open dashboard never comes forward", self.dashboard_open_keeps_the_game_in_front),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
