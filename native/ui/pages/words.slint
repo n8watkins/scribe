@@ -199,43 +199,14 @@ component DashedBox {
 component UnusedNote {
     property <length> font-size: Theme.text-small;
     property <length> line: root.font-size * Theme.line-height;
-    property <[string]> strong: ["Not", "used", "by", "Parakeet."];
-    property <[string]> plain: ["Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
-    property <string> text: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
     property <string> link: "Change model";
-    // Bold is wider: the paragraph is measured that much narrower.
-    property <length> bold-extra: bold.preferred-width - regular.preferred-width;
     property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
     property <length> inner: root.width - 18px - 2 * Theme.hairline;
-    property <int> lines: max(1, floor(whole.preferred-height / root.line + 0.01));
     accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
+    accessible-label: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
     preferred-height: root.lines * root.line + 14px + 2 * Theme.hairline;
     min-height: self.preferred-height;
     max-height: self.preferred-height;
-    whole := Text {
-        visible: false;
-        width: root.inner - root.bold-extra;
-        height: 0px;
-        text: root.text + " " + root.link;
-        font-family: Theme.font-family;
-        font-size: root.font-size;
-        wrap: word-wrap;
-        line-height-factor: Theme.line-height / (Theme.ascent + Theme.descent);
-    }
-    bold := Label {
-        visible: false;
-        width: 0px;
-        text: "Not used by Parakeet.";
-        font-size: root.font-size;
-        font-weight: Theme.weight-strong;
-    }
-    regular := Label {
-        visible: false;
-        width: 0px;
-        text: "Not used by Parakeet.";
-        font-size: root.font-size;
-    }
     spaced := Text {
         visible: false;
         width: 0px;
@@ -252,8 +223,7 @@ component UnusedNote {
         font-family: Theme.font-family;
         font-size: root.font-size * 8;
     }
-    // `border: 1px dashed var(--scribe-border)`: Chromium's dashes along
-    // the straight edges, the corners solid.
+    // `border: 1px dashed var(--scribe-border)`.
     Rectangle {
         border-radius: Theme.radius-control;
         background: Theme.inset(0.5);
@@ -262,35 +232,179 @@ component UnusedNote {
         width: 100%;
         height: 100%;
     }
-    FlexboxLayout {
-        x: 9px + Theme.hairline;
-        y: 7px + Theme.hairline;
-        width: root.inner;
-        height: root.lines * root.line;
-        spacing-horizontal: root.space;
-        spacing-vertical: 0px;
-        for word in root.strong: Label {
-            min-width: self.preferred-width;
-            text: word;
-            font-size: root.font-size;
-            font-weight: Theme.weight-strong;
-            color: Theme.p.text-secondary;
-            overflow: clip;
-        }
-        for word in root.plain: Label {
-            min-width: self.preferred-width;
-            text: word;
-            font-size: root.font-size;
-            color: Theme.p.text-secondary;
-            overflow: clip;
-        }
-        LinkButton {
-            min-width: self.preferred-width;
-            text: root.link;
-            font-size: root.font-size;
-            clicked => {
-                WordsData.change-model();
-            }
+    // Each word where an inline box puts it: after the one before it and a
+    // space, or at the start of the next line when it would not fit.
+    property <length> x0: 0px;
+    property <int> l0: 0;
+    property <bool> f1: root.x0 + w0.preferred-width + root.space + w1.preferred-width <= root.inner;
+    property <length> x1: root.f1 ? root.x0 + w0.preferred-width + root.space : 0px;
+    property <int> l1: root.f1 ? root.l0 : root.l0 + 1;
+    property <bool> f2: root.x1 + w1.preferred-width + root.space + w2.preferred-width <= root.inner;
+    property <length> x2: root.f2 ? root.x1 + w1.preferred-width + root.space : 0px;
+    property <int> l2: root.f2 ? root.l1 : root.l1 + 1;
+    property <bool> f3: root.x2 + w2.preferred-width + root.space + w3.preferred-width <= root.inner;
+    property <length> x3: root.f3 ? root.x2 + w2.preferred-width + root.space : 0px;
+    property <int> l3: root.f3 ? root.l2 : root.l2 + 1;
+    property <bool> f4: root.x3 + w3.preferred-width + root.space + w4.preferred-width <= root.inner;
+    property <length> x4: root.f4 ? root.x3 + w3.preferred-width + root.space : 0px;
+    property <int> l4: root.f4 ? root.l3 : root.l3 + 1;
+    property <bool> f5: root.x4 + w4.preferred-width + root.space + w5.preferred-width <= root.inner;
+    property <length> x5: root.f5 ? root.x4 + w4.preferred-width + root.space : 0px;
+    property <int> l5: root.f5 ? root.l4 : root.l4 + 1;
+    property <bool> f6: root.x5 + w5.preferred-width + root.space + w6.preferred-width <= root.inner;
+    property <length> x6: root.f6 ? root.x5 + w5.preferred-width + root.space : 0px;
+    property <int> l6: root.f6 ? root.l5 : root.l5 + 1;
+    property <bool> f7: root.x6 + w6.preferred-width + root.space + w7.preferred-width <= root.inner;
+    property <length> x7: root.f7 ? root.x6 + w6.preferred-width + root.space : 0px;
+    property <int> l7: root.f7 ? root.l6 : root.l6 + 1;
+    property <bool> f8: root.x7 + w7.preferred-width + root.space + w8.preferred-width <= root.inner;
+    property <length> x8: root.f8 ? root.x7 + w7.preferred-width + root.space : 0px;
+    property <int> l8: root.f8 ? root.l7 : root.l7 + 1;
+    property <bool> f9: root.x8 + w8.preferred-width + root.space + w9.preferred-width <= root.inner;
+    property <length> x9: root.f9 ? root.x8 + w8.preferred-width + root.space : 0px;
+    property <int> l9: root.f9 ? root.l8 : root.l8 + 1;
+    property <bool> f10: root.x9 + w9.preferred-width + root.space + w10.preferred-width <= root.inner;
+    property <length> x10: root.f10 ? root.x9 + w9.preferred-width + root.space : 0px;
+    property <int> l10: root.f10 ? root.l9 : root.l9 + 1;
+    property <bool> f11: root.x10 + w10.preferred-width + root.space + w11.preferred-width <= root.inner;
+    property <length> x11: root.f11 ? root.x10 + w10.preferred-width + root.space : 0px;
+    property <int> l11: root.f11 ? root.l10 : root.l10 + 1;
+    property <bool> f12: root.x11 + w11.preferred-width + root.space + w12.preferred-width <= root.inner;
+    property <length> x12: root.f12 ? root.x11 + w11.preferred-width + root.space : 0px;
+    property <int> l12: root.f12 ? root.l11 : root.l11 + 1;
+    property <bool> f13: root.x12 + w12.preferred-width + root.space + w13.preferred-width <= root.inner;
+    property <length> x13: root.f13 ? root.x12 + w12.preferred-width + root.space : 0px;
+    property <int> l13: root.f13 ? root.l12 : root.l12 + 1;
+    property <int> lines: root.l13 + 1;
+    w0 := Label {
+        x: 9px + Theme.hairline + root.x0;
+        y: 7px + Theme.hairline + root.l0 * root.line;
+        width: self.preferred-width;
+        text: "Not";
+        font-size: root.font-size;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w1 := Label {
+        x: 9px + Theme.hairline + root.x1;
+        y: 7px + Theme.hairline + root.l1 * root.line;
+        width: self.preferred-width;
+        text: "used";
+        font-size: root.font-size;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w2 := Label {
+        x: 9px + Theme.hairline + root.x2;
+        y: 7px + Theme.hairline + root.l2 * root.line;
+        width: self.preferred-width;
+        text: "by";
+        font-size: root.font-size;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w3 := Label {
+        x: 9px + Theme.hairline + root.x3;
+        y: 7px + Theme.hairline + root.l3 * root.line;
+        width: self.preferred-width;
+        text: "Parakeet.";
+        font-size: root.font-size;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w4 := Label {
+        x: 9px + Theme.hairline + root.x4;
+        y: 7px + Theme.hairline + root.l4 * root.line;
+        width: self.preferred-width;
+        text: "Kept";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w5 := Label {
+        x: 9px + Theme.hairline + root.x5;
+        y: 7px + Theme.hairline + root.l5 * root.line;
+        width: self.preferred-width;
+        text: "for";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w6 := Label {
+        x: 9px + Theme.hairline + root.x6;
+        y: 7px + Theme.hairline + root.l6 * root.line;
+        width: self.preferred-width;
+        text: "Whisper";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w7 := Label {
+        x: 9px + Theme.hairline + root.x7;
+        y: 7px + Theme.hairline + root.l7 * root.line;
+        width: self.preferred-width;
+        text: "models.";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w8 := Label {
+        x: 9px + Theme.hairline + root.x8;
+        y: 7px + Theme.hairline + root.l8 * root.line;
+        width: self.preferred-width;
+        text: "Replacements";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w9 := Label {
+        x: 9px + Theme.hairline + root.x9;
+        y: 7px + Theme.hairline + root.l9 * root.line;
+        width: self.preferred-width;
+        text: "work";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w10 := Label {
+        x: 9px + Theme.hairline + root.x10;
+        y: 7px + Theme.hairline + root.l10 * root.line;
+        width: self.preferred-width;
+        text: "with";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w11 := Label {
+        x: 9px + Theme.hairline + root.x11;
+        y: 7px + Theme.hairline + root.l11 * root.line;
+        width: self.preferred-width;
+        text: "every";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w12 := Label {
+        x: 9px + Theme.hairline + root.x12;
+        y: 7px + Theme.hairline + root.l12 * root.line;
+        width: self.preferred-width;
+        text: "model.";
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        overflow: clip;
+    }
+    w13 := LinkButton {
+        x: 9px + Theme.hairline + root.x13;
+        y: 7px + Theme.hairline + root.l13 * root.line;
+        width: self.preferred-width;
+        text: root.link;
+        font-size: root.font-size;
+        clicked => {
+            WordsData.change-model();
         }
     }
 }
@@ -337,7 +451,6 @@ component CustomWordsCard inherits Card {
                 height: 3px + 11.5px * Theme.line-height + 4px;
                 border-bottom-left-radius: 6px;
                 background: Theme.p.bg-elevated;
-                opacity: words.opacity;
                 accessible-role: AccessibleRole.text;
                 accessible-label: WordsData.counter;
                 accessible-description: WordsData.counter-tip;
@@ -468,7 +581,9 @@ component FillerCard inherits Card {
         changed open => {
             WordsData.advanced-changed(self.open);
         }
-        SettingRow {
+        // Only while open: the disclosure's closed content would still ask
+        // for the row's height.
+        if WordsData.advanced: SettingRow {
             compact: root.compact;
             label: "Pause before removing (ms)";
             description: WordsData.more-pause ? "The pause around a filler before it goes. Lower removes more (100 to 1500 ms)." : "The pause around a filler before it goes.";
@@ -574,38 +689,41 @@ component ReplacementItem {
     if root.even: Rectangle {
         background: Theme.line(0.05);
     }
-    HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 2px;
-        spacing: 6px;
-        Label {
-            y: (parent.height - self.height) / 2;
-            horizontal-stretch: 1;
-            min-width: 0px;
-            text: root.item.from;
-            font-size: Theme.text-small;
-            color: Theme.p.text-secondary;
-        }
-        Label {
-            y: (parent.height - self.height) / 2;
-            width: self.preferred-width;
-            text: "→";
-            font-size: Theme.text-small;
-            color: Theme.p.text-muted;
-        }
-        Label {
-            y: (parent.height - self.height) / 2;
-            horizontal-stretch: 1;
-            min-width: 0px;
-            text: root.item.to;
-            font-size: Theme.text-small;
-            font-weight: 650;
-            color: Theme.p.text;
-        }
+    // `grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto`,
+    // 6 px apart, 9 px in from the left and 2 px from the right.
+    property <length> column: (root.width - 9px - 2px - 3 * 6px - arrow.preferred-width - 24px) / 2;
+    Label {
+        x: 9px;
+        y: (root.height - self.height) / 2;
+        width: root.column;
+        text: root.item.from;
+        font-size: Theme.text-small;
+        color: Theme.p.text-secondary;
+    }
+    arrow := Label {
+        x: 9px + root.column + 6px;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        text: "→";
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    Label {
+        x: 9px + root.column + 6px + arrow.preferred-width + 6px;
+        y: (root.height - self.height) / 2;
+        width: root.column;
+        text: root.item.to;
+        font-size: Theme.text-small;
+        font-weight: 650;
+        color: Theme.p.text;
+    }
+    Rectangle {
+        x: root.width - 2px - 24px;
+        width: 24px;
         Rectangle {
-            width: 24px;
-            Rectangle {
+                x: 0;
                 y: (parent.height - 24px) / 2;
+                width: 24px;
                 height: 24px;
                 accessible-role: button;
                 accessible-label: "Remove " + root.item.from;
@@ -645,7 +763,6 @@ component ReplacementItem {
                     }
                 }
             }
-        }
     }
 }
 
@@ -654,6 +771,8 @@ component ReplacementItem {
 // "No match." or "None yet." when there is none.
 component ReplacementList {
     property <length> rows-height: WordsData.rows.length * 26px;
+    // The rows' width: inside the border, left of the bar's gutter.
+    property <length> inner: root.width - 2 * Theme.hairline - Theme.scrollbar;
     height: 4 * 26px + 6px;
     accessible-role: AccessibleRole.list;
     accessible-label: "Replacements";
@@ -672,7 +791,7 @@ component ReplacementList {
         for row[i] in WordsData.rows: ReplacementItem {
             x: 0;
             y: 2px + i * 26px;
-            width: parent.width;
+            width: root.inner;
             item: row;
             even: Math.mod(i, 2) == 1;
             remove => {
@@ -690,7 +809,7 @@ component ReplacementList {
         if WordsData.empty != "": Rectangle {
             x: 0;
             y: 2px;
-            width: parent.width;
+            width: root.inner;
             height: 26px;
             accessible-role: list-item;
             accessible-label: WordsData.empty;
