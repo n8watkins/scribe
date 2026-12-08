@@ -69,7 +69,7 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
     // Menu clicks arrive on the UI thread, inside the tray window's message;
     // each runs once that message is done.
     let menu_host = host.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let Some(action) = ids
             .iter()
             .find(|(id, _)| *id == event.id)
@@ -89,8 +89,9 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
             log::info!("Tray menu: {}", action.label());
             perform(action, &host, checked);
         });
-    }));
-    // A left click opens Scribe; the menu stays on the right button.
+    })));
+    // A left click opens Scribe; the menu stays on the right button. (The
+    // crate keeps the first handler it is given for the process's life.)
     let click_host = host.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click {
@@ -141,8 +142,7 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
 pub fn stop() {
     let tray = TRAY.with(|tray| tray.borrow_mut().take());
     if tray.is_some() {
-        MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
-        TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
+        MenuEvent::set_event_handler(None);
         drop(tray);
         log::info!("The tray icon is removed");
     }

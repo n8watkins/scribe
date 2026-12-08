@@ -1,0 +1,611 @@
+# Stage 2 of the native Windows interface (docs/NATIVE-PHASE3.md): a real
+# dictation through the native shell, with no web view, on a hosted Windows
+# runner, read back from the outside the way a person would see it.
+#
+#   T  the tray: the icon is registered with Windows, its right-click menu
+#      has the eight items, and its items start and stop a dictation and
+#      open the window; Quit ends the shell and takes the icon away.
+#   P  the pill: shown for a dictation, a never-activated tool window, the
+#      waveform and the live text while recording, "Transcribed" with the
+#      words and Copy after it, gone once the confirmation is over; a click
+#      stops a dictation, Copy copies, a drag moves it and saves the spot.
+#   D  the dictation itself: the default speech model (Whisper Small, from
+#      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
+#      microphone (the test-only `e2e-audio` build) and the words are pasted
+#      into a stand-in app (app/e2e/windows/target.ps1) that kept the focus.
+#   M  memory: the shell's own process, started as at sign-in (no window),
+#      with the engine and the tray; while the pill animates; and idle again
+#      after dictations, with the pill made and hidden.
+#
+# For a throwaway CI runner only: it takes the keyboard, the mouse, the
+# clipboard and the foreground. It refuses to run anywhere else.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\dictation.ps1 `
+#     -Exe native\target\release\scribe-native.exe -Clip app\src-tauri\tests\fixtures\jfk.wav `
+#     -ModelDir <folder with ggml-small.en-q5_1.bin> -Out dictation-out
+#
+# Writes to -Out: report.json (every check with pass, fail or not-run and its
+# evidence), pictures of the pill, the UI Automation tree of the pill and the
+# tray menu, and the shell's logs. Exits 1 when a check failed, after the
+# report is written.
+param(
+  [Parameter(Mandatory)] [string]$Exe,
+  [Parameter(Mandatory)] [string]$Clip,
+  [Parameter(Mandatory)] [string]$ModelDir,
+  [string]$Out = "dictation-out",
+  [int]$LimitSeconds = 1500
+)
+$ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true") { throw "dictation.ps1 takes the keyboard, the mouse and the clipboard: it runs on a GitHub-hosted runner only" }
+
+$exePath = (Resolve-Path $Exe).Path
+$clipPath = (Resolve-Path $Clip).Path
+$modelPath = (Resolve-Path $ModelDir).Path
+New-Item -ItemType Directory -Force $Out | Out-Null
+$out = (Resolve-Path $Out).Path
+$work = Join-Path $env:RUNNER_TEMP "scribe-native-dictation"
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+New-Item -ItemType Directory -Force $work | Out-Null
+$dataDir = Join-Path $work "data"
+$started = Get-Date
+$PILL_TITLE = "Scribe Pill"
+# What the clip says (app/e2e/windows/run.py, JFK_WORDS).
+$JFK_WORDS = @("fellow", "americans", "ask", "country", "can", "do", "for", "you")
+# The tray menu, top to bottom (app/src-tauri/src/tray.rs).
+$MENU = @("Start Dictation", "Stop Dictation", "Paste Last Transcript", "Open Scribe", "Open History", "Settings", "Launch at startup", "Quit")
+# The engine's log line once the clip has been played whole.
+$CLIP_FINISHED = "E2E test audio: clip finished"
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -ReferencedAssemblies System.Drawing @"
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices; using System.Text;
+public static class W {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
+  public delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, StringBuilder l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int index);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT r);
+  public static IntPtr Find(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == title) { found = h; return false; } } return true; }, IntPtr.Zero);
+    return found;
+  }
+  public static IntPtr FindClass(uint pid, string cls, bool visibleOnly) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && (!visibleOnly || IsWindowVisible(h))) { var s = new StringBuilder(256); GetClassName(h, s, 256); if (s.ToString() == cls) { found = h; return false; } } return true; }, IntPtr.Zero);
+    return found;
+  }
+  // Every top-level window of the process: "title|class|visible".
+  public static string[] Windows(uint pid) {
+    var list = new System.Collections.Generic.List<string>();
+    EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); var c = new StringBuilder(256); GetClassName(h, c, 256); list.Add(s.ToString() + "|" + c.ToString() + "|" + (IsWindowVisible(h) ? "1" : "0")); } return true; }, IntPtr.Zero);
+    return list.ToArray();
+  }
+  // The text of a window (an edit box): WM_GETTEXTLENGTH, then WM_GETTEXT.
+  public static string Text(IntPtr h) {
+    int n = (int)SendMessage(h, 0x000E, IntPtr.Zero, IntPtr.Zero);
+    var s = new StringBuilder(n + 1); SendMessage(h, 0x000D, new IntPtr(n + 1), s); return s.ToString();
+  }
+  // Whether Windows knows a tray icon with this window and id (0 is S_OK).
+  public static string TrayRect(IntPtr h, uint id) {
+    var n = new NOTIFYICONIDENTIFIER(); n.cbSize = (uint)Marshal.SizeOf(typeof(NOTIFYICONIDENTIFIER)); n.hWnd = h; n.uID = id;
+    RECT r; int hr = Shell_NotifyIconGetRect(ref n, out r);
+    return hr == 0 ? (r.L + "," + r.T + "," + (r.R - r.L) + "," + (r.B - r.T)) : "";
+  }
+}
+// Real input: what a keyboard and a mouse send (SendInput).
+public static class K {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
+  [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+  static void Send(INPUT i) { if (SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput failed: " + Marshal.GetLastWin32Error()); }
+  public static void Key(ushort vk, bool up) {
+    var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+    i.u.ki.dwFlags = (up ? 2u : 0u); Send(i);
+  }
+  public static void MouseTo(int x, int y) {
+    int vx = W.GetSystemMetrics(76), vy = W.GetSystemMetrics(77), vw = W.GetSystemMetrics(78), vh = W.GetSystemMetrics(79);
+    var i = new INPUT(); i.type = 0;
+    i.u.mi.dx = (int)Math.Round((x - vx) * 65535.0 / (vw - 1)); i.u.mi.dy = (int)Math.Round((y - vy) * 65535.0 / (vh - 1));
+    i.u.mi.dwFlags = 0x0001 | 0x8000 | 0x4000; Send(i);
+  }
+  public static void MouseButton(bool down) { var i = new INPUT(); i.type = 0; i.u.mi.dwFlags = down ? 0x0002u : 0x0004u; Send(i); }
+}
+// The foreground window, sampled every 50 ms on a thread of its own while a
+// dictation runs: every other window seen in front is kept, so a moment the
+// pill took the focus cannot be missed between the script's own looks.
+public static class Fg {
+  static System.Threading.Thread t; static volatile bool run; static IntPtr want;
+  static System.Collections.Generic.List<long> seen = new System.Collections.Generic.List<long>();
+  public static void Start(IntPtr expected) {
+    want = expected; lock (seen) { seen.Clear(); } run = true;
+    t = new System.Threading.Thread(() => { while (run) { var f = W.GetForegroundWindow(); if (f != want) { lock (seen) { if (!seen.Contains(f.ToInt64())) seen.Add(f.ToInt64()); } } System.Threading.Thread.Sleep(50); } });
+    t.IsBackground = true; t.Start();
+  }
+  public static long[] Stop() { run = false; if (t != null) t.Join(1000); lock (seen) { return seen.ToArray(); } }
+}
+public static class Px {
+  public static Bitmap Grab(int x, int y, int w, int h) {
+    var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+    using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); }
+    return b;
+  }
+  // How many pixels are within tol of (r, g, b) in every channel.
+  public static int CountNear(Bitmap b, int r, int g, int bl, int tol) {
+    int n = 0;
+    for (int y = 0; y < b.Height; y++) for (int x = 0; x < b.Width; x++) { var c = b.GetPixel(x, y);
+      if (Math.Abs(c.R - r) <= tol && Math.Abs(c.G - g) <= tol && Math.Abs(c.B - bl) <= tol) n++; }
+    return n;
+  }
+}
+"@
+
+# ---- the report ----------------------------------------------------------
+$report = [ordered]@{
+  machine = [ordered]@{}
+  checks = New-Object System.Collections.ArrayList
+  memory = New-Object System.Collections.ArrayList
+  foreground = [ordered]@{}
+  notes = New-Object System.Collections.ArrayList
+}
+function Log($text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Write-Host $line; Add-Content (Join-Path $out "dictation.log") $line -Encoding utf8 }
+function Note($text) { [void]$report.notes.Add($text); Log "note: $text" }
+function Check($part, $id, $title, $result, $evidence) {
+  [void]$report.checks.Add([ordered]@{ part = $part; id = $id; title = $title; result = $result; evidence = "$evidence" })
+  Log ("{0,-7} {1} {2}: {3}" -f $result.ToUpper(), $part, $title, $evidence)
+}
+function Verdict([bool]$ok) { if ($ok) { "pass" } else { "fail" } }
+function Try-Check($part, $id, $title, [scriptblock]$body) {
+  if (((Get-Date) - $started).TotalSeconds -gt $LimitSeconds) { Check $part $id $title "not-run" "the run was over its time limit"; return }
+  try { & $body } catch { Check $part $id $title "fail" "the check stopped: $($_.Exception.Message)" }
+}
+function Save-Report {
+  $report.finished = (Get-Date).ToString("s")
+  [IO.File]::WriteAllText((Join-Path $out "report.json"), ($report | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
+}
+function Wait-Until($what, [scriptblock]$test, [int]$seconds = 30) {
+  $end = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $end) { $v = & $test; if ($v) { return $v }; Start-Sleep -Milliseconds 150 }
+  throw "timed out waiting for $what"
+}
+
+# ---- input -----------------------------------------------------------------
+function Press-Key([int]$vk) { [K]::Key([uint16]$vk, $false); Start-Sleep -Milliseconds 30; [K]::Key([uint16]$vk, $true); Start-Sleep -Milliseconds 120 }
+function Click-At([int]$x, [int]$y) {
+  [K]::MouseTo($x, $y); Start-Sleep -Milliseconds 120
+  [K]::MouseButton($true); Start-Sleep -Milliseconds 40; [K]::MouseButton($false); Start-Sleep -Milliseconds 250
+}
+function Clipboard-Text { for ($i = 0; $i -lt 10; $i++) { try { return [Windows.Forms.Clipboard]::GetText() } catch { Start-Sleep -Milliseconds 100 } }; "" }
+function Clipboard-Set([string]$text) { for ($i = 0; $i -lt 10; $i++) { try { [Windows.Forms.Clipboard]::SetText($text); return } catch { Start-Sleep -Milliseconds 100 } } }
+
+# ---- the shell ---------------------------------------------------------------
+$script:proc = $null
+function Quote([string[]]$items) { ($items | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join " " }
+function Start-Shell([string[]]$more = @()) {
+  $psi = New-Object Diagnostics.ProcessStartInfo $exePath
+  $psi.UseShellExecute = $false
+  $psi.Arguments = Quote (@("--no-dialog", "--data-dir", $dataDir, "--exit-after-ms", "1500000") + $more)
+  $psi.EnvironmentVariables["SCRIBE_E2E_AUDIO_WAV"] = $clipPath
+  $psi.EnvironmentVariables["SCRIBE_MODEL_DIR"] = $modelPath
+  $script:proc = [Diagnostics.Process]::Start($psi)
+  Log "started the shell (pid $($script:proc.Id)): $($psi.Arguments)"
+  Wait-Until "the engine and the tray" {
+    if ($script:proc.HasExited) { throw "the shell exited with $($script:proc.ExitCode)" }
+    (Shell-Log).Contains("The tray icon is in place") -and (Shell-Log).Contains("Scribe setup complete (native shell)")
+  } 120 | Out-Null
+}
+# A launch that hands its command line to the running copy, as a hotkey
+# helper or a desktop shortcut does (`toggle` starts or stops a dictation).
+function Second-Launch([string[]]$more) {
+  $psi = New-Object Diagnostics.ProcessStartInfo $exePath
+  $psi.UseShellExecute = $false
+  $psi.Arguments = Quote (@("--no-dialog", "--data-dir", $dataDir) + $more)
+  $p = [Diagnostics.Process]::Start($psi)
+  if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the second launch did not hand over within 20 s" }
+}
+function Shell-Log {
+  $dir = Join-Path $dataDir "logs"
+  if (-not (Test-Path $dir)) { return "" }
+  $text = ""
+  foreach ($f in (Get-ChildItem $dir -Filter "*.log")) {
+    try { $fs = [IO.File]::Open($f.FullName, "Open", "Read", "ReadWrite"); $sr = New-Object IO.StreamReader $fs; $text += $sr.ReadToEnd(); $sr.Close() } catch {}
+  }
+  $text
+}
+function Count-In([string]$text, [string]$what) { ([regex]::Matches($text, [regex]::Escape($what))).Count }
+function Status {
+  $f = Join-Path $dataDir "cache\status.json"
+  try { (Get-Content -Raw $f | ConvertFrom-Json).status } catch { "" }
+}
+function Copy-Logs([string]$name) {
+  $dir = Join-Path $dataDir "logs"
+  $dest = Join-Path $out "logs\$name"; New-Item -ItemType Directory -Force $dest | Out-Null
+  Copy-Item (Join-Path $dir "*.log") $dest -ErrorAction SilentlyContinue
+}
+
+# ---- the pill ------------------------------------------------------------------
+function Pill { [W]::Find([uint32]$script:proc.Id, $PILL_TITLE) }
+function Pill-Shown { $h = Pill; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
+function Pill-Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect((Pill), [ref]$r); [ordered]@{ x = $r.L; y = $r.T; w = $r.R - $r.L; h = $r.B - $r.T } }
+$UIA = [Windows.Automation.AutomationElement]
+$Desc = [Windows.Automation.TreeScope]::Descendants
+function All-Els($h) { @($UIA::FromHandle($h).FindAll($Desc, [Windows.Automation.Condition]::TrueCondition)) }
+function Pill-Names { $h = Pill; if ($h -eq [IntPtr]::Zero) { return @() }; @(foreach ($e in (All-Els $h)) { try { $e.Current.Name } catch {} }) }
+function Pill-Says([string]$name) { (Pill-Names) -contains $name }
+function Pill-El([string]$name) { foreach ($e in (All-Els (Pill))) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
+function Shot-Pill([string]$name) {
+  $r = Pill-Rect
+  $bmp = [Px]::Grab($r.x, $r.y, $r.w, $r.h)
+  $bmp.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+  $bmp
+}
+function Dump-Pill([string]$name) {
+  $lines = foreach ($e in (All-Els (Pill))) { try { "{0} | '{1}' | {2}" -f $e.Current.ControlType.ProgrammaticName, $e.Current.Name, $e.Current.HelpText } catch {} }
+  Set-Content (Join-Path $out "pill-tree-$name.txt") $lines -Encoding utf8
+  $lines
+}
+
+function Watch-Foreground([IntPtr]$expected) { [Fg]::Start($expected) }
+function Stop-Watch { @([Fg]::Stop()) }
+
+# ---- the tray --------------------------------------------------------------------
+$WM_USER_TRAYICON = 6002   # tray-icon's callback message (platform_impl/windows)
+$TRAY_ID = 1               # tray-icon numbers its icons from 1
+function Tray-Window { [W]::FindClass([uint32]$script:proc.Id, "tray_icon_app", $false) }
+function Open-TrayMenu {
+  $tray = Tray-Window
+  if ($tray -eq [IntPtr]::Zero) { throw "the shell has no tray window" }
+  # Where a person's pointer would be: the bottom right, near the tray.
+  [K]::MouseTo([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 60, [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height - 20)
+  Start-Sleep -Milliseconds 150
+  # What Windows sends the icon's window for a right click: the button
+  # down, then up, which opens the menu (as on a real click).
+  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$TRAY_ID, [IntPtr]0x0204)
+  [void][W]::PostMessage($tray, $WM_USER_TRAYICON, [IntPtr]$TRAY_ID, [IntPtr]0x0205)
+  Wait-Until "the tray menu" { $m = [W]::FindClass([uint32]$script:proc.Id, "#32768", $true); if ($m -ne [IntPtr]::Zero) { $m } } 10
+}
+function Menu-Items($menu) {
+  @(foreach ($e in (All-Els $menu)) {
+    try {
+      if ($e.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem) {
+        $p = $null; $toggle = ""
+        if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $toggle = "$($p.Current.ToggleState)" }
+        [ordered]@{ name = $e.Current.Name; toggle = $toggle; el = $e }
+      }
+    } catch {}
+  })
+}
+function Invoke-TrayItem([string]$name) {
+  $menu = Open-TrayMenu
+  Start-Sleep -Milliseconds 300
+  $item = Menu-Items $menu | Where-Object { $_.name -eq $name } | Select-Object -First 1
+  if (-not $item) { Press-Key 0x1B; throw "the tray menu has no item '$name'" }
+  $p = $null
+  if ($item.el.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
+  else { Press-Key 0x1B; throw "the tray menu item '$name' cannot be invoked" }
+  Start-Sleep -Milliseconds 400
+  Log "tray menu: chose '$name'"
+}
+
+# ---- memory ------------------------------------------------------------------
+function Private-WorkingSet([int]$id) {
+  $name = (Get-Process -Id $id).ProcessName
+  try { return (Get-Counter -Counter "\Process V2($name`:$id)\Working Set - Private" -ErrorAction Stop).CounterSamples[0].CookedValue } catch {}
+  try { return [double](Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $id" -ErrorAction Stop | Select-Object -First 1).WorkingSetPrivate } catch {}
+  $null
+}
+function Sample([string]$point) {
+  $id = $script:proc.Id; $p = Get-Process -Id $id
+  $ws = @(); $pb = @()
+  for ($i = 0; $i -lt 5; $i++) {
+    if ($i -gt 0) { Start-Sleep -Milliseconds 600 }
+    $v = Private-WorkingSet $id; if ($null -ne $v) { $ws += $v }
+    $p.Refresh(); $pb += $p.PrivateMemorySize64
+  }
+  $median = { param($xs) $s = @($xs | Sort-Object); if ($s.Count -eq 0) { $null } else { $s[[int][math]::Floor(($s.Count - 1) / 2)] } }
+  # The speech engine runs in processes of its own (whisper-server), apart
+  # from the shell's: listed beside it, never added in.
+  $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id" | ForEach-Object {
+    $c = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+    if ($c) { [ordered]@{ name = $c.ProcessName; privateWorkingSetMb = $(try { [math]::Round((Private-WorkingSet $c.Id) / 1MB, 1) } catch { $null }); privateBytesMb = [math]::Round($c.PrivateMemorySize64 / 1MB, 1) } }
+  })
+  $m = [ordered]@{
+    point = $point
+    privateWorkingSetMb = if ($ws.Count) { [math]::Round((& $median $ws) / 1MB, 2) } else { $null }
+    privateBytesMb = [math]::Round((& $median $pb) / 1MB, 2)
+    workingSetMb = [math]::Round($p.WorkingSet64 / 1MB, 2)
+    threads = $p.Threads.Count
+    handles = $p.HandleCount
+    windows = @([W]::Windows([uint32]$id))
+    pillMade = ((Pill) -ne [IntPtr]::Zero)
+    speechProcesses = $children
+  }
+  [void]$report.memory.Add($m)
+  Log "memory, ${point}: $($m.privateWorkingSetMb) MB private working set, $($m.privateBytesMb) MB private bytes (commit); pill made: $($m.pillMade); speech processes: $(($children | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
+  $m
+}
+
+# ---- the stand-in app ------------------------------------------------------
+$script:target = $null
+function Start-Target {
+  $info = Join-Path $work "target.json"
+  $script:targetProc = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", (Resolve-Path "app\e2e\windows\target.ps1").Path, "-Title", "Stand-in app", "-InfoPath", $info, "-Left", "40", "-Top", "40")
+  $json = Wait-Until "the stand-in app" { if (Test-Path $info) { Get-Content -Raw $info } } 60
+  $script:target = $json | ConvertFrom-Json
+  Log "stand-in app: form $($script:target.form), text box $($script:target.box)"
+}
+function Target-Front {
+  $form = [IntPtr][int64]$script:target.form
+  for ($i = 0; $i -lt 5; $i++) {
+    if ([W]::GetForegroundWindow() -eq $form) { return $true }
+    $r = New-Object W+RECT; [void][W]::GetWindowRect($form, [ref]$r)
+    Click-At ($r.L + 200) ($r.T + 120)
+  }
+  [W]::GetForegroundWindow() -eq $form
+}
+function Target-Text { [W]::Text([IntPtr][int64]$script:target.box) }
+
+function Words-In([string]$text) {
+  $low = $text.ToLowerInvariant()
+  @($JFK_WORDS | Where-Object { $low -match "\b$_\b" })
+}
+
+# =============================================================================
+try {
+  $os = Get-CimInstance Win32_OperatingSystem
+  $report.machine.os = "$($os.Caption) $($os.Version)"
+  $report.machine.started = $started.ToString("s")
+  try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Start-Sleep -Seconds 2 } catch { Note "the display resolution could not be set: $($_.Exception.Message)" }
+  $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $report.machine.screen = "$($screen.Width)x$($screen.Height)"
+  Log "machine: $($report.machine.os), screen $($report.machine.screen)"
+
+  # ---- start as at sign-in: the engine and the tray, no window ----------------
+  Start-Shell @("--minimized")
+  Try-Check "M" "idle" "Memory at idle: engine and tray, no window, pill never made" {
+    Start-Sleep -Seconds 8
+    $m = Sample "idle, started as at sign-in"
+    $windows = @($m.windows | Where-Object { $_.EndsWith("|1") })
+    Check "M" "idle" "Memory at idle: engine and tray, no window, pill never made" (Verdict ((-not $m.pillMade) -and $windows.Count -eq 0 -and $null -ne $m.privateWorkingSetMb)) "private working set $($m.privateWorkingSetMb) MB, private bytes $($m.privateBytesMb) MB; visible windows: $($windows.Count) ($($windows -join '; ')); pill made: $($m.pillMade); the speech engine apart: $(($m.speechProcesses | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
+  }
+
+  # ---- T: the tray -------------------------------------------------------------
+  Try-Check "T" "icon" "The tray icon is registered with Windows" {
+    $tray = Tray-Window
+    $rect = if ($tray -ne [IntPtr]::Zero) { [W]::TrayRect($tray, [uint32]$TRAY_ID) } else { "" }
+    Check "T" "icon" "The tray icon is registered with Windows" (Verdict ($rect -ne "")) "tray window $tray; Shell_NotifyIconGetRect for id ${TRAY_ID}: $(if ($rect) { "the icon is at $rect" } else { 'no icon' })"
+  }
+  Try-Check "T" "menu" "The right-click menu has the eight items, Launch at startup unticked" {
+    $menu = Open-TrayMenu
+    Start-Sleep -Milliseconds 400
+    $items = Menu-Items $menu
+    $names = @($items | ForEach-Object { $_.name })
+    $launch = $items | Where-Object { $_.name -eq "Launch at startup" } | Select-Object -First 1
+    Set-Content (Join-Path $out "tray-menu.txt") ($items | ForEach-Object { "$($_.name) | toggle: $($_.toggle)" }) -Encoding utf8
+    $r = New-Object W+RECT; [void][W]::GetWindowRect($menu, [ref]$r)
+    $bmp = [Px]::Grab($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); $bmp.Save((Join-Path $out "tray-menu.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    Press-Key 0x1B
+    $ok = (($names -join "|") -eq ($MENU -join "|")) -and $launch -and ($launch.toggle -ne "On")
+    Check "T" "menu" "The right-click menu has the eight items, Launch at startup unticked" (Verdict $ok) "the menu says: $($names -join ', '); Launch at startup toggle: '$($launch.toggle)'"
+  }
+
+  # ---- D and P: a dictation into the stand-in app --------------------------------
+  Start-Target
+  $front = Target-Front
+  $report.foreground.targetInFront = $front
+  if (-not $front) { Note "the stand-in app could not be made the foreground window; the paste and focus checks will fail" }
+  $form = [IntPtr][int64]$script:target.form
+  Clipboard-Set "clipboard before the dictation"
+  Watch-Foreground $form
+  $before = Count-In (Shell-Log) $CLIP_FINISHED
+  Second-Launch @("toggle")
+
+  Try-Check "P" "shown" "The pill shows for the dictation, a tool window that never takes the focus" {
+    Wait-Until "the pill" { Pill-Shown } 60 | Out-Null
+    $h = Pill
+    $ex = [W]::GetWindowLongPtr($h, -20).ToInt64()
+    $flags = [ordered]@{ toolWindow = (($ex -band 0x80) -ne 0); noActivate = (($ex -band 0x08000000) -ne 0); topmost = (($ex -band 0x8) -ne 0); appWindow = (($ex -band 0x40000) -ne 0) }
+    $fgNow = [W]::GetForegroundWindow()
+    $status = Wait-Until "the status Recording" { $s = Status; if ($s -eq "Recording") { $s } } 30
+    Check "P" "shown" "The pill shows for the dictation, a tool window that never takes the focus" (Verdict ($flags.toolWindow -and $flags.noActivate -and $flags.topmost -and -not $flags.appWindow -and $fgNow -eq $form)) ("status {0}; extended style 0x{1:x8} (tool window {2}, no-activate {3}, topmost {4}, app window {5}); foreground still the stand-in app: {6}" -f $status, $ex, $flags.toolWindow, $flags.noActivate, $flags.topmost, $flags.appWindow, ($fgNow -eq $form))
+  }
+  Try-Check "P" "recording" "Recording: the text layout, the waveform moving, the live text" {
+    Start-Sleep -Milliseconds 1500
+    $r = Pill-Rect
+    $a = Shot-Pill "pill-recording-1"; Start-Sleep -Milliseconds 400; $b = Shot-Pill "pill-recording-2"
+    # The waveform's amber (#fbbf24) on the pill, and that it moves.
+    $amberA = [Px]::CountNear($a, 0xfb, 0xbf, 0x24, 40); $amberB = [Px]::CountNear($b, 0xfb, 0xbf, 0x24, 40)
+    $m = Sample "recording, the pill animating"
+    $names = Pill-Names
+    Dump-Pill "recording" | Out-Null
+    $a.Dispose(); $b.Dispose()
+    $ok = ($r.w -eq 320) -and ($r.h -ge 80) -and ($amberA -gt 20) -and ($amberA -ne $amberB) -and ($names -contains "Stop dictation")
+    Check "P" "recording" "Recording: the text layout, the waveform moving, the live text" (Verdict $ok) "window $($r.w)x$($r.h) at $($r.x),$($r.y); amber waveform pixels $amberA then $amberB; the pill says: $(($names | Where-Object { $_ }) -join ' / '); memory $($m.privateWorkingSetMb) MB private working set"
+  }
+  Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
+  Try-Check "P" "live" "The live text shows the words heard so far" {
+    $live = Wait-Until "live words on the pill" { $t = (Pill-Names | Where-Object { (Words-In $_).Count -ge 3 }) | Select-Object -First 1; if ($t) { $t } } 30
+    Check "P" "live" "The live text shows the words heard so far" "pass" "the pill shows: '$live'"
+  }
+  Second-Launch @("toggle")
+  Try-Check "D" "transcribed" "Whisper transcribes the clip; the pill confirms it with the words" {
+    Wait-Until "Transcribed on the pill" { Pill-Says "Transcribed" } 120 | Out-Null
+    Start-Sleep -Milliseconds 500
+    $names = Pill-Names
+    $words = $names | Where-Object { (Words-In $_).Count -ge 5 } | Select-Object -First 1
+    $bmp = Shot-Pill "pill-confirm"; $bmp.Dispose()
+    Dump-Pill "confirm" | Out-Null
+    $r = Pill-Rect
+    $ok = $words -and ($names -contains "Copy")
+    Check "D" "transcribed" "Whisper transcribes the clip; the pill confirms it with the words" (Verdict $ok) "the pill says: $(($names | Where-Object { $_ }) -join ' / '); window $($r.w)x$($r.h)"
+  }
+  Try-Check "D" "pasted" "The words are pasted into the app that had the focus" {
+    $text = Wait-Until "the paste" { $t = Target-Text; if ((Words-In $t).Count -ge 5) { $t } } 30
+    Check "D" "pasted" "The words are pasted into the app that had the focus" "pass" "the stand-in app's text box: '$text'"
+  }
+  Try-Check "P" "copy" "Copy puts the transcript on the clipboard and says Copied, without taking the focus" {
+    Clipboard-Set "something else"
+    $copy = Pill-El "Copy"
+    if (-not $copy) { throw "the pill has no Copy button" }
+    $b = $copy.Current.BoundingRectangle
+    Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+    $said = Wait-Until "Copied" { Pill-Says "Copied" } 10
+    $clip = Wait-Until "the transcript on the clipboard" { $c = Clipboard-Text; if ((Words-In $c).Count -ge 5) { $c } } 10
+    $bmp = Shot-Pill "pill-copied"; $bmp.Dispose()
+    $fgNow = [W]::GetForegroundWindow()
+    Check "P" "copy" "Copy puts the transcript on the clipboard and says Copied, without taking the focus" (Verdict ($fgNow -eq $form)) "clipboard: '$clip'; foreground still the stand-in app: $($fgNow -eq $form)"
+  }
+  Try-Check "P" "hides" "The confirmation goes after its 8 seconds and the pill hides" {
+    $t0 = Get-Date
+    Wait-Until "the pill to hide" { -not (Pill-Shown) } 20 | Out-Null
+    Check "P" "hides" "The confirmation goes after its 8 seconds and the pill hides" "pass" ("hidden {0:n1} s after Copy; status {1}" -f ((Get-Date) - $t0).TotalSeconds, (Status))
+  }
+
+  # ---- a click on the pill stops the dictation -----------------------------------
+  [void](Target-Front)
+  $before = Count-In (Shell-Log) $CLIP_FINISHED
+  Second-Launch @("toggle")
+  Try-Check "P" "click" "A click on the pill stops the dictation, and the focus stays" {
+    Wait-Until "the pill" { Pill-Shown } 30 | Out-Null
+    Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
+    $r = Pill-Rect
+    Click-At ($r.x + [int]($r.w / 2)) ($r.y + [int]($r.h / 2))
+    $after = Wait-Until "the dictation to stop" { $s = Status; if ($s -and $s -ne "Recording") { $s } } 15
+    Wait-Until "Transcribed on the pill" { Pill-Says "Transcribed" } 120 | Out-Null
+    $fgNow = [W]::GetForegroundWindow()
+    Check "P" "click" "A click on the pill stops the dictation, and the focus stays" (Verdict ($fgNow -eq $form)) "status after the click: $after; the log says '$(if ((Shell-Log).Contains('The pill was clicked: stopping the dictation')) { 'The pill was clicked: stopping the dictation' } else { 'nothing of the click' })'; foreground still the stand-in app: $($fgNow -eq $form)"
+    Wait-Until "the pill to hide" { -not (Pill-Shown) } 20 | Out-Null
+  }
+
+  # ---- a drag moves the pill and saves the spot --------------------------------
+  [void](Target-Front)
+  $before = Count-In (Shell-Log) $CLIP_FINISHED
+  Second-Launch @("toggle")
+  Try-Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" {
+    Wait-Until "the pill" { Pill-Shown } 30 | Out-Null
+    Start-Sleep -Milliseconds 500
+    $r0 = Pill-Rect
+    $sx = $r0.x + [int]($r0.w / 2); $sy = $r0.y + 20
+    [K]::MouseTo($sx, $sy); Start-Sleep -Milliseconds 150
+    [K]::MouseButton($true); Start-Sleep -Milliseconds 80
+    for ($i = 1; $i -le 12; $i++) { [K]::MouseTo($sx - 10 * $i, $sy - 5 * $i); Start-Sleep -Milliseconds 40 }
+    Start-Sleep -Milliseconds 150
+    [K]::MouseButton($false); Start-Sleep -Milliseconds 300
+    $r1 = Pill-Rect
+    $status = Status
+    $saved = Wait-Until "the position saved" { if ((Shell-Log).Contains("Saved the pill's position $($r1.x),$($r1.y)")) { $true } } 10
+    $fgNow = [W]::GetForegroundWindow()
+    $moved = ($r1.x -eq $r0.x - 120) -and ($r1.y -eq $r0.y - 60)
+    Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
+    $script:draggedTo = $r1
+  }
+  Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
+  Second-Launch @("toggle")
+  Wait-Until "the dictation to end" { $s = Status; $s -eq "Idle" -or $s -eq "Ready" } 120 | Out-Null
+  Wait-Until "the pill to hide" { -not (Pill-Shown) } 30 | Out-Null
+
+  $seen = Stop-Watch
+  $report.foreground.otherWindowsSeen = @($seen)
+  Try-Check "P" "focus" "The pill never took the foreground during the three dictations" {
+    $pill = (Pill).ToInt64()
+    $took = @($seen | Where-Object { $_ -eq $pill }).Count -gt 0
+    Check "P" "focus" "The pill never took the foreground during the three dictations" (Verdict (-not $took)) "foreground sampled every 50 ms; windows other than the stand-in app seen in front: $(if ($seen.Count) { ($seen | ForEach-Object { '0x{0:x}' -f $_ }) -join ', ' } else { 'none' }); the pill (0x$('{0:x}' -f $pill)) among them: $took"
+  }
+
+  Try-Check "M" "after" "Memory at idle again after three dictations, the pill made and hidden" {
+    Start-Sleep -Seconds 10
+    $m = Sample "idle after three dictations (pill made and hidden, no window)"
+    Check "M" "after" "Memory at idle again after three dictations, the pill made and hidden" (Verdict ($m.pillMade -and $null -ne $m.privateWorkingSetMb)) "private working set $($m.privateWorkingSetMb) MB, private bytes $($m.privateBytesMb) MB; pill made: $($m.pillMade); the speech engine apart: $(($m.speechProcesses | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
+  }
+
+  # ---- T: the menu's dictation and window items ----------------------------------
+  $before = Count-In (Shell-Log) $CLIP_FINISHED
+  Try-Check "T" "start-stop" "Start Dictation and Stop Dictation from the tray menu" {
+    Invoke-TrayItem "Start Dictation"
+    $rec = Wait-Until "Recording" { $s = Status; if ($s -eq "Recording") { $s } } 30
+    $shown = Wait-Until "the pill" { Pill-Shown } 30
+    Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
+    Invoke-TrayItem "Stop Dictation"
+    Wait-Until "Transcribed on the pill" { Pill-Says "Transcribed" } 120 | Out-Null
+    Check "T" "start-stop" "Start Dictation and Stop Dictation from the tray menu" "pass" "status $rec after Start Dictation, the pill shown: $shown; Transcribed after Stop Dictation"
+    Wait-Until "the pill to hide" { -not (Pill-Shown) } 30 | Out-Null
+  }
+  Try-Check "T" "open" "Open Scribe from the tray menu shows the window in front" {
+    Invoke-TrayItem "Open Scribe"
+    $w = Wait-Until "the window" { $h = [W]::Find([uint32]$script:proc.Id, "Scribe Dev (native shell)"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 15
+    $front = ([W]::GetForegroundWindow() -eq $w)
+    Check "T" "open" "Open Scribe from the tray menu shows the window in front" (Verdict $front) "window 0x$('{0:x}' -f $w.ToInt64()) visible; in front: $front"
+  }
+  Try-Check "T" "launch" "Ticking Launch at startup is refused before the switch, and the tick goes back" {
+    Invoke-TrayItem "Launch at startup"
+    Wait-Until "the refusal in the log" { (Shell-Log).Contains("Could not change launch at startup") } 15 | Out-Null
+    Start-Sleep -Milliseconds 500
+    $menu = Open-TrayMenu; Start-Sleep -Milliseconds 300
+    $launch = Menu-Items $menu | Where-Object { $_.name -eq "Launch at startup" } | Select-Object -First 1
+    Press-Key 0x1B
+    Check "T" "launch" "Ticking Launch at startup is refused before the switch, and the tick goes back" (Verdict ($launch.toggle -ne "On")) "the log says the change was refused; the tick afterwards: '$($launch.toggle)'"
+  }
+
+  Try-Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" {
+    $tray = Tray-Window
+    Invoke-TrayItem "Quit"
+    if (-not $script:proc.WaitForExit(30000)) { throw "the shell did not exit within 30 s" }
+    $code = $script:proc.ExitCode
+    $text = Shell-Log
+    $gone = [W]::TrayRect($tray, [uint32]$TRAY_ID) -eq ""
+    $ok = ($code -eq 0) -and $text.Contains("The tray icon is removed") -and $text.Contains("The native shell exited (0)") -and $gone -and -not $text.Contains("PANIC")
+    Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; icon gone from the tray: $gone; the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)'))"
+  }
+  Copy-Logs "first-run"
+
+  # ---- the saved spot is used on the next start ----------------------------------
+  Try-Check "P" "saved" "The next start puts the pill where it was dragged" {
+    if (-not $script:draggedTo) { Check "P" "saved" "The next start puts the pill where it was dragged" "not-run" "the drag check did not finish"; return }
+    $logBefore = (Shell-Log).Length
+    Start-Shell @("--minimized")
+    [void](Target-Front)
+    Second-Launch @("toggle")
+    Wait-Until "the pill" { Pill-Shown } 30 | Out-Null
+    $r = Pill-Rect
+    $said = (Shell-Log).Substring($logBefore)
+    Second-Launch @("toggle")
+    Wait-Until "the dictation to end" { $s = Status; $s -eq "Idle" -or $s -eq "Ready" } 120 | Out-Null
+    $ok = ($r.x -eq $script:draggedTo.x) -and $said.Contains("its saved position")
+    Check "P" "saved" "The next start puts the pill where it was dragged" (Verdict $ok) "dragged to $($script:draggedTo.x),$($script:draggedTo.y); shown at $($r.x),$($r.y) (the text layout's height differs, so the top edge may too); the log says it used the saved position: $($said.Contains('its saved position'))"
+    Invoke-TrayItem "Quit"
+    [void]$script:proc.WaitForExit(30000)
+  }
+  Copy-Logs "second-run"
+}
+catch {
+  Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
+  Check "-" "run" "The run reached its end" "fail" $_.Exception.Message
+}
+finally {
+  try { Stop-Watch | Out-Null } catch {}
+  if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill() }
+  if ($script:targetProc -and -not $script:targetProc.HasExited) { $script:targetProc.Kill() }
+  Copy-Logs "final"
+  Save-Report
+}
+
+$failed = @($report.checks | Where-Object { $_.result -ne "pass" })
+Log "$($report.checks.Count) checks, $($failed.Count) not passed"
+if ($failed.Count) { exit 1 }
