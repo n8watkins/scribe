@@ -14,7 +14,18 @@
 //! `SWP_HIDEWINDOW`, never through Tauri's `show()` and `hide()`. Tauri keeps
 //! its own visible flag for the window, which then stays "hidden"; Tauri only
 //! acts on that flag when it changes, and nothing else changes it for the
-//! pill, so the two never fight. The Windows end-to-end test
+//! pill, so the two never fight.
+//!
+//! A click lands on the web view's own windows inside the pill, not on the
+//! pill itself, and the web view (Chromium) answers `WM_MOUSEACTIVATE` with
+//! "activate" unless the window it sits in is `WS_EX_NOACTIVATE`. So every
+//! window inside the pill gets that style too, on each show (the web view
+//! makes its windows when it likes). The pill's own window procedure is
+//! subclassed to answer `WM_MOUSEACTIVATE` with "don't activate", and to keep
+//! the start of a drag (`WM_ENTERSIZEMOVE`) from wry, which would otherwise
+//! move the keyboard focus into the web view, activating the pill.
+//!
+//! The Windows end-to-end test
 //! (app/e2e/windows/run.py, "Over a full-screen game") checks the styles
 //! and that the foreground never moves.
 //!
@@ -54,13 +65,58 @@ pub fn set_visible<R: tauri::Runtime>(
 
 #[cfg(windows)]
 mod windows_impl {
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        EnumChildWindows, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_ENTERSIZEMOVE,
+        WM_MOUSEACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
+
+    /// `WM_MOUSEACTIVATE`'s "don't activate, and pass the click on".
+    const MA_NOACTIVATE: isize = 3;
+    /// This module's subclass of the pill's window procedure.
+    const SUBCLASS_ID: usize = 0x5C21_B111;
+
+    unsafe extern "system" fn pill_subclass(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        match message {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
+            // wry answers this with MoveFocus into the web view, which
+            // activates the pill as the user drags it. tao only marks
+            // "in a move" with it, which the pill never needs.
+            WM_ENTERSIZEMOVE => LRESULT(0),
+            _ => unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+        }
+    }
+
+    unsafe extern "system" fn no_activate_child(child: HWND, _: LPARAM) -> BOOL {
+        let current = unsafe { GetWindowLongPtrW(child, GWL_EXSTYLE) } as u32;
+        if current & WS_EX_NOACTIVATE.0 == 0 {
+            unsafe {
+                SetWindowLongPtrW(child, GWL_EXSTYLE, (current | WS_EX_NOACTIVATE.0) as isize)
+            };
+        }
+        BOOL(1)
+    }
+
+    /// Every window inside the pill, including the web view's windows in its
+    /// own processes, becomes `WS_EX_NOACTIVATE`, and the pill's window
+    /// procedure is subclassed (again: a repeat call only replaces it, and the
+    /// first one comes after wry's own subclass, so this one runs first).
+    fn never_activate_on_click(hwnd: HWND) {
+        unsafe {
+            let _ = EnumChildWindows(hwnd, Some(no_activate_child), LPARAM(0));
+            let _ = SetWindowSubclass(hwnd, Some(pill_subclass), SUBCLASS_ID, 0);
+        }
+    }
 
     /// The extended styles the pill must have when shown, from its current ones.
     pub(super) fn pill_ex_style(current: u32) -> u32 {
@@ -93,6 +149,7 @@ mod windows_impl {
         // from its own flags whenever one of them changes, and it knows
         // nothing of WS_EX_TOOLWINDOW. Changed while hidden, so the taskbar
         // never lists the pill.
+        never_activate_on_click(hwnd);
         let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         let wanted = pill_ex_style(current);
         let mut flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;

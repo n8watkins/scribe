@@ -2513,6 +2513,46 @@ class Run:
             self.empty_dictation(lambda: press("toggleDictation"), click_pill),
         )
 
+    def pill_drag_keeps_the_game_in_front(self) -> None:
+        """Dragging the pill moves it without activating it, and the
+        dictation keeps recording until the hotkey stops it."""
+        moved: dict[str, tuple[int, int]] = {}
+
+        def drag_then_stop() -> None:
+            pill = wait_until("the pill to show", self.pill_window, 10)
+            rect = wintypes.RECT()
+            user32.GetWindowRect(pill, ctypes.byref(rect))
+            x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+            moved["from"] = (rect.left, rect.top)
+            user32.SetCursorPos(x, y)
+            down = INPUT(type=INPUT_MOUSE)
+            down.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)
+            send_inputs([down])
+            try:
+                # Past the pill's drag threshold, then on while the system's
+                # move loop follows the cursor.
+                for step in range(1, 31):
+                    user32.SetCursorPos(x - 4 * step, y - 2 * step)
+                    time.sleep(0.02)
+            finally:
+                up = INPUT(type=INPUT_MOUSE)
+                up.u.mi = MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)
+                send_inputs([up])
+            wait_until(
+                "the pill to move with the drag",
+                lambda: user32.GetWindowRect(pill, ctypes.byref(rect)) and (rect.left, rect.top) != moved["from"],
+                5,
+            )
+            moved["to"] = (rect.left, rect.top)
+            check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
+            press("toggleDictation")
+
+        self.in_front_of_a_game(
+            "a drag of the pill",
+            self.empty_dictation(lambda: press("toggleDictation"), drag_then_stop),
+        )
+        print(f"The pill moved from {moved.get('from')} to {moved.get('to')}")
+
     def bare_toggle_keeps_the_game_in_front(self) -> None:
         """The owner's own binding: the shipped bare toggle key on Release
         (Backquote on his PC), tapped on and off with nothing said."""
@@ -3449,6 +3489,7 @@ class Run:
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),
                     ("Over a full-screen game: the open dashboard never comes forward", self.dashboard_open_keeps_the_game_in_front),
                     ("Over a full-screen game: a click on the pill stops without taking the foreground", self.pill_click_keeps_the_game_in_front),
+                    ("Over a full-screen game: dragging the pill moves it without taking the foreground", self.pill_drag_keeps_the_game_in_front),
                     ("Transform Selection with a local AI server", self.transform_selection),
                 ]:
                     self.scenario(name, body)
