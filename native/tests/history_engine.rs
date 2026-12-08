@@ -1,0 +1,139 @@
+//! The History page's real engine (`CoreHistory`) on the real engine started
+//! headless in a temporary folder, as `main` starts it, with invented
+//! transcripts saved through the engine's own database: search with its
+//! filters, the clip, combine and save, delete, and clearing notes and
+//! history. The commands that reach the system (the clipboard, pasting,
+//! opening an editor) are left to the Windows proof.
+
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use scribe_core::{
+    host::Flavor,
+    transcript::{Transcript, TranscriptSort},
+};
+use scribe_native::{
+    data_folder::Folders,
+    engine,
+    host::{NativeHost, NoWindow},
+    pages::history::{
+        engine::{CoreHistory, HistoryEngine, SearchQuery},
+        player::tone_wav,
+    },
+    shutdown::EngineShutdown,
+    state::ShellState,
+};
+
+fn query(text: Option<&str>, notes_only: bool) -> SearchQuery {
+    SearchQuery {
+        query: text.map(str::to_string),
+        notes_only,
+        from: None,
+        to: None,
+        sort: TranscriptSort::NewestFirst,
+        limit: 25,
+        offset: 0,
+    }
+}
+
+#[test]
+fn the_page_runs_on_the_real_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let host = Arc::new(
+        NativeHost::new(
+            Folders::under(root).paths(),
+            Flavor::Dev,
+            Arc::new(ShellState::new()),
+            Box::new(NoWindow),
+            false,
+        )
+        .unwrap(),
+    );
+    let core = engine::start(host).expect("the engine starts");
+
+    // Three invented entries: a dictation with a clip, a note, a dictation.
+    let clip = root.join("clip.wav");
+    std::fs::write(&clip, tone_wav(0.25)).unwrap();
+    let texts = [
+        ("Water the fern on the windowsill.", false, true),
+        ("Note: buy string for the kite.", true, false),
+        ("Return the library book about lighthouses.", false, false),
+    ];
+    let mut ids = Vec::new();
+    {
+        let db = core.backend().db().unwrap();
+        for (i, (text, note, with_clip)) in texts.iter().enumerate() {
+            let mut t =
+                Transcript::new_last_buffer(*text, Some(1_200), Some("small.en-q5_1".into()), None)
+                    .unwrap();
+            t.created_at = Utc::now() - Duration::minutes(10 * (i as i64 + 1));
+            t.is_note = *note;
+            t.audio_path = with_clip.then(|| clip.to_string_lossy().to_string());
+            db.save_last_transcript_with_history(&t, true).unwrap();
+            ids.push(t.id.clone());
+        }
+    }
+    let page = CoreHistory(core.clone());
+
+    let settings = page.settings().unwrap();
+    assert!(settings.history_enabled);
+
+    // Search: everything, by text, notes only, sorted, and paged.
+    let all = page.search(&query(None, false)).unwrap();
+    assert_eq!(all.total, 3);
+    assert_eq!(all.transcripts[0].id, ids[0], "newest first");
+    let kite = page.search(&query(Some("KITE"), false)).unwrap();
+    assert_eq!(
+        (kite.total, kite.transcripts[0].id.as_str()),
+        (1, ids[1].as_str())
+    );
+    let notes = page.search(&query(None, true)).unwrap();
+    assert_eq!(notes.total, 1);
+    let mut oldest = query(None, false);
+    oldest.sort = TranscriptSort::OldestFirst;
+    oldest.limit = 1;
+    oldest.offset = 1;
+    let paged = page.search(&oldest).unwrap();
+    assert_eq!((paged.total, paged.transcripts.len()), (3, 1));
+    assert_eq!(paged.transcripts[0].id, ids[1]);
+    // A date range that ends before them finds none.
+    let mut before = query(None, false);
+    before.to = Some(
+        (Utc::now() - Duration::days(2))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
+    );
+    assert_eq!(page.search(&before).unwrap().total, 0);
+
+    // The clip is the file's bytes; an entry with none says so.
+    assert_eq!(page.clip(&ids[0]).unwrap(), std::fs::read(&clip).unwrap());
+    assert_eq!(
+        page.clip(&ids[2]).unwrap_err().code,
+        "transcript_audio_missing"
+    );
+
+    // Combine, oldest first, and save it as a new entry.
+    let joined = page.combine(&[ids[0].clone(), ids[2].clone()]).unwrap();
+    assert_eq!(joined, format!("{}\n\n{}", texts[2].0, texts[0].0));
+    page.save_combined(&joined).unwrap();
+    assert_eq!(page.search(&query(None, false)).unwrap().total, 4);
+    assert!(page.save_combined("  ").is_err());
+
+    // Delete one; clear the notes; clear the history (notes are kept).
+    page.delete(&ids[2]).unwrap();
+    assert_eq!(page.search(&query(None, false)).unwrap().total, 3);
+    page.clear_notes().unwrap();
+    assert_eq!(page.search(&query(None, true)).unwrap().total, 0);
+    page.clear_history().unwrap();
+    assert_eq!(page.search(&query(None, false)).unwrap().total, 0);
+
+    // An entry that is gone cannot be analyzed, and the engine says which.
+    assert_eq!(
+        page.analyze(&ids[0]).unwrap_err().code,
+        "transcript_not_found"
+    );
+
+    let shutdown = EngineShutdown::new(move || core.shutdown());
+    let _ = shutdown.run("test");
+}
