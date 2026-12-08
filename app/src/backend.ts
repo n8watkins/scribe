@@ -1149,6 +1149,7 @@ const MICROPHONE_OFF_CODES = new Set([
   "microphone_blocked",
   "no_microphone_selected",
   "microphone_silent",
+  "microphone_lost",
 ]);
 
 export function isMicrophoneOffError(error: unknown): boolean {

@@ -127,6 +127,25 @@ fn transcribe_recording_checked(
         return Ok(None);
     }
 
+    // The microphone went away or went silent mid-recording, and the user
+    // was already told (`audio::finish_lost_microphone`). With no speech
+    // before that there is nothing to keep, and "Nothing heard" on top would
+    // be a second message for one event.
+    if recording.disconnected
+        && (recording.digital_silence || !crate::audio::wav_has_speech(&wav_path))
+    {
+        log::info!(
+            "Session {} lost its microphone before any speech; nothing to transcribe",
+            recording.session_id
+        );
+        if let Some(handle) = incremental {
+            handle.cancel();
+        }
+        cleanup.remove();
+        transition_after_empty(Parts::of(core));
+        return Ok(None);
+    }
+
     let result =
         transcribe_recording_inner(core, recording, wav_path.clone(), incremental, stopped);
     match &result {

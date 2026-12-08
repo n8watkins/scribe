@@ -57,6 +57,12 @@ pub struct Backend {
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
     unsaved_last_transcript: Mutex<Option<Transcript>>,
+    /// Which microphones answer at once, so a mute switch is caught in the
+    /// first moments of a recording (`mic_check`). Outside the audio lock:
+    /// the recording worker learns from a recording while a stop holds it.
+    mic_memory: std::sync::Arc<crate::mic_check::MicMemory>,
+    /// When each microphone-off notification was last shown.
+    mic_off_notifications: crate::mic_check::MicOffNotifications,
 }
 
 impl BackendState {
@@ -65,7 +71,12 @@ impl BackendState {
         audio_temp_dir: std::path::PathBuf,
         dirs: crate::data_hygiene::DataDirs,
     ) -> Self {
+        let mic_memory = std::sync::Arc::new(crate::mic_check::MicMemory::open(
+            dirs.data_dir.join(crate::mic_check::MicMemory::FILE_NAME),
+        ));
         Self(std::sync::Arc::new(Backend {
+            mic_memory,
+            mic_off_notifications: Default::default(),
             dirs,
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),
@@ -165,6 +176,14 @@ impl Backend {
         self.audio.lock().map_err(|_| {
             CommandError::new("audio_lock_poisoned", "Could not access audio service.")
         })
+    }
+
+    pub(crate) fn mic_memory(&self) -> &std::sync::Arc<crate::mic_check::MicMemory> {
+        &self.mic_memory
+    }
+
+    pub(crate) fn mic_off_notifications(&self) -> &crate::mic_check::MicOffNotifications {
+        &self.mic_off_notifications
     }
 
     pub fn dirs(&self) -> &crate::data_hygiene::DataDirs {

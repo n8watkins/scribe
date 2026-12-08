@@ -1,6 +1,6 @@
 //! Telling the user their microphone is off, instead of recording silence.
 //!
-//! Two checks:
+//! Four checks:
 //!
 //! - **At the key press**, before a recording starts: is the microphone
 //!   Scribe is about to record from muted in Windows, does a Windows privacy
@@ -9,21 +9,38 @@
 //!   [`MicStateSource`]; when a read fails it is logged and the recording
 //!   starts as it always did, so a broken check can never stop a working
 //!   microphone.
-//! - **When a recording ends**: many headset mute switches send exact zeros
-//!   that Windows doesn't report as a mute. A dictation that was digital
-//!   silence from start to stop ([`is_digital_silence`]) is not transcribed,
-//!   and the user is told to check the mute switch in place of "Nothing
-//!   heard". A real microphone, even in a quiet room, always has a noise
-//!   floor well above [`DIGITAL_SILENCE_PEAK`]. Nothing is ever cut short
-//!   while it records.
+//! - **In the first moments of a recording** ([`LiveWatch`]): many headset
+//!   and USB mute switches send exact zeros that Windows doesn't report as a
+//!   mute. For a microphone Scribe has learned answers at once
+//!   ([`MicMemory`]), the start cue waits for its first sound, and when
+//!   [`SILENT_START`] of audio passes with nothing but zeros the recording
+//!   ends there: nothing is transcribed and only the error cue plays.
+//! - **While it records**: a learned microphone that goes to exact zeros for
+//!   [`SILENT_STRETCH`] (its mute switch flipped mid-sentence) ends the
+//!   recording the same way, keeping what was said before. A stream that
+//!   errors (unplugged, disabled) or stops delivering audio for
+//!   [`STALLED_AFTER`] ends it as [`MicOff::Lost`] (`audio.rs`).
+//! - **When a recording ends**: a dictation that was digital silence from
+//!   start to stop ([`is_digital_silence`]) is not transcribed, and the user
+//!   is told to check the mute switch in place of "Nothing heard". This
+//!   covers microphones Scribe hasn't learned yet, and ones that send zeros
+//!   in normal use (noise gates, Bluetooth headsets switching profiles), which
+//!   are never cut short.
 //!
-//! Either way the user hears the error cue (if sounds are on), gets a system
-//! notification naming the cause (always), and the windows get
-//! `scribe:microphone-off`.
+//! A real microphone, even in a quiet room, always has a noise floor well
+//! above [`DIGITAL_SILENCE_PEAK`]. Either way the user hears the error cue
+//! (if sounds are on), gets a system notification naming the cause (not
+//! repeated for the same cause within [`NOTIFY_AGAIN_AFTER`]), and the
+//! windows get `scribe:microphone-off`.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{dictation_state::Parts, error::CommandError, events::CoreEvent};
 
@@ -38,6 +55,36 @@ pub const DIGITAL_SILENCE_PEAK: f32 = 1e-6;
 
 /// A press-time check slower than this is logged as a warning.
 const SLOW_CHECK: Duration = Duration::from_millis(50);
+
+/// Audio of nothing but zeros after which a recording from a learned
+/// microphone ([`MicMemory::watches`]) ends as [`MicOff::Silent`]. Counted
+/// in captured audio, not wall time. Three times [`PROMPT_START`], the most
+/// a learned microphone ever took to send its first sound.
+pub const SILENT_START: Duration = Duration::from_millis(300);
+
+/// A start whose first sound came later than this, or a gap of exact zeros
+/// this long between sounds, means the device sends zeros in normal use (a
+/// noise gate, a Bluetooth headset switching profiles, a slow driver): it is
+/// never cut short for silence.
+pub const PROMPT_START: Duration = Duration::from_millis(100);
+
+/// Exact zeros this long after a learned microphone sent sound: its mute
+/// switch was flipped while recording. A pause on a working microphone is
+/// its noise floor, never zeros, so a pause can't trigger this.
+pub const SILENT_STRETCH: Duration = Duration::from_millis(1_500);
+
+/// No audio at all from the capture stream for this long (no error either):
+/// the microphone is gone. WASAPI delivers a buffer about every 10 ms.
+pub const STALLED_AFTER: Duration = Duration::from_secs(3);
+
+/// Recordings that started at once, with no zeros between sounds, before a
+/// device is watched from its first moments.
+pub const LEARNED_AFTER: u32 = 3;
+
+/// The notification for one cause is shown once in this long, so pressing
+/// the key again (or a repeating key) doesn't stack notifications. The error
+/// cue still plays for every press.
+pub const NOTIFY_AGAIN_AFTER: Duration = Duration::from_secs(10);
 
 /// Why the microphone can't be heard.
 ///
@@ -65,19 +112,25 @@ pub enum MicOff {
     /// (`audio::no_microphone`).
     Missing,
     /// The microphone sent nothing but digital silence (a hardware mute
-    /// switch Windows doesn't know about). Found when a recording ends
-    /// (`dictation.rs`), not at the key press.
+    /// switch Windows doesn't know about). Found in the first moments of a
+    /// recording or mid-recording for a learned microphone ([`LiveWatch`]),
+    /// otherwise when the recording ends (`dictation.rs`).
     /// Code, message and title: the `impl` below. Log line: [`announce`].
     Silent,
+    /// The microphone went away while recording: its stream errored
+    /// (unplugged, disabled) or stopped delivering audio (`audio.rs`).
+    /// Code, message and title: the `impl` below. Log line: [`announce`].
+    Lost,
 }
 
 impl MicOff {
-    const ALL: [MicOff; 5] = [
+    const ALL: [MicOff; 6] = [
         MicOff::Muted,
         MicOff::AccessOff,
         MicOff::DesktopAppsBlocked,
         MicOff::Missing,
         MicOff::Silent,
+        MicOff::Lost,
     ];
 
     /// The error code a start that was refused for this reason fails with.
@@ -89,6 +142,7 @@ impl MicOff {
             MicOff::DesktopAppsBlocked => "microphone_blocked",
             MicOff::Missing => "no_microphone_selected",
             MicOff::Silent => "microphone_silent",
+            MicOff::Lost => "microphone_lost",
         }
     }
 
@@ -110,12 +164,16 @@ impl MicOff {
                 "No microphone is available. Connect or enable a microphone, then try again."
             }
             MicOff::Silent => "Your microphone is sending no sound. Check its mute switch.",
+            MicOff::Lost => {
+                "Your microphone stopped sending audio. What you said before that is saved in History."
+            }
         }
     }
 
-    fn notification_title(self) -> &'static str {
+    pub(crate) fn notification_title(self) -> &'static str {
         match self {
-            MicOff::Silent => "Scribe heard nothing",
+            MicOff::Silent => "Scribe can't hear your microphone",
+            MicOff::Lost => "Scribe lost your microphone",
             _ => "Scribe didn't record",
         }
     }
@@ -202,7 +260,8 @@ pub struct MicrophoneOffPayload {
 
 /// Tells the user the microphone is off: the error cue (it follows the
 /// Sounds setting), a system notification (always, since the user pressed a
-/// key in another app and nothing else would tell them), and
+/// key in another app and nothing else would tell them; once per cause in
+/// [`NOTIFY_AGAIN_AFTER`], so repeated presses don't stack them), and
 /// `scribe:microphone-off` for the windows.
 pub(crate) fn announce(parts: Parts, off: MicOff) {
     log::warn!("{MIC_OFF_LOG} ({}): {}", off.code(), off.message());
@@ -214,8 +273,263 @@ pub(crate) fn announce(parts: Parts, off: MicOff) {
             message: off.message().to_string(),
         }));
     let title = off.notification_title();
+    if !parts
+        .backend
+        .mic_off_notifications()
+        .should_notify(off, Instant::now())
+    {
+        log::info!("Not showing the \"{title}\" notification again so soon");
+        return;
+    }
     if let Err(error) = parts.host.notify(title, off.message()) {
         log::warn!("Could not show the \"{title}\" notification: {error}");
+    }
+}
+
+/// When each microphone-off notification was last shown, so one cause is
+/// shown once in [`NOTIFY_AGAIN_AFTER`]. Held by the backend.
+#[derive(Debug, Default)]
+pub struct MicOffNotifications(Mutex<HashMap<&'static str, Instant>>);
+
+impl MicOffNotifications {
+    /// Whether to show `off`'s notification `now`; remembers it when so.
+    pub(crate) fn should_notify(&self, off: MicOff, now: Instant) -> bool {
+        let mut shown = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if shown
+            .get(off.code())
+            .is_some_and(|last| now.saturating_duration_since(*last) < NOTIFY_AGAIN_AFTER)
+        {
+            return false;
+        }
+        shown.insert(off.code(), now);
+        true
+    }
+}
+
+// --- The live check ---------------------------------------------------------
+
+/// What [`LiveWatch`] noticed in a chunk of captured audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveSignal {
+    /// The first sound of the recording: the microphone works. The deferred
+    /// start cue plays now.
+    Alive,
+    /// A watched microphone sent [`SILENT_START`] of nothing but zeros.
+    SilentFromStart,
+    /// A watched microphone sent sound, then [`SILENT_STRETCH`] of zeros.
+    WentSilent,
+}
+
+/// How a recording's device behaved, for [`MicMemory::learn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Observation {
+    /// It sent some sound.
+    pub heard_sound: bool,
+    /// Its first sound came within [`PROMPT_START`], and it never sent a gap
+    /// of zeros that long between sounds.
+    pub prompt_and_steady: bool,
+}
+
+/// Watches one recording's audio as it arrives. Pure, so its rules are unit
+/// tested; the recording worker acts on its signals.
+#[derive(Debug)]
+pub(crate) struct LiveWatch {
+    /// The device is learned ([`MicMemory::watches`]): the silence signals
+    /// may fire. [`LiveSignal::Alive`] fires either way.
+    watched: bool,
+    silent_start: u64,
+    prompt_start: u64,
+    silent_stretch: u64,
+    seen: u64,
+    first_sound: Option<u64>,
+    zero_run: u64,
+    zeros_between_sounds: bool,
+    fired: bool,
+}
+
+impl LiveWatch {
+    pub(crate) fn new(watched: bool, sample_rate: u32) -> Self {
+        let samples =
+            |duration: Duration| (sample_rate as u128 * duration.as_millis() / 1_000).max(1) as u64;
+        Self {
+            watched,
+            silent_start: samples(SILENT_START),
+            prompt_start: samples(PROMPT_START),
+            silent_stretch: samples(SILENT_STRETCH),
+            seen: 0,
+            first_sound: None,
+            zero_run: 0,
+            zeros_between_sounds: false,
+            fired: false,
+        }
+    }
+
+    /// Takes the next chunk of mono samples; at most one signal per chunk.
+    pub(crate) fn observe(&mut self, samples: &[f32]) -> Option<LiveSignal> {
+        let mut alive = false;
+        for sample in samples {
+            if is_sound(*sample) {
+                if self.first_sound.is_none() {
+                    self.first_sound = Some(self.seen);
+                    alive = true;
+                } else if self.zero_run >= self.prompt_start {
+                    self.zeros_between_sounds = true;
+                }
+                self.zero_run = 0;
+            } else {
+                self.zero_run += 1;
+            }
+            self.seen += 1;
+        }
+        if alive {
+            return Some(LiveSignal::Alive);
+        }
+        if !self.watched || self.fired {
+            return None;
+        }
+        let signal = match self.first_sound {
+            None if self.seen >= self.silent_start => Some(LiveSignal::SilentFromStart),
+            Some(_) if self.zero_run >= self.silent_stretch => Some(LiveSignal::WentSilent),
+            _ => None,
+        };
+        self.fired = signal.is_some();
+        signal
+    }
+
+    /// How the device behaved over the whole recording.
+    pub(crate) fn observation(&self) -> Observation {
+        Observation {
+            heard_sound: self.first_sound.is_some(),
+            prompt_and_steady: self
+                .first_sound
+                .is_some_and(|first| first < self.prompt_start)
+                && !self.zeros_between_sounds,
+        }
+    }
+}
+
+fn is_sound(sample: f32) -> bool {
+    !sample.is_finite() || sample.abs() > DIGITAL_SILENCE_PEAK
+}
+
+/// What Scribe has learned about one capture device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct DeviceRecord {
+    /// Recordings that started at once with no zero gaps.
+    prompt_starts: u32,
+    /// Seen sending zeros in normal use: never watched again.
+    sends_zeros: bool,
+}
+
+/// Which capture devices answer at once and never send zeros while working,
+/// so silence from them can be called a mute within [`SILENT_START`]. A
+/// device is watched after [`LEARNED_AFTER`] such recordings. One that sends
+/// zeros in a recording that also had sound (a noise gate, a Bluetooth
+/// profile switch, a slow driver) keeps the end-of-recording check only, so
+/// it is never cut short, until [`RELEARN_AFTER`] clean recordings in a
+/// row. Kept in
+/// `microphones.json` in the app data folder; a file that can't be read or
+/// written only means relearning.
+#[derive(Debug, Default)]
+pub struct MicMemory {
+    path: Option<PathBuf>,
+    devices: Mutex<HashMap<String, DeviceRecord>>,
+}
+
+impl MicMemory {
+    /// The file name in the app data folder.
+    pub const FILE_NAME: &'static str = "microphones.json";
+
+    /// Reads what was learned from `path`.
+    pub fn open(path: PathBuf) -> Self {
+        let devices = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self {
+            path: Some(path),
+            devices: Mutex::new(devices),
+        }
+    }
+
+    fn devices(&self) -> std::sync::MutexGuard<'_, HashMap<String, DeviceRecord>> {
+        self.devices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether recordings from `device_id` are watched from the start.
+    pub(crate) fn watches(&self, device_id: &str) -> bool {
+        self.devices()
+            .get(device_id)
+            .is_some_and(DeviceRecord::watched)
+    }
+
+    /// Learns from a finished recording. One with no sound at all teaches
+    /// nothing (it was muted, or ended before the first buffer).
+    pub(crate) fn learn(&self, device_id: &str, observation: Observation) {
+        if !observation.heard_sound {
+            return;
+        }
+        let snapshot = {
+            let mut devices = self.devices();
+            let record = devices.entry(device_id.to_string()).or_default();
+            let before = *record;
+            if observation.prompt_and_steady {
+                record.prompt_starts = record.prompt_starts.saturating_add(1).min(RELEARN_AFTER);
+            } else {
+                record.prompt_starts = 0;
+                record.sends_zeros = true;
+            }
+            match (before.watched(), record.watched()) {
+                (true, false) => log::info!(
+                    "Microphone {device_id} sent zeros in normal use; no longer watched for a mute switch"
+                ),
+                (false, true) => log::info!("Microphone {device_id} is now watched for a mute switch"),
+                _ => {}
+            }
+            (before != *record).then(|| devices.clone())
+        };
+        if let (Some(devices), Some(path)) = (snapshot, &self.path) {
+            save_devices(path, &devices);
+        }
+    }
+}
+
+/// Clean recordings in a row before a device that once sent zeros is
+/// watched again (a mute switch flipped off and on within one dictation
+/// looks like a noise gate). A device with a noise gate almost never manages
+/// this many starts with no pause.
+pub const RELEARN_AFTER: u32 = 20;
+
+impl DeviceRecord {
+    fn watched(&self) -> bool {
+        let needed = if self.sends_zeros {
+            RELEARN_AFTER
+        } else {
+            LEARNED_AFTER
+        };
+        self.prompt_starts >= needed
+    }
+}
+
+fn save_devices(path: &Path, devices: &HashMap<String, DeviceRecord>) {
+    let saved = serde_json::to_string_pretty(devices)
+        .map_err(|error| error.to_string())
+        .and_then(|text| {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            }
+            let temporary = path.with_extension("json.tmp");
+            std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+            std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+        });
+    if let Err(error) = saved {
+        log::warn!("Could not save {}: {error}", path.display());
     }
 }
 
@@ -358,7 +672,8 @@ mod tests {
                 | MicOff::AccessOff
                 | MicOff::DesktopAppsBlocked
                 | MicOff::Missing
-                | MicOff::Silent => (off.message(), off.notification_title()),
+                | MicOff::Silent
+                | MicOff::Lost => (off.message(), off.notification_title()),
             };
             assert!(!message.is_empty() && !title.is_empty(), "{off:?}");
             assert!(!message.contains(" mic ") && !message.contains('\u{2014}'));
@@ -373,7 +688,7 @@ mod tests {
             );
             seen += 1;
         }
-        assert_eq!(seen, 5, "a new reason must be added to ALL");
+        assert_eq!(seen, 6, "a new reason must be added to ALL");
     }
 
     #[test]
@@ -408,7 +723,7 @@ mod tests {
         drop(db);
         announce(fixture.parts(), MicOff::Silent);
         assert!(fixture.recorder.calls().contains(&HostCall::Notify {
-            title: "Scribe heard nothing".into(),
+            title: "Scribe can't hear your microphone".into(),
             body: "Your microphone is sending no sound. Check its mute switch.".into(),
         }));
     }
@@ -492,6 +807,188 @@ mod tests {
         let mut samples = quiet_speech(300);
         samples.extend(vec![0.0; RATE as usize * 5]);
         assert!(!is_digital_silence(&samples));
+    }
+
+    // --- The live check ----------------------------------------------------
+
+    /// Feeds `samples` in 10 ms chunks, like WASAPI; the signals in order,
+    /// with the audio time (ms) at the end of the chunk that raised each.
+    fn watch(watched: bool, samples: &[f32]) -> (Vec<(LiveSignal, usize)>, Observation) {
+        let mut live = LiveWatch::new(watched, RATE);
+        let mut signals = Vec::new();
+        let chunk = RATE as usize / 100;
+        for (index, part) in samples.chunks(chunk).enumerate() {
+            if let Some(signal) = live.observe(part) {
+                signals.push((signal, (index + 1) * 10));
+            }
+        }
+        (signals, live.observation())
+    }
+
+    fn zeros(ms: usize) -> Vec<f32> {
+        vec![0.0; RATE as usize * ms / 1_000]
+    }
+
+    fn then(mut first: Vec<f32>, next: Vec<f32>) -> Vec<f32> {
+        first.extend(next);
+        first
+    }
+
+    #[test]
+    fn a_watched_microphone_sending_only_zeros_ends_after_the_start_window() {
+        let (signals, observation) = watch(true, &zeros(2_000));
+        assert_eq!(signals, [(LiveSignal::SilentFromStart, 300)]);
+        assert!(!observation.heard_sound, "a muted start teaches nothing");
+    }
+
+    #[test]
+    fn a_working_microphone_is_alive_in_its_first_buffer_and_never_ends() {
+        // Room noise far below speech, about -70 dBFS, for 5 s.
+        let (signals, observation) = watch(true, &noise(3e-4, 5_000, 3));
+        assert_eq!(signals, [(LiveSignal::Alive, 10)]);
+        assert!(observation.prompt_and_steady);
+    }
+
+    #[test]
+    fn a_few_zero_frames_at_the_start_are_not_a_mute() {
+        // The JFK fixture itself starts with 44 ms of exact zeros.
+        for leading in [10, 44, 90] {
+            let (signals, observation) = watch(true, &then(zeros(leading), noise(3e-4, 1_000, 5)));
+            assert_eq!(signals.len(), 1, "{leading} ms: {signals:?}");
+            assert_eq!(signals[0].0, LiveSignal::Alive);
+            assert!(observation.prompt_and_steady, "{leading} ms");
+        }
+    }
+
+    #[test]
+    fn an_unwatched_microphone_is_never_cut_short() {
+        // A noise gate: 8 s of zeros, then a soft voice.
+        let (signals, observation) = watch(false, &then(zeros(8_000), quiet_speech(1_000)));
+        assert_eq!(signals, [(LiveSignal::Alive, 8_010)]);
+        assert!(observation.heard_sound && !observation.prompt_and_steady);
+        let (signals, _) = watch(false, &zeros(5_000));
+        assert!(signals.is_empty());
+    }
+
+    #[test]
+    fn a_watched_microphone_that_goes_to_zeros_mid_recording_ends() {
+        let audio = then(quiet_speech(500), zeros(3_000));
+        let (signals, _) = watch(true, &audio);
+        assert_eq!(
+            signals,
+            [(LiveSignal::Alive, 10), (LiveSignal::WentSilent, 2_000)]
+        );
+    }
+
+    #[test]
+    fn a_pause_on_a_working_microphone_is_its_noise_floor_and_never_ends_it() {
+        let audio = then(
+            then(quiet_speech(500), noise(3e-5, 10_000, 9)),
+            quiet_speech(500),
+        );
+        let (signals, observation) = watch(true, &audio);
+        assert_eq!(signals, [(LiveSignal::Alive, 10)]);
+        assert!(observation.prompt_and_steady);
+    }
+
+    #[test]
+    fn zeros_between_sounds_mark_a_device_that_sends_zeros() {
+        // A noise gate closing between two phrases.
+        let audio = then(then(quiet_speech(500), zeros(300)), quiet_speech(500));
+        let (_, observation) = watch(false, &audio);
+        assert!(observation.heard_sound && !observation.prompt_and_steady);
+        // A slow start (a Bluetooth profile switch).
+        let (_, observation) = watch(false, &then(zeros(400), quiet_speech(500)));
+        assert!(!observation.prompt_and_steady);
+    }
+
+    const PROMPT: Observation = Observation {
+        heard_sound: true,
+        prompt_and_steady: true,
+    };
+    const SENDS_ZEROS: Observation = Observation {
+        heard_sound: true,
+        prompt_and_steady: false,
+    };
+
+    #[test]
+    fn a_microphone_is_watched_after_three_prompt_recordings_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MicMemory::FILE_NAME);
+        let memory = MicMemory::open(path.clone());
+        for _ in 0..LEARNED_AFTER - 1 {
+            memory.learn("fifine", PROMPT);
+            assert!(!memory.watches("fifine"));
+        }
+        // A muted recording teaches nothing either way.
+        memory.learn("fifine", Observation::default());
+        memory.learn("fifine", PROMPT);
+        assert!(memory.watches("fifine"));
+        assert!(!memory.watches("headset"));
+        // After a restart.
+        assert!(MicMemory::open(path).watches("fifine"));
+    }
+
+    #[test]
+    fn a_microphone_that_sends_zeros_is_not_watched_until_it_relearns() {
+        let memory = MicMemory::default();
+        for _ in 0..LEARNED_AFTER {
+            memory.learn("gate", PROMPT);
+        }
+        assert!(memory.watches("gate"));
+        memory.learn("gate", SENDS_ZEROS);
+        assert!(!memory.watches("gate"));
+        for _ in 0..RELEARN_AFTER - 1 {
+            memory.learn("gate", PROMPT);
+        }
+        assert!(!memory.watches("gate"));
+        memory.learn("gate", SENDS_ZEROS);
+        for _ in 0..RELEARN_AFTER {
+            memory.learn("gate", PROMPT);
+        }
+        assert!(memory.watches("gate"));
+    }
+
+    #[test]
+    fn an_unreadable_memory_file_means_relearning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MicMemory::FILE_NAME);
+        std::fs::write(&path, "not json").unwrap();
+        let memory = MicMemory::open(path.clone());
+        assert!(!memory.watches("fifine"));
+        for _ in 0..LEARNED_AFTER {
+            memory.learn("fifine", PROMPT);
+        }
+        assert!(MicMemory::open(path).watches("fifine"));
+    }
+
+    #[test]
+    fn one_cause_is_notified_once_in_ten_seconds() {
+        let shown = MicOffNotifications::default();
+        let start = Instant::now();
+        assert!(shown.should_notify(MicOff::Silent, start));
+        assert!(!shown.should_notify(MicOff::Silent, start + Duration::from_secs(2)));
+        assert!(shown.should_notify(MicOff::Lost, start + Duration::from_secs(2)));
+        assert!(shown.should_notify(MicOff::Silent, start + NOTIFY_AGAIN_AFTER));
+    }
+
+    #[test]
+    fn announcing_again_soon_plays_the_cue_but_does_not_stack_notifications() {
+        let fixture = Fixture::new();
+        crate::sounds::tests::take_played();
+        announce(fixture.parts(), MicOff::Silent);
+        announce(fixture.parts(), MicOff::Silent);
+        assert_eq!(
+            crate::sounds::tests::take_played(),
+            [crate::sounds::Cue::Error, crate::sounds::Cue::Error]
+        );
+        let notifications = fixture
+            .recorder
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, HostCall::Notify { .. }))
+            .count();
+        assert_eq!(notifications, 1);
     }
 
     #[test]

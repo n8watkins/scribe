@@ -186,7 +186,30 @@ pub struct AudioService {
     active: Option<RecordingSession>,
     last_result: Option<RecordingResult>,
     last_test_clip: Option<PathBuf>,
+    /// The saved microphone whose absence was last logged, so a stale
+    /// choice is logged once, not on every dictation.
+    fallback_logged: Option<String>,
+    /// Tests: record from this clip in place of a microphone.
+    #[cfg(test)]
+    pub(crate) test_clip: Option<PathBuf>,
 }
+
+/// How the recording worker watches and learns about the microphone
+/// (`mic_check::LiveWatch`, `mic_check::MicMemory`).
+struct LiveSetup {
+    /// The device answers at once: the start cue waits for its first sound,
+    /// and silence ends the recording.
+    watched: bool,
+    /// Where to record what this recording showed about the device; `None`
+    /// for an input that is not a microphone (the end-to-end test audio
+    /// without a device name).
+    memory: Option<Arc<mic_check::MicMemory>>,
+    device_id: String,
+}
+
+/// Logged when the start cue waits for the microphone's first sound. The
+/// Windows end-to-end job looks for it.
+pub const START_CUE_HELD_LOG: &str = "Start cue held until the microphone sends sound";
 
 struct RecordingSession {
     info: RecordingSessionInfo,
@@ -217,7 +240,27 @@ impl AudioService {
             active: None,
             last_result: None,
             last_test_clip: None,
+            fallback_logged: None,
+            #[cfg(test)]
+            test_clip: None,
         }
+    }
+
+    /// Logs once per saved choice that it isn't connected. The dashboard
+    /// says so once too (`microphoneFallback` on the start event). The choice
+    /// is kept, not replaced by the stand-in: a headset that is only
+    /// unplugged for now is used again as soon as it is back.
+    fn note_fallback(&mut self, selected_mic_id: Option<&str>, used: &str) {
+        if self.fallback_logged.as_deref() == selected_mic_id {
+            log::debug!("The selected microphone is still not connected; recording with {used}");
+            return;
+        }
+        self.fallback_logged = selected_mic_id.map(str::to_string);
+        log::warn!(
+            "Selected microphone {:?} is not connected; recording with {} instead (logged once until it is back)",
+            selected_mic_id,
+            used
+        );
     }
 
     fn set_last_test_clip(&mut self, path: PathBuf) {
@@ -264,6 +307,12 @@ impl AudioService {
             .microphone_id
             .as_deref()
             .or(settings.selected_mic_id.as_deref());
+        #[cfg(test)]
+        let input = match &self.test_clip {
+            Some(path) => OpenedInput::from_clip(crate::test_audio::Clip::load(path)?)?,
+            None => open_input(selected_mic_id)?,
+        };
+        #[cfg(not(test))]
         let input = open_input(selected_mic_id)?;
         // Before anything starts (no capture, no start cue): a microphone
         // Windows mutes or blocks would only record silence.
@@ -272,12 +321,20 @@ impl AudioService {
         }
         let microphone_fallback = input.fallback;
         if microphone_fallback {
-            log::warn!(
-                "Selected microphone {:?} is not connected; recording with {} instead",
-                selected_mic_id,
-                input.info.name
-            );
+            self.note_fallback(selected_mic_id, &input.info.name);
+        } else {
+            self.fallback_logged = None;
         }
+        // A microphone known to answer at once is watched from its first
+        // moments: the start cue waits for its first sound, and silence ends
+        // the recording (`mic_check::LiveWatch`).
+        let mic_memory = core.backend().mic_memory().clone();
+        let watched = input.live_check && mic_memory.watches(&input.info.id);
+        let live = LiveSetup {
+            watched,
+            memory: input.live_check.then_some(mic_memory),
+            device_id: input.info.id.clone(),
+        };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
         let session_id = Uuid::new_v4().to_string();
@@ -343,6 +400,7 @@ impl AudioService {
                 silence_trim_enabled,
                 limits,
                 incremental,
+                live,
             )
         });
 
@@ -372,14 +430,18 @@ impl AudioService {
         self.last_result = None;
 
         log::info!(
-            "Recording started: session {} (mic '{}', {} Hz, test clip: {}, limits: {:?})",
+            "Recording started: session {} (mic '{}', {} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
             info.session_id,
             info.microphone_name,
             info.sample_rate,
             is_test_clip,
+            watched,
             limits
         );
-        emit_recording_started(Parts::of(core), &info);
+        if watched {
+            log::info!("{START_CUE_HELD_LOG} for session {}", info.session_id);
+        }
+        emit_recording_started(Parts::of(core), &info, !watched);
         Ok(StartOutcome {
             info,
             started: true,
@@ -622,18 +684,35 @@ fn finished_recording(
 
 /// Tells the UI a recording started and plays the start cue. Called once
 /// capture is already running; the cue is only queued (it plays on its own
-/// thread), so it never delays the recording.
-fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo) {
+/// thread), so it never delays the recording. For a watched microphone
+/// (`play_cue` false) the cue waits for its first sound instead
+/// ([`act_on_live_signal`]), so a muted one plays only the error cue.
+fn emit_recording_started(parts: Parts, info: &RecordingSessionInfo, play_cue: bool) {
     parts.host.emit(CoreEvent::RecordingStarted(info.clone()));
-    crate::sounds::play(parts.backend, crate::sounds::Cue::Start);
+    if play_cue {
+        crate::sounds::play(parts.backend, crate::sounds::Cue::Start);
+    }
 }
 
 /// Tells the UI a recording ended and plays the stop cue. Every way a
-/// recording ends (stop, cancel, too short, timeout, disconnect, test clip)
-/// goes through here, matching where the stop sound always played.
+/// recording ends (stop, cancel, too short, timeout, test clip) goes through
+/// here, matching where the stop sound always played.
 fn emit_recording_stopped(parts: Parts, result: &RecordingResult) {
+    emit_recording_ended(parts, result, true);
+}
+
+/// Tells the UI a recording ended because the microphone went away or went
+/// silent: no stop cue, since the error cue ([`mic_check::announce`])
+/// follows and one event gets one sound.
+fn emit_recording_lost(parts: Parts, result: &RecordingResult) {
+    emit_recording_ended(parts, result, false);
+}
+
+fn emit_recording_ended(parts: Parts, result: &RecordingResult, play_cue: bool) {
     parts.host.emit(CoreEvent::RecordingStopped(result.clone()));
-    crate::sounds::play(parts.backend, crate::sounds::Cue::Stop);
+    if play_cue {
+        crate::sounds::play(parts.backend, crate::sounds::Cue::Stop);
+    }
 }
 
 /// Returns the most recent test clip WAV as a base64 string for in-app
@@ -704,47 +783,101 @@ fn stop_timed_out_recording(
     Ok(Some(result))
 }
 
-/// Recovers from a capture-stream error (e.g. the mic was unplugged mid-record).
-/// Runs on the dictation worker, queued by the cpal error callback. Stops the
-/// in-flight session like a normal completion — so whatever was captured before
-/// the drop is still transcribed — surfaces a `microphone_unavailable`
-/// recording error, then finishes transcription exactly like the manual-stop
-/// and timeout paths so the app never strands in Recording/Transcribing. If the
-/// session is already gone (the user stopped first, or a duplicate error
-/// callback slipped past the guard), it no-ops cleanly.
+/// Recovers from a capture stream that errored (the microphone was unplugged
+/// or disabled) or stopped delivering audio, mid-recording. Runs on the
+/// dictation worker. See [`finish_lost_microphone`].
 pub(crate) fn finish_disconnected_recording(
     core: &Core,
     session_id: &str,
 ) -> Result<(), CommandError> {
+    finish_lost_microphone(core, session_id, MicOff::Lost)
+}
+
+/// A watched microphone sent only zeros (`mic_check::LiveWatch`): from its
+/// first moments (`heard_sound` false), or for a long stretch after it had
+/// sent sound (its mute switch was flipped while recording). Runs on the
+/// dictation worker; a no-op when `session_id` is no longer recording.
+pub(crate) fn finish_silent_recording(
+    core: &Core,
+    session_id: &str,
+    heard_sound: bool,
+) -> Result<(), CommandError> {
+    if heard_sound {
+        return finish_lost_microphone(core, session_id, MicOff::Silent);
+    }
     let parts = Parts::of(core);
+    let state = parts.backend;
+    if !is_active_session(parts, session_id)? {
+        return Ok(());
+    }
+    // Nothing but zeros so far: nothing to keep. Ends like a discard, with
+    // the error cue in place of the stop cue.
+    let Some(result) = state
+        .audio()?
+        .stop_session(session_id, StopReason::Cancelled)?
+    else {
+        return Ok(());
+    };
+    log::info!(
+        "Recording ended: session {} sent only zeros ({} ms); nothing to transcribe",
+        result.session_id,
+        result.duration_ms
+    );
+    state.incremental().discard(&result.session_id);
+    if result.is_transform {
+        state.discard_pending_transform();
+    }
+    emit_recording_lost(parts, &result);
+    if state.app_state()?.snapshot().status == AppStatus::Recording {
+        let snapshot = state.transition_app_state(AppEvent::CancelRecording)?;
+        parts.publish(&snapshot);
+    }
+    mic_check::announce(parts, MicOff::Silent);
+    Ok(())
+}
+
+fn is_active_session(parts: Parts, session_id: &str) -> Result<bool, CommandError> {
+    Ok(parts
+        .backend
+        .audio()?
+        .active_session_id()
+        .is_some_and(|active| active == session_id))
+}
+
+/// Ends a recording whose microphone went away (`off` is [`MicOff::Lost`])
+/// or went silent after sending sound ([`MicOff::Silent`]): at once, with
+/// the error cue and notification in place of the stop cue. What was
+/// captured before is kept: when it holds speech it is transcribed and saved
+/// to History, not pasted (the user is told so; they may have moved on, and
+/// a cut-off sentence is not what they meant to type); when it doesn't,
+/// nothing is saved. A no-op when the session already ended (the user
+/// stopped first, or a duplicate error callback slipped past the guard).
+fn finish_lost_microphone(core: &Core, session_id: &str, off: MicOff) -> Result<(), CommandError> {
+    let parts = Parts::of(core);
+    if !is_active_session(parts, session_id)? {
+        log::info!(
+            "The microphone of session {session_id} went away, but it was no longer recording"
+        );
+        return Ok(());
+    }
     let result = match stop_recording_with_reason(parts, StopReason::Disconnected, Some(session_id))
     {
         Ok(result) => result,
         Err(error) => {
             log::info!(
-                "Audio stream error for session {}, but it was no longer the active recording: {}",
+                "The microphone of session {} went away, but it was no longer the active recording: {}",
                 session_id,
                 error.message
             );
             return Ok(());
         }
     };
-
-    emit_recording_error(
-        parts.host.as_ref(),
-        CommandError::new(
-            "microphone_unavailable",
-            "The microphone stopped sending audio (it may have been unplugged or disabled). \
-             Anything captured was saved to your History (not pasted). Reconnect the mic and record again.",
-        ),
-    );
+    mic_check::announce(parts, off);
 
     // Stopping moved the state machine into Transcribing (valid audio) or Idle
-    // (too short). Finish the same way the manual-stop / timeout paths do, or
-    // the app stays stuck in Transcribing forever.
-    if result.status == RecordingResultStatus::TooShort {
-        crate::dictation::emit_dictation_empty(parts);
-    } else {
+    // (too short, already said why). Finish the same way the manual-stop /
+    // timeout paths do, or the app stays stuck in Transcribing forever.
+    if result.status != RecordingResultStatus::TooShort {
         crate::dictation::transcribe_recording(core, result)?;
     }
     Ok(())
@@ -821,7 +954,11 @@ fn stop_recording_with_reason(
             state.discard_pending_transform();
         }
     }
-    emit_recording_stopped(parts, &result);
+    if reason == StopReason::Disconnected {
+        emit_recording_lost(parts, &result);
+    } else {
+        emit_recording_stopped(parts, &result);
+    }
 
     let snapshot = state.app_state()?.snapshot();
     if snapshot.status == AppStatus::Stopping {
@@ -870,12 +1007,15 @@ fn recording_worker(
     silence_trim_enabled: bool,
     limits: StopLimits,
     mut incremental: Option<crate::incremental::WorkerLink>,
+    live: LiveSetup,
 ) -> Result<RecordingResult, CommandError> {
     let mut samples = Vec::<f32>::new();
     let mut last_level_emit = Instant::now()
         .checked_sub(LEVEL_EVENT_INTERVAL)
         .unwrap_or_else(Instant::now);
     let mut stop_policy = StopPolicy::new(limits, source_sample_rate);
+    let mut watch = mic_check::LiveWatch::new(live.watched, source_sample_rate);
+    let mut stall_reported = false;
     let stop_reason = loop {
         crossbeam_channel::select! {
             recv(control_rx) -> message => {
@@ -888,6 +1028,9 @@ fn recording_worker(
                 match message {
                     Ok(chunk) => {
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
+                        if let Some(signal) = watch.observe(&chunk.samples) {
+                            act_on_live_signal(&core, &info.session_id, signal, live.watched);
+                        }
                         if let Some(signal) = stop_policy.observe(&chunk.samples) {
                             act_on_stop_signal(&core, &info.session_id, signal, limits);
                         }
@@ -897,6 +1040,22 @@ fn recording_worker(
                         samples.extend(chunk.samples);
                     }
                     Err(_) => break stop_reason_after_stream_end(&control_rx),
+                }
+            }
+            // No audio and no error from the stream for this long: the
+            // microphone is gone (a driver that hung, a Bluetooth link that
+            // dropped without telling WASAPI). Ends like a disconnect.
+            default(mic_check::STALLED_AFTER) => {
+                if !stall_reported {
+                    stall_reported = true;
+                    log::error!(
+                        "Audio stream sent nothing for {:?}: session {} lost its microphone",
+                        mic_check::STALLED_AFTER,
+                        info.session_id
+                    );
+                    core.dictation_worker().send(DictationCommand::FinishDisconnected {
+                        session_id: info.session_id.clone(),
+                    });
                 }
             }
         }
@@ -909,10 +1068,14 @@ fn recording_worker(
             &chunk.samples,
             &mut last_level_emit,
         );
+        watch.observe(&chunk.samples);
         if let Some(link) = incremental.as_mut() {
             link.push_chunk(&chunk.samples);
         }
         samples.extend(chunk.samples);
+    }
+    if let Some(memory) = &live.memory {
+        memory.learn(&live.device_id, watch.observation());
     }
 
     if let Some(link) = incremental.take() {
@@ -1111,6 +1274,43 @@ impl StopPolicy {
             return Some(StopSignal::LongRecordingSilence);
         }
         None
+    }
+}
+
+/// Carries out a [`mic_check::LiveSignal`] from the recording worker. A stop
+/// is queued on the dictation worker, like [`act_on_stop_signal`]'s.
+fn act_on_live_signal(core: &Core, session_id: &str, signal: mic_check::LiveSignal, watched: bool) {
+    match signal {
+        mic_check::LiveSignal::Alive => {
+            if watched {
+                log::info!(
+                    "The microphone sent sound: playing the start cue for session {session_id}"
+                );
+                crate::sounds::play(core.backend(), crate::sounds::Cue::Start);
+            }
+        }
+        mic_check::LiveSignal::SilentFromStart => {
+            log::warn!(
+                "Session {session_id}: the microphone sent only zeros for its first {:?}; ending it",
+                mic_check::SILENT_START
+            );
+            core.dictation_worker()
+                .send(DictationCommand::FinishSilent {
+                    session_id: session_id.to_string(),
+                    heard_sound: false,
+                });
+        }
+        mic_check::LiveSignal::WentSilent => {
+            log::warn!(
+                "Session {session_id}: the microphone went to zeros for {:?} after sending sound; ending it",
+                mic_check::SILENT_STRETCH
+            );
+            core.dictation_worker()
+                .send(DictationCommand::FinishSilent {
+                    session_id: session_id.to_string(),
+                    heard_sound: true,
+                });
+        }
     }
 }
 
@@ -1323,24 +1523,36 @@ impl CaptureStream {
             } => {
                 Self::start_microphone(device, config, sample_format, chunk_tx, worker, session_id)
             }
-            #[cfg(feature = "e2e-audio")]
-            InputSource::TestClip(clip) => Self::start_test_clip(clip, chunk_tx),
+            #[cfg(any(test, feature = "e2e-audio"))]
+            InputSource::TestClip(clip) => {
+                Self::start_test_clip(clip, chunk_tx, worker, session_id)
+            }
         }
     }
 
-    /// Plays a test clip in place of the microphone (see `test_audio`).
-    #[cfg(feature = "e2e-audio")]
+    /// Plays a test clip in place of the microphone (see `test_audio`). A
+    /// clip whose microphone is unplugged reports it the way the cpal error
+    /// callback does ([`build_input_stream`]).
+    #[cfg(any(test, feature = "e2e-audio"))]
     fn start_test_clip(
         clip: crate::test_audio::Clip,
         chunk_tx: Sender<AudioChunk>,
+        worker: DictationWorker,
+        session_id: String,
     ) -> Result<Self, CommandError> {
         let (stop_tx, stop_rx) = bounded::<()>(1);
         let thread = thread::Builder::new()
             .name("scribe-e2e-audio".to_string())
             .spawn(move || {
-                crate::test_audio::play(&clip, &stop_rx, |samples| {
-                    chunk_tx.send(AudioChunk { samples }).is_ok()
-                })
+                crate::test_audio::play(
+                    &clip,
+                    &stop_rx,
+                    |samples| chunk_tx.send(AudioChunk { samples }).is_ok(),
+                    || {
+                        log::error!("Audio stream error: the test microphone was unplugged");
+                        worker.send(DictationCommand::FinishDisconnected { session_id });
+                    },
+                )
             })
             .map_err(|error| {
                 CommandError::new(
@@ -1647,8 +1859,9 @@ enum InputSource {
         config: StreamConfig,
         sample_format: SampleFormat,
     },
-    /// A WAV file, in builds made for the end-to-end tests only.
-    #[cfg(feature = "e2e-audio")]
+    /// A WAV file, in builds made for the end-to-end tests (and unit tests)
+    /// only.
+    #[cfg(any(test, feature = "e2e-audio"))]
     TestClip(crate::test_audio::Clip),
 }
 
@@ -1663,6 +1876,9 @@ struct OpenedInput {
     /// Another capture device has the same name, so which endpoint is
     /// which is a guess ([`DeviceCandidate::shares_its_name`]).
     shares_its_name: bool,
+    /// Whether this input is a microphone `mic_check::LiveWatch` may watch
+    /// and learn about (every real one; test audio only when it names one).
+    live_check: bool,
 }
 
 /// The endpoint whose mute switch the press-time check reads. When another
@@ -1687,11 +1903,28 @@ impl OpenedInput {
                 &mic_check::SystemMicState,
                 capture_endpoint(&self.info, self.shares_its_name),
             ),
-            #[cfg(feature = "e2e-audio")]
+            #[cfg(any(test, feature = "e2e-audio"))]
             InputSource::TestClip(clip) => {
                 mic_check::check_before_recording(&clip.simulated, CaptureEndpoint::Unknown)
             }
         }
+    }
+
+    /// Test audio standing in for a microphone.
+    #[cfg(any(test, feature = "e2e-audio"))]
+    fn from_clip(clip: crate::test_audio::Clip) -> Result<Self, CommandError> {
+        if clip.simulated.is_missing() {
+            return Err(no_microphone());
+        }
+        Ok(OpenedInput {
+            info: clip.microphone_info(),
+            fallback: false,
+            sample_rate: clip.sample_rate,
+            channels: 1,
+            shares_its_name: false,
+            live_check: clip.device.is_some(),
+            source: InputSource::TestClip(clip),
+        })
     }
 }
 
@@ -1700,17 +1933,7 @@ impl OpenedInput {
 fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError> {
     #[cfg(feature = "e2e-audio")]
     if let Some(clip) = crate::test_audio::clip_for_recording()? {
-        if clip.simulated.is_missing() {
-            return Err(no_microphone());
-        }
-        return Ok(OpenedInput {
-            info: clip.microphone_info(),
-            fallback: false,
-            sample_rate: clip.sample_rate,
-            channels: 1,
-            shares_its_name: false,
-            source: InputSource::TestClip(clip),
-        });
+        return OpenedInput::from_clip(clip);
     }
 
     let (candidate, fallback) = select_input_device(selected_mic_id)?;
@@ -1726,6 +1949,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
         sample_rate: config.sample_rate.0,
         channels: config.channels,
         shares_its_name: candidate.shares_its_name,
+        live_check: true,
         source: InputSource::Microphone {
             device: candidate.device,
             config,
@@ -2600,5 +2824,377 @@ mod tests {
         let fixture = Fixture::new();
         let error = test_clip_audio(&fixture.backend).unwrap_err();
         assert_eq!(error.code, "no_test_clip");
+    }
+}
+
+/// The hotkey, the dictation worker, the recording pipeline and the
+/// announcement, run for real on the engine (`TestCore::with_real_dictation`)
+/// with a clip standing in for the microphone, the way the user meets them:
+/// press the key, and what is heard and shown when.
+#[cfg(test)]
+mod live_check_end_to_end {
+    use std::{
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    use crate::{
+        app_state::AppStatus,
+        core::test_core::TestCore,
+        dictation_worker::{self, Intent},
+        events::CoreEvent,
+        host::HostCall,
+        sounds::{tests::played_for, Cue},
+    };
+
+    const RATE: u32 = 16_000;
+    const DEVICE: &str = "fifine";
+
+    struct Bench {
+        test: TestCore,
+        clip: PathBuf,
+        since: Instant,
+        calls_from: usize,
+        events_from: usize,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let test = TestCore::with_real_dictation();
+            let clip = test.dir.path().join("microphone.wav");
+            test.core.backend().audio().unwrap().test_clip = Some(clip.clone());
+            Self {
+                test,
+                clip,
+                since: Instant::now(),
+                calls_from: 0,
+                events_from: 0,
+            }
+        }
+
+        /// What the stand-in microphone sends from the next recording on.
+        fn microphone(&self, samples: &[f32], device: Option<&str>) {
+            write_wav(&self.clip, samples);
+            let named = PathBuf::from(format!("{}.device", self.clip.display()));
+            match device {
+                Some(device) => std::fs::write(named, device).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(named);
+                }
+            }
+        }
+
+        fn unplug_after_the_clip(&self, how: &str) {
+            std::fs::write(format!("{}.unplug", self.clip.display()), how).unwrap();
+        }
+
+        fn press(&self, intent: Intent) {
+            dictation_worker::submit(&self.test.core, intent);
+        }
+
+        fn status(&self) -> AppStatus {
+            self.test
+                .core
+                .backend()
+                .app_state()
+                .unwrap()
+                .status()
+                .clone()
+        }
+
+        fn wait_until(&self, what: &str, timeout_ms: u64, done: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn wait_idle(&self, timeout_ms: u64) {
+            self.wait_until("Idle", timeout_ms, || {
+                matches!(self.status(), AppStatus::Idle | AppStatus::Ready)
+                    && !self.test.core.dictation_worker().has_work()
+            });
+        }
+
+        fn wait_recording(&self) {
+            self.wait_until("Recording", 2_000, || self.status() == AppStatus::Recording);
+        }
+
+        /// Starts counting cues, notifications and events from now.
+        fn mark(&mut self) {
+            self.since = Instant::now();
+            self.calls_from = self.test.host.calls().len();
+            self.events_from = self.test.host.events().len();
+        }
+
+        /// The cues since [`Bench::mark`], each with ms after it.
+        fn cues(&self) -> Vec<(Cue, u128)> {
+            played_for(self.test.core.backend())
+                .into_iter()
+                .filter(|(_, at)| *at >= self.since)
+                .map(|(cue, at)| (cue, (at - self.since).as_millis()))
+                .collect()
+        }
+
+        fn cue_names(&self) -> Vec<Cue> {
+            self.cues().into_iter().map(|(cue, _)| cue).collect()
+        }
+
+        fn notifications(&self) -> Vec<String> {
+            self.test
+                .host
+                .calls()
+                .into_iter()
+                .skip(self.calls_from)
+                .filter_map(|call| match call {
+                    HostCall::Notify { title, .. } => Some(title),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn events(&self) -> Vec<&'static str> {
+            self.test
+                .host
+                .events()
+                .iter()
+                .skip(self.events_from)
+                .map(CoreEvent::name)
+                .collect()
+        }
+
+        /// Three short dictations from a working microphone, discarded:
+        /// Scribe learns it answers at once.
+        fn learn_working_microphone(&self) {
+            self.microphone(&room_noise(2_000), Some(DEVICE));
+            for _ in 0..crate::mic_check::LEARNED_AFTER {
+                self.press(Intent::Toggle);
+                self.wait_recording();
+                std::thread::sleep(Duration::from_millis(150));
+                self.press(Intent::Cancel);
+                self.wait_idle(3_000);
+            }
+            assert!(self
+                .test
+                .core
+                .backend()
+                .mic_memory()
+                .watches(&format!("e2e-test-audio:{DEVICE}")));
+        }
+    }
+
+    fn write_wav(path: &Path, samples: &[f32]) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for sample in samples {
+            writer
+                .write_sample((sample * i16::MAX as f32) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn zeros(ms: usize) -> Vec<f32> {
+        vec![0.0; RATE as usize * ms / 1_000]
+    }
+
+    /// A working microphone in a quiet room, about -60 dBFS: a few 16-bit
+    /// steps, never exact zeros for long, far below speech.
+    fn room_noise(ms: usize) -> Vec<f32> {
+        let mut state = 0x1234_5678_u32;
+        (0..RATE as usize * ms / 1_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * 1e-3
+            })
+            .collect()
+    }
+
+    /// The owner's report: a hardware mute switch on, he presses the toggle
+    /// key. Scribe must not play the start cue and record; it must end the
+    /// recording by itself within a fraction of a second, play only the
+    /// error cue, show one notification, and transcribe nothing.
+    #[test]
+    fn a_muted_microphone_plays_only_the_error_cue_soon_after_the_press() {
+        let mut bench = Bench::new();
+        bench.learn_working_microphone();
+        bench.microphone(&zeros(5_000), Some(DEVICE));
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_until("the error cue", 1_500, || !bench.cues().is_empty());
+        bench.wait_idle(1_000);
+
+        let cues = bench.cues();
+        assert_eq!(bench.cue_names(), [Cue::Error], "one sound, nothing else");
+        assert!(
+            cues[0].1 < 1_000,
+            "the error cue came {} ms after the press",
+            cues[0].1
+        );
+        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+        assert!(!bench.events().contains(&"scribe:dictation-empty"));
+
+        // Pressing again: the error cue again, the same notification is not
+        // stacked, and the second press of a toggle doesn't record either.
+        bench.press(Intent::Toggle);
+        bench.wait_until("the second error cue", 1_500, || bench.cues().len() == 2);
+        bench.wait_idle(1_000);
+        assert_eq!(bench.cue_names(), [Cue::Error, Cue::Error]);
+        assert_eq!(bench.notifications().len(), 1);
+    }
+
+    #[test]
+    fn hold_to_talk_on_a_muted_microphone_ends_while_held_and_the_release_does_nothing() {
+        let mut bench = Bench::new();
+        bench.learn_working_microphone();
+        bench.microphone(&zeros(5_000), Some(DEVICE));
+        bench.mark();
+
+        bench.press(Intent::StartHold);
+        bench.wait_until("the error cue", 1_500, || !bench.cues().is_empty());
+        bench.wait_idle(1_000);
+        std::thread::sleep(Duration::from_millis(300));
+        bench.press(Intent::Stop);
+        std::thread::sleep(Duration::from_millis(300));
+        bench.wait_idle(1_000);
+
+        assert_eq!(bench.cue_names(), [Cue::Error]);
+        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
+        assert!(!bench.events().contains(&"scribe:dictation-empty"));
+    }
+
+    #[test]
+    fn a_working_microphone_hears_the_start_cue_at_its_first_sound_and_keeps_recording() {
+        let mut bench = Bench::new();
+        bench.learn_working_microphone();
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_until("the start cue", 1_000, || !bench.cues().is_empty());
+        let cues = bench.cues();
+        assert_eq!(cues[0].0, Cue::Start);
+        assert!(cues[0].1 < 300, "the start cue waited {} ms", cues[0].1);
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(bench.status(), AppStatus::Recording, "never cut short");
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
+        assert!(bench.notifications().is_empty());
+    }
+
+    /// A microphone Scribe hasn't learned (or one with a noise gate) keeps
+    /// the old behavior: never cut short, and the check at the stop.
+    #[test]
+    fn an_unlearned_muted_microphone_is_told_at_the_stop() {
+        let mut bench = Bench::new();
+        bench.microphone(&zeros(5_000), Some("new-headset"));
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert_eq!(bench.status(), AppStatus::Recording);
+        bench.press(Intent::Toggle);
+        bench.wait_idle(5_000);
+
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop, Cue::Error]);
+        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_mute_switch_flipped_mid_recording_ends_it_with_the_error_cue() {
+        let mut bench = Bench::new();
+        bench.learn_working_microphone();
+        let mut audio = room_noise(500);
+        audio.extend(zeros(4_000));
+        bench.microphone(&audio, Some(DEVICE));
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_until("the error cue", 4_000, || {
+            bench.cue_names().contains(&Cue::Error)
+        });
+        bench.wait_idle(3_000);
+        let cues = bench.cues();
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Error], "no stop cue");
+        // 0.5 s of sound, then 1.5 s of zeros, plus a little scheduling.
+        assert!(
+            (1_900..3_000).contains(&cues[1].1),
+            "after {} ms",
+            cues[1].1
+        );
+        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
+        // Nothing was said before the mute: nothing is saved.
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn an_unplugged_microphone_ends_the_recording_at_once_with_the_error_cue() {
+        for how in ["error", "stall"] {
+            let mut bench = Bench::new();
+            bench.microphone(&room_noise(500), None);
+            bench.unplug_after_the_clip(how);
+            bench.mark();
+
+            bench.press(Intent::Toggle);
+            bench.wait_until("the error cue", 5_000, || {
+                bench.cue_names().contains(&Cue::Error)
+            });
+            bench.wait_idle(3_000);
+            let cues = bench.cues();
+            assert_eq!(
+                bench.cue_names(),
+                [Cue::Start, Cue::Error],
+                "{how}: no stop cue"
+            );
+            let limit = if how == "error" {
+                1_200
+            } else {
+                500 + 3_000 + 700
+            };
+            assert!(cues[1].1 < limit, "{how}: after {} ms", cues[1].1);
+            assert_eq!(
+                bench.notifications(),
+                ["Scribe lost your microphone"],
+                "{how}"
+            );
+            assert!(!bench.events().contains(&"scribe:dictation-empty"), "{how}");
+            assert!(bench
+                .test
+                .core
+                .backend()
+                .last_transcript()
+                .unwrap()
+                .is_none());
+        }
     }
 }
