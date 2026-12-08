@@ -332,24 +332,52 @@ function Tray-Rect {
   $v = $rect.Split(",") | ForEach-Object { [int]$_ }
   [ordered]@{ x = $v[0]; y = $v[1]; w = $v[2]; h = $v[3] }
 }
-# The icon as the taskbar draws it: its button in the taskbar's UI
-# Automation tree, named after the icon's tooltip ("Scribe Dev - Idle...").
-# On this Windows (Server 2025, build 26100) the place Shell_NotifyIconGetRect
-# reports is one icon to the left of the drawn one, over the "Show hidden
-# icons" arrow, so a click goes where the taskbar drew the icon.
-function Tray-Button {
-  $bar = [W]::FindWindow("Shell_TrayWnd", $null)
-  if ($bar -eq [IntPtr]::Zero) { return $null }
-  foreach ($e in (All-Els $bar)) {
+# The icon as the taskbar draws it: a button in Explorer's UI Automation
+# tree named after the icon's tooltip ("Scribe Dev - Idle..."). Windows 11
+# puts a new app's icon under "Show Hidden Icons", and for such an icon
+# Shell_NotifyIconGetRect reports the place of that arrow (seen on Server
+# 2025, build 26100), so the icon is looked for where a person looks: on
+# the taskbar, then in the flyout the arrow opens with a real click.
+function Named-Button($root) {
+  foreach ($e in (All-Els $root)) {
     try {
       if ($e.Current.Name.StartsWith("$($script:appName) - ")) {
         $b = $e.Current.BoundingRectangle
-        if ($b.Width -gt 0) { return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height; name = $e.Current.Name; type = $e.Current.ControlType.ProgrammaticName } }
+        if ($b.Width -gt 0 -and -not $e.Current.IsOffscreen) { return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height; name = $e.Current.Name; type = $e.Current.ControlType.ProgrammaticName } }
       }
     } catch {}
   }
   $null
 }
+function Explorer-Pid { $q = [uint32]0; [void][W]::GetWindowThreadProcessId([W]::FindWindow("Shell_TrayWnd", $null), [ref]$q); $q }
+# Explorer's other top-level windows on screen (the hidden icons flyout is one).
+function Explorer-Popups {
+  $pid0 = [int](Explorer-Pid); $bar = [W]::FindWindow("Shell_TrayWnd", $null).ToInt64()
+  @($UIA::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) | Where-Object {
+    try { $_.Current.ProcessId -eq $pid0 -and $_.Current.NativeWindowHandle -ne $bar -and -not $_.Current.IsOffscreen -and $_.Current.ClassName -notin @("Progman", "WorkerW", "Shell_SecondaryTrayWnd") } catch { $false } })
+}
+function Tray-Button([bool]$open = $true) {
+  $bar = [W]::FindWindow("Shell_TrayWnd", $null)
+  if ($bar -eq [IntPtr]::Zero) { return $null }
+  $b = Named-Button $bar
+  if ($b) { $b.where = "on the taskbar"; return $b }
+  foreach ($w in (Explorer-Popups)) { $b = Named-Button $w; if ($b) { $b.where = "under Show Hidden Icons ($($w.Current.ClassName))"; return $b } }
+  if (-not $open) { return $null }
+  $arrow = foreach ($e in (All-Els $bar)) { try { if ($e.Current.Name -eq "Show Hidden Icons") { $e; break } } catch {} }
+  if (-not $arrow) { return $null }
+  $a = $arrow.Current.BoundingRectangle
+  Click-At ([int]($a.X + $a.Width / 2)) ([int]($a.Y + $a.Height / 2))
+  try {
+    Wait-Until "the hidden icons" {
+      foreach ($w in (Explorer-Popups)) { $b = Named-Button $w; if ($b) { $b.where = "under Show Hidden Icons ($($w.Current.ClassName))"; return $b } }
+    } 5
+  } catch {
+    Log "after a click on Show Hidden Icons, Explorer shows: $((Explorer-Popups | ForEach-Object { "$($_.Current.ClassName) '$($_.Current.Name)'" }) -join '; ')"
+    $null
+  }
+}
+# Closes the hidden icons flyout if it is open.
+function Close-Overflow { if (@(Explorer-Popups).Count) { Press-Key 0x1B; Start-Sleep -Milliseconds 300 } }
 function Menu-Window { [W]::FindClass([uint32]$script:proc.Id, "#32768", $true) }
 # Opens the icon's menu as a person does: a real right-click on the icon.
 # When the icon cannot be clicked (the taskbar shows no button for it), the
@@ -402,6 +430,7 @@ function Invoke-TrayItem([string]$name) {
   if (-not $item) { Close-Menu; throw "the tray menu has no item '$name'" }
   Click-At ($item.x + [int]($item.w / 2)) ($item.y + [int]($item.h / 2))
   try { Wait-Until "the menu to close" { (Menu-Window) -eq [IntPtr]::Zero } 5 | Out-Null } catch { Close-Menu; throw "the menu stayed open after a click on '$name'" }
+  Close-Overflow
   Log "tray menu: clicked '$name' (menu opened by $($script:menuBy))"
 }
 
@@ -503,26 +532,25 @@ try {
   }
 
   # ---- T: the tray -------------------------------------------------------------
-  Try-Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" {
+  Try-Check "T" "icon" "The tray icon is registered with Windows and shown in the notification area" {
     $tray = Tray-Window
     $script:trayId = if ($tray -ne [IntPtr]::Zero) { Tray-Id $tray } else { 0 }
     $r = Tray-Rect
-    $bar = New-Object W+RECT; [void][W]::GetWindowRect([W]::FindWindow("Shell_TrayWnd", $null), [ref]$bar)
-    $button = Tray-Button
     $taskbarTree = foreach ($e in (All-Els ([W]::FindWindow("Shell_TrayWnd", $null)))) { try { $b = $e.Current.BoundingRectangle; "{0} | '{1}' | {2},{3} {4}x{5}" -f $e.Current.ControlType.ProgrammaticName, ($e.Current.Name -replace "`r?`n", ' / '), $b.X, $b.Y, $b.Width, $b.Height } catch {} }
     Set-Content (Join-Path $out "taskbar-tree.txt") $taskbarTree -Encoding utf8
-    $inBar = $button -and $button.x -ge $bar.L -and $button.y -ge $bar.T -and ($button.x + $button.w) -le $bar.R -and ($button.y + $button.h) -le $bar.B
-    $report.tray = [ordered]@{ window = $tray.ToInt64(); id = $script:trayId; windowsRect = $r; button = $button; taskbar = "$($bar.L),$($bar.T),$($bar.R - $bar.L),$($bar.B - $bar.T)"; buttonInTaskbar = [bool]$inBar; shellSays = $script:trayLine }
+    $button = Tray-Button
+    $report.tray = [ordered]@{ window = $tray.ToInt64(); id = $script:trayId; windowsRect = $r; button = $button; shellSays = $script:trayLine }
     $evidence = "tray window 0x$('{0:x}' -f $tray.ToInt64()); Windows knows icon number $($script:trayId) of it"
-    $evidence += if ($r) { " and says it is at $($r.x),$($r.y) ($($r.w)x$($r.h))" } else { ", but not where it is" }
+    $evidence += if ($r) { " and reports $($r.x),$($r.y) ($($r.w)x$($r.h))" } else { ", but not where it is" }
     if ($button) {
-      # The notification area around the drawn icon, as a person sees it.
-      $bmp = [Px]::Grab([math]::Max(0, $button.x - 120), [math]::Max(0, $button.y - 8), 240 + $button.w, $button.h + 16)
+      # The icon and what is around it, as a person sees it.
+      $bmp = [Px]::Grab([math]::Max(0, $button.x - 120), [math]::Max(0, $button.y - 40), 240 + $button.w, $button.h + 80)
       $bmp.Save((Join-Path $out "tray-icon.png"), [Drawing.Imaging.ImageFormat]::Png)
       $bmp.Dispose()
-      $evidence += "; the taskbar draws it as $($button.type) '$($button.name -replace "`r?`n", ' / ')' at $($button.x),$($button.y) ($($button.w)x$($button.h)), inside the taskbar: $([bool]$inBar)"
-    } else { $evidence += "; the taskbar has no button named '$($script:appName) - ...'" }
-    Check "T" "icon" "The tray icon is registered with Windows and drawn in the taskbar" (Verdict ($r -and $inBar -and $script:trayLine.StartsWith("The tray icon is in place at"))) "$evidence; the shell's log: '$($script:trayLine)'"
+      $evidence += "; shown $($button.where) as $($button.type) '$($button.name -replace "`r?`n", ' / ')' at $($button.x),$($button.y) ($($button.w)x$($button.h))"
+    } else { $evidence += "; no button named '$($script:appName) - ...' on the taskbar or under Show Hidden Icons" }
+    Close-Overflow
+    Check "T" "icon" "The tray icon is registered with Windows and shown in the notification area" (Verdict ($r -and $button -and $script:trayLine.StartsWith("The tray icon is in the notification area"))) "$evidence; the shell's log: '$($script:trayLine)' (picture: tray-icon.png)"
   }
   Try-Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" {
     $menu = Open-TrayMenu $false
@@ -533,7 +561,7 @@ try {
     Set-Content (Join-Path $out "tray-menu.txt") ($items | ForEach-Object { "$($_.name) | checked: $($_.checked) | $($_.x),$($_.y) $($_.w)x$($_.h)" }) -Encoding utf8
     $r = New-Object W+RECT; [void][W]::GetWindowRect($menu, [ref]$r)
     $bmp = [Px]::Grab($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); $bmp.Save((Join-Path $out "tray-menu.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-    Close-Menu; Shot-Screen "after-menu"
+    Close-Menu; Close-Overflow; Shot-Screen "after-menu"
     $byClick = $script:menuBy -eq "a right-click on the icon"
     $ok = $byClick -and (($names -join "|") -eq ($MENU -join "|")) -and $launch -and -not $launch.checked
     Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" (Verdict $ok) "opened by $($script:menuBy); the menu says: $($names -join ', '); Launch at startup ticked: $($launch.checked)"
@@ -709,8 +737,12 @@ try {
       $bmp = [Px]::Grab([math]::Max(0, $at.x - 120), [math]::Max(0, $at.y - 8), 240 + $at.w, $at.h + 16)
       $bmp.Save((Join-Path $out "tray-after-quit.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     }
-    $buttonGone = $true
-    try { Wait-Until "the icon's button to leave the taskbar" { -not (Tray-Button) } 10 | Out-Null } catch { $buttonGone = $false }
+    # Looked for as before, the hidden icons opened again with a click.
+    Start-Sleep -Seconds 1
+    Close-Overflow
+    $still = Tray-Button
+    Close-Overflow
+    $buttonGone = -not $still
     $ok = ($code -eq 0) -and $text.Contains("The tray icon is removed") -and $text.Contains("The native shell exited (0)") -and $gone -and $buttonGone -and -not $text.Contains("PANIC")
     Check "T" "quit" "Quit from the tray menu ends the shell cleanly and takes the icon away" (Verdict $ok) "exit code $code; Windows still knows icon number $($script:trayId): $(-not $gone); the taskbar still draws it: $(-not $buttonGone); the log says the icon was removed and the shell exited (0): $($text.Contains('The tray icon is removed') -and $text.Contains('The native shell exited (0)')) (pictures: tray-icon.png before, tray-after-quit.png after)"
   }

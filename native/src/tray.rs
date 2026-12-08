@@ -138,10 +138,12 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     // `tray-icon` goes on without an error when Windows refuses the icon (it
-    // adds it again when a taskbar starts), so ask Windows where it is.
+    // adds it again when a taskbar starts), so ask Windows where it is. For
+    // an icon under "Show hidden icons" (where Windows 11 puts a new app's
+    // icon) Windows reports the place of that arrow.
     match icon.rect() {
         Some(rect) => log::info!(
-            "The tray icon is in place at {:.0},{:.0} ({}x{})",
+            "The tray icon is in the notification area (Windows reports {:.0},{:.0}, {}x{})",
             rect.position.x,
             rect.position.y,
             rect.size.width,
