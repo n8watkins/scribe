@@ -819,6 +819,14 @@ export function stopDictation(): Promise<void> {
   return invoke("stop_dictation");
 }
 
+/** Shows or hides the floating pill (called from the pill's own window)
+ * without activating it, so the app being dictated into keeps the
+ * foreground: on Windows a plain `show()` activates the window, and a game in
+ * full screen minimizes when it loses activation (src-tauri/src/pill_window.rs). */
+export function setPillVisible(visible: boolean): Promise<void> {
+  return invoke("set_pill_visible", { visible });
+}
+
 export function cancelRecording(): Promise<void> {
   return invoke("cancel_recording");
 }

@@ -6,12 +6,26 @@
 //! The only module of the crate that may use unsafe code.
 #![allow(unsafe_code)]
 
-use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SendMessageW,
-    SetForegroundWindow, ShowWindow, WM_DPICHANGED,
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint,
+};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+    IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+use crate::place::Rect;
 
 /// Says `text` in a message box and waits for the user to close it. A
 /// release build has no console, so this is the only way a refusal to start
@@ -124,4 +138,209 @@ pub fn is_visible(window: Hwnd) -> bool {
 pub fn is_foreground(window: Hwnd) -> bool {
     // SAFETY: takes no arguments.
     unsafe { GetForegroundWindow() == window.raw() }
+}
+
+/// The extended style bits the pill always has, and the one it never has.
+const PILL_EX_ON: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+const PILL_EX_OFF: u32 = WS_EX_APPWINDOW;
+
+/// The pill's extended style made from any other.
+fn pill_ex_style(style: u32) -> u32 {
+    (style | PILL_EX_ON) & !PILL_EX_OFF
+}
+
+/// The id of the pill's subclass (`SetWindowSubclass`).
+const PILL_SUBCLASS: usize = 0x5343_5250;
+
+/// Keeps the pill's extended style whatever else sets one: winit writes
+/// the whole extended style again from its own flags whenever one of them
+/// changes (`WindowFlags::apply_diff`), which dropped the tool window and
+/// no-activate bits and put the pill in the taskbar. Every change of the
+/// extended style passes through `WM_STYLECHANGING`, where it is corrected.
+unsafe extern "system" fn keep_pill_style(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+        // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
+        // Windows will apply once this returns.
+        let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        let kept = pill_ex_style(change.styleNew);
+        if kept != change.styleNew {
+            log::debug!(
+                "Kept the pill's style: {:#x} was asked for, {kept:#x} is set",
+                change.styleNew
+            );
+        }
+        change.styleNew = kept;
+    }
+    if message == WM_NCDESTROY {
+        // SAFETY: the subclass was set on this window with this procedure and id.
+        unsafe { RemoveWindowSubclass(hwnd, Some(keep_pill_style), PILL_SUBCLASS) };
+    }
+    // SAFETY: passes the message on to the window's own procedure.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// The pill's window style (`spikes/slint-trial`, RESULTS.md, "The pill"):
+/// never in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`, no
+/// `WS_EX_APPWINDOW`), never activated by a click (`WS_EX_NOACTIVATE`),
+/// always on top, and no Windows 11 rounding on top of the pill's own. The
+/// style is kept from then on (`keep_pill_style`).
+pub fn style_pill(window: Hwnd) {
+    let corners: i32 = DWMWCP_DONOTROUND;
+    // SAFETY: the handle is a live window of this process's UI thread, on
+    // which this runs; `corners` outlives the call that reads it, whose size
+    // is given; the subclass procedure lives as long as the program.
+    unsafe {
+        if SetWindowSubclass(window.raw(), Some(keep_pill_style), PILL_SUBCLASS, 0) == 0 {
+            log::warn!("The pill's style cannot be kept: it was not subclassed");
+        }
+        let style = GetWindowLongPtrW(window.raw(), GWL_EXSTYLE);
+        let wanted = pill_ex_style(style as u32) as isize;
+        SetWindowLongPtrW(window.raw(), GWL_EXSTYLE, wanted);
+        SetWindowPos(
+            window.raw(),
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        DwmSetWindowAttribute(
+            window.raw(),
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&raw const corners).cast(),
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// The window's extended style, for the log.
+pub fn ex_style(window: Hwnd) -> isize {
+    // SAFETY: as `show_inactive`.
+    unsafe { GetWindowLongPtrW(window.raw(), GWL_EXSTYLE) }
+}
+
+/// Moves and sizes in one call (physical pixels), topmost, never activating.
+pub fn set_bounds(window: Hwnd, r: Rect) {
+    // SAFETY: as `show_inactive`.
+    unsafe {
+        SetWindowPos(
+            window.raw(),
+            HWND_TOPMOST,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Moves without sizing (physical pixels), topmost, never activating.
+pub fn move_to(window: Hwnd, x: i32, y: i32) {
+    // SAFETY: as `show_inactive`.
+    unsafe {
+        SetWindowPos(
+            window.raw(),
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE,
+        );
+    }
+}
+
+/// The window's outer rectangle, in physical pixels.
+pub fn bounds(window: Hwnd) -> Rect {
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: as `show_inactive`; `r` is a valid RECT that outlives the call.
+    unsafe {
+        GetWindowRect(window.raw(), &raw mut r);
+    }
+    Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    }
+}
+
+/// The scale of the monitor the window is on (1.0 at 96 DPI).
+pub fn scale(window: Hwnd) -> f32 {
+    // SAFETY: as `show_inactive`.
+    let dpi = unsafe { GetDpiForWindow(window.raw()) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+/// Where the mouse is, in physical screen pixels.
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: `p` is a valid POINT that outlives the call.
+    unsafe {
+        GetCursorPos(&raw mut p);
+    }
+    (p.x, p.y)
+}
+
+fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
+    // SAFETY: MONITORINFO is plain data, valid when zeroed.
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: `monitor` came from Windows; `info` is sized and outlives the call.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    let r = info.rcMonitor;
+    Some(Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    })
+}
+
+/// Every monitor's full rectangle (what Tauri's `availableMonitors` reports).
+pub fn monitors() -> Vec<Rect> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `Vec` below, alive and not otherwise borrowed
+        // while Windows calls back during `EnumDisplayMonitors`.
+        let list = unsafe { &mut *(data as *mut Vec<Rect>) };
+        if let Some(r) = monitor_rect(monitor) {
+            list.push(r);
+        }
+        1
+    }
+    let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: the callback only runs during this call, while `list` lives.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(each),
+            (&raw mut list) as LPARAM,
+        );
+    }
+    list
+}
+
+/// The primary monitor's rectangle (`currentMonitor` for a window that was
+/// never placed).
+pub fn primary_monitor() -> Option<Rect> {
+    // SAFETY: takes a point by value.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    monitor_rect(monitor)
 }

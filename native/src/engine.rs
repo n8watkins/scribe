@@ -56,6 +56,13 @@ fn failed(what: &str, error: impl std::fmt::Display) -> StartError {
 /// `Core::shutdown` once on its way out.
 pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     let dyn_host: Arc<dyn Host> = host.clone();
+    // The test-only audio input in place of the microphone, for the hands-off
+    // dictation run on a CI runner (`scripts/dictation.ps1`): compiled in
+    // only with the `e2e-audio` feature, and on only in the Dev flavor with
+    // `SCRIBE_E2E_AUDIO_WAV` set (`scribe_core::test_audio`), as in the
+    // Tauri shell's setup.
+    #[cfg(feature = "e2e-audio")]
+    scribe_core::test_audio::activate(dyn_host.as_ref());
     let paths = host.paths().clone();
     let data_dir = paths.data_dir().to_path_buf();
     let cache_dir = paths.cache_dir().to_path_buf();
@@ -213,7 +220,10 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
         log::info!("Global hotkeys are off in this copy (start it with --hotkeys)");
     }
 
-    // What the window shows before the first event: the last dictation.
+    // What the window and the tray show before the first event: the last
+    // dictation, and the stored "Launch at startup".
+    host.state()
+        .set_launch_at_startup(settings.launch_at_startup);
     match core.backend().last_transcript() {
         Ok(Some(transcript)) => host.state().set_last_transcript(transcript.text),
         Ok(None) => {}

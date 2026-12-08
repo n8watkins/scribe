@@ -95,6 +95,8 @@ The tray menu has 8 items, and the trial had only the icon.
 Both are driven by real dictation.
 The owner sees a hands-off test of real dictation with no web view, and the first true idle memory figure.
 
+Status: built in one lane (pull request #217) and proven on a hosted Windows runner; the hands-on checks a runner cannot do are listed under "Stage 2 results".
+
 ### Stage 3: the main window frame
 
 - Custom title bar, sidebar (4 groups and 14 pages, plus Developer), settings search, close to tray, saved window size, pop-up dialogs, and destroying the window on close so its memory returns.
@@ -210,8 +212,8 @@ What keeping two interfaces costs afterwards:
 
 ## What is not known
 
-- True idle memory with the engine in the process.
-  Stage 2's measurement settles it.
+- True idle memory with the engine in the process on the owner's PC.
+  Stage 2 measured it on a runner ("Stage 2 results", "Memory"); his PC's figure comes with the Stage 6 checklist.
 - Whether Scribe Dev 0.16.4-75 includes the native updater (#195).
   The build's commit settles it.
 - How many of the 84 commands the native shell needs.
@@ -324,3 +326,107 @@ The window job is a gate (it fails when a keyboard, text entry, scaling or memor
 ### Not checked
 
 Narrator or NVDA by ear; Asian input methods; a real move between monitors with different scales, and a real 125, 150 or 200 percent display; a list with thousands of rows (History needs one that builds only the rows in view) and rows with their own buttons; which font today's app shows on the owner's PC; memory on the owner's PC and with a model loaded; the five other themes on Windows.
+
+## Stage 2 results (2026-12-08)
+
+The floating pill and the tray were built in `native/` on the real engine (pull request #217) and proven with real dictation on a GitHub-hosted Windows runner (Windows Server 2025, build 26100), never on the owner's PC.
+The job is "Native proofs, dictation (Windows)" in `.github/workflows/native-proofs.yml`; it runs `native/scripts/dictation.ps1` and uploads `report.json`, pictures, the accessibility trees and the shell's logs as the `native-proofs-dictation` artifact.
+There is no web view in the process: the shell is the Slint exe, and the speech engine runs in `whisper-server` beside it, as in an installed Scribe.
+The figures below are from run 48012726438 of that job (head `de7f661`), where all 19 checks passed; every check has its evidence in the artifact.
+
+### How the run works
+
+The release exe is built with the test-only audio input (`--features e2e-audio`, as the Windows end-to-end job builds the Tauri app), so a recording reads the JFK clip (`app/src-tauri/tests/fixtures/jfk.wav`) instead of a microphone.
+The default speech model (Whisper Small English, checked against the catalog's SHA-256) does the transcribing.
+The shell starts as at sign-in (`--minimized`), in a data folder of its own.
+A stand-in app (`app/e2e/windows/target.ps1`) holds the focus and receives the pasted words.
+Dictations are started and stopped by a second launch's `toggle`, as a hotkey helper or a shortcut does, and from the tray menu.
+Clicks, drags and key presses are real input (SendInput); the pill, the menu and the taskbar are read back through Windows and UI Automation; a thread samples the foreground window every 50 ms while dictations run.
+
+### Dictation: pass (2 of 2 checks)
+
+- Whisper transcribed the clip, the pill showed "Transcribed" with the words and Copy, and the words were pasted into the stand-in app, which kept the focus.
+- Three dictations from `toggle` and one from the tray menu all ended in a transcript.
+
+### The pill: pass (9 of 9 checks)
+
+- It shows for a dictation as a tool window that is never activated and is always on top (extended style `0x08000198`: tool window, no-activate, topmost, no app window), and the stand-in app keeps the focus.
+- Recording in the default text layout: 320 by 80 px, the amber waveform moving with the clip, "Listening..." and then the live words.
+- The confirmation: "Transcribed", Copy and the transcript, the window fitted to the three lines (320 by 110 px), and gone after its 8 seconds.
+- Copy puts the transcript on the clipboard and says "Copied", and the focus stays.
+- A click on the pill stops the dictation, and the focus stays.
+- A drag moves it by exactly the mouse's 120 by 60 px without stopping the dictation, and saves the spot; the next start puts the pill there.
+- In three dictations the pill never took the foreground.
+
+### The tray: pass (6 of 6 checks)
+
+- The icon is registered with Windows and shown in the notification area.
+  A new app's icon goes under "Show Hidden Icons" on Windows 11 and Server 2025, so the run opens that flyout with a click, as a person does, and finds the icon by its tooltip ("Scribe Dev - Idle" and the speech model line).
+- A real right-click on it opens the menu with the eight items in today's order, "Launch at startup" unticked.
+- Start Dictation and Stop Dictation, chosen with real clicks, start and stop a dictation; Open Scribe brings the window to the front.
+- Ticking "Launch at startup" is refused before the switch and the tick goes back.
+- Quit ends the shell with exit code 0, and the icon is gone from Windows and from the flyout.
+
+### Memory
+
+These are a runner's figures, not the owner's PC's.
+Private working set is Task Manager's "Memory" column; private bytes (commit) is larger.
+They are the shell's own process; the speech engine (`whisper-server`, with the model loaded) is a process of its own and is listed apart, never added in.
+
+| When | Private working set | Private bytes (commit) | `whisper-server` (private working set) |
+| --- | --- | --- | --- |
+| Started as at sign-in: engine and tray, no window, pill never made | 8.63 MB | 10.12 MB | 289.6 MB |
+| Recording, the pill drawing the waveform | 11.70 MB | 14.07 MB | 289.6 MB |
+| Idle again after three dictations, the pill made and hidden | 10.16 MB | 12.58 MB | 344.5 MB |
+
+Over the seven runs of this job on this pull request the idle figure (private working set) stayed between 8.60 and 8.72 MB, and over the six that got that far the figure after three dictations was between 8.88 and 10.92 MB.
+Recording with the pill on screen costs about 3 MB; idle again, with the pill made and hidden and three dictations behind it, the shell stays 0.3 to 2.2 MB above its first idle figure.
+The earlier lane's single idle figure (8.71 MB and 10.11 MB) is in the same range.
+The idle figure is about four times Stage 1c's 2.2 MB: this build adds the tray icon and its menu, the test audio input and a loaded model to talk to, and the run did not measure those apart.
+
+### What the runs found
+
+- **The tray icon was never missing.**
+  The previous round's "no tray icon" came from the run asking Windows about icon number 1: `tray-icon` takes the icon's number from the counter it also numbers icon ids from, so the first icon is number 2.
+  Asked about number 2, Windows knew the icon from the first second.
+- **Windows reports the "Show Hidden Icons" arrow's place for a hidden icon.**
+  Every run's icon was under the arrow, and `Shell_NotifyIconGetRect` returned the arrow's rectangle; a right-click there opens nothing of Scribe's.
+  The shell's log now says "The tray icon is in the notification area (Windows reports ...)" instead of calling that place the icon's.
+- **winit put the pill in the taskbar.**
+  winit writes the whole extended style again from its own flags whenever one of them changes, which dropped the tool window and no-activate bits and added the app window bit.
+  The pill's window is now subclassed so every change of its extended style keeps those bits (`native/src/win.rs`).
+  One run after that still saw the pill shown with winit's style; why was not found (that run did not yet log every pill window and every correction).
+  The style is now also set again before every show, the log records the style each show leaves, and later runs saw no rewrite at all.
+- **One line of live text made the pill 82 px tall, where today's is 80.**
+  Slint rounds a text's height up to a whole pixel and the browser rounds `offsetHeight` to the nearest, and the line height depended on the font's metrics.
+  Every line is now CSS's 17.4 px in any font, and the window is sized from the browser's rounding.
+- **The confirmation stayed 150 px tall for a three-line transcript.**
+  The pill measured its text before the window had its text layout's width (at 158 px wide the transcript is six lines) and did not measure again.
+  It now fits itself again whenever its text's height changes.
+- **The "Launch at startup" tick stayed on after a refused change.**
+  The menu flips the tick itself, and a refusal changes nothing the tray follows; the tick is now set back from the stored value once the change is done or refused.
+- **A tray menu left open stops the pill from appearing.**
+  While the menu is open, the shell's UI thread is in the menu's own message loop (`TrackPopupMenu`), and the pill was not made until the menu closed; the dictation itself ran and pasted.
+  A person closes the menu by choosing an item or clicking elsewhere; the run had left one open, which Esc could not reach when the menu was opened without the foreground.
+  Today's app was not checked for the same.
+
+### Differences from today's pill and tray
+
+Recorded in `docs/PARITY.md` (the pill and tray rows) and `native/README.md` ("Known gaps"):
+
+- The pill has no hover tooltip; its words are the accessible description instead.
+- The pill saves its position after a drag only, where the Tauri pill also saves the moves it makes to grow upward.
+- When the engine cannot copy a transcript the pill logs it; the Tauri pill falls back to the web view's clipboard.
+- Until the switch, "Launch at startup" cannot be ticked on, the tick is not re-read from Windows' Startup apps switch when the mouse comes over the icon, and Open History and Settings open the one window there is.
+
+### Not checked
+
+- Anything on the owner's PC: memory, the look of the pill over his desktop and wallpaper (transparency, the rounded corners and the shadow), and the icon in his taskbar.
+- A real microphone: the run reads a WAV clip.
+- The hotkeys: the run starts dictations with `toggle` and the tray, and the shell registers hotkeys only with `--hotkeys`.
+- Narrator reading the pill; a drag between monitors with different scales; a display above 100 percent.
+- The pill's other display modes (dot and bar) on Windows; the headless test covers all 13 states.
+- A left click on the icon (it opens Scribe in the code), "Paste Last Transcript", the tooltip as a person sees it on hover, and the menu with the icon promoted onto the taskbar.
+
+A hands-on check on a real PC needs the native exe started with a data folder of its own (`native/README.md`, "It runs only in a data folder of its own") and `--hotkeys`, a microphone, and the owner at the keyboard for a few dictations into Notepad: watching that the pill appears without taking the focus, looks like today's over his wallpaper, can be dragged and copied from, and that the tray icon's menu works from where Windows put it.
+It belongs in the Stage 6 checklist.

@@ -39,10 +39,18 @@ path = "src/lib.rs"
 name = "scribe-native"
 path = "src/main.rs"
 
+[features]
+# The test-only audio input (a WAV file in place of the microphone) for the
+# hands-off dictation run on a CI runner (scripts/dictation.ps1). As in the
+# Tauri app, no build anybody runs turns it on.
+e2e-audio = ["scribe-core/e2e-audio"]
+
 [dependencies]
 scribe-core = { path = "../crates/scribe-core" }
 scribe-desktop = { path = "../crates/scribe-desktop" }
 log = "0.4"
+# Settings patches (the pill's saved position), as the engine takes them.
+serde_json = "1"
 # The folders an installed Scribe uses, which this shell refuses to run in
 # (src/data_folder.rs). The engine's major.
 dirs = "7"
@@ -59,15 +67,27 @@ slint = { version = "=1.19.1", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
-# Showing and hiding the window without taking the focus (src/win.rs).
+# Showing and hiding the window without taking the focus, and the pill's
+# never-activated tool window, placement and monitors (src/win.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The tray icon and its menu (src/tray.rs): the version the Slint trial
+# used, without its Linux pieces.
+tray-icon = { version = "=0.27.0", default-features = false }
+# The tray icon's picture, the app's own 32 px icon (the gallery's version).
+png = "0.18.1"
 
 [dev-dependencies]
 tempfile = "3"
 serde_json = "1"
+# Engine events with a time in them (src/pill.rs tests); the engine's major.
+chrono = "0.4"
 # Key names for the host's hotkey tests (the engine's version).
 global-hotkey = "0.8"
 # The proof screen's picture (tests/proof_picture.rs); the gallery's version.
