@@ -282,7 +282,7 @@ ${glance}
 </section>
 
 <section id="look-notes"><h2>Proof A in words: what Windows changed</h2>
-${list(LOOK_NOTES.summary(results, { l100, l150, fontsWeb, fontsKit, LINUX_ROUNDS }))}
+${list(LOOK_NOTES.summary(results, { l100, l150, fontsWeb, fontsKit, machine, LINUX_ROUNDS }))}
 </section>
 
 <section id="keyboard"><h2>Proof B in detail: what UI Automation reports</h2>

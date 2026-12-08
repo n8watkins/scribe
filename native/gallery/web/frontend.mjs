@@ -207,3 +207,25 @@ export async function drawnFont(page, selector) {
   }, [...new Set(fonts.map((f) => f.familyName))]);
   return { ...measured, units: 2048, probe, platform: fonts.map((f) => ({ family: f.familyName, postScriptName: f.postScriptName, glyphs: f.glyphCount })) };
 }
+
+/**
+ * Puts an element of the real app into `:hover`, `:active`, `:focus` or
+ * `:focus-visible` the way DevTools' "force state" does, and returns the
+ * undo. A real window takes its pointer and keys from the desktop, where
+ * the capture has neither: a pointer moved or a key pressed through the
+ * debugger does not reliably reach a window that is not in front (the first
+ * Windows run drew no focus ring and no tooltip on today's side).
+ */
+export async function forceState(page, locator, classes) {
+  const cdp = attached.get(page)?.cdp;
+  if (!cdp) throw new Error("forceState is for a page of the real app");
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  await locator.evaluate((el) => el.setAttribute("data-kit-force", ""));
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "[data-kit-force]" });
+  await locator.evaluate((el) => el.removeAttribute("data-kit-force"));
+  if (!nodeId) throw new Error("The element to put in a state was not found");
+  await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: classes });
+  return () => cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+}

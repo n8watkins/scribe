@@ -17,7 +17,7 @@
 // is listed in `<out>/failures.json` instead of ending the run.
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { attach, attachApp, drawnFont, launch, nav, openApp, serve } from "./frontend.mjs";
+import { attach, attachApp, drawnFont, forceState, launch, nav, openApp, serve } from "./frontend.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -129,7 +129,24 @@ async function captureControl(browser, name, spec, theme) {
       const whole = await loc.boundingBox();
       if (!whole) throw new Error(`${name}: ${spec.sel} has no box on ${spec.page}`);
       const box = spec.clip ? spec.clip(whole) : whole;
-      if (state === "hover" || state.endsWith("-hover")) {
+      let unforce = null;
+      const hovering = state === "hover" || state.endsWith("-hover");
+      if (CDP && !spec.hoverAt && (hovering || state === "pressed" || state.startsWith("focused"))) {
+        // The real app: its window takes the pointer and the keys from the
+        // runner's desktop, so the states are put on the element itself
+        // (frontend.mjs, `forceState`). A field reached by Tab has its text
+        // selected, so the same is done here.
+        if (state.startsWith("focused")) {
+          const focusOn = spec.focus ? loc.locator(spec.focus).first() : loc;
+          await focusOn.focus();
+          await focusOn.evaluate((el) => {
+            if (el instanceof HTMLInputElement && ["text", "search", "url", ""].includes(el.type)) el.select();
+          });
+          unforce = await forceState(page, focusOn, ["focus", "focus-visible"]);
+        } else {
+          unforce = await forceState(page, target, state === "pressed" ? ["hover", "active"] : ["hover"]);
+        }
+      } else if (hovering) {
         if (spec.hoverAt) {
           const at = spec.hoverAt(whole);
           await page.mouse.move(at.x, at.y);
@@ -149,6 +166,7 @@ async function captureControl(browser, name, spec, theme) {
       }
       await shoot(page, box, spec, file);
       // Put everything back for the next state.
+      if (unforce) await unforce();
       await page.mouse.move(1, 679);
       await page.mouse.up();
       await page.evaluate(() => document.activeElement?.blur?.());

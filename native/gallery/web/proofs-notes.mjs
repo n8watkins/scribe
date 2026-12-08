@@ -22,19 +22,28 @@ const pct = (n, of) => (of ? `${Math.round((n / of) * 100)}%` : "n/a");
 // where Windows differs. `summary` builds the list under "Proof A in
 // words" from the run's numbers.
 export const LOOK_NOTES = {
+  // The Linux page's note about widths does not hold on Windows.
+  "button-primary": "",
   kbd: "Key caps use the browser's monospace font, which is Consolas on Windows, on both sides.",
   "drop-down": "Open: the list WebView2 draws is a separate pop-up window that a page capture cannot photograph, so there is nothing to compare; the Kit's list is its own design.",
   "date-filter": "Open: today's calendar is WebView2's own pop-up, which a page capture cannot photograph; the Kit's calendar is its own design. On Linux the date field's width differed by 6 to 7 px at 100%; the Position line below says what Windows draws.",
   "color-field": "A deliberate difference, decided on 2026-12-07: today's color input becomes a swatch that opens a palette, plus the hex code. It is left out of the bars in \"At a glance\".",
-  summary(results, { l100, l150, fontsWeb, fontsKit, LINUX_ROUNDS }) {
+  summary(results, { l100, l150, fontsWeb, fontsKit, machine, LINUX_ROUNDS }) {
     const ui = fontsWeb?.ui;
     const kit = fontsKit?.ui;
-    const tried = (kit?.tried ?? []).map((t) => `"${t.family}" ${t.differsFromFallback ? "found" : "not found"}`).join(", ");
-    const weights = (kit?.tried ?? []).find((t) => t.family === kit?.chosen);
+    const chosen = (kit?.tried ?? []).find((t) => t.family === kit?.chosen);
+    const variable = (kit?.tried ?? []).find((t) => t.family === "Segoe UI Variable Text");
+    const px = (n) => (typeof n === "number" ? `${Math.round(n * 10) / 10} px` : "unknown");
+    const drewVariable = (ui?.platform ?? []).some((f) => /Variable/.test(f.family));
     const items = [];
     items.push(
-      `<b>Fonts.</b> The app's style asks for Inter first, then Segoe UI Variable (<code>${ui?.css ?? "unknown"}</code>). On this machine WebView2 drew the interface text in ${names(ui?.platform) || "an unknown font"}, with an ascent of ${ui?.ascent} and a descent of ${ui?.descent} in 2048 units to the em, and the key caps in ${names(fontsWeb?.mono?.platform) || "an unknown font"}. Slint was asked for the same families in turn (${tried || "none"}) and drew the Kit in "${kit?.chosen ?? "none"}" with the same ascent and descent.${weights ? ` In that family Slint's text is ${weights.widthAt400} px wide at weight 400, ${weights.widthAt700} at 700 and ${weights.widthAt800} at 800 for the same words, so ${weights.widthAt700 === weights.widthAt400 ? "bold is NOT being drawn" : weights.widthAt800 === weights.widthAt700 ? "weights above 700 are drawn as 700 (the font's heaviest)" : "each weight is drawn differently"}.` : ""}`,
+      `<b>Which font today's app is drawn in.</b> The app's style asks for these families in order: <code>${ui?.css ?? "unknown"}</code>. This machine has ${machine?.segoeUiVariable ? "Segoe UI Variable and Segoe UI" : "Segoe UI"}, and ${machine?.inter ? "Inter" : "no Inter"}. WebView2 drew the interface in ${names(ui?.platform) || "an unknown font"} and the key caps in ${names(fontsWeb?.mono?.platform) || "an unknown font"}.${drewVariable ? "" : " It did not use Segoe UI Variable: that font's own family names are \"Segoe UI Variable Text\", \"Display\" and \"Small\", and the style's name \"Segoe UI Variable\" matches none of them, so the next family in the list is used. A PC with Inter installed would draw today's app in Inter instead."} The Kit's pictures on this page are drawn in "${kit?.chosen ?? "none"}", the same font: the same test words are ${px(chosen?.todayWidthAt400)} wide in WebView2 and ${px(chosen?.widthAt400)} in Slint, and both use an ascent of ${ui?.ascent} and a descent of ${ui?.descent} in 2048 units to the em.${variable && kit?.chosen !== "Segoe UI Variable Text" ? ` The Kit's own default font is "Segoe UI Variable Text", a different font (the same words are ${px(variable.widthAt400)} wide in it), which is what the native window's pictures further down are drawn in.` : ""}`,
     );
+    if (chosen?.fixedWeights) {
+      items.push(
+        `<b>Bold text.</b> ${kit.chosen} has fixed weights only (regular, semibold, bold and black), and the app asks for weights between them (750 to 780 on buttons, segments and badges). DirectWrite, which draws today's app, takes the nearest one: the test words are ${px(chosen.todayWidthAt760)} wide at 760, the same as at 700 (${px(chosen.todayWidthAt700)}), which is Bold. Slint takes the next heavier one, Black (${px(chosen.widthAt800)}), which made the Kit's buttons heavier and several pixels wider in this run's first pictures. The Kit now asks for the weight DirectWrite takes when its font has fixed weights (<code>Theme.static-weights</code>), and the pictures below are drawn that way.`,
+      );
+    }
     items.push(
       `<b>Text position, the question Linux left open.</b> On Linux (<a href="${LINUX_ROUNDS.link}">round 3</a>), ${LINUX_ROUNDS.textPairs} pairs had a whole line of text one picture pixel higher or lower in the Kit, in both directions. On Windows at 100%: ${l100.shifted.length} of ${l100.texts.length} pairs with text (${pct(l100.shifted.length, l100.texts.length)}), ${l100.lower.length} lower and ${l100.higher} higher, ${l100.far.length} by more than one pixel. At 150%: ${l150.shifted.length} of ${l150.texts.length} (${pct(l150.shifted.length, l150.texts.length)}), ${l150.lower.length} lower and ${l150.higher} higher, ${l150.far.length} by more than one pixel. A pair is counted when the top and the bottom of a line of its text both moved by the same amount; one edge alone can be anti-aliasing.`,
     );
@@ -42,7 +51,10 @@ export const LOOK_NOTES = {
       `<b>Boxes.</b> At 100%, ${l100.exact.length} of ${l100.boxes.length} pairs have their outer box exactly where today's is and ${l100.beyond.length} are more than a pixel off. At 150%, ${l150.exact.length} of ${l150.boxes.length} are exact and ${l150.beyond.length} are more than a device pixel off. At 150% a 1 px border is one and a half device pixels: WebView2 draws it on whole device pixels, and the Position lines under each control show where the Kit's edge lands instead.`,
     );
     items.push(
-      "<b>Letter shapes.</b> WebView2 draws text with DirectWrite; Slint draws the same font file with its own rasterizer. So the letters' edges differ everywhere, which is most of each pair's percentage; where WebView2 used colored (ClearType) edges the pictures show it.",
+      "<b>How the letters are drawn.</b> WebView2 draws text with DirectWrite and ClearType: its letters have colored edges (red and blue fringes, visible in the enlarged pictures) and look a little heavier. Slint's software renderer draws the same font file itself, with gray edges, and its letters look a little thinner and lighter. This shows in every pair with text and is most of each pair's percentage. It is how the two renderers draw text, not something the Kit's layout can change.",
+    );
+    items.push(
+      "<b>How 150% was drawn.</b> The runner's display is at 100%. For today's side the app was built a second time with WebView2 told to draw at 1.5 (<code>--force-device-scale-factor=1.5</code>), which is what it does on a display set to 150%; the Kit's side was drawn by Slint at a scale of 1.5.",
     );
     return items;
   },
