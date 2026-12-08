@@ -4,19 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  # A manual run builds, signs nothing and publishes nothing: the whole path
+  # short of publishing, tried from any branch. (Scribe Dev, the separate
+  # app this used to build and publish, was retired on 2026-12-07 in favor
+  # of the beta channel, docs/BETA.md.)
   workflow_dispatch:
-    inputs:
-      flavor:
-        description: "Build flavor: stable or dev"
-        type: choice
-        options:
-          - stable
-          - dev
-        default: stable
-      publish_dev:
-        description: "Dev only, from main: sign this build and publish it to the rolling dev pre-release that Scribe Dev updates from"
-        type: boolean
-        default: false
   # The Beta workflow (beta.yml) builds a beta version with this workflow's
   # Windows build and install test, from the commit and version it checked.
   # It signs with the updater key only when beta.yml passes the key (a real
@@ -125,17 +117,7 @@ jobs:
             throw "Repository variable SCRIBE_GITHUB_APP_CLIENT_ID must contain the GitHub App client ID (Iv...)."
           }
           $flavor = "${{ inputs.flavor || 'stable' }}"
-          $publishDev = "${{ inputs.publish_dev }}" -eq "true"
-          if ($publishDev -and $flavor -ne "dev") { throw "publish_dev needs the dev flavor" }
-          if ($publishDev -and "${{ github.ref }}" -ne "refs/heads/main") { throw "Only main publishes to the dev channel" }
-          # Every dev build gets its own version, a numbered pre-release of the
-          # next patch (0.9.0 -> 0.9.1-<run number>), so Scribe Dev sees each
-          # one as newer than the last. WiX accepts only a numeric pre-release.
           $version = $packageVersion
-          if ($flavor -eq "dev") {
-            $parts = $packageVersion.Split(".")
-            $version = "{0}.{1}.{2}-{3}" -f $parts[0], $parts[1], ([int]$parts[2] + 1), $env:GITHUB_RUN_NUMBER
-          }
           # A beta version is a release candidate of a release newer than the
           # commit's own version (0.18.0-rc.1 on a commit at 0.17.x), so the
           # final release replaces it. Only the Beta workflow builds one, and
@@ -150,7 +132,7 @@ jobs:
             if ($release -le [version]$packageVersion) {
               throw "Beta $version is not a candidate of a release newer than this commit's $packageVersion"
             }
-          } elseif ($flavor -notin @("stable", "dev")) {
+          } elseif ($flavor -ne "stable") {
             throw "Unknown flavor '$flavor'"
           }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -330,12 +312,6 @@ jobs:
         run: |
           $configs = @("--config", "src-tauri/tauri.unsigned-build.conf.json")
           $bundles = @()
-          if ("${{ steps.metadata.outputs.flavor }}" -eq "dev") {
-            $configs += @("--config", "src-tauri/tauri.dev-flavor.conf.json")
-            $devVersion = Join-Path $env:RUNNER_TEMP "dev-version.conf.json"
-            @{ version = "${{ steps.metadata.outputs.version }}" } | ConvertTo-Json | Set-Content $devVersion -Encoding utf8
-            $configs += @("--config", $devVersion)
-          }
           # A beta is stable Scribe stamped with the beta version, setup only:
           # WiX takes no "rc" pre-release, and Scribe updates only the setup.
           if ("${{ steps.metadata.outputs.flavor }}" -eq "beta") {
@@ -368,18 +344,17 @@ jobs:
       - name: Check the build has the production updater config
         shell: pwsh
         run: |
-          $name = if ("${{ steps.metadata.outputs.flavor }}" -eq "dev") { "Scribe Dev.exe" } else { "Scribe.exe" }
-          ./.github/scripts/check-updater-config.ps1 -Exe "target/release/$name" -Mode release
+          ./.github/scripts/check-updater-config.ps1 -Exe "target/release/Scribe.exe" -Mode release
 
-      # Only tagged releases and dev builds explicitly published from main
-      # are signed, so other manual builds never touch the key. The signature
-      # is what latest.json (or latest-dev.json) carries and what installed
-      # copies verify against the pubkey in tauri.conf.json. --app-version
-      # puts the version in the signed (trusted) comment, so the native
-      # updater can refuse an older signed setup offered as a newer version;
-      # the updater plugin ignores the field.
+      # Only tagged releases and the Beta workflow's real runs are signed, so
+      # other manual builds never touch the key. The signature is what
+      # latest.json (or latest-beta.json) carries and what installed copies
+      # verify against the pubkey in tauri.conf.json. --app-version puts the
+      # version in the signed (trusted) comment, so the native updater can
+      # refuse an older signed setup offered as a newer version; the updater
+      # plugin ignores the field.
       - name: Sign updater artifact
-        if: github.ref_type == 'tag' || (inputs.flavor == 'dev' && inputs.publish_dev && github.ref == 'refs/heads/main') || (inputs.flavor == 'beta' && inputs.real_key)
+        if: github.ref_type == 'tag' || (inputs.flavor == 'beta' && inputs.real_key)
         working-directory: app
         shell: pwsh
         env:
@@ -427,8 +402,8 @@ jobs:
           # A beta builds the setup only.
           $msiExpected = if ($beta) { 0 } else { 1 }
           if ($msi.Count -ne $msiExpected) { throw "Expected $msiExpected MSI installer(s), found $($msi.Count)" }
-          # GitHub turns spaces in asset names into dots ("Scribe Dev_..."),
-          # so stage the names it will publish and the manifest URLs match.
+          # GitHub turns spaces in asset names into dots, so stage the names
+          # it will publish and the manifest URLs match.
           $setupName = $setup[0].Name -replace ' ', '.'
           Copy-Item $setup[0].FullName -Destination (Join-Path $stage $setupName)
           if (-not $beta) {
@@ -444,11 +419,6 @@ jobs:
           } elseif ("${{ github.ref_type }}" -eq "tag") {
             $tag = "${{ github.ref_name }}"
             $manifestPath = Join-Path $stage "latest.json"
-          } elseif ("${{ inputs.flavor }}" -eq "dev" -and "${{ inputs.publish_dev }}" -eq "true") {
-            # The rolling dev pre-release: Scribe Dev reads latest-dev.json
-            # (tauri.dev-flavor.conf.json); stable never sees it.
-            $tag = "dev"
-            $manifestPath = Join-Path $stage "latest-dev.json"
           }
           if ($manifestPath) {
             $signature = "$($setup[0].FullName).sig"
@@ -534,8 +504,8 @@ jobs:
             $installer = @(Get-ChildItem $candidate -Filter "*.msi")
             if ($installer.Count -ne 1) { throw "Expected one MSI installer" }
             # Start-Process joins ArgumentList with spaces and never quotes, so
-            # quote the paths: "Scribe Dev_..." otherwise reaches msiexec as
-            # two arguments and it waits forever on its modal usage dialog.
+            # quote the paths: a path with a space otherwise reaches msiexec
+            # as two arguments and it waits forever on its modal usage dialog.
             $process = Start-Process msiexec.exe -ArgumentList @("/i", "`"$($installer[0].FullName)`"", "/qn", "/norestart", "/L*V", "`"$env:RUNNER_TEMP\scribe-msi-install.log`"") -Wait -PassThru
             if ($process.ExitCode -notin @(0, 3010)) { throw "MSI install failed with $($process.ExitCode)" }
           }
@@ -546,16 +516,16 @@ jobs:
             "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
           )
           $entry = Get-ItemProperty $roots -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -in @("Scribe", "Scribe Dev") } |
+            Where-Object { $_.DisplayName -eq "Scribe" } |
             Select-Object -First 1
           if (-not $entry) { throw "Scribe uninstall entry was not created" }
-          # WiX writes a dev pre-release (0.9.1-42) as a fourth number (0.9.1.42).
+          # A numeric pre-release (0.9.1-42) may be written as a fourth number (0.9.1.42).
           $expectedVersions = @("${{ needs.build-windows.outputs.version }}", ("${{ needs.build-windows.outputs.version }}" -replace '-', '.'))
           if ($entry.DisplayVersion -notin $expectedVersions) {
             throw "Installed version $($entry.DisplayVersion) did not match ${{ needs.build-windows.outputs.version }}"
           }
 
-          $binaryName = if ($entry.DisplayName -eq "Scribe Dev") { "Scribe Dev.exe" } else { "Scribe.exe" }
+          $binaryName = "Scribe.exe"
           $displayIcon = (([string]$entry.DisplayIcon).Trim('"') -replace ',\d+$', '').Trim()
           $installLocation = ([string]$entry.InstallLocation).Trim().Trim('"')
           $candidatePaths = @(
@@ -605,7 +575,7 @@ jobs:
           # install it over itself mid-test. The self-test run saved the
           # default settings; turn automatic checks and installs off in them,
           # as a user can in General, so the launch below checks nothing.
-          $identifier = if ($entry.DisplayName -eq "Scribe Dev") { "com.natkins.scribe.dev" } else { "com.natkins.scribe" }
+          $identifier = "com.natkins.scribe"
           $database = Join-Path $env:APPDATA "$identifier\scribe.sqlite3"
           if (-not (Test-Path $database)) { throw "The self-test run saved no settings at $database" }
           python source/.github/scripts/updater/settings.py $database '{"autoUpdateCheckEnabled": false, "autoInstallUpdates": false}'
@@ -650,7 +620,7 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          foreach ($id in @("com.natkins.scribe", "com.natkins.scribe.dev")) {
+          foreach ($id in @("com.natkins.scribe")) {
             $logs = Join-Path $env:LOCALAPPDATA "$id\logs"
             if (Test-Path $logs) {
               Get-ChildItem $logs -Filter *.log | ForEach-Object {
@@ -672,9 +642,9 @@ jobs:
 
   # The Linux and macOS (beta) bundles: each workflow builds them, installs and
   # launches them on a fresh runner and transcribes a clip, and keeps the
-  # tested files as an artifact. Stable builds only; Scribe Dev is Windows only.
-  # A beta is Windows only: macOS and Linux copies do not install their own
-  # updates, and the beta release carries only the Windows setup.
+  # tested files as an artifact. Stable builds only: a beta is Windows only,
+  # since macOS and Linux copies do not install their own updates and the
+  # beta release carries only the Windows setup.
   linux:
     name: Linux
     needs: gate
@@ -815,59 +785,3 @@ jobs:
             echo "The release has files SHA256SUMS.txt does not cover: $extra" >&2
             exit 1
           fi
-
-  # The rolling `dev` pre-release that Scribe Dev updates from. A pre-release
-  # never becomes "latest", so stable installs (which read
-  # releases/latest/download/latest.json) never see it.
-  publish-dev:
-    name: Publish dev channel build
-    needs: [build-windows, smoke-install]
-    if: inputs.flavor == 'dev' && inputs.publish_dev && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: scribe-release-candidate
-          path: candidate
-
-      - name: Replace the dev pre-release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          VERSION: ${{ needs.build-windows.outputs.version }}
-        run: |
-          set -euo pipefail
-          test -s candidate/latest-dev.json
-          test "$(jq -r .version candidate/latest-dev.json)" = "$VERSION"
-          notes="Rolling Scribe Dev build $VERSION from main at ${GITHUB_SHA::12}. For testing only; Scribe Dev installs update from here, stable installs never do."
-          if gh release view dev --repo "$REPO" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$REPO/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit dev --repo "$REPO" --prerelease --latest=false \
-              --title "Scribe Dev $VERSION" --notes "$notes"
-            # The manifest goes first and comes back last, so a Dev install
-            # never reads a manifest that points at a missing installer.
-            gh release delete-asset dev latest-dev.json --repo "$REPO" --yes 2>/dev/null || true
-            gh release view dev --repo "$REPO" --json assets --jq '.assets[].name' |
-              while read -r name; do
-                gh release delete-asset dev "$name" --repo "$REPO" --yes
-              done
-          else
-            gh release create dev --repo "$REPO" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Scribe Dev $VERSION" --notes "$notes"
-          fi
-          gh release upload dev --repo "$REPO" --clobber \
-            candidate/*-setup.exe candidate/*-setup.exe.sig candidate/*.msi \
-            candidate/*.cdx.json candidate/SHA256SUMS.txt
-          gh release upload dev --repo "$REPO" --clobber candidate/latest-dev.json
-
-      - name: Verify published dev assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir downloaded
-          gh release download dev --repo "${{ github.repository }}" --dir downloaded
-          cp candidate/SHA256SUMS.txt downloaded/
-          cd downloaded
-          sha256sum --check SHA256SUMS.txt

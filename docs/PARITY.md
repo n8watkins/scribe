@@ -2,7 +2,7 @@
 
 There is one user interface today: the Tauri app (web frontend in `app/src`, shell in `app/src-tauri`), on Windows, macOS and Linux.
 `docs/NATIVE-PHASE2.md` (Phase 2, in progress) replaced the Tauri plugins with native code in `crates/scribe-desktop` (logging, single instance, autostart, hotkeys, notifications, opener, updates), but every window, the tray and the pill are still Tauri.
-Phase 3 will add a Slint shell for Windows (`docs/NATIVE-PHASE2.md` intro; `docs/CORE-SPLIT.md` for the engine and shell seams); today Slint exists only as the trial `spikes/slint-trial` (`RESULTS.md` there), and "Scribe Dev" is the Tauri app on its own update feed (`docs/DEV_BUILDS.md`), not a Slint build.
+Phase 3 will add a Slint shell for Windows (`docs/NATIVE-PHASE2.md` intro; `docs/CORE-SPLIT.md` for the engine and shell seams); today Slint exists only as the trial `spikes/slint-trial` (`RESULTS.md` there); beta versions (`docs/BETA.md`) are the Tauri app too, and Scribe Dev, also a Tauri build, was retired on 2026-12-07 (`docs/DEV_BUILDS.md`).
 This file is the inventory the Slint shell must match, one row per user-facing feature or surface as the Tauri app has it today, and the record of where Windows, macOS and Linux differ.
 Behavior in the shared core (`crates/scribe-core`, `crates/scribe-desktop`) reaches every shell automatically; a row whose "Where it lives" says "web UI only" must be rebuilt in Slint.
 Until the Slint shell lands, a change must keep Windows, macOS and Linux behaving alike or record the difference here; from the day it lands, every user-facing change is made in both shells or recorded here as a gap, in the same pull request, by editing the row (or adding one).
