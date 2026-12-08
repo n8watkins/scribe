@@ -1,0 +1,440 @@
+use std::sync::Arc;
+
+use scribe_core::{
+    error::CommandError,
+    events::CoreEvent,
+    replacements_file::ReplacementsInfo,
+    settings::AppSettings,
+    settings_store::merge_patch,
+    text_replace::TextReplacement,
+};
+
+use super::WordsController;
+use super::engine::{Patch, WordsSettings};
+use super::fixtures::{self, FixtureWords};
+use super::model::{
+    More, WordsModel, digits, format_replacement_lines, missing_from, parse_filler_words,
+    parse_replacement_lines, pause_of, readable_ms,
+};
+
+fn row(from: &str, to: &str) -> TextReplacement {
+    TextReplacement {
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+fn loaded() -> WordsModel {
+    let mut model = WordsModel::default();
+    model.follow(fixtures::settings());
+    model.info = Some(fixtures::scene("default").unwrap().info);
+    model
+}
+
+#[test]
+fn every_patch_names_a_stored_setting() {
+    for patch in [
+        Patch::Vocabulary("Tauri".into()),
+        Patch::FillerOn(true),
+        Patch::FillerWords(vec!["um".into()]),
+        Patch::Pause(400),
+    ] {
+        let mut map = serde_json::Map::new();
+        map.insert(patch.key().into(), patch.value());
+        let merged = merge_patch(&AppSettings::default(), &map)
+            .unwrap_or_else(|e| panic!("{}: {}", patch.key(), e.message));
+        assert_eq!(
+            WordsSettings::from_settings(&merged),
+            WordsSettings::default().with(&patch),
+            "{patch:?}"
+        );
+    }
+}
+
+#[test]
+fn the_parakeet_model_is_told_apart() {
+    let settings = AppSettings {
+        selected_model_id: Some(scribe_core::models::PARAKEET_V3_ID.into()),
+        ..AppSettings::default()
+    };
+    assert!(WordsSettings::from_settings(&settings).parakeet);
+    assert!(!WordsSettings::default().parakeet);
+}
+
+#[test]
+fn the_counter_warning_and_buttons_follow_the_typed_words() {
+    let mut model = loaded();
+    let view = model.view();
+    assert_eq!(view.counter, "56 / 450");
+    assert!(!view.over && view.over_text.is_none());
+    assert!(view.hint_buttons && view.offer_sentence && !view.offer_keep);
+    model.vocabulary = fixtures::LONG_HINT.into();
+    let view = model.view();
+    let length = fixtures::LONG_HINT.len();
+    assert!(length > 450, "the long hint is over the limit");
+    assert_eq!(view.counter, format!("{length} / 450"));
+    assert!(view.over && view.offer_keep && view.offer_sentence);
+    assert_eq!(
+        view.over_text.as_deref(),
+        Some(
+            format!(
+                "Over by {} characters. Whisper won't see the end. Move words it keeps getting wrong to Replacements.",
+                length - 450
+            )
+            .as_str()
+        )
+    );
+    // A sentence offers no rewrite; nothing typed shows no buttons at all.
+    model.vocabulary = "My notes mention Tauri, Claude.".into();
+    assert!(!model.view().offer_sentence);
+    model.vocabulary = "   ".into();
+    assert!(!model.view().hint_buttons);
+    // With Parakeet the words are kept but nothing is offered or warned.
+    model.vocabulary = fixtures::LONG_HINT.into();
+    model.settings.parakeet = true;
+    let view = model.view();
+    assert!(view.parakeet && view.over && view.over_text.is_none() && !view.hint_buttons);
+}
+
+#[test]
+fn custom_words_save_when_left_and_the_helpers_save_at_once() {
+    let mut model = loaded();
+    assert!(model.leave_vocabulary().is_none(), "nothing changed");
+    model.vocabulary = "Tauri, Claude, worktree".into();
+    let save = model.leave_vocabulary().expect("a save");
+    assert_eq!(save.patch, Patch::Vocabulary("Tauri, Claude, worktree".into()));
+    assert!(model.saving);
+    let stored = model.settings.clone();
+    assert!(!model.saved(&save, Ok(stored)));
+    let save = model.as_sentence().expect("the sentence is saved");
+    assert_eq!(
+        save.patch,
+        Patch::Vocabulary("My notes mention Tauri, Claude and worktree.".into())
+    );
+    assert_eq!(model.vocabulary, "My notes mention Tauri, Claude and worktree.");
+    model.saved(&save, Ok(model.settings.clone()));
+    model.vocabulary = fixtures::LONG_HINT.into();
+    let save = model.keep_what_fits().expect("kept");
+    let Patch::Vocabulary(kept) = &save.patch else {
+        panic!()
+    };
+    assert!(kept.len() <= 450 && fixtures::LONG_HINT.starts_with(kept.as_str()));
+}
+
+#[test]
+fn a_refused_save_puts_the_value_back_and_says_why_until_the_next_save() {
+    let mut model = loaded();
+    model.vocabulary = "Tauri".into();
+    let save = model.leave_vocabulary().unwrap();
+    model.saved(
+        &save,
+        Err(CommandError::new("settings_write_failed", "The settings could not be saved.")),
+    );
+    assert_eq!(model.vocabulary, fixtures::HINT, "today's field shows the stored value again");
+    assert_eq!(model.error.as_deref(), Some("The settings could not be saved."));
+    model.follow(fixtures::settings());
+    assert!(model.error.is_some(), "Refresh keeps it");
+    model.save(Patch::FillerOn(true)).unwrap();
+    assert!(model.error.is_none());
+}
+
+#[test]
+fn a_field_left_while_a_save_runs_is_saved_after_it() {
+    let mut model = loaded();
+    let flip = model.save(Patch::FillerOn(true)).unwrap();
+    model.filler_words = "um, uh".into();
+    assert!(model.leave_filler_words().is_none());
+    assert!(model.saved(&flip, Ok(model.settings.clone())), "a save is pending");
+    let save = model.leave_filler_words().expect("now");
+    assert_eq!(save.patch, Patch::FillerWords(vec!["um".into(), "uh".into()]));
+}
+
+#[test]
+fn a_change_made_elsewhere_moves_the_fields_and_drops_what_was_typed() {
+    let mut model = loaded();
+    model.vocabulary = "typed".into();
+    model.filler_words = "typed".into();
+    let mut elsewhere = fixtures::settings();
+    elsewhere.vocabulary = "Codex".into();
+    model.follow(elsewhere);
+    assert_eq!(model.vocabulary, "Codex");
+    assert_eq!(model.filler_words, "typed", "its stored value did not change");
+}
+
+#[test]
+fn the_filler_list_is_read_as_today_reads_it() {
+    assert_eq!(
+        parse_filler_words("Um, uh\n  you know,, um"),
+        ["um", "uh", "you", "know"]
+    );
+    let mut model = loaded();
+    model.filler_words = "um,umm, uh, uhh, er, erm, hmm".into();
+    assert!(
+        model.leave_filler_words().is_none(),
+        "the same list written another way saves nothing"
+    );
+    assert_eq!(model.filler_words, "um,umm, uh, uhh, er, erm, hmm");
+    model.filler_words = "Um  Like".into();
+    let save = model.leave_filler_words().unwrap();
+    assert_eq!(model.filler_words, "um, like", "shown as it is stored");
+    model.saved(&save, Ok(model.settings.clone()));
+    assert!(model.unsaved().is_empty());
+}
+
+#[test]
+fn the_pause_field_keeps_digits_and_commits_within_its_range() {
+    assert_eq!(digits("3a0-0"), "300");
+    assert_eq!(pause_of(""), None);
+    assert_eq!(pause_of("50"), Some(100));
+    assert_eq!(pause_of("99999"), Some(1500));
+    assert_eq!(pause_of("450"), Some(450));
+    let mut model = loaded();
+    model.type_pause("");
+    assert!(model.commit_pause().is_none());
+    assert_eq!(model.pause, "300", "an empty field shows the stored value");
+    model.type_pause("2000");
+    let save = model.commit_pause().unwrap();
+    assert_eq!(save.patch, Patch::Pause(1500));
+    assert_eq!(model.pause, "1500");
+    assert_eq!(readable_ms(300), "0.3 s");
+    assert_eq!(readable_ms(1000), "1 s");
+    assert_eq!(readable_ms(1250), "1.3 s");
+    assert_eq!(readable_ms(1150), "1.1 s");
+    assert_eq!(readable_ms(0), "0 s");
+    assert_eq!(readable_ms(65_000), "1 min 5 s");
+    assert_eq!(readable_ms(120_000), "2 min");
+    assert_eq!(model.view().pause_readable, "\u{2248} 1.5 s");
+}
+
+#[test]
+fn more_opens_each_row_on_its_own() {
+    let mut model = loaded();
+    model.more.push(More::Words);
+    assert_eq!(model.view().more, [More::Words]);
+}
+
+#[test]
+fn a_pasted_list_is_read_as_today_reads_it() {
+    // app/src/lib/promptBudget.test.ts, "reads every separator".
+    let parsed = parse_replacement_lines(
+        &[
+            "nate builds -> n8builds",
+            "superbase => Supabase",
+            "- clawed → Claude",
+            "2. tory = Tauri",
+            "get hub\tGitHub",
+            "\"view ex\", \"Vue X\"",
+            "# a comment",
+            "// another",
+            "",
+            "no separator here",
+            "-> nothing heard",
+            "a ->",
+        ]
+        .join("\r\n"),
+    );
+    assert_eq!(
+        parsed.pairs,
+        [
+            row("nate builds", "n8builds"),
+            row("superbase", "Supabase"),
+            row("clawed", "Claude"),
+            row("tory", "Tauri"),
+            row("get hub", "GitHub"),
+            row("view ex", "Vue X"),
+        ]
+    );
+    assert_eq!(
+        parsed.errors,
+        [
+            (10, "no separator here".to_string()),
+            (11, "-> nothing heard".to_string()),
+            (12, "a ->".to_string()),
+        ]
+    );
+    // The arrow is found before a comma, and spaces around it go.
+    assert_eq!(
+        parse_replacement_lines("a, b -> c").pairs,
+        [row("a, b", "c")]
+    );
+    // A tab after spaces is one separator.
+    assert_eq!(parse_replacement_lines("a \t-> b").pairs, [row("a", "b")]);
+}
+
+#[test]
+fn new_entries_and_the_copied_text() {
+    let current = [row("Clawed", "Claude")];
+    assert_eq!(
+        missing_from(&current, &[row("clawed", "Claude"), row("superbase", "Supabase")]),
+        [row("superbase", "Supabase")]
+    );
+    assert_eq!(
+        format_replacement_lines(&[row(" a ", "b"), row("", "x"), row("c", "d")]),
+        "a -> b\nc -> d"
+    );
+}
+
+#[test]
+fn the_summary_list_and_preview_say_what_today_says() {
+    let mut model = WordsModel::default();
+    let view = model.view();
+    assert_eq!((view.count.as_str(), view.noun), ("...", "replacements"));
+    assert_eq!(view.empty, None, "nothing said before the file is read");
+    model.info = Some(ReplacementsInfo {
+        path: fixtures::PATH.into(),
+        rows: vec![row("clawed", "Claude")],
+        skipped_lines: vec![4],
+    });
+    let view = model.view();
+    assert_eq!((view.count.as_str(), view.noun), ("1", "replacement"));
+    assert_eq!(
+        view.skipped.as_deref(),
+        Some("1 line skipped: 4. Each needs \"heard -> written\".")
+    );
+    model.query = "CLAUDE".into();
+    assert_eq!(model.view().rows.len(), 1, "Find looks at both phrases");
+    model.query = "zzz".into();
+    assert_eq!(model.view().empty, Some("No match."));
+    model.query.clear();
+    model.info.as_mut().unwrap().rows.clear();
+    assert_eq!(model.view().empty, Some("None yet."));
+    assert!(!model.view().can_copy);
+
+    let mut model = loaded();
+    model.importing = Some(fixtures::PASTE.into());
+    let view = model.view();
+    let preview = view.preview.expect("a preview");
+    assert_eq!(preview.rows, ["get hub \u{2192} GitHub", "view ex \u{2192} Vue X"]);
+    assert_eq!(preview.summary, "2 new, 1 already there, 1 not understood");
+    assert_eq!(
+        preview.errors,
+        ["Line 3: \"not a pair\" needs \"heard -> written\"."]
+    );
+    assert_eq!(view.add_pasted, "Add 2");
+    model.importing = Some("  ".into());
+    let view = model.view();
+    assert!(view.preview.is_none());
+    assert_eq!(view.add_pasted, "Add ");
+    assert!(!view.can_add_pasted);
+}
+
+#[test]
+fn adding_reports_what_was_added_and_empties_the_form() {
+    let mut model = loaded();
+    model.heard = " get hub ".into();
+    assert!(model.add_one().is_none(), "Written is empty");
+    model.written = "GitHub".into();
+    let rows = model.add_one().unwrap();
+    assert_eq!(rows, [row("get hub", "GitHub")]);
+    assert!(model.busy && !model.view().can_add);
+    let engine = FixtureWords::new(None);
+    use super::engine::WordsEngine as _;
+    model.added(false, engine.add(&rows));
+    assert_eq!(model.notice.as_deref(), Some("Added 1."));
+    assert!(model.heard.is_empty() && model.written.is_empty());
+    model.importing = Some("get hub -> GitHub\nview ex -> Vue X\nview ex -> Vue X".into());
+    let rows = model.add_pasted().unwrap();
+    assert_eq!(rows.len(), 2, "the pasted duplicate counts twice, as today");
+    model.added(true, engine.add(&rows));
+    assert_eq!(model.notice.as_deref(), Some("Added 1; 1 you already had."));
+    assert!(model.importing.is_none());
+    model.heard = "x".into();
+    model.written = "y".into();
+    model.add_one();
+    model.added(false, Err(CommandError::new("replacements_write_failed", "Could not save replacements.txt. denied")));
+    assert_eq!(model.replacements_error.as_deref(), Some("Could not save replacements.txt. denied"));
+    assert_eq!(model.heard, "x", "a failed add keeps the form");
+}
+
+#[test]
+fn the_controller_reaches_the_engine_and_follows_its_events() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().view().count, "6");
+
+    page.flip_filler(true);
+    page.wait_idle();
+    assert!(engine.stored().filler_on);
+    assert!(engine.calls().contains(&"set fillerSuppressionEnabled=true".to_string()));
+
+    page.edit_vocabulary("Tauri, Claude");
+    page.leave_vocabulary();
+    page.wait_idle();
+    assert_eq!(engine.stored().vocabulary, "Tauri, Claude");
+
+    engine.fail_next("The settings could not be saved.");
+    page.edit_pause("900");
+    page.commit_pause();
+    page.wait_idle();
+    assert_eq!(page.model().pause, "300");
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The settings could not be saved.")
+    );
+
+    page.remove(row("clawed", "Claude"));
+    page.wait_idle();
+    assert_eq!(engine.info().rows.len(), 5);
+    assert!(engine.calls().contains(&"remove clawed -> Claude".to_string()));
+
+    page.copy_all();
+    page.wait_idle();
+    assert!(page.model().view().copied);
+    assert!(engine.calls().iter().any(|c| c.starts_with("copy nate builds -> n8builds | ")));
+
+    page.import_file();
+    page.wait_idle();
+    assert_eq!(page.model().importing.as_deref(), Some(fixtures::PICKED_FILE));
+    engine.set_picked(None);
+    page.cancel_paste();
+    page.import_file();
+    page.wait_idle();
+    assert_eq!(page.model().importing, None, "a cancelled picker opens nothing");
+
+    page.open_file();
+    page.full_guide();
+    page.wait_idle();
+    assert!(engine.calls().contains(&"open-file".to_string()));
+    assert!(engine.calls().contains(&format!("open {}", super::engine::GUIDE_URL)));
+
+    // The engine's events: the file changed, the settings changed.
+    let info = ReplacementsInfo {
+        path: fixtures::PATH.into(),
+        rows: vec![row("a", "b")],
+        skipped_lines: vec![2],
+    };
+    page.on_event(&CoreEvent::ReplacementsChanged(info));
+    assert_eq!(page.model().view().count, "1");
+    let mut parakeet = engine.stored();
+    parakeet.parakeet = true;
+    page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(&parakeet)));
+    assert!(page.model().view().parakeet);
+
+    // What was typed and not saved is saved when the page closes, even
+    // though the page is gone by then.
+    page.edit_vocabulary("Codex");
+    page.edit_filler_words("um uh");
+    page.close();
+    drop(page);
+    for _ in 0..200 {
+        if engine.stored().vocabulary == "Codex" && engine.stored().filler_words == ["um", "uh"] {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(engine.stored().vocabulary, "Codex");
+    assert_eq!(engine.stored().filler_words, ["um", "uh"]);
+}
+
+#[test]
+fn every_scene_exists_and_is_written_for_today() {
+    let json = fixtures::scenes_json();
+    let scenes = json["scenes"].as_array().unwrap();
+    assert_eq!(scenes.len(), fixtures::SCENES.len());
+    assert_eq!(scenes[0]["replacements"]["skippedLines"], serde_json::json!([]));
+    assert_eq!(scenes[1]["settings"]["fillerSuppressionEnabled"], true);
+    assert_eq!(scenes[2]["settings"]["selectedModelId"], scribe_core::models::PARAKEET_V3_ID);
+}

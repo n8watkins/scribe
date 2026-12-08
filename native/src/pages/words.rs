@@ -1,0 +1,489 @@
+//! The Words page (Stage 4 of `docs/NATIVE-PHASE3.md`): today's `WordsPage`
+//! (`app/src/views/pages.tsx`), its "Custom words" and "Filler words" cards
+//! (`CustomWords.tsx`, `FillerSettings` in `views/Settings.tsx`) beside the
+//! "Replacements" card (`Replacements.tsx`), on the real engine.
+//!
+//! - `engine`: what the page asks of the engine, the trait and the real one.
+//! - `model`: what the page shows and how each action changes it, as today's.
+//! - `fixtures`: a fixture engine for the proofs; nothing real is read.
+//! - `show`: the model handed to Slint (`ui/pages/words.slint`) and the
+//!   controls wired back.
+//!
+//! [`WordsController`] holds the model and runs every engine call on one
+//! thread of its own, in order, so the interface never waits on the
+//! database or the file. The window builds one when Words opens and drops it
+//! when the page or the window closes; what was typed and not saved is saved
+//! then ([`WordsController::close`]), as today's fields save on unmount.
+
+pub mod engine;
+pub mod fixtures;
+pub mod model;
+pub mod show;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::time::Duration;
+
+use scribe_core::{events::CoreEvent, text_replace::TextReplacement};
+
+use engine::{Patch, WordsEngine, WordsSettings};
+use model::{More, Save, WordsModel, error_text, format_replacement_lines};
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
+type Job = Box<dyn FnOnce() + Send>;
+
+/// How long Copy all says "Copied".
+pub const COPIED_FOR: Duration = Duration::from_millis(1600);
+
+struct Inner {
+    engine: Arc<dyn WordsEngine>,
+    model: Mutex<WordsModel>,
+    changed: Mutex<Option<Hook>>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+}
+
+/// The page's state and the engine behind it. Clones share one state.
+#[derive(Clone)]
+pub struct WordsController {
+    inner: Arc<Inner>,
+}
+
+/// See [`WordsController::downgrade`].
+#[derive(Clone)]
+pub struct WeakWords(Weak<Inner>);
+
+impl WeakWords {
+    pub fn upgrade(&self) -> Option<WordsController> {
+        self.0.upgrade().map(|inner| WordsController { inner })
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl WordsController {
+    pub fn new(engine: Arc<dyn WordsEngine>) -> Self {
+        let (send, receive) = mpsc::channel::<Job>();
+        // The page's one engine thread; it ends when the controller goes,
+        // after the jobs already sent.
+        let spawned = std::thread::Builder::new()
+            .name("words".into())
+            .spawn(move || {
+                for job in receive {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("The Words page's thread could not start: {error}");
+        }
+        Self {
+            inner: Arc::new(Inner {
+                engine,
+                model: Mutex::new(WordsModel::default()),
+                changed: Mutex::new(None),
+                jobs: Mutex::new(send),
+            }),
+        }
+    }
+
+    /// A handle that does not keep the page alive.
+    pub fn downgrade(&self) -> WeakWords {
+        WeakWords(Arc::downgrade(&self.inner))
+    }
+
+    /// Called (on any thread) each time what the page shows changed.
+    pub fn on_change(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.inner.changed) = Some(Arc::new(hook));
+    }
+
+    pub fn model(&self) -> WordsModel {
+        lock(&self.inner.model).clone()
+    }
+
+    fn change<R>(&self, edit: impl FnOnce(&mut WordsModel) -> R) -> R {
+        let result = edit(&mut lock(&self.inner.model));
+        let hook = lock(&self.inner.changed).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        result
+    }
+
+    /// Changes the model without drawing it again: a field's own text,
+    /// which the field already shows.
+    fn quietly<R>(&self, edit: impl FnOnce(&mut WordsModel) -> R) -> R {
+        edit(&mut lock(&self.inner.model))
+    }
+
+    fn send(&self, job: Job) {
+        if lock(&self.inner.jobs).send(job).is_err() {
+            log::warn!("The Words page's thread is gone; an action was dropped");
+        }
+    }
+
+    /// Runs `job` on the page's engine thread, after what was asked before,
+    /// while the page is open.
+    fn run(&self, job: impl FnOnce(&WordsController) + Send + 'static) {
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        self.send(Box::new(move || {
+            if let Some(inner) = weak.upgrade() {
+                job(&WordsController { inner });
+            }
+        }));
+    }
+
+    /// Waits until every job asked for so far has run (tests and proofs).
+    pub fn wait_idle(&self) {
+        let (done, wait) = mpsc::channel::<()>();
+        self.send(Box::new(move || {
+            let _ = done.send(());
+        }));
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    }
+
+    /// The page opened, or Refresh: the stored settings and replacements.txt.
+    pub fn start(&self) {
+        self.run(|this| {
+            match this.inner.engine.settings() {
+                Ok(settings) => this.change(|m| m.follow(settings)),
+                Err(error) => {
+                    log::warn!("Words could not read the settings: {}", error.message);
+                    this.change(|m| m.error = Some(error_text(&error)));
+                }
+            }
+            this.read_replacements();
+        });
+    }
+
+    /// replacements.txt again (the window came to the front, as today's
+    /// page reads it again on `focus`). A failure keeps what is shown.
+    pub fn refresh_replacements(&self) {
+        self.run(|this| this.read_replacements());
+    }
+
+    fn read_replacements(&self) {
+        match self.inner.engine.replacements() {
+            Ok(info) => self.change(|m| m.info = Some(info)),
+            Err(error) => log::warn!("Words could not read replacements.txt: {}", error.message),
+        }
+    }
+
+    /// The engine's events while the page is open: the stored settings
+    /// changed (another window, Models), and replacements.txt changed (the
+    /// engine watches it; an edit in any editor arrives within about 2 s).
+    pub fn on_event(&self, event: &CoreEvent) {
+        match event {
+            CoreEvent::SettingsChanged(settings) => {
+                let settings = WordsSettings::from_settings(settings);
+                self.change(|m| m.follow(settings));
+            }
+            CoreEvent::ReplacementsChanged(info) => {
+                let info = info.clone();
+                self.change(|m| m.info = Some(info));
+            }
+            _ => {}
+        }
+    }
+
+    // ---- settings ----
+
+    fn save(&self, save: Option<Save>) {
+        let Some(save) = save else {
+            // Nothing to save; the controls show the model again.
+            self.change(|_| ());
+            return;
+        };
+        self.run(move |this| {
+            let answer = this.inner.engine.patch(&save.patch);
+            if let Err(error) = &answer {
+                log::warn!("Could not save {}. {}", save.patch.key(), error.message);
+            }
+            if this.change(|m| m.saved(&save, answer)) {
+                this.save(this.change(|m| m.leave_vocabulary()));
+                this.save(this.change(|m| m.leave_filler_words()));
+            }
+        });
+    }
+
+    /// Custom words were typed in.
+    pub fn edit_vocabulary(&self, text: &str) {
+        let text = text.to_string();
+        self.change(|m| m.vocabulary = text);
+    }
+
+    /// Custom words lost the focus.
+    pub fn leave_vocabulary(&self) {
+        self.save(self.change(|m| m.leave_vocabulary()));
+    }
+
+    /// "Write it as a sentence".
+    pub fn as_sentence(&self) {
+        self.save(self.change(|m| m.as_sentence()));
+    }
+
+    /// "Keep what fits".
+    pub fn keep_what_fits(&self) {
+        self.save(self.change(|m| m.keep_what_fits()));
+    }
+
+    /// Remove filler words was flipped.
+    pub fn flip_filler(&self, on: bool) {
+        self.save(self.change(|m| m.save(Patch::FillerOn(on))));
+    }
+
+    /// The filler words field was typed in.
+    pub fn edit_filler_words(&self, text: &str) {
+        let text = text.to_string();
+        self.quietly(|m| m.filler_words = text);
+    }
+
+    /// The filler words field lost the focus.
+    pub fn leave_filler_words(&self) {
+        self.save(self.change(|m| m.leave_filler_words()));
+    }
+
+    /// The pause field was typed in (only its digits stay).
+    pub fn edit_pause(&self, text: &str) {
+        self.change(|m| m.type_pause(text));
+    }
+
+    /// Enter in the pause field, or it lost the focus.
+    pub fn commit_pause(&self) {
+        self.save(self.change(|m| m.commit_pause()));
+    }
+
+    /// A row's "More" opened.
+    pub fn open_more(&self, more: More) {
+        self.change(|m| {
+            if !m.more.contains(&more) {
+                m.more.push(more);
+            }
+        });
+    }
+
+    /// The Advanced disclosure opened or closed.
+    pub fn set_advanced(&self, open: bool) {
+        self.quietly(|m| m.advanced = open);
+    }
+
+    /// Refresh on the error line: the settings and the file again.
+    pub fn retry(&self) {
+        self.start();
+    }
+
+    // ---- replacements ----
+
+    pub fn edit_heard(&self, text: &str) {
+        let text = text.to_string();
+        self.change(|m| m.heard = text);
+    }
+
+    pub fn edit_written(&self, text: &str) {
+        let text = text.to_string();
+        self.change(|m| m.written = text);
+    }
+
+    /// Find was typed in.
+    pub fn edit_query(&self, text: &str) {
+        let text = text.to_string();
+        self.change(|m| m.query = text);
+    }
+
+    /// Add (or Enter in the form).
+    pub fn add_one(&self) {
+        if let Some(rows) = self.change(|m| m.add_one()) {
+            self.add(rows, false);
+        }
+    }
+
+    /// "Add n" under the paste box.
+    pub fn add_pasted(&self) {
+        if let Some(rows) = self.change(|m| m.add_pasted()) {
+            self.add(rows, true);
+        }
+    }
+
+    fn add(&self, rows: Vec<TextReplacement>, pasted: bool) {
+        self.run(move |this| {
+            let answer = this.inner.engine.add(&rows);
+            if let Err(error) = &answer {
+                log::warn!("Could not add replacements. {}", error.message);
+            }
+            this.change(|m| m.added(pasted, answer));
+        });
+    }
+
+    /// A row's remove button: the row as the list shows it.
+    pub fn remove(&self, row: TextReplacement) {
+        self.change(|m| m.start_remove());
+        self.run(move |this| {
+            let answer = this.inner.engine.remove(&row);
+            this.change(|m| m.replacements_answer(answer));
+        });
+    }
+
+    /// Open file.
+    pub fn open_file(&self) {
+        self.run(|this| {
+            if let Err(error) = this.inner.engine.open_file() {
+                log::warn!("{}", error.message);
+                this.change(|m| m.replacements_error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    /// Copy all: every replacement as "heard -> written" lines, then
+    /// "Copied" for a moment. A refused clipboard does nothing more.
+    pub fn copy_all(&self) {
+        let text = format_replacement_lines(&self.model().info.map(|i| i.rows).unwrap_or_default());
+        self.run(move |this| match this.inner.engine.copy_text(&text) {
+            Ok(()) => {
+                let moment = this.change(|m| {
+                    let moment = m.copied.map_or(1, |n| n + 1);
+                    m.copied = Some(moment);
+                    moment
+                });
+                let weak = this.downgrade();
+                let _ = std::thread::Builder::new()
+                    .name("words-copied".into())
+                    .spawn(move || {
+                        std::thread::sleep(COPIED_FOR);
+                        if let Some(this) = weak.upgrade() {
+                            this.change(|m| {
+                                if m.copied == Some(moment) {
+                                    m.copied = None;
+                                }
+                            });
+                        }
+                    });
+            }
+            Err(error) => log::warn!("Copy all: {}", error.message),
+        });
+    }
+
+    /// Format: the guide's dialog.
+    pub fn set_format_open(&self, open: bool) {
+        self.change(|m| m.format_open = open);
+    }
+
+    /// The guide's "Full guide" link. A failure is only logged, as today's.
+    pub fn full_guide(&self) {
+        self.run(|this| {
+            if let Err(error) = this.inner.engine.open_guide() {
+                log::warn!("The replacements guide did not open: {}", error.message);
+            }
+        });
+    }
+
+    /// Paste a list: the paste box, empty.
+    pub fn paste_list(&self) {
+        self.change(|m| m.importing = Some(String::new()));
+    }
+
+    /// The paste box was typed in.
+    pub fn edit_paste(&self, text: &str) {
+        let text = text.to_string();
+        self.change(|m| m.importing = Some(text));
+    }
+
+    /// Cancel under the paste box.
+    pub fn cancel_paste(&self) {
+        self.change(|m| m.importing = None);
+    }
+
+    /// Import file: the picked file's text in the paste box.
+    pub fn import_file(&self) {
+        self.run(|this| match this.inner.engine.pick_list_file() {
+            Ok(Some(text)) => this.change(|m| m.importing = Some(text)),
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("{}", error.message);
+                this.change(|m| m.replacements_error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    /// A scene's own state, for pictures: the paste box, Advanced, the
+    /// format guide.
+    pub fn stage(&self, scene: &fixtures::Scene) {
+        self.change(|m| {
+            m.advanced = scene.advanced;
+            m.importing = scene.paste.map(str::to_string);
+            m.format_open = scene.format;
+        });
+    }
+
+    /// The page is closing: what was typed and not saved is saved, after
+    /// what was asked before, even though the page is gone by then.
+    pub fn close(&self) {
+        let unsaved = self.model().unsaved();
+        if unsaved.is_empty() {
+            return;
+        }
+        let engine = self.inner.engine.clone();
+        self.send(Box::new(move || {
+            for patch in unsaved {
+                if let Err(error) = engine.patch(&patch) {
+                    log::warn!("Could not save {}. {}", patch.key(), error.message);
+                }
+            }
+        }));
+    }
+}
+
+/// A proof run's `words …` request (`--frame-proof`, `window::REQUEST_FILE`)
+/// on the fixture engine, and the page while it is open:
+///
+/// - `scene <name>`: the scene's settings and file (`fixtures::scene`); the
+///   window opens the page afresh and stages it ([`WordsController::stage`]);
+/// - `fail <message>`: the next command fails;
+/// - `picked none|file`: Import file's picker is cancelled, or hands over
+///   [`fixtures::PICKED_FILE`];
+/// - `outside`: replacements.txt edited in another program (a row added,
+///   line 3 unreadable), as the engine's watcher reports it;
+/// - `parakeet on|off`: the speech model changed on another page.
+///
+/// Returns the scene asked for.
+pub fn proof_request(
+    fixture: &fixtures::FixtureWords,
+    page: Option<&WordsController>,
+    args: &[&str],
+) -> Option<fixtures::Scene> {
+    match args {
+        ["scene", name] => match fixtures::scene(name) {
+            Some(scene) => {
+                fixture.set_scene(&scene);
+                return Some(scene);
+            }
+            None => log::warn!("Proof run: no Words scene {name}"),
+        },
+        ["fail", words @ ..] => fixture.fail_next(&words.join(" ")),
+        ["picked", which] => fixture.set_picked((*which != "none").then_some(fixtures::PICKED_FILE)),
+        ["outside"] => {
+            let mut info = fixture.info();
+            info.rows.push(TextReplacement {
+                from: "view ex".into(),
+                to: "Vue X".into(),
+            });
+            info.skipped_lines = vec![3];
+            fixture.set_info(info.clone());
+            if let Some(page) = page {
+                page.on_event(&CoreEvent::ReplacementsChanged(info));
+            }
+        }
+        ["parakeet", on] => {
+            let settings = WordsSettings {
+                parakeet: *on == "on",
+                ..fixture.stored()
+            };
+            fixture.set_settings(settings.clone());
+            if let Some(page) = page {
+                page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(&settings)));
+            }
+        }
+        _ => log::warn!("Proof run: no such Words request: {}", args.join(" ")),
+    }
+    None
+}

@@ -1,0 +1,190 @@
+//! The Words page's model onto Slint (`ui/pages/words.slint`, through its
+//! `WordsData` global) and the page's controls back to the controller. Runs
+//! on the interface thread; the controller's changes arrive from its engine
+//! thread and are drawn through the event loop.
+//!
+//! A field's text is set only when the model's differs from what the field
+//! shows, so a field being typed in keeps its caret.
+
+use std::rc::Rc;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use super::WordsController;
+use super::model::{More, WordsView};
+use crate::nav::Page;
+use crate::pages::history::show::PageShell;
+use crate::ui::{ScribeWindow, WordsData, WordsRow};
+
+fn set_text(get: SharedString, value: &str, set: impl FnOnce(SharedString)) {
+    if get.as_str() != value {
+        set(value.into());
+    }
+}
+
+/// A list model that changes only where it differs, so the list keeps its
+/// elements (and the focus in them) when a row is added or removed at the
+/// end.
+fn update<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<T>>() {
+        for (i, row) in rows.iter().enumerate() {
+            if i < model.row_count() {
+                if model.row_data(i).as_ref() != Some(row) {
+                    model.set_row_data(i, row.clone());
+                }
+            } else {
+                model.push(row.clone());
+            }
+        }
+        while model.row_count() > rows.len() {
+            model.remove(model.row_count() - 1);
+        }
+        return;
+    }
+    set(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+/// Draws `view`.
+pub fn show(ui: &ScribeWindow, view: &WordsView) {
+    let data = ui.global::<WordsData>();
+    // Custom words.
+    data.set_parakeet(view.parakeet);
+    set_text(data.get_vocabulary(), &view.vocabulary, |t| {
+        data.set_vocabulary(t)
+    });
+    data.set_counter(view.counter.as_str().into());
+    data.set_counter_tip(view.counter_tip.as_str().into());
+    data.set_over(view.over);
+    data.set_over_text(view.over_text.as_deref().unwrap_or_default().into());
+    data.set_hint_buttons(view.hint_buttons);
+    data.set_offer_sentence(view.offer_sentence);
+    data.set_offer_keep(view.offer_keep);
+    // Filler words.
+    data.set_filler_on(view.filler_on);
+    set_text(data.get_filler_words(), &view.filler_words, |t| {
+        data.set_filler_words(t)
+    });
+    set_text(data.get_pause(), &view.pause, |t| data.set_pause(t));
+    data.set_pause_readable(view.pause_readable.as_str().into());
+    data.set_more_remove(view.more.contains(&More::Remove));
+    data.set_more_words(view.more.contains(&More::Words));
+    data.set_more_pause(view.more.contains(&More::Pause));
+    data.set_advanced(view.advanced);
+    data.set_saving(view.saving);
+    data.set_error(view.error.as_deref().unwrap_or_default().into());
+    // Replacements.
+    data.set_count(view.count.as_str().into());
+    data.set_noun(view.noun.into());
+    data.set_path(view.path.as_str().into());
+    data.set_can_copy(view.can_copy);
+    data.set_copied(view.copied);
+    data.set_skipped(view.skipped.as_deref().unwrap_or_default().into());
+    set_text(data.get_heard(), &view.heard, |t| data.set_heard(t));
+    set_text(data.get_written(), &view.written, |t| data.set_written(t));
+    data.set_can_add(view.can_add);
+    set_text(data.get_query(), &view.query, |t| data.set_query(t));
+    let rows: Vec<WordsRow> = view
+        .rows
+        .iter()
+        .map(|row| WordsRow {
+            from: row.from.as_str().into(),
+            to: row.to.as_str().into(),
+        })
+        .collect();
+    update(data.get_rows(), rows, |m| data.set_rows(m));
+    data.set_empty(view.empty.unwrap_or_default().into());
+    data.set_importing(view.importing.is_some());
+    set_text(
+        data.get_paste(),
+        view.importing.as_deref().unwrap_or_default(),
+        |t| data.set_paste(t),
+    );
+    let preview = view.preview.as_ref();
+    data.set_show_preview(preview.is_some());
+    let strings = |items: &[String]| -> Vec<SharedString> {
+        items.iter().map(|s| s.as_str().into()).collect()
+    };
+    update(
+        data.get_preview_rows(),
+        preview.map(|p| strings(&p.rows)).unwrap_or_default(),
+        |m| data.set_preview_rows(m),
+    );
+    data.set_preview_summary(preview.map(|p| p.summary.as_str()).unwrap_or_default().into());
+    update(
+        data.get_preview_errors(),
+        preview.map(|p| strings(&p.errors)).unwrap_or_default(),
+        |m| data.set_preview_errors(m),
+    );
+    data.set_add_pasted(view.add_pasted.as_str().into());
+    data.set_can_add_pasted(view.can_add_pasted);
+    data.set_notice(view.notice.as_deref().unwrap_or_default().into());
+    data.set_replacements_error(view.replacements_error.as_deref().unwrap_or_default().into());
+    data.set_format_open(view.format_open);
+}
+
+/// Wires the open page to `controller`: what it shows follows the model,
+/// and its controls reach the controller. `shell` opens another page
+/// (Change model).
+pub fn bind(ui: &ScribeWindow, controller: &WordsController, shell: Rc<dyn PageShell>) {
+    show(ui, &controller.model().view());
+    let weak_ui = ui.as_weak();
+    let weak = controller.downgrade();
+    controller.on_change(move || {
+        let weak = weak.clone();
+        let _ = weak_ui.upgrade_in_event_loop(move |ui| {
+            if let Some(controller) = weak.upgrade() {
+                show(&ui, &controller.model().view());
+            }
+        });
+    });
+    let data = ui.global::<WordsData>();
+    macro_rules! on {
+        ($set:ident, |$c:ident $(, $arg:ident)*| $body:expr) => {{
+            let w = controller.downgrade();
+            data.$set(move |$($arg),*| {
+                if let Some($c) = w.upgrade() {
+                    $body;
+                }
+            });
+        }};
+    }
+    // Custom words.
+    on!(on_vocabulary_edited, |c, text| c.edit_vocabulary(&text));
+    on!(on_vocabulary_left, |c| c.leave_vocabulary());
+    on!(on_as_sentence, |c| c.as_sentence());
+    on!(on_keep_fits, |c| c.keep_what_fits());
+    data.on_change_model(move || shell.navigate(Page::ModelsLanguage));
+    // Filler words.
+    on!(on_filler_flipped, |c, on| c.flip_filler(on));
+    on!(on_filler_words_edited, |c, text| c.edit_filler_words(&text));
+    on!(on_filler_words_left, |c| c.leave_filler_words());
+    on!(on_pause_edited, |c, text| c.edit_pause(&text));
+    on!(on_pause_left, |c| c.commit_pause());
+    on!(on_more, |c, which| c.open_more(match which {
+        0 => More::Remove,
+        1 => More::Words,
+        _ => More::Pause,
+    }));
+    on!(on_advanced_changed, |c, open| c.set_advanced(open));
+    on!(on_retry, |c| c.retry());
+    // Replacements.
+    on!(on_open_file, |c| c.open_file());
+    on!(on_copy_all, |c| c.copy_all());
+    on!(on_open_format, |c| c.set_format_open(true));
+    on!(on_close_format, |c| c.set_format_open(false));
+    on!(on_full_guide, |c| c.full_guide());
+    on!(on_heard_edited, |c, text| c.edit_heard(&text));
+    on!(on_written_edited, |c, text| c.edit_written(&text));
+    on!(on_add, |c| c.add_one());
+    on!(on_query_edited, |c, text| c.edit_query(&text));
+    on!(on_remove, |c, index| {
+        if let Some(row) = c.model().shown().get(index as usize).cloned() {
+            c.remove(row);
+        }
+    });
+    on!(on_paste_list, |c| c.paste_list());
+    on!(on_import_file, |c| c.import_file());
+    on!(on_paste_edited, |c, text| c.edit_paste(&text));
+    on!(on_add_pasted_rows, |c| c.add_pasted());
+    on!(on_cancel_paste, |c| c.cancel_paste());
+}

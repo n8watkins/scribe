@@ -1,0 +1,1064 @@
+// The Words page (Stage 4 of docs/NATIVE-PHASE3.md): today's `WordsPage`
+// (app/src/views/pages.tsx), a split grid (`.split-grid`) of the "Custom
+// words" and "Filler words" cards (`CustomWords.tsx`, `FillerSettings` in
+// views/Settings.tsx) on the left, one under the other, and the
+// "Replacements" card (`Replacements.tsx`) on the right, built from the kit.
+//
+// The page draws what `WordsData` holds and says what the user did through
+// its callbacks; the shell's Rust code (`src/pages/words/show.rs`) fills it
+// from the page's model and runs the engine. Nothing here keeps state of its
+// own beyond what the kit's controls keep while they have the focus.
+//
+// The columns are 1.08 and 0.92 parts of the width, the right one at least
+// 270 px, 8 px apart; each is as tall as its own cards (`align-items:
+// start`). A window 880 px wide or less puts them one under the other. When
+// they do not fit, the page scrolls with today's bar in the frame's gutter.
+import {
+    Theme, Label, WrapLabel, Icon, IconName, Button, ButtonKind, LinkButton, Pressable, FocusRing,
+    Toggle, TextField, Editor, FindField, Card, SettingRow, SettingBlock, Disclosure, InlineNotice,
+    NoticeKind, ScrollArea, ModalScrim, Dialog,
+} from "../kit/kit.slint";
+
+// One replacement of the list, as `show.rs` hands it over.
+export struct WordsRow {
+    from: string,
+    to: string,
+}
+
+export global WordsData {
+    // ---- Custom words ----
+    // Parakeet is the model in use: the words are kept, not read.
+    in property <bool> parakeet;
+    in-out property <string> vocabulary;
+    // "56 / 450", red and bold when over.
+    in property <string> counter;
+    in property <string> counter-tip;
+    in property <bool> over;
+    // "Over by N characters. …" (empty: none).
+    in property <string> over-text;
+    // The row of buttons under the words is there (it may be empty).
+    in property <bool> hint-buttons;
+    in property <bool> offer-sentence;
+    in property <bool> offer-keep;
+    callback vocabulary-edited(string);
+    callback vocabulary-left();
+    callback as-sentence();
+    callback keep-fits();
+    callback change-model();
+
+    // ---- Filler words ----
+    in-out property <bool> filler-on;
+    in-out property <string> filler-words;
+    in-out property <string> pause;
+    // "≈ 0.3 s".
+    in property <string> pause-readable;
+    // Each row's "More" was opened.
+    in property <bool> more-remove;
+    in property <bool> more-words;
+    in property <bool> more-pause;
+    in-out property <bool> advanced;
+    // A save is running: the switch, the pause and the hint's buttons wait.
+    in property <bool> saving;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+    callback filler-flipped(bool);
+    callback filler-words-edited(string);
+    callback filler-words-left();
+    callback pause-edited(string);
+    callback pause-left();
+    // 0 Remove filler words, 1 Filler words, 2 Pause before removing.
+    callback more(int);
+    callback advanced-changed(bool);
+    callback retry();
+
+    // ---- Replacements ----
+    // "6" ("..." before the file was read), "replacements" or "replacement".
+    in property <string> count: "...";
+    in property <string> noun: "replacements";
+    in property <string> path;
+    in property <bool> can-copy;
+    in property <bool> copied;
+    // "2 lines skipped: 4, 11. …" (empty: none).
+    in property <string> skipped;
+    in-out property <string> heard;
+    in-out property <string> written;
+    in property <bool> can-add;
+    in-out property <string> query;
+    in property <[WordsRow]> rows;
+    // "None yet." or "No match." (empty: the rows).
+    in property <string> empty;
+    // The paste box is open.
+    in property <bool> importing;
+    in-out property <string> paste;
+    in property <bool> show-preview;
+    in property <[string]> preview-rows;
+    in property <string> preview-summary;
+    in property <[string]> preview-errors;
+    // "Add 3", or "Add " with nothing new.
+    in property <string> add-pasted;
+    in property <bool> can-add-pasted;
+    in property <string> notice;
+    in property <string> replacements-error;
+    in property <bool> format-open;
+    callback open-file();
+    callback copy-all();
+    callback open-format();
+    callback close-format();
+    callback full-guide();
+    callback heard-edited(string);
+    callback written-edited(string);
+    callback add();
+    callback query-edited(string);
+    // The shown row at this index.
+    callback remove(int);
+    callback paste-list();
+    callback import-file();
+    callback paste-edited(string);
+    callback add-pasted-rows();
+    callback cancel-paste();
+}
+
+// `.vocab-hint`, `.muted`: 13 px muted words that wrap.
+component Muted inherits WrapLabel {
+    color: Theme.p.text-muted;
+}
+
+// `.hint-warning`: 12 px red words on 1.4 lines, read out as an alert.
+component Warning inherits Rectangle {
+    in property <string> text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    VerticalLayout {
+        WrapLabel {
+            text: root.text;
+            font-size: Theme.text-button;
+            line-height: 1.4;
+            color: Theme.p.danger;
+        }
+    }
+}
+
+// A 1 px dashed border with 6 px corners: dashes of 3 px with 3 px gaps
+// along each straight edge, the four corners drawn as solid arcs.
+component DashedBox {
+    property <length> r: Theme.radius-control;
+    property <length> t: Theme.hairline;
+    property <int> across: floor((root.width - 2 * root.r) / 6px);
+    property <int> down: floor((root.height - 2 * root.r) / 6px);
+    property <length> across-start: root.r + (root.width - 2 * root.r - (root.across * 6px - 3px)) / 2;
+    property <length> down-start: root.r + (root.height - 2 * root.r - (root.down * 6px - 3px)) / 2;
+    for i in root.across: Rectangle {
+        x: root.across-start + i * 6px;
+        y: 0;
+        width: 3px;
+        height: root.t;
+        background: Theme.p.border;
+    }
+    for i in root.across: Rectangle {
+        x: root.across-start + i * 6px;
+        y: root.height - root.t;
+        width: 3px;
+        height: root.t;
+        background: Theme.p.border;
+    }
+    for i in root.down: Rectangle {
+        x: 0;
+        y: root.down-start + i * 6px;
+        width: root.t;
+        height: 3px;
+        background: Theme.p.border;
+    }
+    for i in root.down: Rectangle {
+        x: root.width - root.t;
+        y: root.down-start + i * 6px;
+        width: root.t;
+        height: 3px;
+        background: Theme.p.border;
+    }
+    // The corners: a rounded box's border, clipped to each corner.
+    for corner in [{ x: 0px, y: 0px }, { x: 1px, y: 0px }, { x: 0px, y: 1px }, { x: 1px, y: 1px }]: Rectangle {
+        x: corner.x / 1px * (root.width - root.r);
+        y: corner.y / 1px * (root.height - root.r);
+        width: root.r;
+        height: root.r;
+        clip: true;
+        Rectangle {
+            x: -corner.x / 1px * (root.width - root.r);
+            y: -corner.y / 1px * (root.height - root.r);
+            width: root.width;
+            height: root.height;
+            border-width: root.t;
+            border-radius: root.r;
+            border-color: Theme.p.border;
+        }
+    }
+}
+
+// `.custom-words-unused`: "Not used by Parakeet." in bold, the rest, and
+// the Change model link after the last word, in a dashed box.
+component UnusedNote {
+    property <length> font-size: Theme.text-small;
+    property <length> line: root.font-size * Theme.line-height;
+    property <[string]> strong: ["Not", "used", "by", "Parakeet."];
+    property <[string]> plain: ["Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
+    property <string> text: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+    property <string> link: "Change model";
+    // Bold is wider: the paragraph is measured that much narrower.
+    property <length> bold-extra: bold.preferred-width - regular.preferred-width;
+    property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
+    property <length> inner: root.width - 18px - 2 * Theme.hairline;
+    property <int> lines: max(1, floor(whole.preferred-height / root.line + 0.01));
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    preferred-height: root.lines * root.line + 14px + 2 * Theme.hairline;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    whole := Text {
+        visible: false;
+        width: root.inner - root.bold-extra;
+        height: 0px;
+        text: root.text + " " + root.link;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        wrap: word-wrap;
+        line-height-factor: Theme.line-height / (Theme.ascent + Theme.descent);
+    }
+    bold := Label {
+        visible: false;
+        width: 0px;
+        text: "Not used by Parakeet.";
+        font-size: root.font-size;
+        font-weight: Theme.weight-strong;
+    }
+    regular := Label {
+        visible: false;
+        width: 0px;
+        text: "Not used by Parakeet.";
+        font-size: root.font-size;
+    }
+    spaced := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: "x x";
+        font-family: Theme.font-family;
+        font-size: root.font-size * 8;
+    }
+    unspaced := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: "xx";
+        font-family: Theme.font-family;
+        font-size: root.font-size * 8;
+    }
+    // `border: 1px dashed var(--scribe-border)`: Chromium's dashes along
+    // the straight edges, the corners solid.
+    Rectangle {
+        border-radius: Theme.radius-control;
+        background: Theme.inset(0.5);
+    }
+    DashedBox {
+        width: 100%;
+        height: 100%;
+    }
+    FlexboxLayout {
+        x: 9px + Theme.hairline;
+        y: 7px + Theme.hairline;
+        width: root.inner;
+        height: root.lines * root.line;
+        spacing-horizontal: root.space;
+        spacing-vertical: 0px;
+        for word in root.strong: Label {
+            min-width: self.preferred-width;
+            text: word;
+            font-size: root.font-size;
+            font-weight: Theme.weight-strong;
+            color: Theme.p.text-secondary;
+            overflow: clip;
+        }
+        for word in root.plain: Label {
+            min-width: self.preferred-width;
+            text: word;
+            font-size: root.font-size;
+            color: Theme.p.text-secondary;
+            overflow: clip;
+        }
+        LinkButton {
+            min-width: self.preferred-width;
+            text: root.link;
+            font-size: root.font-size;
+            clicked => {
+                WordsData.change-model();
+            }
+        }
+    }
+}
+
+// Custom words: the hint (or the Parakeet note), the words with their
+// counter, the warning when over, and the two helpers.
+component CustomWordsCard inherits Card {
+    title: "Custom words";
+    icon: IconName.book-open;
+    // The text box: four lines, 7 px above, 26 px under for the counter.
+    property <length> box-height: 4 * Theme.text-body * Theme.line-height + 7px + 26px + 2 * Theme.hairline;
+    VerticalLayout {
+        spacing: 6px;
+        if WordsData.parakeet: UnusedNote { }
+        if !WordsData.parakeet: Muted {
+            text: "Names and jargon Whisper should expect. Write them as a sentence, most important first.";
+        }
+        Rectangle {
+            height: root.box-height;
+            words := Editor {
+                width: 100%;
+                height: 100%;
+                label: "Custom words";
+                placeholder: "My notes mention Scribe, Tauri, whisper.cpp and Claude Code.";
+                enabled: !WordsData.parakeet;
+                bottom-padding: 26px;
+                text <=> WordsData.vocabulary;
+                opacity: WordsData.parakeet ? 0.55 : 1;
+                edited(text) => {
+                    WordsData.vocabulary-edited(text);
+                }
+                changed has-focus => {
+                    if !self.has-focus {
+                        WordsData.vocabulary-left();
+                    }
+                }
+            }
+            // `.custom-words-count`: a strip along the box's bottom, the
+            // count at its right.
+            Rectangle {
+                x: 1px;
+                y: parent.height - 1px - self.height;
+                width: parent.width - 1px - 14px;
+                height: 3px + 11.5px * Theme.line-height + 4px;
+                border-bottom-left-radius: 6px;
+                background: Theme.p.bg-elevated;
+                opacity: words.opacity;
+                accessible-role: AccessibleRole.text;
+                accessible-label: WordsData.counter;
+                accessible-description: WordsData.counter-tip;
+                Label {
+                    x: 4px;
+                    y: 3px;
+                    width: parent.width - 8px;
+                    text: WordsData.counter;
+                    font-size: 11.5px;
+                    font-weight: WordsData.over ? Theme.weight-bold : 400;
+                    color: WordsData.over ? Theme.p.danger : Theme.p.text-muted;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+        if WordsData.over-text != "": Warning {
+            text: WordsData.over-text;
+        }
+        if WordsData.hint-buttons: HorizontalLayout {
+            alignment: start;
+            spacing: 7px;
+            if WordsData.offer-sentence: Button {
+                text: "Write it as a sentence";
+                icon: IconName.type;
+                kind: ButtonKind.ghost;
+                enabled: !WordsData.saving;
+                clicked => {
+                    WordsData.as-sentence();
+                }
+            }
+            if WordsData.offer-keep: Button {
+                text: "Keep what fits";
+                icon: IconName.scissors;
+                kind: ButtonKind.ghost;
+                enabled: !WordsData.saving;
+                clicked => {
+                    WordsData.keep-fits();
+                }
+            }
+        }
+    }
+}
+
+// `MsInput`: a 132 px field and the length in words under it, at the right.
+component PauseField {
+    property <length> line: Theme.text-body * Theme.line-height;
+    min-width: 132px;
+    preferred-height: Theme.control-height + 4px + root.line;
+    min-height: self.preferred-height;
+    field := TextField {
+        x: root.width - 132px;
+        y: 0;
+        width: 132px;
+        height: Theme.control-height;
+        label: "Pause length before removing a filler, in milliseconds";
+        enabled: !WordsData.saving && WordsData.filler-on;
+        text <=> WordsData.pause;
+        edited(text) => {
+            WordsData.pause-edited(text);
+        }
+        accepted(text) => {
+            WordsData.pause-left();
+        }
+        changed has-focus => {
+            if !self.has-focus {
+                WordsData.pause-left();
+            }
+        }
+    }
+    Label {
+        x: root.width - self.width;
+        y: Theme.control-height + 4px;
+        width: self.preferred-width;
+        text: WordsData.pause-readable;
+        color: Theme.p.text-muted;
+    }
+}
+
+// Filler words: the switch, the words, and the pause behind Advanced.
+component FillerCard inherits Card {
+    title: "Filler words";
+    icon: IconName.filter;
+    SettingRow {
+        compact: root.compact;
+        label: "Remove filler words";
+        description: WordsData.more-remove ? "Remove \"um\" and \"uh\" when you pause around them. Fluent uses such as \"oh no\" or \"like this\" stay. Runs on this computer." : "Remove \"um\" and \"uh\" when you pause around them.";
+        description-words: WordsData.more-remove ? [] : ["Remove", "\"um\"", "and", "\"uh\"", "when", "you", "pause", "around", "them."];
+        more: WordsData.more-remove ? "" : "More";
+        more-clicked => {
+            WordsData.more(0);
+        }
+        Toggle {
+            label: "Remove filler words";
+            checked <=> WordsData.filler-on;
+            enabled: !WordsData.saving;
+            toggled(on) => {
+                WordsData.filler-flipped(on);
+            }
+        }
+    }
+    SettingBlock {
+        compact: root.compact;
+        label: "Filler words";
+        description: WordsData.more-words ? "Words to remove, separated by commas. Riskier ones such as oh, like and so are safe to add because of the pause check." : "Words to remove, separated by commas.";
+        description-words: WordsData.more-words ? [] : ["Words", "to", "remove,", "separated", "by", "commas."];
+        more: WordsData.more-words ? "" : "More";
+        more-clicked => {
+            WordsData.more(1);
+        }
+        Editor {
+            height: 2 * Theme.text-body * Theme.line-height + 14px + 2 * Theme.hairline;
+            label: "Filler words, comma-separated";
+            placeholder: "um, uh, er, hmm";
+            text <=> WordsData.filler-words;
+            edited(text) => {
+                WordsData.filler-words-edited(text);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    WordsData.filler-words-left();
+                }
+            }
+        }
+    }
+    Disclosure {
+        summary: "Advanced";
+        open <=> WordsData.advanced;
+        changed open => {
+            WordsData.advanced-changed(self.open);
+        }
+        SettingRow {
+            compact: root.compact;
+            label: "Pause before removing (ms)";
+            description: WordsData.more-pause ? "The pause around a filler before it goes. Lower removes more (100 to 1500 ms)." : "The pause around a filler before it goes.";
+            description-words: WordsData.more-pause ? [] : ["The", "pause", "around", "a", "filler", "before", "it", "goes."];
+            more: WordsData.more-pause ? "" : "More";
+            blocked: WordsData.filler-on ? "" : "Off because Remove filler words is off.";
+            more-clicked => {
+                WordsData.more(2);
+            }
+            PauseField { }
+        }
+    }
+}
+
+// `.replacements-summary`: the count and the file's name, then Open file,
+// Copy all and Format; on one line when they fit, else the buttons on a
+// line of their own under it (`flex-wrap`, 6 px between the lines).
+component Summary {
+    property <length> line: 15px * Theme.line-height;
+    property <length> gap: 10px;
+    property <bool> one-line: count.preferred-width + rest.preferred-width + root.gap + actions.preferred-width <= root.width;
+    preferred-height: root.one-line ? max(root.line, Theme.control-height) : root.line + 6px + Theme.control-height;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    property <length> text-y: root.one-line ? (root.height - root.line) / 2 : 0px;
+    Rectangle {
+        x: 0;
+        y: root.text-y;
+        width: count.preferred-width + rest.preferred-width;
+        height: root.line;
+        accessible-role: AccessibleRole.text;
+        accessible-label: WordsData.count + " " + WordsData.noun + " in replacements.txt";
+        accessible-description: WordsData.path;
+        // `<strong>` at 15 px and the rest at 13 px share a baseline.
+        count := Label {
+            x: 0;
+            y: 0;
+            width: self.preferred-width;
+            height: root.line;
+            text: WordsData.count;
+            font-size: 15px;
+            font-weight: Theme.weight-strong;
+            color: Theme.p.text;
+        }
+        rest := Label {
+            x: count.preferred-width;
+            y: Theme.css-baseline(15px, root.line) - Theme.css-baseline(Theme.text-body, Theme.text-body * Theme.line-height);
+            width: self.preferred-width;
+            text: " " + WordsData.noun + " in replacements.txt";
+            color: Theme.p.text-secondary;
+        }
+    }
+    actions := HorizontalLayout {
+        x: root.one-line ? root.width - self.preferred-width : 0px;
+        y: root.one-line ? 0px : root.line + 6px;
+        width: self.preferred-width;
+        height: Theme.control-height;
+        spacing: 6px;
+        Button {
+            text: "Open file";
+            icon: IconName.folder-open;
+            kind: ButtonKind.ghost;
+            clicked => {
+                WordsData.open-file();
+            }
+        }
+        Button {
+            text: WordsData.copied ? "Copied" : "Copy all";
+            icon: WordsData.copied ? IconName.check : IconName.clipboard-copy;
+            kind: ButtonKind.ghost;
+            enabled: WordsData.can-copy;
+            clicked => {
+                WordsData.copy-all();
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: "Format";
+                font-size: Theme.text-body;
+                accessible-description: "Opens a dialog";
+                clicked => {
+                    WordsData.open-format();
+                }
+            }
+        }
+    }
+}
+
+// One replacement: the heard phrase, an arrow, the written phrase in bold,
+// and its remove button (faint until the row is under the mouse or the
+// button has the keyboard's focus).
+component ReplacementItem {
+    in property <WordsRow> item;
+    in property <bool> even;
+    callback remove();
+    callback focused(length, length);
+    out property <bool> has-focus: press.has-focus;
+    height: 26px;
+    accessible-role: list-item;
+    accessible-label: root.item.from + " → " + root.item.to;
+    hover := TouchArea { }
+    if root.even: Rectangle {
+        background: Theme.line(0.05);
+    }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 2px;
+        spacing: 6px;
+        Label {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.item.from;
+            font-size: Theme.text-small;
+            color: Theme.p.text-secondary;
+        }
+        Label {
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            text: "→";
+            font-size: Theme.text-small;
+            color: Theme.p.text-muted;
+        }
+        Label {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.item.to;
+            font-size: Theme.text-small;
+            font-weight: 650;
+            color: Theme.p.text;
+        }
+        Rectangle {
+            width: 24px;
+            Rectangle {
+                y: (parent.height - 24px) / 2;
+                height: 24px;
+                accessible-role: button;
+                accessible-label: "Remove " + root.item.from;
+                accessible-action-default => { root.remove(); }
+                // `.replacement-remove`, at 0.55 until the row is hovered or
+                // the button has the keyboard's focus.
+                opacity: hover.has-hover || press.hovered || press.focus-visible ? 1 : 0.55;
+                press := Pressable {
+                    width: 100%;
+                    height: 100%;
+                    clicked => {
+                        root.remove();
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.focused(root.y, root.height);
+                        }
+                    }
+                    Rectangle {
+                        border-width: Theme.hairline;
+                        border-radius: Theme.radius-control;
+                        border-color: press.hovered ? Theme.red(0.55) : Theme.line(0.16);
+                        background: press.hovered ? Theme.deep-red(0.22) : transparent;
+                        animate border-color, background { duration: Theme.quick; easing: ease; }
+                    }
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: IconName.x;
+                        size: 13px;
+                        colorize: press.hovered ? Theme.p.danger : Theme.p.text-muted;
+                    }
+                    FocusRing {
+                        width: 100%;
+                        height: 100%;
+                        shown: press.focus-visible;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// `.replacements-list`: every replacement in a box four rows high that
+// scrolls inside (its bar in a 10 px gutter that is always kept), Find's
+// "No match." or "None yet." when there is none.
+component ReplacementList {
+    property <length> rows-height: WordsData.rows.length * 26px;
+    height: 4 * 26px + 6px;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Replacements";
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.p.border;
+        background: Theme.inset(0.45);
+    }
+    list := ScrollArea {
+        x: Theme.hairline;
+        y: Theme.hairline;
+        width: parent.width - 2 * Theme.hairline;
+        height: parent.height - 2 * Theme.hairline;
+        content-height: 2px + (WordsData.empty != "" ? 26px : root.rows-height) + 2px;
+        for row[i] in WordsData.rows: ReplacementItem {
+            x: 0;
+            y: 2px + i * 26px;
+            width: parent.width;
+            item: row;
+            even: Math.mod(i, 2) == 1;
+            remove => {
+                WordsData.remove(i);
+            }
+            // A row the keyboard reaches is scrolled into view.
+            focused(y, h) => {
+                if y < -list.scroll-y {
+                    list.scroll-y = -y;
+                } else if y + h > -list.scroll-y + list.visible-height {
+                    list.scroll-y = -(y + h - list.visible-height);
+                }
+            }
+        }
+        if WordsData.empty != "": Rectangle {
+            x: 0;
+            y: 2px;
+            width: parent.width;
+            height: 26px;
+            accessible-role: list-item;
+            accessible-label: WordsData.empty;
+            Label {
+                x: 9px;
+                y: 5px;
+                width: parent.width - 11px;
+                text: WordsData.empty;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+}
+
+// `.replacement-preview`: what of the pasted list is new, in a box with
+// bullets, then how many are new, already there or not understood, and the
+// first lines not understood.
+component Preview {
+    property <length> line: Theme.text-button * Theme.line-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: WordsData.preview-summary;
+    VerticalLayout {
+        spacing: 4px;
+        if WordsData.preview-rows.length > 0: Rectangle {
+            height: min(140px, WordsData.preview-rows.length * root.line + 12px + 2 * Theme.hairline);
+            Rectangle {
+                border-width: Theme.hairline;
+                border-radius: Theme.radius-control;
+                border-color: Theme.p.border;
+                background: Theme.inset(0.45);
+            }
+            ScrollArea {
+                x: Theme.hairline;
+                y: Theme.hairline;
+                width: parent.width - 2 * Theme.hairline;
+                height: parent.height - 2 * Theme.hairline;
+                content-height: WordsData.preview-rows.length * root.line + 12px;
+                for text[i] in WordsData.preview-rows: Rectangle {
+                    x: 0;
+                    y: 6px + i * root.line;
+                    height: root.line;
+                    width: parent.width;
+                    // The list's disc, where Chromium draws an outside
+                    // marker.
+                    Rectangle {
+                        x: 22px - 13px;
+                        y: (root.line - 5px) / 2 + 0.5px;
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: Theme.p.text-secondary;
+                    }
+                    Label {
+                        x: 22px;
+                        width: parent.width - 32px;
+                        text: text;
+                        font-size: Theme.text-button;
+                        color: Theme.p.text-secondary;
+                    }
+                }
+            }
+        }
+        Label {
+            text: WordsData.preview-summary;
+            font-size: Theme.text-button;
+            color: Theme.p.text-muted;
+        }
+        for error in WordsData.preview-errors: WrapLabel {
+            text: error;
+            font-size: Theme.text-button;
+            color: Theme.p.danger;
+        }
+    }
+}
+
+// Replacements: what the file holds, the form to add one, Find, the list,
+// and pasting or importing a list.
+component ReplacementsCard inherits Card {
+    title: "Replacements";
+    icon: IconName.repeat;
+    VerticalLayout {
+        spacing: 8px;
+        Muted {
+            text: "Say the left, get the right. No limit, and they work with every model.";
+        }
+        Summary { }
+        if WordsData.skipped != "": Warning {
+            text: WordsData.skipped;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            heard := TextField {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                label: "Heard";
+                placeholder: "Heard";
+                text <=> WordsData.heard;
+                edited(text) => {
+                    WordsData.heard-edited(text);
+                }
+                accepted(text) => {
+                    WordsData.add();
+                }
+            }
+            Label {
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: "→";
+                color: Theme.p.text-muted;
+            }
+            TextField {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                label: "Written";
+                placeholder: "Written";
+                text <=> WordsData.written;
+                edited(text) => {
+                    WordsData.written-edited(text);
+                }
+                accepted(text) => {
+                    WordsData.add();
+                }
+            }
+            Button {
+                text: "Add";
+                icon: IconName.plus;
+                enabled: WordsData.can-add;
+                clicked => {
+                    WordsData.add();
+                }
+            }
+        }
+        FindField {
+            label: "Find a replacement";
+            placeholder: "Find a replacement";
+            text <=> WordsData.query;
+            edited(text) => {
+                WordsData.query-edited(text);
+            }
+        }
+        ReplacementList { }
+        if !WordsData.importing: HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            Button {
+                text: "Paste a list";
+                kind: ButtonKind.ghost;
+                clicked => {
+                    WordsData.paste-list();
+                }
+            }
+            Button {
+                text: "Import file";
+                icon: IconName.file-up;
+                kind: ButtonKind.ghost;
+                clicked => {
+                    WordsData.import-file();
+                }
+            }
+        }
+        if WordsData.importing: VerticalLayout {
+            spacing: 6px;
+            Editor {
+                height: 4 * Theme.text-body * Theme.line-height + 14px + 2 * Theme.hairline;
+                label: "Replacements to add, one per line";
+                placeholder: "nate builds -> n8builds\nsuperbase = Supabase\nclawed, Claude";
+                text <=> WordsData.paste;
+                edited(text) => {
+                    WordsData.paste-edited(text);
+                }
+            }
+            if WordsData.show-preview: Preview { }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 6px;
+                Button {
+                    text: WordsData.add-pasted;
+                    enabled: WordsData.can-add-pasted;
+                    clicked => {
+                        WordsData.add-pasted-rows();
+                    }
+                }
+                Button {
+                    text: "Cancel";
+                    kind: ButtonKind.ghost;
+                    clicked => {
+                        WordsData.cancel-paste();
+                    }
+                }
+            }
+        }
+        if WordsData.notice != "": Rectangle {
+            accessible-role: AccessibleRole.text;
+            accessible-label: WordsData.notice;
+            VerticalLayout {
+                Muted {
+                    text: WordsData.notice;
+                }
+            }
+        }
+        if WordsData.replacements-error != "": Warning {
+            text: WordsData.replacements-error;
+        }
+    }
+}
+
+// The format guide (`InfoDialog` "How to write replacements"): what a line
+// is, an example, the rules, and the full guide's link; Close takes the
+// focus, Escape and a click outside close it, Tab stays inside.
+export component FormatDialog {
+    init => {
+        close.focus();
+    }
+    ModalScrim {
+        width: 100%;
+        height: 100%;
+        dismissed => {
+            WordsData.close-format();
+        }
+        Dialog {
+            title: "How to write replacements";
+            show-icon: false;
+            trap := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        WordsData.close-format();
+                        return accept;
+                    }
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        if close.has-focus {
+                            guide.focus();
+                        } else {
+                            close.focus();
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+                VerticalLayout {
+                    spacing: 0px;
+                    // `.replacements-format`: 13 px secondary words, 8 px
+                    // apart, 4 px under them.
+                    VerticalLayout {
+                        spacing: 8px;
+                        padding-bottom: 4px;
+                        WrapLabel {
+                            text: "Each line fixes one phrase the speech model keeps getting wrong: what it wrote, an arrow, then what it should be.";
+                            color: Theme.p.text-secondary;
+                        }
+                        Rectangle {
+                            height: 3 * 12.5px * Theme.line-height + 16px + 2 * Theme.hairline;
+                            border-width: Theme.hairline;
+                            border-radius: Theme.radius-control;
+                            border-color: Theme.p.border;
+                            background: Theme.p.surface-sunken;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "nate builds -> n8builds\nclawed -> Claude\n# comment lines start with #";
+                            VerticalLayout {
+                                padding-top: 8px + Theme.hairline;
+                                padding-left: 10px + Theme.hairline;
+                                for line in ["nate builds -> n8builds", "clawed -> Claude", "# comment lines start with #"]: Text {
+                                    height: 12.5px * Theme.line-height;
+                                    text: line;
+                                    font-family: Theme.mono-family;
+                                    font-size: 12.5px;
+                                    color: Theme.p.text;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                        WrapLabel {
+                            text: "Whole words only, case is ignored, and longer phrases go first.";
+                            color: Theme.p.text-secondary;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            guide := LinkButton {
+                                text: "Full guide";
+                                font-size: Theme.text-body;
+                                clicked => {
+                                    WordsData.full-guide();
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 12px;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        close := Button {
+                            text: "Close";
+                            kind: ButtonKind.primary;
+                            clicked => {
+                                WordsData.close-format();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component WordsPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    // `.stack`'s gap (6 px in Compact); the grid's own stays 8 px.
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's error line above the page, with its 8 px under it.
+    property <length> top: WordsData.error != "" ? notice.preferred-height + 8px : 0px;
+    // `minmax(0, 1.08fr) minmax(270px, 0.92fr)`.
+    property <length> right-width: root.narrow ? root.width : max(270px, (root.width - 8px) * 0.46);
+    property <length> left-width: root.narrow ? root.width : root.width - 8px - root.right-width;
+    property <length> left-height: custom.preferred-height + root.gap + filler.preferred-height;
+    property <length> content: root.top + (root.narrow ? root.left-height + 8px + replacements.preferred-height : max(root.left-height, replacements.preferred-height));
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding, so the cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: WordsData.error != "";
+            kind: NoticeKind.error;
+            text: WordsData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    WordsData.retry();
+                }
+            }
+        }
+        custom := CustomWordsCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.left-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        filler := FillerCard {
+            x: root.left;
+            y: root.above + root.top + custom.preferred-height + root.gap;
+            width: root.left-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        replacements := ReplacementsCard {
+            x: root.left + (root.narrow ? 0px : root.left-width + 8px);
+            y: root.above + root.top + (root.narrow ? root.left-height + 8px : 0px);
+            width: root.right-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+    }
+}

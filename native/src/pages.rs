@@ -8,6 +8,7 @@
 
 pub mod general;
 pub mod history;
+pub mod words;
 
 use crate::nav::Page;
 use crate::ui::PageKind;
@@ -17,6 +18,7 @@ pub fn kind(page: Page) -> PageKind {
     match page {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
+        Page::Words => PageKind::Words,
         _ => PageKind::None,
     }
 }
