@@ -202,6 +202,7 @@ mod tests {
             disconnected: false,
             // Engine-side only: never part of the payload.
             digital_silence: true,
+            start_cue_played: false,
         }
     }
 

@@ -502,12 +502,18 @@ function App() {
           }
           scheduleRefresh();
         }),
-        // The microphone is muted, blocked, missing or sent only silence, so
-        // nothing was recorded. The user pressed a key expecting a dictation:
+        // The microphone is muted, blocked, missing, sent only silence, or went
+        // away mid-recording. The user pressed a key expecting a dictation:
         // always say why (the backend also shows a system notification).
         listen<{ reason: string; message: string }>(
           "scribe:microphone-off",
           (event) => {
+            // A microphone lost mid-recording is followed by the salvage
+            // transcription, whose routine notices would bury this one.
+            if (event.payload.reason === "lost" || event.payload.reason === "silent") {
+              suppressRoutineNoticesUntilRef.current =
+                Date.now() + DISCONNECT_NOTICE_SUPPRESS_MS;
+            }
             pushToast({ tone: "error", message: event.payload.message });
             scheduleRefresh();
           },

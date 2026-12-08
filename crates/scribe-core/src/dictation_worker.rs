@@ -96,6 +96,13 @@ pub enum DictationCommand {
     /// The microphone of `session_id` stopped sending audio: stop and
     /// transcribe whatever it captured.
     FinishDisconnected { session_id: String },
+    /// The watched microphone of `session_id` sent only zeros: from the
+    /// start (`heard_sound` false: end it, nothing to keep), or for a long
+    /// stretch after sound (stop and transcribe what came before).
+    FinishSilent {
+        session_id: String,
+        heard_sound: bool,
+    },
 }
 
 /// What a command produced, for callers that wait for it.
@@ -179,7 +186,8 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         DictationCommand::Cancel
         | DictationCommand::PasteLast
         | DictationCommand::FinishTimedOut { .. }
-        | DictationCommand::FinishDisconnected { .. } => true,
+        | DictationCommand::FinishDisconnected { .. }
+        | DictationCommand::FinishSilent { .. } => true,
     }
 }
 
@@ -725,6 +733,19 @@ fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandErr
             }
             Outcome::Done
         }
+        DictationCommand::FinishSilent {
+            session_id,
+            heard_sound,
+        } => {
+            // Already announced; a failure to finish is only logged.
+            if let Err(error) = audio::finish_silent_recording(core, &session_id, heard_sound) {
+                log::warn!(
+                    "Could not end a recording from a silent microphone: {}",
+                    error.message
+                );
+            }
+            Outcome::Done
+        }
     };
     refresh_tray(core);
     Ok(outcome)
@@ -800,6 +821,7 @@ mod tests {
             DictationCommand::PasteLast => "paste-last",
             DictationCommand::FinishTimedOut { .. } => "timed-out",
             DictationCommand::FinishDisconnected { .. } => "disconnected",
+            DictationCommand::FinishSilent { .. } => "silent",
         }
     }
 
@@ -993,7 +1015,8 @@ mod tests {
                     return Err(CommandError::new("no_last_transcript", "Nothing to paste."))
                 }
                 DictationCommand::FinishTimedOut { .. }
-                | DictationCommand::FinishDisconnected { .. } => {}
+                | DictationCommand::FinishDisconnected { .. }
+                | DictationCommand::FinishSilent { .. } => {}
             }
             Ok(Outcome::Done)
         }

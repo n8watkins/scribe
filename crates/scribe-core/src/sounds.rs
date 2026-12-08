@@ -332,6 +332,8 @@ impl Dispatcher {
 pub fn play(state: &BackendState, cue: Cue) {
     #[cfg(test)]
     tests::PLAYED.with(|played| played.borrow_mut().push(cue));
+    #[cfg(test)]
+    tests::record_for_backend(state, cue);
     let request = Request {
         event: Event::Cue(cue),
         queued_at: Instant::now(),
@@ -933,6 +935,30 @@ pub(crate) mod tests {
     /// The cues asked for on this thread since the last call.
     pub(crate) fn take_played() -> Vec<Cue> {
         PLAYED.with(|played| std::mem::take(&mut *played.borrow_mut()))
+    }
+
+    /// Every cue asked for, on any thread, with the backend it was for (by
+    /// its unique `test_id`, never reused, unlike an address), so a test
+    /// that runs the dictation worker sees its cues and no other test's.
+    static PLAYED_BY_BACKEND: Mutex<Vec<(u64, Cue, Instant)>> = Mutex::new(Vec::new());
+
+    fn backend_key(state: &BackendState) -> u64 {
+        state.test_id
+    }
+
+    pub(crate) fn record_for_backend(state: &BackendState, cue: Cue) {
+        lock(&PLAYED_BY_BACKEND).push((backend_key(state), cue, Instant::now()));
+    }
+
+    /// The cues played for `state`'s backend so far, on any thread, with
+    /// when each was asked for.
+    pub(crate) fn played_for(state: &BackendState) -> Vec<(Cue, Instant)> {
+        let key = backend_key(state);
+        lock(&PLAYED_BY_BACKEND)
+            .iter()
+            .filter(|(backend, _, _)| *backend == key)
+            .map(|(_, cue, at)| (*cue, *at))
+            .collect()
     }
 
     /// Sign changes in `samples[from..to]`.
@@ -1875,7 +1901,7 @@ pub(crate) mod tests {
             ),
             (
                 "CoreEvent::RecordingStopped(",
-                "emit_recording_stopped",
+                "emit_recording_ended",
                 "Cue::Stop",
             ),
         ] {

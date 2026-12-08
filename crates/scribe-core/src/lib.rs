@@ -57,7 +57,7 @@ pub mod state_server;
 pub mod stats;
 pub mod status_file;
 pub mod sync_history;
-#[cfg(feature = "e2e-audio")]
+#[cfg(any(test, feature = "e2e-audio"))]
 pub mod test_audio;
 pub mod text_replace;
 pub mod transcript;
