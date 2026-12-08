@@ -19,6 +19,8 @@ const NAMES = [
   "eraser", "download",
   // History (Stage 4).
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
+  // Dictation (Stage 4).
+  "panel-top",
 ];
 
 mkdirSync(out, { recursive: true });

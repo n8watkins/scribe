@@ -1,0 +1,186 @@
+use std::sync::Arc;
+
+use scribe_core::{
+    error::CommandError,
+    events::CoreEvent,
+    settings::{AppSettings, OutputMode, PasteMethod, PillDisplayMode},
+};
+
+use super::DictationController;
+use super::engine::{After, Change, DictationSettings, Method, PILL_STYLES};
+use super::fixtures::{FixtureDictation, SCENES, scene};
+use super::model::{DictationModel, after_description, format_hotkey, method_description};
+
+fn settings(output_mode: OutputMode, paste_method: PasteMethod) -> DictationSettings {
+    DictationSettings {
+        output_mode,
+        paste_method,
+        ..DictationSettings::default()
+    }
+}
+
+#[test]
+fn after_and_method_read_the_stored_modes_as_today() {
+    // Today's `afterDictationOf` and `insertMethodOf`, case by case.
+    let cases = [
+        (OutputMode::AutoPaste, PasteMethod::ClipboardPaste, After::Insert, Method::PasteRestore),
+        (OutputMode::AutoPaste, PasteMethod::DirectInsert, After::Insert, Method::Type),
+        (OutputMode::CopyAndPaste, PasteMethod::ClipboardPaste, After::Insert, Method::PasteKeep),
+        // The engine ignores the paste method under copy and paste.
+        (OutputMode::CopyAndPaste, PasteMethod::DirectInsert, After::Insert, Method::PasteKeep),
+        (OutputMode::CopyClipboard, PasteMethod::DirectInsert, After::Copy, Method::Type),
+        (OutputMode::SaveOnly, PasteMethod::ClipboardPaste, After::Save, Method::PasteRestore),
+    ];
+    for (mode, method, after, shown) in cases {
+        let s = settings(mode.clone(), method.clone());
+        assert_eq!(s.after(), after, "{mode:?} {method:?}");
+        assert_eq!(s.method(), shown, "{mode:?} {method:?}");
+    }
+}
+
+#[test]
+fn a_choice_patches_only_what_changed_as_today() {
+    let s = DictationSettings::default();
+    assert_eq!(s.after(), After::Insert);
+    assert_eq!(s.method(), Method::PasteRestore);
+    // Copy only and Save only leave the paste method alone.
+    let copy = s.with(&Change::After(After::Copy));
+    assert_eq!(
+        serde_json::Value::Object(s.patch_to(&copy)),
+        serde_json::json!({ "outputMode": "copy_clipboard" })
+    );
+    let typed = settings(OutputMode::AutoPaste, PasteMethod::DirectInsert);
+    let saved = typed.with(&Change::After(After::Save));
+    assert_eq!(saved.paste_method, PasteMethod::DirectInsert);
+    // Back to Insert at cursor keeps the method shown before.
+    let back = saved.with(&Change::After(After::Insert));
+    assert_eq!(back.method(), Method::Type);
+    assert_eq!(back.output_mode, OutputMode::AutoPaste);
+    // Paste and keep is copy and paste with the clipboard paste.
+    let keep = typed.with(&Change::Method(Method::PasteKeep));
+    assert_eq!(
+        serde_json::Value::Object(typed.patch_to(&keep)),
+        serde_json::json!({ "outputMode": "copy_and_paste", "pasteMethod": "clipboard_paste" })
+    );
+    // The pill.
+    let off = s.with(&Change::ShowPill(false));
+    assert_eq!(
+        serde_json::Value::Object(s.patch_to(&off)),
+        serde_json::json!({ "showFloatingPill": false })
+    );
+    let dot = s.with(&Change::PillStyle(PillDisplayMode::Dot));
+    assert_eq!(
+        serde_json::Value::Object(s.patch_to(&dot)),
+        serde_json::json!({ "pillDisplayMode": "dot" })
+    );
+    // The same choice again asks nothing.
+    assert!(s.patch_to(&s.with(&Change::After(After::Insert))).is_empty());
+}
+
+#[test]
+fn every_patch_merges_into_the_stored_settings() {
+    // The engine rejects a key that is not a setting and a value it cannot
+    // read, so every patch the page can send must merge.
+    let base = DictationSettings::default();
+    let mut changes: Vec<Change> = After::ALL.iter().map(|a| Change::After(*a)).collect();
+    changes.extend(Method::ALL.iter().map(|m| Change::Method(*m)));
+    changes.extend(PILL_STYLES.iter().map(|s| Change::PillStyle(s.clone())));
+    changes.push(Change::ShowPill(false));
+    for start in SCENES {
+        let from = scene(start).unwrap();
+        for change in &changes {
+            let next = from.with(change);
+            let patch = from.patch_to(&next);
+            let stored = AppSettings {
+                output_mode: from.output_mode.clone(),
+                paste_method: from.paste_method.clone(),
+                show_floating_pill: from.show_pill,
+                pill_display_mode: from.pill_style.clone(),
+                ..AppSettings::default()
+            };
+            let merged = scribe_core::settings_store::merge_patch(&stored, &patch)
+                .unwrap_or_else(|e| panic!("{start} {change:?}: {}", e.message));
+            assert_eq!(DictationSettings::from_settings(&merged), next, "{start} {change:?}");
+            assert_eq!(from.patched(&patch).unwrap(), next, "{start} {change:?}");
+        }
+    }
+    assert_eq!(base, scene("default").unwrap());
+}
+
+#[test]
+fn the_words_are_today_s() {
+    assert_eq!(format_hotkey("Ctrl+Alt+V"), "Ctrl + Alt + V");
+    assert_eq!(format_hotkey("Ctrl+Backquote"), "Ctrl + ~ (tilde)");
+    assert_eq!(
+        after_description(After::Copy, "Ctrl+Alt+V"),
+        "Your words go on the clipboard for you to paste. Ctrl + Alt + V also pastes the last one."
+    );
+    assert_eq!(
+        after_description(After::Save, "Ctrl+Alt+V"),
+        "Your words are saved in History only. Paste the last one with Ctrl + Alt + V."
+    );
+    assert!(method_description(Method::PasteRestore).ends_with(" Dictations stay out of Windows clipboard history."));
+    let mut model = DictationModel::default();
+    assert!(model.shows_method());
+    assert_eq!(model.pill_note(), "");
+    model.settings.show_pill = false;
+    assert_eq!(model.pill_note(), "Not shown while Show floating pill is off.");
+    model.settings.output_mode = OutputMode::SaveOnly;
+    assert!(!model.shows_method());
+}
+
+#[test]
+fn a_change_shows_at_once_waits_while_it_saves_and_a_refusal_puts_it_back() {
+    let mut model = DictationModel::default();
+    let save = model.change(&Change::After(After::Copy)).expect("a save");
+    assert_eq!(model.after(), After::Copy);
+    assert!(model.saving);
+    // Nothing else is asked while one saves, as today's disabled controls.
+    assert!(model.change(&Change::ShowPill(false)).is_none());
+    // Another window's change does not undo the running save.
+    model.follow(DictationSettings::default());
+    assert_eq!(model.after(), After::Copy);
+    model.saved(save, Err(CommandError::new("db", "The database is busy.")));
+    assert!(!model.saving);
+    assert_eq!(model.after(), After::Insert);
+    assert_eq!(model.error.as_deref(), Some("The database is busy."));
+    // Refresh keeps the line; the next save clears it.
+    model.follow(DictationSettings::default());
+    assert!(model.error.is_some());
+    let save = model.change(&Change::ShowPill(false)).unwrap();
+    assert!(model.error.is_none());
+    let mut stored = model.settings.clone();
+    stored.paste_last = "Ctrl+Shift+V".into();
+    model.saved(save, Ok(stored.clone()));
+    assert_eq!(model.settings, stored);
+}
+
+#[test]
+fn the_controller_saves_through_the_engine_and_follows_its_events() {
+    let engine = Arc::new(FixtureDictation::new(None));
+    let page = DictationController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    assert_eq!(page.model().settings, engine.stored());
+    page.change(Change::Method(Method::Type));
+    page.wait_idle();
+    assert_eq!(page.model().method(), Method::Type);
+    assert_eq!(engine.stored().paste_method, PasteMethod::DirectInsert);
+    assert!(engine.calls().contains(&"set pasteMethod=direct_insert".to_string()));
+
+    engine.fail_next("The settings could not be saved.");
+    page.change(Change::PillStyle(PillDisplayMode::Dot));
+    page.wait_idle();
+    assert_eq!(page.model().settings.pill_style, PillDisplayMode::VisualizerWithText);
+    assert_eq!(page.model().error.as_deref(), Some("The settings could not be saved."));
+
+    let mut settings = AppSettings::default();
+    settings.hotkeys.paste_last_transcript = "Ctrl+Shift+F7".into();
+    settings.output_mode = OutputMode::CopyClipboard;
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    assert_eq!(page.model().after(), After::Copy);
+    assert_eq!(
+        page.model().after_description(),
+        "Your words go on the clipboard for you to paste. Ctrl + Shift + F7 also pastes the last one."
+    );
+}

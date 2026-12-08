@@ -34,6 +34,11 @@ use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
     self,
+    dictation_page::{
+        DictationController, WeakDictation,
+        engine::{CoreDictation, DictationEngine},
+        fixtures::FixtureDictation,
+    },
     general::{
         GeneralController, WeakGeneral,
         engine::{CoreGeneral, GeneralEngine},
@@ -84,6 +89,10 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Dictation page engine ([`FixtureDictation`]) writes
+/// each command it hears; its requests are `dictation-page …`
+/// (`pages::dictation_page::fixtures::request`).
+pub const DICTATION_PAGE_CALLS_FILE: &str = "dictation-page-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -376,6 +385,12 @@ struct Inner {
     /// An engine a test or a proof run gives the General page instead of
     /// the real one.
     general_source: RefCell<Option<Arc<dyn GeneralEngine>>>,
+    /// The same for the Dictation page (`pages::dictation_page`), and a
+    /// proof run's fixture engine, which its requests drive.
+    dictation_page: RefCell<Option<DictationController>>,
+    dictation_page_events: Arc<Mutex<Option<WeakDictation>>>,
+    dictation_page_source: RefCell<Option<Arc<dyn DictationEngine>>>,
+    dictation_page_fixture: RefCell<Option<Arc<FixtureDictation>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -431,6 +446,10 @@ impl MainWindow {
             general: RefCell::new(None),
             general_events: Arc::default(),
             general_source: RefCell::new(None),
+            dictation_page: RefCell::new(None),
+            dictation_page_events: Arc::default(),
+            dictation_page_source: RefCell::new(None),
+            dictation_page_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -455,6 +474,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakGeneral::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // And Dictation.
+        let dictation_page = inner.dictation_page_events.clone();
+        state.on_event(move |event| {
+            let open = dictation_page
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakDictation::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -640,6 +671,17 @@ impl MainWindow {
     pub fn general(&self) -> Option<GeneralController> {
         self.inner.general.borrow().clone()
     }
+
+    /// The Dictation page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_dictation_page(&self, engine: Arc<dyn DictationEngine>) {
+        *self.inner.dictation_page_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Dictation page's controller while the page is open.
+    pub fn dictation_page(&self) -> Option<DictationController> {
+        self.inner.dictation_page.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -726,6 +768,7 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_dictation_page(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -776,6 +819,7 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_dictation_page();
     }
 
     fn drop_history(&self) {
@@ -812,6 +856,64 @@ impl Inner {
             return Some(fixture);
         }
         Some(Arc::new(CoreGeneral(self.core()?)))
+    }
+
+    /// The same for Dictation: built when it opens, dropped when it closes.
+    fn sync_dictation_page(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Dictation;
+        let open = self.dictation_page.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.dictation_page_engine() else {
+                log::warn!("The Dictation page has no engine yet");
+                return;
+            };
+            let controller = DictationController::new(engine);
+            pages::dictation_page::show::bind(ui, &controller);
+            *self
+                .dictation_page_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.dictation_page.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_dictation_page();
+        }
+    }
+
+    fn drop_dictation_page(&self) {
+        self.dictation_page.borrow_mut().take();
+        *self
+            .dictation_page_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Dictation page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn dictation_page_engine(&self) -> Option<Arc<dyn DictationEngine>> {
+        if let Some(engine) = self.dictation_page_source.borrow().clone() {
+            return Some(engine);
+        }
+        if self.requests.is_some() {
+            return Some(self.dictation_page_fixture()?);
+        }
+        Some(Arc::new(CoreDictation(self.core()?)))
+    }
+
+    /// A proof run's Dictation page engine, made once.
+    fn dictation_page_fixture(&self) -> Option<Arc<FixtureDictation>> {
+        let requests = self.requests.as_ref()?;
+        let fixture = self
+            .dictation_page_fixture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(FixtureDictation::new(Some(
+                    requests.with_file_name(DICTATION_PAGE_CALLS_FILE),
+                )))
+            })
+            .clone();
+        Some(fixture)
     }
 
     /// What the History page runs on: a test's engine, a proof run's
@@ -1572,6 +1674,27 @@ impl Inner {
                                 self.sync_pages(ui);
                             }
                         }
+                    }
+                }
+                // The Dictation page's fixture: its settings for a scene
+                // (read again by an open page), or its next save refused.
+                ("dictation-page", [scene]) => {
+                    match (
+                        self.dictation_page_fixture(),
+                        pages::dictation_page::fixtures::scene(scene),
+                    ) {
+                        (Some(fixture), Some(settings)) => {
+                            fixture.set_settings(settings);
+                            if let Some(page) = self.dictation_page.borrow().as_ref() {
+                                page.start();
+                            }
+                        }
+                        _ => log::warn!("Proof run: no Dictation scene {scene}"),
+                    }
+                }
+                ("dictation-page-fail", words) => {
+                    if let Some(fixture) = self.dictation_page_fixture() {
+                        fixture.fail_next(&words.join(" "));
                     }
                 }
                 ("dialog", [kind]) => {

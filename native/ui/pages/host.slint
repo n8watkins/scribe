@@ -16,9 +16,11 @@ import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
+import { DictationPage, DictationPageData } from "dictation_page.slint";
+export { DictationPageData }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general }
+export enum PageKind { none, history, general, dictation }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -38,6 +40,11 @@ export component PageHost {
         height: 100%;
         compact: root.compact;
         narrow: root.narrow;
+    }
+    if root.kind == PageKind.dictation: DictationPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
     }
 }
 
