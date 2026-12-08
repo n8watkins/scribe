@@ -30,6 +30,21 @@ pub mod ui {
     slint::include_modules!();
 }
 
+/// Slint's generated code for `ui/update/screens.slint`: the update screens
+/// (Stage 5) and the window that shows them on their own. A compile unit of
+/// its own, so `shell.slint` stays the frame's (`build.rs`).
+pub mod update_ui {
+    include!(concat!(env!("OUT_DIR"), "/screens.rs"));
+}
+
+/// The bundled fonts of the update screens' golden pictures.
+#[cfg(feature = "update-pictures")]
+pub mod update_fonts {
+    include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
+}
+
+pub mod update_view;
+
 /// The single-copy name for a data folder: one per folder, so two test
 /// copies never meet, and never an installed Scribe's (`<identifier>-sim`
 /// and the like are built from the bare identifier).

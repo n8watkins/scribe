@@ -5,8 +5,21 @@ fn main() {
     // Debug and test builds keep each element's name and type, which the
     // window test reads (`tests/window.rs`); release builds do not.
     let debug = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
-    let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
-    slint_build::compile_with_config("ui/shell.slint", config).expect("ui/shell.slint compiles");
+    let config = || slint_build::CompilerConfiguration::new().with_debug_info(debug);
+    // The update screens (Stage 5) are a compile unit of their own, included
+    // by hand (`update_ui` in src/lib.rs): `shell.slint` belongs to the
+    // window frame's lane, and Slint's build step names only the last unit it
+    // compiled to `include_modules!`, so this one goes first.
+    slint_build::compile_with_config("ui/update/screens.slint", config())
+        .expect("ui/update/screens.slint compiles");
+    // The golden pictures' bundled fonts: the tests turn this feature on
+    // for themselves (Cargo.toml, dev-dependencies); the shipped shell
+    // carries no font.
+    if std::env::var_os("CARGO_FEATURE_UPDATE_PICTURES").is_some() {
+        slint_build::compile_with_config("ui/update/fonts.slint", config())
+            .expect("ui/update/fonts.slint compiles");
+    }
+    slint_build::compile_with_config("ui/shell.slint", config()).expect("ui/shell.slint compiles");
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
 

@@ -1,0 +1,74 @@
+// What the update screens are given. The words and the choices (which
+// button, which status line, which phase) are decided in Rust
+// (`src/update_view.rs`), from the engine's update state, as
+// `app/src/components/UpdatesPanel.tsx`, `UpdateOverlay.tsx` and
+// `lib/updates.ts` decide them; the screens only draw what they are handed.
+
+// One block of release notes (`parseNotes` in `app/src/lib/releaseNotes.ts`):
+// a heading, a paragraph, or one bullet of a list.
+export enum NoteKind { heading, paragraph, bullet }
+
+export struct NoteLine {
+    kind: NoteKind,
+    text: string,
+}
+
+// The Updates panel's primary button: none, "Install v1.2.3", or "Download
+// v1.2.3" (a copy that cannot install itself).
+export enum UpdateAction { none, install, download }
+
+// The Updates card in General (`UpdatesPanel.tsx`).
+export struct PanelState {
+    // The bold status line.
+    status: string,
+    // The new version's notes, when an update is available and has some.
+    notes: [NoteLine],
+    // "Checks automatically  - last checked 12:03:41".
+    poll: string,
+    action: UpdateAction,
+    action-text: string,
+    // The install button while an install runs (disabled, "Installing...").
+    action-busy: bool,
+    check-text: string,
+    checking: bool,
+    auto-check: bool,
+    // This copy installs updates itself: "Install updates automatically"
+    // and, when the engine offers it, "Get beta versions" are shown.
+    in-app: bool,
+    auto-install: bool,
+    auto-install-enabled: bool,
+    // "Off because Automatically check for updates is off." (instead of
+    // the hint) when automatic checks are off.
+    blocked: string,
+    hint: string,
+    beta-offered: bool,
+    beta: bool,
+    beta-hint: string,
+    // The sentence of a copy that cannot install itself (an MSI install).
+    manual-hint: string,
+}
+
+// The full-window update screen's phases (`UpdateOverlayState`).
+export enum OverlayPhase { preparing, downloading, restarting, error }
+
+// `UpdateOverlay.tsx`.
+export struct OverlayState {
+    phase: OverlayPhase,
+    title: string,
+    detail: string,
+    // 0 to 1; unused while `indeterminate`.
+    progress: float,
+    // No size known yet (preparing, or a download without a length): a bar
+    // sweeps across the track.
+    indeterminate: bool,
+    // "What's new in v1.2.3", over the notes; empty when there are none.
+    notes-title: string,
+    notes: [NoteLine],
+    hint: string,
+}
+
+// The "What's new in 0.19" line (`WhatsNewBanner`).
+export struct BannerState {
+    // "What's new in 0.19".
+    text: string,
+}
