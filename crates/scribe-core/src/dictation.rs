@@ -127,6 +127,24 @@ fn transcribe_recording_checked(
         return Ok(None);
     }
 
+    // The microphone went away mid-recording after sending nothing but exact
+    // zeros, and the user was already told (`audio::finish_lost_microphone`):
+    // nothing was said, so there is nothing to keep. Anything else goes on
+    // to be transcribed and saved, never dropped here: Scribe never throws
+    // away words that may have been said.
+    if recording.disconnected && recording.digital_silence {
+        log::info!(
+            "Session {} lost its microphone before any sound; nothing to transcribe",
+            recording.session_id
+        );
+        if let Some(handle) = incremental {
+            handle.cancel();
+        }
+        cleanup.remove();
+        transition_after_empty(Parts::of(core));
+        return Ok(None);
+    }
+
     let result =
         transcribe_recording_inner(core, recording, wav_path.clone(), incremental, stopped);
     match &result {
@@ -899,6 +917,7 @@ mod engine_tests {
             is_transform: false,
             disconnected: false,
             digital_silence: false,
+            start_cue_played: true,
         }
     }
 
@@ -968,7 +987,7 @@ mod engine_tests {
             "scribe:microphone-off",
             json!({
                 "reason": "silent",
-                "message": "Your microphone is sending no sound. Check its mute switch."
+                "message": crate::mic_check::MicOff::Silent.message()
             })
         )));
         assert_eq!(

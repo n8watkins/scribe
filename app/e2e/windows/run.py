@@ -102,7 +102,19 @@ TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
 # Logged when Scribe tells the user the microphone is off
 # (crates/scribe-core/src/mic_check.rs), followed by "(<error code>)".
 MIC_OFF_LOG = "Microphone off"
-MIC_OFF_TITLES = {"start": "Scribe didn't record", "silent": "Scribe heard nothing"}
+MIC_OFF_TITLES = {
+    "start": "Scribe didn't record",
+    "silent": "Scribe can't hear your microphone",
+    "lost": "Scribe lost your microphone",
+}
+# Logged when the start cue waits for a watched microphone's first sound
+# (crates/scribe-core/src/audio.rs, START_CUE_HELD_LOG), and when Scribe has
+# learned a microphone answers at once (mic_check::MicMemory).
+START_CUE_HELD_LOG = "Start cue held until the microphone sends sound"
+START_CUE_PLAYED_LOG = "The microphone sent sound: playing the start cue"
+MIC_WATCHED_LOG = "is now watched for a mute switch"
+# Logged when the test audio's microphone goes away (test_audio::UNPLUGGED_LOG).
+UNPLUGGED_LOG = "E2E test audio: the microphone went away"
 TOGGLE_WATCHER_LOG = TOGGLE_WATCHER_PREFIX + " (vk 0x{vk:X}, trigger {trigger})"
 TOGGLE_PRESSED_LOG = "Toggle key pressed (trigger Press)"
 TOGGLE_RELEASED_LOG = "Toggle key released (note chord fired: {fired})"
@@ -2384,6 +2396,92 @@ class Run:
         wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
         check(len(log_lines(MIC_OFF_LOG)) == before, "Scribe said the microphone was off")
 
+    def name_microphone(self, device: str | None, unplug: str | None = None) -> None:
+        """Which microphone the test audio stands in for (`<clip>.device`, so
+        Scribe learns about it like a real one) and whether it goes away
+        after the clip (`<clip>.unplug`): see crates/scribe-core/src/test_audio.rs."""
+        for extension, word in (("device", device), ("unplug", unplug)):
+            path = Path(f"{self.clip_path}.{extension}")
+            if word is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(word, encoding="utf-8")
+
+    def mute_switch_at_the_press(self) -> None:
+        """The owner's report: a USB microphone's hardware mute switch is on
+        (it sends exact zeros, Windows says unmuted) and he presses the
+        toggle key. Once Scribe has learned the microphone answers at once,
+        the recording ends by itself within a fraction of a second: no start
+        cue, the error cue and one notification, nothing transcribed or
+        pasted, and no second press needed."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a mute switch")
+        code, title = "microphone_silent", MIC_OFF_TITLES["silent"]
+        try:
+            self.name_microphone("usb-mute-switch")
+            self.use_clip("jfk")
+            learned = len(log_lines(MIC_WATCHED_LOG))
+            for _ in range(3):
+                press("toggleDictation")
+                wait_recording()
+                time.sleep(0.4)
+                press("discardDictation")
+                wait_idle(15)
+            wait_until("Scribe to learn the microphone answers at once", lambda: len(log_lines(MIC_WATCHED_LOG)) > learned, 5)
+
+            shutil.copyfile(self.write_clip("muted-switch", 10.0), self.clip_path)
+            before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+            before_shown = len(log_lines(f'Showed the "{title}" notification'))
+            held, played = len(log_lines(START_CUE_HELD_LOG)), len(log_lines(START_CUE_PLAYED_LOG))
+            previous, count = last_transcript(), transcript_count()
+            pressed = time.monotonic()
+            press("toggleDictation")
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            wait_idle(5)
+            took = time.monotonic() - pressed
+            print(f"Mute switch: Scribe said so and was idle {took:.2f} s after the press")
+            check(took < 3.0, f"Scribe took {took:.2f} s to notice the muted microphone")
+            check(len(log_lines(START_CUE_HELD_LOG)) > held, "The start cue did not wait for the microphone")
+            check(len(log_lines(START_CUE_PLAYED_LOG)) == played, "The start cue played for a muted microphone")
+            check(log_lines("sent only zeros for its first"), "Scribe did not log why it ended the recording")
+            stays(
+                "nothing transcribed from the muted microphone",
+                lambda: status() in ("Idle", "Ready") and transcript_count() == count,
+            )
+            check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+            check(target.text == "", f"Something was pasted: {target.text!r}")
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+            self.name_microphone(None)
+
+    def microphone_unplugged_mid_dictation(self) -> None:
+        """The microphone is unplugged while recording: the recording ends at
+        once with the error cue and a "lost your microphone" notification,
+        and what was said before is transcribed and kept in History, not
+        pasted."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before an unplugged microphone")
+        code, title = "microphone_lost", MIC_OFF_TITLES["lost"]
+        before_logs = len(log_lines(f"{MIC_OFF_LOG} ({code})"))
+        before_shown = len(log_lines(f'Showed the "{title}" notification'))
+        previous, unplugged = last_transcript(), len(log_lines(UNPLUGGED_LOG))
+        try:
+            self.name_microphone(None, unplug="error")
+            self.use_clip("jfk")
+            press("toggleDictation")
+            wait_recording()
+            wait_until("the microphone to go away", lambda: len(log_lines(UNPLUGGED_LOG)) > unplugged, 30)
+            self.wait_mic_off(code, title, before_logs, before_shown)
+            transcript = wait_new_transcript(previous)
+            check_words(transcript["text"], JFK_WORDS, "What was said before the microphone went away")
+            wait_idle(30)
+            stays("nothing pasted after the microphone went away", lambda: target.text == "", 2)
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+            self.name_microphone(None)
+
     # -- a dictation never takes the foreground ----------------------------
     #
     # The owner pressed the toggle key over a full-screen game and the game
@@ -3601,6 +3699,8 @@ class Run:
                     ("No microphone: toggle records nothing and says why", self.missing_mic),
                     ("A microphone that sent only digital silence: no transcript, says check the mute switch", self.silent_mic),
                     ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
+                    ("A learned microphone's mute switch: the recording ends by itself at the press", self.mute_switch_at_the_press),
+                    ("A microphone unplugged mid-dictation: ends at once, what was said is kept", self.microphone_unplugged_mid_dictation),
                     ("Over a full-screen game: an empty toggle never takes the foreground", self.empty_toggle_keeps_the_game_in_front),
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),

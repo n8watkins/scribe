@@ -31,7 +31,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Local AI: transform selection, note analysis | shared core | Differs | Not started | `selection_transform.rs`, `note_analysis.rs`; selection capture is per-OS (`can_capture_selection` in `platform/*`), so Wayland and macOS permission limits apply. |
 | Start and stop sounds, error sound | shared core | Unverified | Not started | `sounds.rs` (cpal, no webview). Only Windows was hand-tried (owner heard it in Scribe Dev); a listen on macOS and Linux would settle it. |
 | Microphone choice, fallback, record and play test | shared core, page in web UI | Same | Not started | `audio.rs`, `test_audio.rs`, `views/Audio.tsx`. |
-| Microphone-off detection, cue, notification | shared core | Differs | Not started | `mic_check.rs`, `docs/MICROPHONE-OFF.md`. Muted and privacy-switch reasons come from Windows code (`platform/windows/mic_state.rs`); only Missing and Silent can fire on macOS and Linux, and messages say "in Windows". |
+| Microphone-off detection, cue, notification | shared core | Differs | Not started | `mic_check.rs`, `docs/MICROPHONE-OFF.md`. Muted and privacy-switch reasons come from Windows code (`platform/windows/mic_state.rs`); only Missing, Silent and Lost can fire on macOS and Linux, and messages say "in Windows". The live mute-switch check (silence in the first 0.3 s, 1.5 s of zeros mid-recording) runs on Windows only: it learns each microphone by its endpoint id, and macOS and Linux keys are names or routing aliases (`alsa:default`, `alsa:pipewire`, `alsa:pulse`, `cpal:<index>:<name>`), so there they keep the check at the stop. On macOS the silent message points to the microphone permission instead of a mute switch. A lost microphone mid-recording (stream error, no audio) is handled the same everywhere. |
 | Paste, type out, copy, clipboard restore | shared core | Differs | Not started | `output.rs`, `platform/{windows,macos,linux}.rs`. Windows: direct; macOS: needs Accessibility; Linux: XTEST on X11, RemoteDesktop portal on Wayland, else copy only. |
 | Paste permission prompts | web UI only | Differs | Not needed | macOS Accessibility and Wayland portal grant (`commands/output.rs`, `OutputSettings.tsx`); Windows needs none. |
 | Elevated-app paste block message | shared core | N/A | Not started | `output.rs`; Windows only concept. |
@@ -159,7 +159,7 @@ Differs between systems:
 - The speech engine's graphics card memory and commit are shown on Windows only; macOS and Linux show RAM alone.
 - No note chord, hold-to-talk or modifier-only hotkeys on macOS and Linux; default hotkeys differ.
 - Paste: macOS needs Accessibility, Linux needs the Wayland portal grant or falls back to copy only.
-- Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows".
+- Microphone-off: muted and privacy-switch detection exists only on Windows, and messages say "in Windows". The live mute-switch check (ending a recording 0.3 s after the press) is Windows only; macOS and Linux say so at the stop.
 - Updates install in-app on Windows only; macOS, Linux and MSI installs update by hand.
 - Beta versions are offered only to Windows copies installed with the setup.
 - Start at sign-in differs per OS; the Startup apps switch sync is Windows only.

@@ -5,8 +5,10 @@
 //!
 //! Three gates keep shipped builds out of reach:
 //!   - This module only exists with the `e2e-audio` Cargo feature, which only
-//!     the end-to-end job turns on. Release builds don't contain it at all
-//!     (the release workflow checks the binary for [`ENV_VAR`]).
+//!     the end-to-end job turns on, and in unit tests (which record from a
+//!     clip the test names, never from [`ENV_VAR`]). Release builds don't
+//!     contain it at all (the release workflow checks the binary for
+//!     [`ENV_VAR`]).
 //!   - It only switches on in the Scribe Dev flavor.
 //!   - It reads [`ENV_VAR`] from its own process environment once, at
 //!     startup. Nothing another process sends can turn it on: a second launch
@@ -84,7 +86,17 @@ pub struct Clip {
     name: String,
     /// The microphone state the clip stands in for (see [`SimulatedMic`]).
     pub simulated: SimulatedMic,
+    /// The microphone the clip stands in for, from the first line of
+    /// `<clip>.device`. With one, Scribe watches and learns about it like a
+    /// real microphone (`mic_check::MicMemory`); without, it never does, so
+    /// clips of any shape can't change how other dictations are checked.
+    pub device: Option<String>,
+    /// The microphone goes away once the clip has played (`<clip>.unplug`).
+    pub unplug: Option<Unplug>,
 }
+
+/// Logged when the stand-in microphone goes away ([`Unplug`]).
+pub const UNPLUGGED_LOG: &str = "E2E test audio: the microphone went away";
 
 /// The microphone state a test clip stands in for. Hosted runners have no
 /// capture device to mute, so the end-to-end job writes one word next to the
@@ -190,13 +202,18 @@ impl Clip {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             simulated: SimulatedMic::for_clip(path),
+            device: word_next_to(path, "device"),
+            unplug: word_next_to(path, "unplug").and_then(|word| Unplug::parse(&word)),
         })
     }
 
     /// How the clip shows up where a microphone would.
     pub fn microphone_info(&self) -> MicrophoneInfo {
         MicrophoneInfo {
-            id: "e2e-test-audio".to_string(),
+            id: match &self.device {
+                Some(device) => format!("e2e-test-audio:{device}"),
+                None => "e2e-test-audio".to_string(),
+            },
             name: format!("E2E test audio ({})", self.name),
             endpoint_id: None,
             is_default: true,
@@ -208,14 +225,75 @@ impl Clip {
     fn chunk_len(&self) -> usize {
         ((self.sample_rate as u128 * CHUNK.as_millis()) / 1000).max(1) as usize
     }
+
+    /// What the stand-in microphone sends once the clip is over: a working
+    /// microphone's faint noise floor (about -80 dBFS, far below anything
+    /// counted as sound for speech) when the clip had any sound, exact zeros
+    /// when the clip was all zeros (a muted microphone stays muted).
+    fn after_clip(muted: bool, chunk_len: usize, chunk_index: u32) -> Vec<f32> {
+        if muted {
+            return vec![0.0; chunk_len];
+        }
+        let mut state = chunk_index.wrapping_mul(2_654_435_761).max(1);
+        (0..chunk_len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * 1e-4
+            })
+            .collect()
+    }
 }
 
-/// Plays `clip` into `send` in real time, then silence, until `stop` fires or
-/// closes, or `send` reports the receiver is gone. Runs on the capture thread.
-pub fn play(clip: &Clip, stop: &Receiver<()>, mut send: impl FnMut(Vec<f32>) -> bool) {
+/// How the stand-in microphone goes away once the clip has played, from
+/// `<clip>.unplug`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplug {
+    /// `error`: the stream reports an error, as WASAPI does when a
+    /// microphone is unplugged or disabled.
+    Error,
+    /// `stall`: the stream just stops delivering audio, with no error.
+    Stall,
+}
+
+impl Unplug {
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "error" => Some(Self::Error),
+            "stall" => Some(Self::Stall),
+            _ => None,
+        }
+    }
+}
+
+/// The first line of `<clip>.<extension>`, if there is one.
+fn word_next_to(clip_path: &Path, extension: &str) -> Option<String> {
+    let mut path = clip_path.as_os_str().to_owned();
+    path.push(".");
+    path.push(extension);
+    std::fs::read_to_string(PathBuf::from(path))
+        .ok()
+        .and_then(|text| text.lines().next().map(|line| line.trim().to_string()))
+        .filter(|word| !word.is_empty())
+}
+
+/// Plays `clip` into `send` in real time, then a working or muted
+/// microphone's quiet ([`Clip::after_clip`]), until `stop` fires or closes,
+/// or `send` reports the receiver is gone. A clip with [`Clip::unplug`]
+/// instead goes away once it has played: `stream_error` is called for
+/// [`Unplug::Error`], and either way nothing more is sent until the stop.
+/// Runs on the capture thread.
+pub fn play(
+    clip: &Clip,
+    stop: &Receiver<()>,
+    mut send: impl FnMut(Vec<f32>) -> bool,
+    stream_error: impl FnOnce(),
+) {
     let chunk_len = clip.chunk_len();
     let mut chunks = clip.samples.chunks(chunk_len);
     let mut finished = false;
+    let muted = clip.samples.is_empty() || crate::mic_check::is_digital_silence(&clip.samples);
     let started = Instant::now();
     for index in 1_u32.. {
         // Each chunk goes out once the audio it holds would have been heard,
@@ -232,7 +310,16 @@ pub fn play(clip: &Clip, stop: &Receiver<()>, mut send: impl FnMut(Vec<f32>) -> 
                     finished = true;
                     log::info!("{} ({})", CLIP_FINISHED_LOG, clip.name);
                 }
-                vec![0.0; chunk_len]
+                if let Some(unplug) = clip.unplug {
+                    log::warn!("{UNPLUGGED_LOG} ({unplug:?})");
+                    if unplug == Unplug::Error {
+                        stream_error();
+                    }
+                    // Hold the stream open, silent, until the recording stops.
+                    let _ = stop.recv();
+                    return;
+                }
+                Clip::after_clip(muted, chunk_len, index)
             }
         };
         if !send(samples) {
@@ -350,46 +437,129 @@ mod tests {
         assert!(error.message.contains("does-not-exist.wav"));
     }
 
-    #[test]
-    fn plays_the_clip_then_silence_until_stopped() {
-        // 25 ms at 1 kHz: chunks of 10, 10 and 5 samples, then silence.
-        let clip = Clip {
-            samples: (1..=25).map(|value| value as f32).collect(),
-            sample_rate: 1_000,
-            name: "count.wav".to_string(),
-            simulated: SimulatedMic::Working,
-        };
+    fn played_until_five_chunks(clip: &Clip) -> Vec<Vec<f32>> {
         let (stop_tx, stop_rx) = bounded::<()>(1);
         let mut received = Vec::new();
-        play(&clip, &stop_rx, |samples| {
-            received.push(samples);
-            if received.len() == 5 {
-                let _ = stop_tx.try_send(());
-            }
-            true
-        });
+        play(
+            clip,
+            &stop_rx,
+            |samples| {
+                received.push(samples);
+                if received.len() == 5 {
+                    let _ = stop_tx.try_send(());
+                }
+                true
+            },
+            || panic!("no stream error"),
+        );
+        received
+    }
+
+    fn clip(samples: Vec<f32>, name: &str) -> Clip {
+        Clip {
+            samples,
+            sample_rate: 1_000,
+            name: name.to_string(),
+            simulated: SimulatedMic::Working,
+            device: None,
+            unplug: None,
+        }
+    }
+
+    #[test]
+    fn an_unplugged_microphone_errors_or_stalls_after_the_clip() {
+        for (unplug, errors) in [(Unplug::Error, 1), (Unplug::Stall, 0)] {
+            let mut clip = clip(vec![0.5; 25], "unplugged.wav");
+            clip.unplug = Some(unplug);
+            let (stop_tx, stop_rx) = bounded::<()>(1);
+            let mut sent = 0;
+            let mut reported = 0;
+            // The stop arrives once the stand-in has gone quiet.
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = stop_tx.send(());
+            });
+            play(
+                &clip,
+                &stop_rx,
+                |_| {
+                    sent += 1;
+                    true
+                },
+                || reported += 1,
+            );
+            stopper.join().unwrap();
+            assert_eq!(sent, 3, "{unplug:?}: the clip, then nothing");
+            assert_eq!(reported, errors, "{unplug:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.wav");
+        write_wav(&path, spec(1, 16_000), &[0, 0]);
+        assert_eq!(Clip::load(&path).unwrap().unplug, None);
+        for (word, expected) in [
+            ("error", Some(Unplug::Error)),
+            ("stall\n", Some(Unplug::Stall)),
+            ("x", None),
+        ] {
+            std::fs::write(dir.path().join("current.wav.unplug"), word).unwrap();
+            assert_eq!(Clip::load(&path).unwrap().unplug, expected, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn plays_the_clip_then_a_working_microphones_noise_floor_until_stopped() {
+        // 25 ms at 1 kHz: chunks of 10, 10 and 5 samples, then the quiet of
+        // a working microphone: faint, but never exact zeros.
+        let clip = clip((1..=25).map(|value| value as f32).collect(), "count.wav");
+        let received = played_until_five_chunks(&clip);
 
         assert_eq!(received.len(), 5);
         let played: Vec<f32> = received[..3].concat();
         assert_eq!(played, clip.samples);
-        assert_eq!(received[3], vec![0.0; 10]);
-        assert_eq!(received[4], vec![0.0; 10]);
+        for quiet in &received[3..] {
+            assert_eq!(quiet.len(), 10);
+            assert!(quiet.iter().all(|sample| sample.abs() <= 1e-4));
+            assert!(!crate::mic_check::is_digital_silence(quiet));
+        }
+        assert_ne!(received[3], received[4]);
+    }
+
+    #[test]
+    fn a_clip_of_zeros_stays_zeros_after_it_ends() {
+        let clip = clip(vec![0.0; 25], "muted.wav");
+        let received = played_until_five_chunks(&clip);
+        assert!(received.iter().all(|chunk| chunk.iter().all(|s| *s == 0.0)));
+    }
+
+    #[test]
+    fn the_device_file_names_the_microphone_the_clip_stands_in_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.wav");
+        write_wav(&path, spec(1, 16_000), &[0, 0]);
+        let clip = Clip::load(&path).unwrap();
+        assert_eq!(clip.device, None);
+        assert_eq!(clip.microphone_info().id, "e2e-test-audio");
+
+        std::fs::write(dir.path().join("current.wav.device"), "fifine\n").unwrap();
+        let clip = Clip::load(&path).unwrap();
+        assert_eq!(clip.device.as_deref(), Some("fifine"));
+        assert_eq!(clip.microphone_info().id, "e2e-test-audio:fifine");
     }
 
     #[test]
     fn stops_when_the_receiver_is_gone() {
-        let clip = Clip {
-            samples: vec![0.5; 100],
-            sample_rate: 1_000,
-            name: "gone.wav".to_string(),
-            simulated: SimulatedMic::Working,
-        };
+        let clip = clip(vec![0.5; 100], "gone.wav");
         let (_stop_tx, stop_rx) = bounded::<()>(1);
         let mut sends = 0;
-        play(&clip, &stop_rx, |_| {
-            sends += 1;
-            false
-        });
+        play(
+            &clip,
+            &stop_rx,
+            |_| {
+                sends += 1;
+                false
+            },
+            || {},
+        );
         assert_eq!(sends, 1);
     }
 }
