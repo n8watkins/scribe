@@ -26,7 +26,7 @@ Two signals, over the whole recording once it ended, on the 16 kHz WAV the speec
 
 Text that is held back is not typed or saved, and the recording is kept for "Transcribe anyway".
 Nothing the old gate let through is skipped untranscribed, so the detector can only stop a paste, never a transcription.
-Without the detector (not bundled, failed, or slower than 20 s), the gate decides as before and the silence-word check still applies.
+Without the detector (not bundled, failed, or slower than 10 s), the gate decides as before and the silence-word check still applies.
 
 ## Cost
 
@@ -36,7 +36,10 @@ Measured on Linux (WSL, 14 threads) with whisper.cpp v1.9.1, CPU only, 2 threads
 - 100 s of speech: 150 ms, 16 MB peak;
 - the tool is about 0.6 MB (statically linked on Linux and macOS; on Windows it uses the whisper and ggml DLLs Scribe already ships), the model 0.9 MB.
 
-Windows timings come from the Windows end-to-end job's logs, not measured here.
+On Windows CI runners (the `Speech check: ... (in …)` log line), the native proofs job measured 124 ms for a 22.7 s dictation and 316 ms for a 0.6 s one, but 6.6 to 8.2 s for 11 to 13 s dictations while the runner was loading the Parakeet model at the same time, and the end-to-end job 2.6 s for one dictation.
+So the check must not sit in front of the model: when the loudness gate passes (every dictation with speech in it), the detector runs on its own thread beside the speech model and only decides, at the end, whether the text is typed; it adds no wait unless it is slower than the model.
+Only when the gate fails (nothing at speech level) does Scribe wait for the detector before deciding whether to run the model at all, and the detector gets at most 10 s (`DETECTOR_TIMEOUT`) before it counts as not run.
+How long the detector takes on the owner's PC while a game runs is not measured.
 
 ## Measured
 
