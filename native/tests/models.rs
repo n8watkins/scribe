@@ -176,26 +176,25 @@ fn the_models_page_works_on_the_fixture_engine() {
             .any(|d| d.contains("Windows also sets aside 1.2 GB for it"))
     };
     assert!(!more_shown(), "the rest waits behind More");
+    // (The link itself is not looked up by name here: its caveat arrives
+    // after the page opened, and the headless search, which never draws,
+    // still sees the link's `if` as it was then. Tab and Return walk the
+    // live tree; the rows below check the name.)
+    // Tab: the row's More; Return opens it, the link goes, and the focus
+    // moves on to the row's switch; Space turns it off and on.
     press(&ui, Key::Tab);
-    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(more_shown(), "Tab reaches the row's More");
     press(&ui, " ");
     pump(&main);
     assert!(
         !engine.stored().keep_whisper_loaded,
-        "the switch by keyboard"
-    );
-    // More, by keyboard from the switch: Shift+Tab, Return.
-    shift_tab(&ui);
-    press(&ui, Key::Return);
-    pump(&main);
-    assert!(more_shown(), "More shows the rest");
-    // The link goes with the click; the focus moves on to the row's switch.
-    press(&ui, " ");
-    pump(&main);
-    assert!(
-        engine.stored().keep_whisper_loaded,
         "after More, the focus is on the switch"
     );
+    press(&ui, " ");
+    pump(&main);
+    assert!(engine.stored().keep_whisper_loaded, "the switch again");
     // Unload the model after now shows (the model is no longer kept
     // loaded once the engine says so); Tab past it reaches the catalog.
     // Tab: the catalog's toggle; Space opens it.
