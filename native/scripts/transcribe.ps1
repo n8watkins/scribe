@@ -410,6 +410,17 @@ $TR_SCENE_BOXES = [ordered]@{
 # data page's run 48217766817 (8.53 on Home, 10.37 with its page open, 5.43
 # with the window closed) with about half as much again as headroom; this
 # page holds one transcript at most.
+# Boxes with an edge that is not the layout's (native/README.md, lesson 9):
+# the box's name to the edges compared (0 left, 1 top, 2 right, 3 bottom),
+# and why the others are reported, not counted. The "Done in" pill is
+# `inline-flex` at the heading's right, so its left edge is where its text
+# begins: today's hinted Segoe UI draws "Done in 3.2 s" narrower as the
+# scale grows, and the kit's Badge still draws its 1 px border in whole
+# logical pixels (1.5 device px each side at 150%, where WebView2 draws
+# one; the kit fix is in pull request #233). Its top, right and bottom are
+# held to one device pixel. docs/PARITY.md has the row.
+$TR_EDGES = @{ done = @(1, 2, 3) }
+$TR_EDGES_WHY = @{ done = "the 'Done in' pill's left edge is its text's width (hinted Segoe UI narrows as the scale grows) plus the kit Badge's whole-pixel border (fixed in #233); its top, right and bottom are compared" }
 $TR_MEMORY_OPEN_MB = 16
 $TR_MEMORY_CLOSED_MB = 8
 
@@ -457,7 +468,14 @@ function Run-Look {
   $fac = [double]$Scale
   $pct = [int][math]::Round($fac * 100)
   $sceneNames = @($TR_SCENE_BOXES.Keys)
-  $boxChecks = @(foreach ($scene in $sceneNames) { , @("transcribe-boxes-$scene-$pct", "Every box of the $scene scene within one device pixel of today's, at $pct%") })
+  # A scene with a box whose edges are not all compared says so in its
+  # check's title, with the reason, so the report names what was left out.
+  $boxChecks = @(foreach ($scene in $sceneNames) {
+      $partlyBoxes = @($TR_SCENE_BOXES[$scene] | Where-Object { $TR_EDGES.ContainsKey($_) } | ForEach-Object { "$_ (edges $($TR_EDGES[$_] -join ',')): $($TR_EDGES_WHY[$_])" })
+      $boxTitle = "Every box of the $scene scene within one device pixel of today's, at $pct%"
+      if ($partlyBoxes.Count) { $boxTitle += "; edges not counted: $($partlyBoxes -join '; ')" }
+      , @("transcribe-boxes-$scene-$pct", $boxTitle)
+    })
   $todayDir = Today-Pictures "transcribe" $pct @("transcribe-look-$pct", "The Transcribe a file page beside today's, at $pct%") $boxChecks -pkAllScales
   if (-not $todayDir) { return }
   $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
@@ -523,7 +541,13 @@ function Run-Look {
     $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
     $result = $null
     if ($NativeGeometry -and (Test-Path $ngFile) -and $tg.$scene) {
-      $result = Compare-Boxes (Boxes-Of (Get-Content -Raw $ngFile | ConvertFrom-Json)) (Boxes-Of $tg.$scene) $fac $Height
+      $result = Compare-Boxes (Boxes-Of (Get-Content -Raw $ngFile | ConvertFrom-Json)) (Boxes-Of $tg.$scene) $fac $Height $TR_EDGES
+      foreach ($edgeBox in @($TR_EDGES.Keys)) {
+        if ($result.parts.Contains($edgeBox) -and $result.parts[$edgeBox].Contains("apart")) {
+          $result.parts[$edgeBox].notCounted = $TR_EDGES_WHY[$edgeBox]
+          Note "$scene at ${pct}%: $edgeBox compared on edges $($TR_EDGES[$edgeBox] -join ',') only, left/top/right/bottom apart $($result.parts[$edgeBox].apart -join '/') device px: $($TR_EDGES_WHY[$edgeBox])"
+        }
+      }
       $report.look["boxes-$scene-$pct"] = $result
     } else { Note "no boxes for $scene at ${pct}%: native $ngFile there: $(Test-Path $ngFile); today's scene there: $([bool]$tg.$scene)" }
     Box-Check $boxCheck[0] $boxCheck[1] $result $TR_SCENE_BOXES[$scene].Count
