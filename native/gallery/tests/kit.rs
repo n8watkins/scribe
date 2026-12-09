@@ -6,7 +6,8 @@
 //! element tree. Each test runs on its own thread, so each has its own
 //! Slint platform.
 
-use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementRoot};
+use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -331,6 +332,62 @@ fn inline_notice_is_a_live_region() {
     assert_eq!(live("Loading models"), Some(AccessibleLiveness::Polite));
 }
 
+/// A description that fits on one line (the text in one piece, the link
+/// placed after it): the link is found by its accessible name and is a Tab
+/// stop that Enter opens, as on a wrapped description.
+#[test]
+fn flow_text_one_line_link_takes_tab_and_is_found() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP, &split(KEEP), "More", LINK_NAME, 0);
+    ui.set_flow_width(600.0);
+    settle();
+    assert_eq!(ui.get_flow_height(), LINE, "one line at 600 px");
+    assert!(
+        word_boxes(&ui).is_empty(),
+        "drawn as one text, not word by word"
+    );
+    let link = link_button(&ui, LINK_NAME).expect("the one-line link by its accessible name");
+    let (lx, ly, lw, lh) = bounds(&link);
+    assert!(lw > 0.0 && lh > 0.0, "the link has a size: {lw} x {lh}");
+    assert!(
+        ly >= FLOW_Y - 1.0 && ly + lh.min(LINE) <= FLOW_Y + LINE + 1.0 && lx + lw <= 10.0 + 600.0,
+        "the link is inside the line: {lx}, {ly}, {lw} x {lh}"
+    );
+    // The link is the probe's first Tab stop.
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    assert_eq!(
+        ui.get_link_clicks(),
+        1,
+        "Tab reaches the one-line link and Enter opens it"
+    );
+}
+
+/// The same in a `SettingRow`, as pages use it: one line and wrapped.
+#[test]
+fn setting_row_link_takes_tab_and_is_found() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP, &split(KEEP), "More", LINK_NAME, 0);
+    ui.set_row_shown(true);
+    for (width, clicks) in [(600.0, 1), (250.0, 2)] {
+        ui.set_flow_width(width);
+        settle();
+        let link = link_button(&ui, LINK_NAME)
+            .unwrap_or_else(|| panic!("the row's link by its name at {width} px"));
+        let (_, _, lw, lh) = bounds(&link);
+        assert!(lw > 0.0 && lh > 0.0, "the link has a size at {width} px");
+        // The row's link is the first stop (at 250 px the one-line link
+        // that had the focus is gone, so Tab starts again).
+        press(&window, Key::Tab);
+        press(&window, Key::Return);
+        assert_eq!(
+            ui.get_row_more_clicks(),
+            clicks,
+            "Tab reaches the row's link and Enter opens it at {width} px"
+        );
+    }
+}
+
 fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
     let text = text.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -419,4 +476,91 @@ fn tabs_focus_follows_each_arrow() {
         );
     }
     assert_eq!(ui.get_before_clicks() + ui.get_after_clicks(), 0);
+}
+
+/// A description that wraps to several lines, as Models' "Keep the speech
+/// model loaded".
+const KEEP_LOADED: &str = "Keeps the speech model in memory between dictations, so each one starts at once. It uses more memory while Scribe runs.";
+
+/// Whether walking every element of the tree (not the search by name)
+/// meets a button named `label`. (One item can be met more than once, at
+/// each level of the components it is the root of.)
+fn walk_finds_button(ui: &KitProbe, label: &str) -> bool {
+    ui.root_element()
+        .visit_descendants(|e| {
+            if e.accessible_role() == Some(AccessibleRole::Button)
+                && e.accessible_label().as_deref() == Some(label)
+            {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// A row whose description wraps to several lines: its link is in the
+/// element tree, by name and by walking every element, and Tab reaches it.
+#[test]
+fn setting_row_multi_line_link_is_in_the_tree() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP_LOADED, &split(KEEP_LOADED), "More", LINK_NAME, 0);
+    ui.set_row_shown(true);
+    ui.set_flow_width(300.0);
+    settle();
+    // The bare paragraph beside the row has the same text at the same width.
+    let lines = ui.get_flow_height() / ui.get_flow_line();
+    assert!(
+        lines >= 2.9,
+        "the description takes three lines or more: {lines}"
+    );
+    assert!(
+        link_button(&ui, LINK_NAME).is_some(),
+        "the multi-line row's link by its name"
+    );
+    assert!(
+        walk_finds_button(&ui, LINK_NAME),
+        "the multi-line row's link, walking every element"
+    );
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    assert_eq!(
+        ui.get_row_more_clicks(),
+        1,
+        "Tab reaches the multi-line row's link and Enter opens it"
+    );
+}
+
+/// The same on Slint's testing backend with its stand-in font metrics, the
+/// platform the shell's page tests (`native/tests`) run on.
+#[test]
+fn setting_row_multi_line_link_is_in_the_tree_on_the_testing_backend() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = KitProbe::new().unwrap();
+    ui.show().unwrap();
+    let words: Vec<SharedString> = split(KEEP_LOADED)
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    ui.set_flow_text(KEEP_LOADED.into());
+    ui.set_flow_words(ModelRc::new(VecModel::from(words)));
+    ui.set_flow_link("More".into());
+    ui.set_flow_link_label(LINK_NAME.into());
+    ui.set_row_shown(true);
+    for width in [600.0, 400.0, 300.0, 200.0] {
+        ui.set_flow_width(width);
+        slint::platform::update_timers_and_animations();
+        println!(
+            "{width} px: {} lines",
+            ui.get_flow_height() / ui.get_flow_line()
+        );
+        assert!(
+            walk_finds_button(&ui, LINK_NAME),
+            "the row's link at {width} px, walking every element"
+        );
+        assert!(
+            link_button(&ui, LINK_NAME).is_some(),
+            "the row's link by its name at {width} px"
+        );
+    }
 }

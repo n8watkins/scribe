@@ -11,6 +11,8 @@
 //! Token counts are a safe estimate tuned against whisper.cpp's tokenizer;
 //! keep it in step with `estimateTokens` in src/lib/promptBudget.ts.
 
+use unicode_segmentation::UnicodeSegmentation;
+
 /// Prompt tokens whisper.cpp reads.
 pub const PROMPT_TOKEN_LIMIT: usize = 223;
 /// The custom words limit people see, in characters. Measured with
@@ -199,33 +201,46 @@ fn context_tail(text: &str, budget: usize) -> &str {
     if budget == 0 {
         return "";
     }
-    let start = text
-        .char_indices()
-        .rev()
-        .nth(CONTEXT_MAX_CHARS - 1)
-        .map(|(index, _)| index)
-        .unwrap_or(0);
+    // Walk back one whole character (grapheme cluster) at a time, so an
+    // emoji sequence, a flag or a letter with its accent is never cut in
+    // half, and stop before the cluster that would pass the limit.
+    let mut start = text.len();
+    let mut chars = 0;
+    for (index, cluster) in text.grapheme_indices(true).rev() {
+        chars += cluster.chars().count();
+        if chars > CONTEXT_MAX_CHARS {
+            break;
+        }
+        start = index;
+    }
     let mut tail = &text[start..];
     if start > 0 {
         // Don't start mid-word.
-        if let Some((_, rest)) = tail.split_once(' ') {
+        if let Some(rest) = after_first_space(tail) {
             if !rest.is_empty() {
                 tail = rest;
             }
         }
     }
     while estimate_tokens(tail) > budget {
-        tail = match tail.split_once(' ') {
-            Some((_, rest)) => rest,
-            // No spaces (Chinese, Japanese): drop a character at a time.
-            None => {
-                let mut chars = tail.char_indices();
-                chars.next();
-                chars.next().map(|(index, _)| &tail[index..]).unwrap_or("")
-            }
+        tail = match after_first_space(tail) {
+            Some(rest) => rest,
+            // No spaces (Chinese, Japanese): drop a whole character at a time.
+            None => match tail.grapheme_indices(true).nth(1) {
+                Some((index, _)) => &tail[index..],
+                None => "",
+            },
         };
     }
     tail
+}
+
+/// What follows the first space in `text`. A space that carries a combining
+/// mark is one character with it, so it is not a place to cut.
+fn after_first_space(text: &str) -> Option<&str> {
+    text.grapheme_indices(true)
+        .find(|(_, cluster)| *cluster == " ")
+        .map(|(index, _)| &text[index + 1..])
 }
 
 #[cfg(test)]
@@ -325,6 +340,30 @@ mod tests {
         }
     }
 
+    const CLUSTERS: [(&str, &str); 4] = [
+        ("family", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"),
+        ("flag", "\u{1f1f3}\u{1f1f4}"),
+        ("accent", "e\u{301}"),
+        ("thumbs up", "\u{1f44d}\u{1f3fd}"),
+    ];
+
+    #[test]
+    fn the_context_never_starts_in_the_middle_of_a_character() {
+        for (name, cluster) in CLUSTERS {
+            // Put the cut at every position inside the cluster.
+            for filler in 190..=200 {
+                let rest = "a".repeat(filler);
+                let text = format!("{cluster}{rest}");
+                let prompt = prompt_with_context("", &text);
+                assert!(
+                    prompt == rest || prompt == text,
+                    "{name} cut in half with {filler} after it: {prompt:?}"
+                );
+                assert!(prompt.chars().count() <= CONTEXT_MAX_CHARS, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn a_full_hint_at_the_character_limit_leaves_room_for_context() {
         let full: String = SUGGESTED.repeat(2).chars().take(HINT_CHAR_LIMIT).collect();
@@ -375,6 +414,27 @@ mod tests {
         assert_eq!(hint_length("  Tauri \n"), 5);
         // One character outside the Basic Multilingual Plane is two units.
         assert_eq!(hint_length("\u{1F600}"), 2);
+    }
+
+    #[test]
+    fn dropping_for_room_removes_whole_characters() {
+        let thumbs = "\u{1f44d}\u{1f3fd}";
+        for (name, cluster) in CLUSTERS {
+            let text = format!("{cluster}{thumbs}");
+            // One token more than the thumbs-up needs: a character-at-a-time
+            // drop would keep the tail end of the cluster in front of it.
+            let tail = context_tail(&text, estimate_tokens(thumbs) + 1);
+            assert_eq!(tail, thumbs, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_space_with_a_combining_mark_is_not_a_cut_point() {
+        // 9 letters, a space carrying an accent, then 190 letters: the cut
+        // falls in the letters, and the only space is not a place to cut.
+        let text = format!("{} \u{301}{}", "x".repeat(9), "b".repeat(190));
+        let prompt = prompt_with_context("", &text);
+        assert!(!prompt.starts_with('\u{301}'), "{prompt:?}");
     }
 
     #[test]

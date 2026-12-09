@@ -33,7 +33,7 @@ pub struct TranscribeFileResult {
 /// (never the warm server, which is tuned for short dictation segments).
 /// Long files are expected; the caller runs this on a worker thread.
 pub fn transcribe_file(core: &Core, path: &str) -> Result<TranscribeFileResult, CommandError> {
-    let source = PathBuf::from(path.trim());
+    let source = typed_path(path);
     if !source.is_file() {
         return Err(CommandError::new(
             "file_not_found",
@@ -88,7 +88,7 @@ pub fn transcribe_file(core: &Core, path: &str) -> Result<TranscribeFileResult, 
 /// never be overwritten; an earlier output artifact can). Returns the path
 /// written.
 pub fn save_text_file(path: &str, text: &str) -> Result<String, CommandError> {
-    let source = PathBuf::from(path.trim());
+    let source = typed_path(path);
     let target = text_target_for_source(&source)?;
     fs::write(&target, text).map_err(|error| {
         CommandError::new(
@@ -97,6 +97,18 @@ pub fn save_text_file(path: &str, text: &str) -> Result<String, CommandError> {
         )
     })?;
     Ok(target.to_string_lossy().into_owned())
+}
+
+/// The path as the user typed or pasted it: spaces around it trimmed, and one
+/// pair of double quotes around it dropped (Windows Explorer's "Copy as path"
+/// adds them), then spaces inside those quotes trimmed too.
+fn typed_path(path: &str) -> PathBuf {
+    let path = path.trim();
+    let path = path
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .map_or(path, str::trim);
+    PathBuf::from(path)
 }
 
 fn text_target_for_source(source: &Path) -> Result<PathBuf, CommandError> {
@@ -253,6 +265,39 @@ mod tests {
     #[test]
     fn text_target_rejects_non_file_paths() {
         assert!(text_target_for_source(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn a_path_in_quotes_is_read_without_them() {
+        let expected = PathBuf::from(r"C:\Users\you\Videos\team meeting.mp4");
+        for typed in [
+            r"C:\Users\you\Videos\team meeting.mp4",
+            r#""C:\Users\you\Videos\team meeting.mp4""#,
+            r#"  "C:\Users\you\Videos\team meeting.mp4"  "#,
+            r#"" C:\Users\you\Videos\team meeting.mp4 ""#,
+        ] {
+            assert_eq!(typed_path(typed), expected, "{typed}");
+        }
+        // Only a whole pair goes: a lone quote, or quotes inside, stay.
+        assert_eq!(typed_path(r#""a.wav"#), PathBuf::from(r#""a.wav"#));
+        assert_eq!(typed_path(r#"a "b".wav"#), PathBuf::from(r#"a "b".wav"#));
+        assert_eq!(typed_path(r#"""#), PathBuf::from(r#"""#));
+        assert_eq!(typed_path(r#""""#), PathBuf::from(""));
+    }
+
+    #[test]
+    fn a_quoted_path_saves_beside_the_file_itself() {
+        let dir = std::env::temp_dir().join(format!("ld-test-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("team meeting.m4a");
+        fs::write(&source, b"fake").unwrap();
+
+        let quoted = format!("\"{}\"", source.display());
+        let written = save_text_file(&quoted, "hello").unwrap();
+        assert_eq!(Path::new(&written), dir.join("team meeting.m4a.txt"));
+        assert_eq!(fs::read_to_string(&written).unwrap(), "hello");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
