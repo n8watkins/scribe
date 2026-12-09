@@ -199,9 +199,11 @@ export component Segmented {
     callback changed-to(int);
     accessible-role: tab-list;
     property <int> count: root.options.length;
-    min-height: 32px;
-    preferred-height: 32px;
-    preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 8px);
+    // A 24 px option, 3 px of padding and the border (`Theme.hairline`, as
+    // WebView2 draws it) above and below.
+    min-height: 30px + 2 * Theme.hairline;
+    preferred-height: 30px + 2 * Theme.hairline;
+    preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 6px + 2 * Theme.hairline);
 
     function step(by: int) {
         root.current = Math.mod(root.current + by + root.count, root.count);
@@ -209,19 +211,21 @@ export component Segmented {
     }
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.line(0.16);
         background: Theme.inset(0.42);
     }
     row := HorizontalLayout {
-        padding: 4px;
+        padding: 3px + Theme.hairline;
         spacing: 4px;
+        // Each option: its label, 8 px a side (`.output-after-control`'s
+        // `padding-inline`) and its own border.
         for option[i] in root.options: seg := Rectangle {
             property <bool> on: i == root.current;
             horizontal-stretch: root.fit ? 0 : 1;
-            min-width: root.fit ? label.preferred-width + 18px : 64px;
-            preferred-width: label.preferred-width + 18px;
+            min-width: root.fit ? label.preferred-width + 16px + 2 * Theme.hairline : 64px;
+            preferred-width: label.preferred-width + 16px + 2 * Theme.hairline;
             accessible-role: AccessibleRole.tab;
             accessible-label: option.label;
             accessible-checked: self.on;
@@ -252,16 +256,17 @@ export component Segmented {
                     return reject;
                 }
                 face := Rectangle {
-                    border-width: 1px;
+                    border-width: Theme.hairline;
                     border-radius: Theme.radius-compact;
                     border-color: seg.on ? Theme.dim(Theme.p.accent-soft, root.enabled) : transparent;
                     background: seg.on ? Theme.dim(Theme.inset(0.95), root.enabled) : transparent;
-                    // `box-shadow: inset 0 0 0 1px var(--scribe-accent-glow)`.
+                    // `box-shadow: inset 0 0 0 1px var(--scribe-accent-glow)`,
+                    // inside the border.
                     Rectangle {
-                        x: 1px;
-                        y: 1px;
-                        width: parent.width - 2px;
-                        height: parent.height - 2px;
+                        x: Theme.hairline;
+                        y: Theme.hairline;
+                        width: parent.width - 2 * Theme.hairline;
+                        height: parent.height - 2 * Theme.hairline;
                         border-width: 1px;
                         border-radius: Theme.radius-compact - 1px;
                         border-color: seg.on ? Theme.dim(Theme.p.accent-glow, root.enabled) : transparent;
