@@ -3324,8 +3324,122 @@ mod live_check_end_to_end {
     }
 
     fn kept_nothing_heard(bench: &Bench) -> Option<crate::nothing_heard::KeptRecording> {
-        crate::nothing_heard::last(&bench.test.core.backend().dirs().data_dir)
-            .map(|(_, about)| about)
+        crate::nothing_heard::last(bench.test.core.backend().dirs()).map(|(_, about)| about)
+    }
+
+    /// Where the kept "Nothing heard" audio is, if anywhere.
+    fn kept_nothing_heard_at(bench: &Bench) -> Option<PathBuf> {
+        crate::nothing_heard::last(bench.test.core.backend().dirs()).map(|(path, _)| path)
+    }
+
+    fn keep_by_hand(dirs: &crate::data_hygiene::DataDirs, keeping: crate::nothing_heard::Keeping) {
+        let wav = dirs.data_dir.join("by-hand.wav");
+        std::fs::create_dir_all(&dirs.data_dir).unwrap();
+        std::fs::write(&wav, b"RIFF-by-hand").unwrap();
+        assert!(crate::nothing_heard::keep(
+            dirs,
+            keeping,
+            &wav,
+            &crate::nothing_heard::KeptRecording {
+                recorded_at: chrono::Utc::now(),
+                duration_ms: 1,
+                is_note: false,
+            },
+        ));
+    }
+
+    /// Presses the key twice around `ms` of `samples` and waits for the end.
+    fn dictate(bench: &mut Bench, samples: &[f32], ms: u64) {
+        bench.microphone(samples, None);
+        bench.mark();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(ms));
+        bench.press(Intent::Toggle);
+        bench.wait_settled(10_000);
+    }
+
+    fn nothing_heard_payload(bench: &Bench) -> crate::dictation::DictationEmptyPayload {
+        bench
+            .test
+            .host
+            .events()
+            .into_iter()
+            .skip(bench.events_from)
+            .find_map(|event| match event {
+                CoreEvent::DictationEmpty(payload) => Some(payload),
+                _ => None,
+            })
+            .expect("\"Nothing heard\"")
+    }
+
+    fn failed_count(bench: &Bench) -> usize {
+        std::fs::read_dir(bench.test.core.backend().dirs().failed_recordings())
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+
+    /// History off: the "Nothing heard" audio is kept for this run only, in
+    /// the temp area, and goes when the next dictation ends and when Scribe
+    /// exits. It is never saved with the app's data.
+    #[test]
+    fn with_history_off_the_nothing_heard_audio_lasts_this_run_only() {
+        let mut bench = Bench::new();
+        {
+            let db = bench.test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.history_enabled = false;
+            db.save_settings(&settings).unwrap();
+        }
+        let dirs = bench.test.core.backend().dirs().clone();
+        voice_detector_answers(&bench, Ok(Duration::ZERO));
+
+        dictate(&mut bench, &room_noise(3_000), 1_500);
+        assert!(nothing_heard_payload(&bench).recoverable);
+        let kept = kept_nothing_heard_at(&bench).expect("kept for this run");
+        assert!(kept.starts_with(&dirs.cache_dir), "{kept:?}");
+        assert!(!dirs
+            .data_dir
+            .join("nothing-heard")
+            .join("last.wav")
+            .exists());
+
+        // The next dictation (key clicks: transcribed, which fails without
+        // a model in tests) ends, and the recording kept for this run goes.
+        dictate(&mut bench, &nothing_said(1_500), 2_000);
+        assert!(kept_nothing_heard(&bench).is_none());
+
+        // Scribe exits: one kept for this run goes, a saved one stays.
+        keep_by_hand(&dirs, crate::nothing_heard::Keeping::ThisRunOnly);
+        bench.test.core.shutdown();
+        assert!(kept_nothing_heard(&bench).is_none());
+        keep_by_hand(&dirs, crate::nothing_heard::Keeping::Saved);
+        bench.test.core.shutdown();
+        assert!(kept_nothing_heard(&bench).is_some());
+    }
+
+    /// A recording that can't be kept is quarantined in `failed/`, and the
+    /// notice offers no "Transcribe anyway" (which would find no recording,
+    /// never the older one).
+    #[test]
+    fn a_nothing_heard_recording_that_cannot_be_kept_is_quarantined_and_not_offered() {
+        let mut bench = Bench::new();
+        let dirs = bench.test.core.backend().dirs().clone();
+        // An earlier kept recording, then files where both folders go.
+        keep_by_hand(&dirs, crate::nothing_heard::Keeping::Saved);
+        std::fs::remove_dir_all(dirs.data_dir.join("nothing-heard")).unwrap();
+        std::fs::write(dirs.data_dir.join("nothing-heard"), b"blocked").unwrap();
+        std::fs::create_dir_all(&dirs.cache_dir).unwrap();
+        let _ = std::fs::remove_dir_all(dirs.cache_dir.join("nothing-heard"));
+        std::fs::write(dirs.cache_dir.join("nothing-heard"), b"blocked").unwrap();
+        voice_detector_answers(&bench, Ok(Duration::ZERO));
+
+        dictate(&mut bench, &room_noise(3_000), 1_500);
+
+        assert!(!nothing_heard_payload(&bench).recoverable);
+        assert!(kept_nothing_heard(&bench).is_none());
+        assert_eq!(failed_count(&bench), 1, "the audio was quarantined");
+        assert_eq!(bench.status(), AppStatus::Idle);
     }
 
     /// The owner's report: a working microphone, nothing said, the key

@@ -136,6 +136,8 @@ impl HistoryEngine for CoreHistory {
     fn clear_notes(&self) -> Result<(), CommandError> {
         let db = self.0.backend().db()?;
         db.clear_notes()?;
+        // A note recording kept after "Nothing heard" goes with the notes.
+        scribe_core::nothing_heard::forget_note(self.0.backend().dirs());
         db.vacuum()
     }
 

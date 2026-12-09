@@ -219,12 +219,29 @@ pub fn run_startup_maintenance(
 
     match state.db().and_then(|db| db.get_settings()) {
         Ok(settings) => {
-            if let Some(days) = settings.history_retention_days {
-                let cutoff = now - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-                removed.add(remove_files_older_than(&dirs.failed_recordings(), cutoff));
+            let retention = settings
+                .history_retention_days
+                .map(|days| Duration::from_secs(u64::from(days) * 24 * 60 * 60));
+            if let Some(age) = retention {
+                removed.add(remove_files_older_than(
+                    &dirs.failed_recordings(),
+                    now - age,
+                ));
             }
+            // The last "Nothing heard" recording: one kept for the last run
+            // only goes at once, a saved one past the History window or once
+            // the settings no longer allow saving it.
+            let cutoff = retention.and_then(|age| {
+                chrono::Duration::from_std(age)
+                    .ok()
+                    .map(|age| chrono::Utc::now() - age)
+            });
+            crate::nothing_heard::sweep(&dirs, &settings, cutoff);
         }
-        Err(error) => log::warn!("Skipping failed-recording retention: {}", error.message),
+        Err(error) => {
+            log::warn!("Skipping failed-recording retention: {}", error.message);
+            crate::nothing_heard::forget_this_run(&dirs);
+        }
     }
 
     match state.db().and_then(|db| db.referenced_clip_paths()) {
@@ -254,11 +271,12 @@ pub fn run_startup_maintenance(
 }
 
 /// Clears everything "Clear history" promises beyond the transcript rows:
-/// the Last Transcript Buffer, failed recordings and editor copies, then
-/// compacts the database.
+/// the Last Transcript Buffer, failed recordings, the last "Nothing heard"
+/// recording and editor copies, then compacts the database.
 pub fn clear_history_leftovers(db: &Database, dirs: &DataDirs) -> Result<(), CommandError> {
     db.clear_last_transcript()?;
     clear_files(&dirs.failed_recordings());
+    crate::nothing_heard::forget(dirs);
     clear_files(&dirs.editor_copies());
     db.vacuum()
 }
@@ -684,6 +702,75 @@ mod tests {
         assert!(db.get_last_transcript().unwrap().is_none());
         assert!(!dirs.failed_recordings().join("s1.wav").exists());
         assert!(!dirs.editor_copy("t1").exists());
+    }
+
+    fn keep_nothing_heard(dirs: &DataDirs, keeping: crate::nothing_heard::Keeping, age: Duration) {
+        let wav = dirs.data_dir.join("incoming.wav");
+        write(&wav, b"RIFF");
+        assert!(crate::nothing_heard::keep(
+            dirs,
+            keeping,
+            &wav,
+            &crate::nothing_heard::KeptRecording {
+                recorded_at: chrono::Utc::now() - chrono::Duration::from_std(age).unwrap(),
+                duration_ms: 900,
+                is_note: false,
+            },
+        ));
+    }
+
+    /// Clear history: the last "Nothing heard" recording goes, saved or kept
+    /// for this run only.
+    #[test]
+    fn clear_history_forgets_the_nothing_heard_recording() {
+        use crate::nothing_heard::{last, Keeping};
+        for keeping in [Keeping::Saved, Keeping::ThisRunOnly] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = DataDirs {
+                data_dir: root.path().join("data"),
+                cache_dir: root.path().join("cache"),
+            };
+            keep_nothing_heard(&dirs, keeping, Duration::ZERO);
+            assert!(last(&dirs).is_some());
+
+            clear_history_leftovers(&Database::in_memory().unwrap(), &dirs).unwrap();
+
+            assert!(last(&dirs).is_none(), "{keeping:?}");
+        }
+    }
+
+    /// Restart and retention: the startup pass removes a recording kept for
+    /// the last run at once and a saved one past the History window.
+    #[test]
+    fn startup_maintenance_sweeps_the_nothing_heard_recording() {
+        use crate::nothing_heard::{last, Keeping};
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        let mut settings = state.db().unwrap().get_settings().unwrap();
+        settings.history_enabled = true;
+        settings.save_audio_clips = true;
+        settings.history_retention_days = Some(7);
+        state.db().unwrap().save_settings(&settings).unwrap();
+
+        keep_nothing_heard(&dirs, Keeping::ThisRunOnly, Duration::ZERO);
+        run_startup_maintenance(&state, None, false);
+        assert!(last(&dirs).is_none(), "kept for the last run only");
+
+        keep_nothing_heard(&dirs, Keeping::Saved, DAY * 6);
+        run_startup_maintenance(&state, None, false);
+        assert!(last(&dirs).is_some(), "saved, inside the window");
+
+        keep_nothing_heard(&dirs, Keeping::Saved, DAY * 8);
+        run_startup_maintenance(&state, None, false);
+        assert!(last(&dirs).is_none(), "saved, past the window");
+
+        // Saved, then History turned off before the restart.
+        keep_nothing_heard(&dirs, Keeping::Saved, Duration::ZERO);
+        settings.history_enabled = false;
+        state.db().unwrap().save_settings(&settings).unwrap();
+        run_startup_maintenance(&state, None, false);
+        assert!(last(&dirs).is_none(), "History is off");
     }
 
     #[test]

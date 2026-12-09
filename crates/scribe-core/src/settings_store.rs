@@ -331,6 +331,14 @@ fn enforce_retention_change(
             .db()?
             .enforce_notes_retention(settings.notes_retention_days)?;
     }
+
+    // History or "Save audio clips" turned off: a saved "Nothing heard"
+    // recording is kept for this run only from now on.
+    if (previous.history_enabled && !settings.history_enabled)
+        || (previous.save_audio_clips && !settings.save_audio_clips)
+    {
+        crate::nothing_heard::follow_settings(state.dirs(), settings);
+    }
     Ok(())
 }
 
@@ -863,6 +871,40 @@ mod tests {
         assert!(!exists(&state, &old_note));
         assert!(exists(&state, &new_note));
         assert!(exists(&state, &new_dictation));
+    }
+
+    /// Turning History or "Save audio clips" off takes a saved "Nothing
+    /// heard" recording off the app's data: it lasts this run only.
+    #[test]
+    fn turning_history_off_keeps_the_nothing_heard_recording_for_this_run_only() {
+        use crate::nothing_heard::{keep, last, Keeping, KeptRecording};
+        let root = tempfile::tempdir().unwrap();
+        let host = host_in(root.path());
+        let state = state_in(root.path());
+        let previous = AppSettings::default();
+        assert!(previous.history_enabled && previous.save_audio_clips);
+        state.db().unwrap().save_settings(&previous).unwrap();
+        let wav = root.path().join("a.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        assert!(keep(
+            state.dirs(),
+            Keeping::Saved,
+            &wav,
+            &KeptRecording {
+                recorded_at: chrono::Utc::now(),
+                duration_ms: 1,
+                is_note: false,
+            },
+        ));
+
+        let off = AppSettings {
+            history_enabled: false,
+            ..previous.clone()
+        };
+        apply_settings_change_in(&state, &host, &FakeEffects::default(), &previous, off).unwrap();
+
+        let (audio, _) = last(state.dirs()).expect("still there for this run");
+        assert!(audio.starts_with(&state.dirs().cache_dir), "{audio:?}");
     }
 
     #[test]

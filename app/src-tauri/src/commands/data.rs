@@ -161,6 +161,8 @@ pub async fn clear_notes(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
         let db = core.backend().db()?;
         db.clear_notes()?;
+        // A note recording kept after "Nothing heard" goes with the notes.
+        scribe_core::nothing_heard::forget_note(core.backend().dirs());
         db.vacuum()
     })
     .await

@@ -110,6 +110,13 @@ fn transcribe_recording_checked(
     })?);
     let cleanup = WavCleanup::new(wav_path.clone());
 
+    // A "Nothing heard" recording kept for one run only (History or audio
+    // saving is off) lasts until the next dictation ends. "Transcribe
+    // anyway" (`forced`) works on a copy of it and forgets it itself.
+    if !recording.forced {
+        crate::nothing_heard::forget_this_run(core.backend().dirs());
+    }
+
     // The microphone sent nothing but exact zeros from start to stop: there
     // is nothing to transcribe, and "Nothing heard" would hide the cause.
     // This is the only "heard nothing" case that plays the error cue.
@@ -168,9 +175,9 @@ fn transcribe_recording_checked(
         if let Some(handle) = incremental {
             handle.cancel();
         }
-        keep_nothing_heard(core, recording, &wav_path);
+        let kept = keep_nothing_heard(core, recording, &wav_path);
         transition_after_empty(Parts::of(core));
-        nothing_heard(Parts::of(core), true);
+        nothing_heard(Parts::of(core), kept);
         return Ok(None);
     }
 
@@ -374,9 +381,9 @@ fn transcribe_recording_inner(
         if recording.is_transform {
             core.backend().discard_pending_transform();
         }
-        keep_nothing_heard(core, recording, &wav_path);
+        let kept = keep_nothing_heard(core, recording, &wav_path);
         transition_after_empty(parts);
-        nothing_heard(parts, true);
+        nothing_heard(parts, kept);
         return Ok(None);
     }
 
@@ -866,25 +873,49 @@ fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, Strin
 }
 
 /// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
-/// replacing the one kept before. Returns whether it was kept.
+/// replacing the one kept before: saved with the app's data when History and
+/// "Save audio clips" are on, for this run only otherwise
+/// ([`crate::nothing_heard::Keeping`]). Returns whether it was kept. When it
+/// could not be kept, the audio is quarantined in `failed/` like a failed
+/// transcription, never left in the temp folder for the sweep to delete.
 fn keep_nothing_heard(core: &Core, recording: &RecordingResult, wav: &Path) -> bool {
-    crate::nothing_heard::keep(
-        &core.backend().dirs().data_dir,
+    let dirs = core.backend().dirs();
+    // Unreadable settings: the private choice, kept for this run only.
+    let keeping = core
+        .backend()
+        .db()
+        .and_then(|db| db.get_settings())
+        .map(|settings| crate::nothing_heard::Keeping::for_settings(&settings))
+        .unwrap_or(crate::nothing_heard::Keeping::ThisRunOnly);
+    let kept = crate::nothing_heard::keep(
+        dirs,
+        keeping,
         wav,
         &crate::nothing_heard::KeptRecording {
             recorded_at: recording.started_at,
             duration_ms: recording.duration_ms,
             is_note: recording.is_note,
         },
-    )
+    );
+    if !kept {
+        quarantine_failed_recording(
+            &dirs.data_dir,
+            wav,
+            &recording.session_id,
+            "the \"Nothing heard\" recording could not be kept",
+        );
+    }
+    kept
 }
 
-/// Transcribes the kept "Nothing heard" recording anyway and saves the text
-/// to History (not pasted). Errors with `nothing_heard_missing` when there
-/// is none. Runs on the dictation worker.
+/// Transcribes the kept "Nothing heard" recording anyway (not pasted). The
+/// text goes where a dictation's text goes: to History when History is on,
+/// otherwise only to the Last Transcript Buffer (Paste last, Copy last), and
+/// a note to Notes. Errors with `nothing_heard_missing` when there is none.
+/// Runs on the dictation worker.
 pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, CommandError> {
-    let data_dir = core.backend().dirs().data_dir.clone();
-    let (audio, kept) = crate::nothing_heard::last(&data_dir).ok_or_else(|| {
+    let dirs = core.backend().dirs().clone();
+    let (audio, kept) = crate::nothing_heard::last(&dirs).ok_or_else(|| {
         CommandError::new(
             "nothing_heard_missing",
             "There is no recording to transcribe: the last one was already transcribed or replaced.",
@@ -929,7 +960,7 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
     };
     let result = transcribe_recording(core, recording)?;
     if result.is_some() {
-        crate::nothing_heard::forget(&data_dir);
+        crate::nothing_heard::forget(&dirs);
     }
     Ok(result)
 }
@@ -1310,6 +1341,39 @@ mod engine_tests {
         assert_eq!(woken.get(), 1);
         assert_eq!(fixture.sent().len(), 2);
         assert_eq!(fixture.sent()[1].0, "scribe:dictation-transcribed");
+    }
+
+    /// "Transcribe anyway" with History off: the text is saved as any
+    /// dictation's is with History off, to the Last Transcript Buffer only
+    /// (Paste last, Copy last), never to History against the setting.
+    #[test]
+    fn transcribed_anyway_with_history_off_goes_only_to_the_last_transcript() {
+        let fixture = Fixture::new();
+        let settings = AppSettings {
+            history_enabled: false,
+            ..AppSettings::default()
+        };
+        let mut forced = recording(false);
+        forced.forced = true;
+
+        let result = save_and_announce(
+            &fixture.backend,
+            fixture.host.as_ref(),
+            || {},
+            &settings,
+            &forced,
+            transcript("a quiet word", false),
+            "base.en".to_string(),
+            5,
+        );
+
+        assert!(matches!(result.status, DictationStatus::Saved));
+        let db = fixture.backend.db().unwrap();
+        assert!(db.list_recent_transcripts(10).unwrap().is_empty());
+        assert_eq!(
+            db.get_last_transcript().unwrap().unwrap().text,
+            "a quiet word"
+        );
     }
 
     #[test]
