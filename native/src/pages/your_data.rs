@@ -1,0 +1,479 @@
+//! The Your data page (Stage 4 of `docs/NATIVE-PHASE3.md`): today's
+//! `YourDataPage` (`app/src/views/pages.tsx`), `DataPrivacyView`
+//! (`views/DataPrivacy.tsx`) with the export and restore cards of
+//! `SyncView part="files"` (`views/Sync.tsx`), on the real engine.
+//!
+//! - `engine`: what the page asks of the engine, the trait and the real one.
+//! - `model`: what the page shows, in today's words and rules.
+//! - `fixtures`: a fixture engine for the proofs; nothing real is read,
+//!   opened or deleted.
+//! - `show`: the model handed to Slint (`ui/pages/your_data.slint`) and its
+//!   controls wired back, with the frame's danger dialog for "All history".
+//!
+//! [`YourDataController`] holds the model and runs every engine call off
+//! the interface thread: one job thread, in order, for the settings, the
+//! folders, the clipboard and the deletes; and a thread of its own for each
+//! file dialog (export, choose a backup), as today's `on_dialog_thread`
+//! does, so an open dialog never holds up a save or a clear. The window
+//! builds one when the page opens and drops it when the page or the window
+//! closes; what was already asked of the engine still reaches it then (a
+//! queued job holds the engine, and only the page's model weakly).
+
+pub mod engine;
+pub mod fixtures;
+pub mod model;
+pub mod show;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use scribe_core::events::CoreEvent;
+
+use engine::{Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine};
+use model::{YourDataModel, error_text, report_text};
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Inner {
+    engine: Arc<dyn YourDataEngine>,
+    model: Mutex<YourDataModel>,
+    changed: Mutex<Option<Hook>>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+    /// The file dialogs' threads, each until it is waited for.
+    dialogs: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// The page's state and the engine behind it. Clones share one state.
+#[derive(Clone)]
+pub struct YourDataController {
+    inner: Arc<Inner>,
+}
+
+/// See [`YourDataController::downgrade`].
+#[derive(Clone)]
+pub struct WeakYourData(Weak<Inner>);
+
+impl WeakYourData {
+    pub fn upgrade(&self) -> Option<YourDataController> {
+        self.0.upgrade().map(|inner| YourDataController { inner })
+    }
+}
+
+/// What a job reaches: the engine, held, so that a job asked for before
+/// the page closed still runs; and the page, if it is still open, to show
+/// the answer.
+struct Task {
+    engine: Arc<dyn YourDataEngine>,
+    page: Weak<Inner>,
+}
+
+impl Task {
+    /// Changes what the page shows, if it is still open.
+    fn change(&self, edit: impl FnOnce(&mut YourDataModel)) {
+        if let Some(inner) = self.page.upgrade() {
+            YourDataController { inner }.change(edit);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl YourDataController {
+    pub fn new(engine: Arc<dyn YourDataEngine>) -> Self {
+        let (send, receive) = mpsc::channel::<Job>();
+        // The page's job thread. It runs what is queued, also after the
+        // page closed, and ends when nothing more can be asked.
+        let spawned = std::thread::Builder::new()
+            .name("your-data".into())
+            .spawn(move || {
+                for job in receive {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("The Your data page's thread could not start: {error}");
+        }
+        Self {
+            inner: Arc::new(Inner {
+                engine,
+                model: Mutex::new(YourDataModel::default()),
+                changed: Mutex::new(None),
+                jobs: Mutex::new(send),
+                dialogs: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// A handle that does not keep the page alive.
+    pub fn downgrade(&self) -> WeakYourData {
+        WeakYourData(Arc::downgrade(&self.inner))
+    }
+
+    /// Called (on any thread) each time what the page shows changed.
+    pub fn on_change(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.inner.changed) = Some(Arc::new(hook));
+    }
+
+    pub fn model(&self) -> YourDataModel {
+        lock(&self.inner.model).clone()
+    }
+
+    fn change<R>(&self, edit: impl FnOnce(&mut YourDataModel) -> R) -> R {
+        let result = edit(&mut lock(&self.inner.model));
+        let hook = lock(&self.inner.changed).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        result
+    }
+
+    fn task(&self) -> Task {
+        Task {
+            engine: self.inner.engine.clone(),
+            page: Arc::downgrade(&self.inner),
+        }
+    }
+
+    /// Runs `job` on the page's job thread, after what was asked before.
+    fn run(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let task = self.task();
+        let sent = lock(&self.inner.jobs).send(Box::new(move || job(&task)));
+        if sent.is_err() {
+            log::warn!("The Your data page's thread is gone; an action was dropped");
+        }
+    }
+
+    /// Runs `job`, which shows a file dialog, on a thread of its own.
+    fn run_dialog(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let task = self.task();
+        match std::thread::Builder::new()
+            .name("your-data-dialog".into())
+            .spawn(move || job(&task))
+        {
+            Ok(handle) => lock(&self.inner.dialogs).push(handle),
+            Err(error) => log::warn!("The Your data page's dialog could not start: {error}"),
+        }
+    }
+
+    /// Waits until every job queued so far has run (tests and proofs).
+    pub fn wait_jobs(&self) {
+        let (done, wait) = mpsc::channel::<()>();
+        self.run(move |_| {
+            let _ = done.send(());
+        });
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    }
+
+    /// Waits until every job queued so far has run and every file dialog
+    /// asked for has closed (tests and proofs).
+    pub fn wait_idle(&self) {
+        self.wait_jobs();
+        loop {
+            let open: Vec<JoinHandle<()>> = lock(&self.inner.dialogs).drain(..).collect();
+            if open.is_empty() {
+                break;
+            }
+            for handle in open {
+                let _ = handle.join();
+            }
+        }
+        self.wait_jobs();
+    }
+
+    /// The page opened: the stored settings and the folders
+    /// (`loadDataDir`; a logs or failed-recordings folder that cannot be
+    /// read only leaves its row without a path).
+    pub fn start(&self) {
+        self.refresh();
+        self.run(|task| {
+            let engine = &task.engine;
+            let data = engine.data_dir();
+            let logs = engine.logs_dir().ok();
+            let failed = engine.failed_dir().ok();
+            task.change(|m| {
+                match data {
+                    Ok(dir) => m.data_dir = Some(dir),
+                    Err(error) => {
+                        log::warn!(
+                            "Your data could not read the data folder: {}",
+                            error.message
+                        );
+                        m.data_error = Some(error_text(&error));
+                    }
+                }
+                m.logs_dir = logs;
+                m.failed_dir = failed;
+            });
+        });
+    }
+
+    /// Refresh (either error line's): the stored settings again. Today's
+    /// `refresh` reloads all the window's data; this page shows only its
+    /// settings from it. The error lines stay, as today's do.
+    pub fn refresh(&self) {
+        self.run(|task| match task.engine.settings() {
+            Ok(settings) => task.change(|m| m.follow(settings)),
+            Err(error) => {
+                log::warn!("Your data could not read the settings: {}", error.message);
+                task.change(|m| m.error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    /// The user changed a setting.
+    pub fn set(&self, change: Change) {
+        let Some(save) = self.change(|m| m.change(change)) else {
+            // Nothing to save; the control shows the model again.
+            self.change(|_| ());
+            return;
+        };
+        self.run(move |task| {
+            let answer = task.engine.set(save.change);
+            if let Err(error) = &answer {
+                let (key, _) = save.change.patch();
+                log::warn!("Could not change {key}. {}", error.message);
+            }
+            task.change(|m| m.saved(save, answer));
+        });
+    }
+
+    /// A folder's open button.
+    pub fn open(&self, folder: Folder) {
+        self.change(|m| m.data_error = None);
+        self.run(move |task| {
+            if let Err(error) = task.engine.open(folder) {
+                log::warn!(
+                    "Could not open the {} folder. {}",
+                    folder.key(),
+                    error.message
+                );
+                task.change(|m| m.data_error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    /// A folder's copy button: its path to the clipboard; the button shows
+    /// its check when it got there. A failure is quiet, as today's.
+    pub fn copy(&self, folder: Folder) {
+        let Some(path) = self.model().path(folder) else {
+            return;
+        };
+        self.run(move |task| match task.engine.copy_text(&path) {
+            Ok(()) => task.change(|m| m.copied(folder)),
+            Err(error) => log::warn!(
+                "Could not copy the {} folder's path. {}",
+                folder.key(),
+                error.message
+            ),
+        });
+    }
+
+    /// "Last transcript" (`clearLastTranscript`): a failure goes to the
+    /// window's error line.
+    pub fn clear_last(&self) {
+        let started = self.change(|m| {
+            if m.clearing_last {
+                return false;
+            }
+            m.clearing_last = true;
+            m.error = None;
+            true
+        });
+        if !started {
+            return;
+        }
+        self.run(|task| {
+            let result = task.engine.clear_last_transcript();
+            if let Err(error) = &result {
+                log::warn!("Could not clear the last transcript. {}", error.message);
+            }
+            task.change(|m| {
+                m.clearing_last = false;
+                if let Err(error) = result {
+                    m.error = Some(error_text(&error));
+                }
+            });
+        });
+    }
+
+    /// "Clear history" in the dialog: `done` runs on the job thread with
+    /// whether it worked, also when the page closed meanwhile; a failure
+    /// stays on the card's error line.
+    pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
+        self.change(|m| {
+            m.clearing_history = true;
+            m.data_error = None;
+        });
+        self.run(move |task| {
+            let result = task.engine.clear_history();
+            if let Err(error) = &result {
+                log::warn!("Could not clear the history. {}", error.message);
+            }
+            let ok = result.is_ok();
+            task.change(|m| {
+                m.clearing_history = false;
+                if let Err(error) = result {
+                    m.data_error = Some(error_text(&error));
+                }
+            });
+            if ok {
+                // Today's `actions.refresh()` after the clear, for what this
+                // page shows of it: the settings.
+                if let Ok(settings) = task.engine.settings() {
+                    task.change(|m| m.follow(settings));
+                }
+            }
+            done(ok);
+        });
+    }
+
+    pub fn set_export_format(&self, format: ExportFormat) {
+        self.change(|m| m.export_format = format);
+    }
+
+    pub fn set_export_scope(&self, scope: ExportScope) {
+        self.change(|m| m.export_scope = scope);
+    }
+
+    /// "Export…": the save dialog, then "Exported to <path>"; a cancelled
+    /// dialog says nothing.
+    pub fn export(&self) {
+        let asked = self.change(|m| {
+            if m.exporting {
+                return None;
+            }
+            m.exporting = true;
+            m.sync_started();
+            Some((m.export_scope, m.export_format))
+        });
+        let Some((scope, format)) = asked else {
+            return;
+        };
+        self.run_dialog(move |task| {
+            let result = task.engine.export(scope, format);
+            task.change(|m| {
+                m.exporting = false;
+                match result {
+                    Ok(Some(path)) => m.notice = Some(format!("Exported to {path}")),
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!("Could not export. {}", error.message);
+                        m.sync_error = Some(error_text(&error));
+                    }
+                }
+            });
+        });
+    }
+
+    /// "Choose backup…": the open dialog, then the restore dialog with what
+    /// the backup holds.
+    pub fn choose_backup(&self) {
+        let started = self.change(|m| {
+            if m.importing {
+                return false;
+            }
+            m.importing = true;
+            m.sync_started();
+            true
+        });
+        if !started {
+            return;
+        }
+        self.run_dialog(|task| {
+            let result = task.engine.preview_import();
+            task.change(|m| {
+                m.importing = false;
+                match result {
+                    Ok(Some(preview)) => {
+                        m.preview = Some(preview);
+                        m.replace = false;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!("Could not read the backup. {}", error.message);
+                        m.sync_error = Some(error_text(&error));
+                    }
+                }
+            });
+        });
+    }
+
+    /// "Replace existing transcript data" in the restore dialog.
+    pub fn set_replace(&self, on: bool) {
+        self.change(|m| {
+            if !m.importing {
+                m.replace = on;
+            }
+        });
+    }
+
+    /// Cancel, Escape or a click beside the restore dialog.
+    pub fn cancel_restore(&self) {
+        self.change(|m| {
+            if !m.importing {
+                m.preview = None;
+                m.replace = false;
+            }
+        });
+    }
+
+    /// "Restore" (or "Restore and replace"): the dialog shows "Working…"
+    /// until done; it closes with the report, or stays with the error.
+    pub fn restore(&self) {
+        let asked = self.change(|m| {
+            if m.importing {
+                return None;
+            }
+            let preview = m.preview.clone()?;
+            m.importing = true;
+            m.sync_started();
+            Some((preview, m.replace))
+        });
+        let Some((preview, replace)) = asked else {
+            return;
+        };
+        self.run(move |task| {
+            let result = task
+                .engine
+                .restore(&preview.path, replace, &preview.fingerprint);
+            // Today's `actions.refresh()` after a restore, for what this
+            // page shows of it: the settings.
+            let settings = result
+                .is_ok()
+                .then(|| task.engine.settings().ok())
+                .flatten();
+            task.change(|m| {
+                if let Some(settings) = settings {
+                    m.follow(settings);
+                }
+                m.importing = false;
+                match result {
+                    Ok(report) => {
+                        m.notice = Some(report_text(&report));
+                        m.preview = None;
+                        m.replace = false;
+                    }
+                    Err(error) => {
+                        log::warn!("Could not restore the backup. {}", error.message);
+                        m.sync_error = Some(error_text(&error));
+                    }
+                }
+            });
+        });
+    }
+
+    /// The engine's events while the page is open: the stored settings
+    /// changed (another window, a retention change elsewhere).
+    pub fn on_event(&self, event: &CoreEvent) {
+        if let CoreEvent::SettingsChanged(settings) = event {
+            let settings = DataSettings::from_settings(settings);
+            self.change(|m| m.follow(settings));
+        }
+    }
+}

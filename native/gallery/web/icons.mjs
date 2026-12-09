@@ -23,6 +23,8 @@ const NAMES = [
   "arrow-up-right", "clipboard-copy", "clock", "sticky-note", "replace", "scroll-text",
   // Appearance (Stage 4).
   "maximize-2",
+  // Your data (Stage 4).
+  "hard-drive", "upload", "file-json",
 ];
 
 mkdirSync(out, { recursive: true });

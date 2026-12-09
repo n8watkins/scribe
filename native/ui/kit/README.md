@@ -22,7 +22,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | File | Controls |
 |---|---|
 | `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
-| `base.slint` | `Label`, `WrapLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
+| `base.slint` | `Label`, `WrapLabel`, `SpokenLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
 | `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
 | `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
 | `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
@@ -46,6 +46,10 @@ Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itse
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
 About (Stage 4) added six icons (`arrow-up-right`, `clipboard-copy`, `clock`, `sticky-note`, `replace`, `scroll-text`), `icon-after` on `Button` (its icon after the text, as "Open General" has its arrow) and `icon-size` on `Tabs` (16 px on About's, 15 by default); no golden picture changed.
+
+Your data (Stage 4) added three icons (`hard-drive`, `upload`, `file-json`), `ButtonKind.ghost-danger` (`.ghost-button.danger`: the ghost's clear face with the faint red text and border), `active` on `IconButton` (the accent icon and border of `.icon-button.is-copied`), and a fix to `FlowText`'s word-by-word paragraph: each word is one line box tall, where the flexbox had taken its height from `Label`'s hidden measuring text and put a second line about 117 px down, out of sight; no golden picture changed.
+It also made `Pressable` (every button, switch, check box and link) act on a key's first press only: a held Space or Enter repeats, and a repeat landed on the danger dialog the first press had opened and confirmed it.
+And it added `SpokenLabel`, a `WrapLabel` a screen reader says as a text of its own, for `SettingRow`'s amber `blocked` note, which no control's name or description carried (a plain `WrapLabel` is silent, as its text is usually a row's description already).
 
 ## Pictures
 
