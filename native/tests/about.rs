@@ -244,11 +244,12 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     pump(&main);
     assert_eq!(open_tab(&main), Tab::Details, "the arrows go round");
 
-    // ---- Setup's three buttons, by mouse and by keyboard ----
-    for (name, page) in [
-        ("Open Models and language", "Models & language"),
-        ("Open Microphone", "Microphone"),
-        ("Open Hotkeys", "Hotkeys"),
+    // ---- Setup's three buttons, by mouse and then by keyboard, each from
+    // a fresh page, in the Windows proof's order ----
+    for (tabs, name, page) in [
+        (1, "Open Models and language", "Models & language"),
+        (2, "Open Microphone", "Microphone"),
+        (3, "Open Hotkeys", "Hotkeys"),
     ] {
         fresh(&main);
         click(&tab(&ui, "Setup"));
@@ -256,10 +257,10 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         click(&button(&ui, name));
         pump(&main);
         assert_eq!(ui.get_page_title(), page, "{name}");
-    }
-    // Tab from the Setup tab reaches the steps' buttons in order.
-    for (tabs, page) in [(1, "Models & language"), (2, "Microphone"), (3, "Hotkeys")] {
+        // Tab from the Setup tab reaches the steps' buttons in order.
         fresh(&main);
+        click(&tab(&ui, "Setup"));
+        pump(&main);
         click(&tab(&ui, "Setup"));
         pump(&main);
         for _ in 0..tabs {

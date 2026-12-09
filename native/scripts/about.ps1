@@ -205,13 +205,14 @@ function Run-Proofs {
       $mouse = Page-Title $h
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
-      # One Tab at a time, each given its moment (`Focused` waits).
-      $f = $null
-      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused }
+      # Tab, one key at a time, until the button has the focus (the order
+      # itself is K tab-order's); every stop on the way is in the evidence.
+      $f = $null; $path = @()
+      for ($t = 0; $t -lt 8; $t++) { Press "Tab"; $f = Focused; $path += (Short $f); if ($f.name -eq $pair[0]) { break } }
       Press "Space"; Start-Sleep -Milliseconds 500
       $keys = Page-Title $h
-      if ($mouse -ne $pair[1] -or $keys -ne $pair[1]) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; $i Tabs reached $(Short $f) and Space opened '$keys'"
+      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or $f.name -ne $pair[0]) { $ok = $false }
+      $said += "$($pair[0]): a click opened '$mouse'; Tab went $($path -join ' > ') (today's: $i Tabs) and Space opened '$keys'"
     }
     Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard" (Verdict $ok) ($said -join "; ")
   }
