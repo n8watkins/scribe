@@ -57,6 +57,11 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    hotkeys::{
+        HotkeysController, WeakHotkeys,
+        engine::{CoreHotkeys, HotkeysEngine},
+        fixtures::FixtureHotkeys,
+    },
     your_data::{
         WeakYourData, YourDataController,
         engine::{CoreYourData, YourDataEngine},
@@ -89,6 +94,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `general-flip <setting key> on|off`; for the Appearance page
 /// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Hotkeys page `hotkeys-fail <message>` (its next command fails),
+/// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
+/// `hotkeys-local-ai on|off` (Transform selection registered); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
@@ -107,6 +115,9 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Hotkeys engine ([`FixtureHotkeys`]) writes each
+/// command it hears; it never registers a hotkey.
+pub const HOTKEYS_CALLS_FILE: &str = "hotkeys-calls.txt";
 /// Where a proof run's Dictation page engine ([`FixtureDictation`]) writes
 /// each command it hears; its requests are `dictation-page …`
 /// (`pages::dictation_page::fixtures::request`).
@@ -423,6 +434,11 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same four for the Hotkeys page (`pages::hotkeys`).
+    hotkeys: RefCell<Option<HotkeysController>>,
+    hotkeys_events: Arc<Mutex<Option<WeakHotkeys>>>,
+    hotkeys_source: RefCell<Option<Arc<dyn HotkeysEngine>>>,
+    hotkeys_fixture: RefCell<Option<Arc<FixtureHotkeys>>>,
     /// The same three for the Your data page (`pages::your_data`), and a
     /// proof run's fixture engine for it, which its requests drive.
     your_data: RefCell<Option<YourDataController>>,
@@ -495,6 +511,10 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            hotkeys: RefCell::new(None),
+            hotkeys_events: Arc::default(),
+            hotkeys_source: RefCell::new(None),
+            hotkeys_fixture: RefCell::new(None),
             your_data: RefCell::new(None),
             your_data_events: Arc::default(),
             your_data_source: RefCell::new(None),
@@ -536,6 +556,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Hotkeys.
+        let hotkeys = inner.hotkeys_events.clone();
+        state.on_event(move |event| {
+            let open = hotkeys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakHotkeys::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -766,6 +798,17 @@ impl MainWindow {
         self.inner.appearance.borrow().clone()
     }
 
+    /// The Hotkeys page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_hotkeys(&self, engine: Arc<dyn HotkeysEngine>) {
+        *self.inner.hotkeys_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Hotkeys page's controller while the page is open.
+    pub fn hotkeys(&self) -> Option<HotkeysController> {
+        self.inner.hotkeys.borrow().clone()
+    }
+
     /// The Dictation page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_dictation_page(&self, engine: Arc<dyn DictationEngine>) {
@@ -883,6 +926,7 @@ impl Inner {
         self.sync_general(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
@@ -953,6 +997,55 @@ impl Inner {
         }
     }
 
+    /// The same for Hotkeys. Dropping it while a row records registers the
+    /// hotkeys again (`pages::hotkeys`).
+    fn sync_hotkeys(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Hotkeys;
+        let open = self.hotkeys.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.hotkeys_engine() else {
+                log::warn!("The Hotkeys page has no engine yet");
+                return;
+            };
+            let controller = HotkeysController::new(engine);
+            pages::hotkeys::show::bind(ui, &controller);
+            *self
+                .hotkeys_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.hotkeys.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_hotkeys();
+        }
+    }
+
+    fn drop_hotkeys(&self) {
+        self.hotkeys.borrow_mut().take();
+        *self
+            .hotkeys_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Hotkeys page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn hotkeys_engine(&self) -> Option<Arc<dyn HotkeysEngine>> {
+        if let Some(engine) = self.hotkeys_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = Arc::new(FixtureHotkeys::new(Some(
+                requests.with_file_name(HOTKEYS_CALLS_FILE),
+            )));
+            *self.hotkeys_fixture.borrow_mut() = Some(fixture.clone());
+            *self.hotkeys_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreHotkeys(self.core()?)))
+    }
+
     /// The same for Your data.
     fn sync_your_data(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::YourData;
@@ -980,6 +1073,7 @@ impl Inner {
         self.drop_general();
         self.drop_dictation_page();
         self.drop_appearance();
+        self.drop_hotkeys();
         self.drop_your_data();
     }
 
@@ -1886,6 +1980,17 @@ impl Inner {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
                 },
+                ("hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai", words) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.hotkeys_engine();
+                    if let Some(fixture) = self.hotkeys_fixture.borrow().as_ref() {
+                        match verb {
+                            "hotkeys-fail" => fixture.fail_next(&words.join(" ")),
+                            "hotkeys-refuse" => fixture.refuse(&words.join(" ")),
+                            _ => fixture.set_local_ai(words.first() == Some(&"on")),
+                        }
+                    }
+                }
                 ("appearance-custom", [background, surface, accent, text, muted]) => {
                     // The fixture is made here if the page has not opened.
                     let _ = self.appearance_engine();
@@ -2059,14 +2164,19 @@ fn watch_window_events(ui: &ScribeWindow) {
     let weak = ui.as_weak();
     let mut modifiers = ModifiersState::empty();
     ui.window().on_winit_window_event(move |_, event| {
+        // The Hotkeys page names keys by their place and ends a recording
+        // on a press elsewhere.
+        pages::hotkeys::show::observe(event);
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| {
                 inner.focus_check();
                 inner.follow_startup_switch();
             }),
+            // While the Hotkeys page records, Ctrl+K is a key to record.
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
+                    && !pages::hotkeys::show::recording()
                     && modifiers.control_key()
                     && !modifiers.alt_key()
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("k") || c == "\u{b}") =>
