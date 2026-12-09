@@ -24,7 +24,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::{backend::BackendState, core::Core, db::Database, error::CommandError, host::Host};
+use crate::{backend::BackendState, core::Core, error::CommandError, host::Host};
 
 /// Temp recordings and segment WAVs older than this are leftovers from a
 /// crash or an interrupted session.
@@ -278,15 +278,62 @@ pub fn run_startup_maintenance(
     }
 }
 
-/// Clears everything "Clear history" promises beyond the transcript rows:
-/// the Last Transcript Buffer, failed recordings, the last "Nothing heard"
-/// recording and editor copies, then compacts the database.
-pub fn clear_history_leftovers(db: &Database, dirs: &DataDirs) -> Result<(), CommandError> {
-    db.clear_last_transcript()?;
+// "Clear history", "Clear notes" and saving a combined transcript, shared by
+// both shells. Each lets go of the database before it touches the kept
+// "Nothing heard" recording (the lock order rule at `nothing_heard::LOCK`).
+
+/// "Clear history": the History rows and everything that still holds a copy
+/// of them: the Last Transcript Buffer, failed recordings, the last "Nothing
+/// heard" recording and editor copies; then compacts the database. Notes are
+/// kept.
+pub fn clear_history(state: &BackendState) -> Result<(), CommandError> {
+    state.set_unsaved_last_transcript(None);
+    {
+        let db = state.db()?;
+        db.clear_transcript_history()?;
+        db.clear_last_transcript()?;
+    }
+    clear_history_files(state.dirs());
+    state.db()?.vacuum()
+}
+
+/// The files "Clear history" removes.
+fn clear_history_files(dirs: &DataDirs) {
     clear_files(&dirs.failed_recordings());
     crate::nothing_heard::forget(dirs);
     clear_files(&dirs.editor_copies());
-    db.vacuum()
+}
+
+/// "Clear notes": the notes, and a kept "Nothing heard" recording that was a
+/// note; then compacts the database.
+pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
+    state.db()?.clear_notes()?;
+    crate::nothing_heard::forget_note(state.dirs());
+    state.db()?.vacuum()
+}
+
+/// Saves `text` as a new History entry and the Last Transcript Buffer, as a
+/// dictation is saved; the save trims History to its window, and a saved
+/// "Nothing heard" recording follows the same window.
+pub fn save_combined_transcript(
+    state: &BackendState,
+    text: impl Into<String>,
+) -> Result<crate::transcript::Transcript, CommandError> {
+    let transcript = crate::transcript::Transcript::new_last_buffer(text, None, None, None)
+        .ok_or_else(|| {
+            CommandError::new(
+                "empty_transcript",
+                "Cannot save an empty combined transcript.",
+            )
+        })?;
+    let settings = {
+        let db = state.db()?;
+        let settings = db.get_settings()?;
+        db.save_last_transcript_with_history(&transcript, settings.history_enabled)?;
+        settings
+    };
+    crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    Ok(transcript)
 }
 
 fn remove_files_where(
@@ -501,6 +548,7 @@ fn open_editor_copy(state: &BackendState, host: &dyn Host, id: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Database;
     use crate::transcript::Transcript;
 
     fn write(path: &Path, bytes: &[u8]) {
@@ -691,23 +739,27 @@ mod tests {
     }
 
     #[test]
-    fn clear_history_leftovers_empties_buffer_failed_and_editor_copies() {
+    fn clear_history_empties_rows_buffer_failed_and_editor_copies_and_keeps_notes() {
         let root = tempfile::tempdir().unwrap();
-        let dirs = DataDirs {
-            data_dir: root.path().join("data"),
-            cache_dir: root.path().join("cache"),
-        };
-        write(&dirs.failed_recordings().join("s1.wav"), b"x");
-        write(&dirs.editor_copy("t1"), b"text");
         let db = Database::in_memory().unwrap();
-        db.save_last_transcript(
+        db.save_last_transcript_with_history(
             &Transcript::new_last_buffer("buffered", None, None, None).unwrap(),
+            true,
         )
         .unwrap();
+        let mut note = Transcript::new_last_buffer("a note", None, None, None).unwrap();
+        note.is_note = true;
+        db.save_note_transcript(&note).unwrap();
+        let state = state_with(db, root.path());
+        let dirs = state.dirs().clone();
+        write(&dirs.failed_recordings().join("s1.wav"), b"x");
+        write(&dirs.editor_copy("t1"), b"text");
 
-        clear_history_leftovers(&db, &dirs).unwrap();
+        clear_history(&state).unwrap();
 
+        let db = state.db().unwrap();
         assert!(db.get_last_transcript().unwrap().is_none());
+        assert!(db.get_transcript_by_id(&note.id).unwrap().is_some());
         assert!(!dirs.failed_recordings().join("s1.wav").exists());
         assert!(!dirs.editor_copy("t1").exists());
     }
@@ -734,17 +786,139 @@ mod tests {
         use crate::nothing_heard::{last, Keeping};
         for keeping in [Keeping::Saved, Keeping::ThisRunOnly] {
             let root = tempfile::tempdir().unwrap();
-            let dirs = DataDirs {
-                data_dir: root.path().join("data"),
-                cache_dir: root.path().join("cache"),
-            };
+            let state = state_with(Database::in_memory().unwrap(), root.path());
+            let dirs = state.dirs().clone();
             keep_nothing_heard(&dirs, keeping, Duration::ZERO);
             assert!(last(&dirs).is_some());
 
-            clear_history_leftovers(&Database::in_memory().unwrap(), &dirs).unwrap();
+            clear_history(&state).unwrap();
 
             assert!(last(&dirs).is_none(), "{keeping:?}");
         }
+    }
+
+    /// A keep (which reads the settings from the database) and a History
+    /// action (which writes the database, then touches the kept recording)
+    /// start together, many times over. Before the lock order rule a keep
+    /// held the "Nothing heard" lock while waiting for the database, and the
+    /// action held the database while waiting for that lock: both hung for
+    /// good. The rounds run on a worker with a time limit, so a deadlock
+    /// fails the test instead of hanging it.
+    fn races_with_a_keep(name: &str, action: fn(&BackendState)) {
+        use std::sync::{mpsc, Arc, Barrier};
+        let root = tempfile::tempdir().unwrap();
+        let state = Arc::new(state_with(Database::in_memory().unwrap(), root.path()));
+        {
+            let db = state.db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.history_enabled = true;
+            settings.save_audio_clips = true;
+            settings.history_retention_days = Some(7);
+            db.save_settings(&settings).unwrap();
+        }
+        let incoming = root.path().join("incoming");
+        fs::create_dir_all(&incoming).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                for round in 0..300 {
+                    let start = Arc::new(Barrier::new(2));
+                    let wav = incoming.join(format!("{round}.wav"));
+                    fs::write(&wav, b"RIFF").unwrap();
+                    let keeper = {
+                        let (state, start) = (state.clone(), start.clone());
+                        std::thread::spawn(move || {
+                            start.wait();
+                            crate::dictation::keep_with_settings(
+                                &state,
+                                &wav,
+                                &crate::nothing_heard::KeptRecording {
+                                    recorded_at: chrono::Utc::now(),
+                                    duration_ms: 900,
+                                    is_note: round % 2 == 0,
+                                },
+                            )
+                        })
+                    };
+                    start.wait();
+                    action(&state);
+                    assert!(keeper.join().unwrap(), "round {round}");
+                }
+                let _ = done_tx.send(());
+            });
+        }
+        done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{name} and a keep deadlocked (or a round failed)"));
+    }
+
+    #[test]
+    fn clear_history_never_deadlocks_with_a_keep() {
+        races_with_a_keep("Clear history", |state| clear_history(state).unwrap());
+    }
+
+    #[test]
+    fn clear_notes_never_deadlocks_with_a_keep() {
+        races_with_a_keep("Clear notes", |state| clear_notes(state).unwrap());
+    }
+
+    #[test]
+    fn saving_a_combined_transcript_never_deadlocks_with_a_keep() {
+        races_with_a_keep("Saving a combined transcript", |state| {
+            save_combined_transcript(state, "combined").unwrap();
+        });
+    }
+
+    #[test]
+    fn clear_notes_forgets_only_a_note_recording() {
+        use crate::nothing_heard::{keep, last, Keeping, KeptRecording};
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        keep_nothing_heard(&dirs, Keeping::Saved, Duration::ZERO);
+        clear_notes(&state).unwrap();
+        assert!(last(&dirs).is_some(), "not a note");
+
+        let wav = dirs.data_dir.join("note.wav");
+        write(&wav, b"RIFF");
+        let note = KeptRecording {
+            recorded_at: chrono::Utc::now(),
+            duration_ms: 900,
+            is_note: true,
+        };
+        assert!(keep(&dirs, Keeping::Saved, &wav, &note));
+        clear_notes(&state).unwrap();
+        assert!(last(&dirs).is_none());
+    }
+
+    #[test]
+    fn saving_a_combined_transcript_saves_it_and_expires_an_old_recording() {
+        use crate::nothing_heard::{last, Keeping};
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        {
+            let db = state.db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.history_retention_days = Some(7);
+            db.save_settings(&settings).unwrap();
+        }
+        assert!(save_combined_transcript(&state, "  ").is_err());
+
+        keep_nothing_heard(&dirs, Keeping::Saved, DAY * 8);
+        let saved = save_combined_transcript(&state, "one\n\ntwo").unwrap();
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_last_transcript()
+                .unwrap()
+                .unwrap()
+                .id,
+            saved.id
+        );
+        assert!(last(&dirs).is_none(), "past the window");
     }
 
     /// Restart and retention: the setup-time sweep removes a recording kept

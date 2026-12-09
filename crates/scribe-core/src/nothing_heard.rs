@@ -21,8 +21,8 @@
 //!   Scribe exits, and by the startup sweep at once, so it never survives a
 //!   restart. "Clear history" clears it too.
 //!
-//! Every change here runs under one lock, so deciding where to keep a
-//! recording and moving it when the settings change can't interleave.
+//! Every change here runs under one lock, so two changes to the kept
+//! recording never interleave. The lock is a leaf: see [`LOCK`].
 
 use std::{
     fs,
@@ -40,7 +40,16 @@ const AUDIO: &str = "last.wav";
 const ABOUT: &str = "last.json";
 const ABOUT_PARTIAL: &str = "last.json.partial";
 
-/// Held while the kept recording is decided on, written, moved or removed.
+/// Held while the kept recording is written, read, moved or removed.
+///
+/// Lock order rule: this lock is a leaf. While it is held, nothing here
+/// takes another lock or calls back into the app: no database, no settings
+/// store, no host, no caller-supplied closure; only file operations and
+/// logging. This module has no access to the database at all, so the rule
+/// holds by construction: whatever the caller holds, a wait for this lock
+/// always ends. On top of that, callers never call in here while holding the
+/// database lock (`BackendState::db`): they read what they need, drop the
+/// guard, then call, so file work never stretches the database lock.
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
@@ -85,35 +94,68 @@ impl Keeping {
     }
 }
 
-/// Keeps `wav` in `keeping`'s place; see [`keep_deciding`].
-pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording) -> bool {
-    keep_deciding(dirs, || keeping, wav, about)
-}
-
-/// Keeps `wav` (moved, or copied when the move can't cross volumes) as the
-/// last "Nothing heard" recording, replacing the one before wherever it was,
-/// in the place `decide` names. `decide` (which reads the settings) runs
-/// under the same lock as [`follow_settings`]: either it sees the new
-/// settings, or the recording is in place before `follow_settings` moves it.
-/// Returns whether it was kept; on failure the WAV is left where it was and
-/// no earlier recording remains, so "Transcribe anyway" can never pick up
-/// other audio than the one just recorded.
-pub fn keep_deciding(
+/// Keeps `wav` where the settings `read_settings` answers allow (None, when
+/// they can't be read: this run only), then reads them again and moves a
+/// saved recording to this run only when they no longer allow saving it.
+///
+/// This closes the race with a settings change without reading the settings
+/// under [`LOCK`]: a change stores the new settings, then calls
+/// [`follow_settings`]. Either the first read already sees them, or the
+/// recording is kept before they are stored (and `follow_settings` moves
+/// it), or it is kept after (and the second read sees them). `read_settings`
+/// is always called without the lock held. Returns whether it was kept; see
+/// [`keep`].
+pub fn keep_following(
     dirs: &DataDirs,
-    decide: impl FnOnce() -> Keeping,
+    read_settings: impl Fn() -> Option<AppSettings>,
     wav: &Path,
     about: &KeptRecording,
 ) -> bool {
+    let allows_saving = |settings: Option<AppSettings>| {
+        settings.is_some_and(|s| Keeping::for_settings(&s) == Keeping::Saved)
+    };
+    let keeping = if allows_saving(read_settings()) {
+        Keeping::Saved
+    } else {
+        Keeping::ThisRunOnly
+    };
+    if !keep(dirs, keeping, wav, about) {
+        return false;
+    }
+    if keeping == Keeping::Saved && !allows_saving(read_settings()) {
+        let _lock = lock();
+        move_saved_to_this_run(dirs);
+    }
+    true
+}
+
+/// Keeps `wav` (moved, or copied when the move can't cross volumes) as the
+/// last "Nothing heard" recording in `keeping`'s place, replacing the one
+/// before wherever it was. Returns whether it was kept; on failure the WAV is
+/// left where it was and no earlier recording remains, so "Transcribe anyway"
+/// can never pick up other audio than the one just recorded. After a copy
+/// the source may still exist (a file the system would not let go of): the
+/// caller removes it, as it removes any finished recording.
+pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording) -> bool {
     let _lock = lock();
-    let keeping = decide();
     forget_unlocked(dirs);
     let folder = keeping.folder(dirs);
     let target = folder.join(AUDIO);
+    // A clock that jumped back must not keep a recording "from the future"
+    // past its retention window.
+    let about = &KeptRecording {
+        recorded_at: about.recorded_at.min(Utc::now()),
+        ..about.clone()
+    };
     let kept = fs::create_dir_all(&folder)
         .and_then(|()| {
             if fs::rename(wav, &target).is_err() {
                 fs::copy(wav, &target)?;
-                let _ = fs::remove_file(wav);
+                if let Err(error) = fs::remove_file(wav) {
+                    log::warn!(
+                        "Kept a copy of the \"Nothing heard\" recording; the original could not be removed yet ({error})"
+                    );
+                }
             }
             write_about(&folder, about)
         })
@@ -151,6 +193,18 @@ fn write_about(folder: &Path, about: &KeptRecording) -> std::io::Result<()> {
 pub fn last(dirs: &DataDirs) -> Option<(PathBuf, KeptRecording)> {
     let _lock = lock();
     last_unlocked(dirs).map(|(path, about, _)| (path, about))
+}
+
+/// Copies the kept recording's audio to `to` under the lock, so it can't be
+/// replaced or removed halfway through the copy. Returns its description, or
+/// None when there is none.
+pub fn copy_last(dirs: &DataDirs, to: &Path) -> std::io::Result<Option<KeptRecording>> {
+    let _lock = lock();
+    let Some((audio, about, _)) = last_unlocked(dirs) else {
+        return Ok(None);
+    };
+    fs::copy(audio, to)?;
+    Ok(Some(about))
 }
 
 /// Where the kept recording is, if there is one.
@@ -232,10 +286,24 @@ fn expire_unlocked(dirs: &DataDirs, days: Option<u16>) {
     let Some(days) = days else {
         return;
     };
-    let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::days(i64::from(days));
     let saved = Keeping::Saved.folder(dirs);
-    if last_in(&saved).is_some_and(|(_, about)| about.recorded_at < cutoff) {
+    let Some((_, about)) = last_in(&saved) else {
+        return;
+    };
+    if about.recorded_at < cutoff {
         forget_in(&saved);
+    } else if about.recorded_at > now {
+        // Recorded "in the future" (the clock was set back since): counted
+        // as recorded now, and written down so, or it would never expire.
+        let about = KeptRecording {
+            recorded_at: now,
+            ..about
+        };
+        if write_about(&saved, &about).is_err() {
+            forget_in(&saved);
+        }
     }
 }
 
@@ -256,13 +324,17 @@ fn tidy(dirs: &DataDirs) {
 
 /// History or "Save audio clips" was turned off: a saved recording becomes
 /// one kept for this run only, so "Transcribe anyway" still works now but
-/// nothing survives a restart. Runs under the same lock as the keep, after
-/// the new settings are stored.
+/// nothing survives a restart. Call it after the new settings are stored
+/// (see [`keep_following`]).
 pub fn follow_settings(dirs: &DataDirs, settings: &AppSettings) {
     if Keeping::for_settings(settings) == Keeping::Saved {
         return;
     }
     let _lock = lock();
+    move_saved_to_this_run(dirs);
+}
+
+fn move_saved_to_this_run(dirs: &DataDirs) {
     let saved = Keeping::Saved.folder(dirs);
     let Some((audio, about)) = last_in(&saved) else {
         forget_in(&saved);
@@ -526,44 +598,163 @@ mod tests {
         assert!(last(&dirs).is_some());
     }
 
-    /// Deciding where to keep and following a settings change share one
-    /// lock: a keep that decided "Saved" before History was turned off is in
-    /// place before `follow_settings` runs, so it is moved, never left saved.
+    /// The losing order, forced step by step: the keep reads the settings
+    /// (History on), then the whole settings change runs (History stored
+    /// off, `follow_settings` finds nothing to move), then the keep writes
+    /// the recording as saved. The second read must move it. The change runs
+    /// on another thread with a time limit, so a keep that held the lock
+    /// while reading the settings fails this test instead of hanging it.
     #[test]
-    fn a_keep_that_decided_before_history_was_turned_off_is_moved() {
+    fn a_keep_that_read_the_settings_before_history_was_turned_off_is_moved() {
+        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex};
         let dir = tempfile::tempdir().unwrap();
-        let dirs = std::sync::Arc::new(dirs(dir.path()));
+        let dirs = Arc::new(dirs(dir.path()));
+        let stored = Arc::new(Mutex::new(settings(true, true)));
+        let reads = AtomicUsize::new(0);
         let recording = wav(dir.path(), "a.wav", b"RIFF");
-        let (decided_tx, decided_rx) = std::sync::mpsc::channel();
-        let keeper = {
-            let dirs = dirs.clone();
-            std::thread::spawn(move || {
-                keep_deciding(
-                    &dirs,
-                    || {
-                        // Read the settings (History on), then give the
-                        // settings change time to run before the keep goes
-                        // on: without the lock it would find nothing to move.
-                        decided_tx.send(()).unwrap();
-                        std::thread::sleep(std::time::Duration::from_millis(300));
-                        Keeping::Saved
-                    },
-                    &recording,
-                    &about(1),
-                )
-            })
-        };
-        decided_rx.recv().unwrap();
-        let follower = {
-            let dirs = dirs.clone();
-            std::thread::spawn(move || follow_settings(&dirs, &settings(false, true)))
-        };
-        assert!(keeper.join().unwrap());
-        follower.join().unwrap();
 
+        let kept = keep_following(
+            &dirs,
+            || {
+                let seen = stored.lock().unwrap().clone();
+                if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let (done_tx, done_rx) = std::sync::mpsc::channel();
+                    let (dirs, stored) = (dirs.clone(), stored.clone());
+                    std::thread::spawn(move || {
+                        let off = settings(false, true);
+                        *stored.lock().unwrap() = off.clone();
+                        follow_settings(&dirs, &off);
+                        let _ = done_tx.send(());
+                    });
+                    done_rx
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .expect("the settings change waited on the keep: a lock was held");
+                }
+                Some(seen)
+            },
+            &recording,
+            &about(1),
+        );
+
+        assert!(kept);
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "read again after keeping");
         let (audio, _) = last(&dirs).expect("kept");
         assert!(audio.starts_with(&dirs.cache_dir), "{audio:?}");
         assert!(!Keeping::Saved.folder(&dirs).join(AUDIO).exists());
+    }
+
+    /// The same race left to the scheduler: a keep and a settings change
+    /// start together (a barrier), many times. However they interleave, the
+    /// recording ends kept for this run only, never saved.
+    #[test]
+    fn a_keep_racing_history_being_turned_off_never_stays_saved() {
+        use std::sync::{Arc, Barrier, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Arc::new(dirs(dir.path()));
+        for round in 0..200 {
+            let stored = Arc::new(Mutex::new(settings(true, true)));
+            let start = Arc::new(Barrier::new(2));
+            let recording = wav(dir.path(), &format!("{round}.wav"), b"RIFF");
+            let keeper = {
+                let (dirs, stored, start) = (dirs.clone(), stored.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    keep_following(
+                        &dirs,
+                        || Some(stored.lock().unwrap().clone()),
+                        &recording,
+                        &about(1),
+                    )
+                })
+            };
+            let changer = {
+                let (dirs, stored, start) = (dirs.clone(), stored.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let off = settings(false, true);
+                    *stored.lock().unwrap() = off.clone();
+                    follow_settings(&dirs, &off);
+                })
+            };
+            assert!(keeper.join().unwrap());
+            changer.join().unwrap();
+            let (audio, _) = last(&dirs).expect("kept");
+            assert!(
+                audio.starts_with(&dirs.cache_dir),
+                "round {round}: {audio:?}"
+            );
+            assert!(!Keeping::Saved.folder(&dirs).join(AUDIO).exists());
+        }
+    }
+
+    /// Unreadable settings keep the recording for this run only.
+    #[test]
+    fn unreadable_settings_keep_it_for_this_run_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs(dir.path());
+        assert!(keep_following(
+            &dirs,
+            || None,
+            &wav(dir.path(), "a.wav", b"RIFF"),
+            &about(1)
+        ));
+        assert!(last(&dirs).unwrap().0.starts_with(&dirs.cache_dir));
+    }
+
+    /// A recording dated after now (the clock was set back) counts as
+    /// recorded now, so the window still runs out for it.
+    #[test]
+    fn a_recording_from_the_future_still_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs(dir.path());
+        let future = KeptRecording {
+            recorded_at: Utc::now() + chrono::Duration::days(365),
+            ..about(1)
+        };
+        // Clamped when kept.
+        assert!(keep(
+            &dirs,
+            Keeping::Saved,
+            &wav(dir.path(), "a.wav", b"RIFF"),
+            &future
+        ));
+        assert!(last(&dirs).unwrap().1.recorded_at <= Utc::now());
+
+        // Clamped when found (a description written before this fix).
+        let folder = Keeping::Saved.folder(&dirs);
+        write_about(&folder, &future).unwrap();
+        expire(&dirs, Some(7));
+        let (_, about) = last(&dirs).expect("inside the window from now");
+        assert!(about.recorded_at <= Utc::now());
+
+        // Seven days on, it goes.
+        write_about(
+            &folder,
+            &KeptRecording {
+                recorded_at: about.recorded_at - chrono::Duration::days(8),
+                ..about
+            },
+        )
+        .unwrap();
+        expire(&dirs, Some(7));
+        assert!(last(&dirs).is_none());
+    }
+
+    #[test]
+    fn copy_last_copies_the_audio_and_leaves_it_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs(dir.path());
+        let to = dir.path().join("copy.wav");
+        assert!(copy_last(&dirs, &to).unwrap().is_none());
+        assert!(keep(
+            &dirs,
+            Keeping::Saved,
+            &wav(dir.path(), "a.wav", b"RIFF-a"),
+            &about(7)
+        ));
+        assert_eq!(copy_last(&dirs, &to).unwrap().unwrap().duration_ms, 7);
+        assert_eq!(fs::read(&to).unwrap(), b"RIFF-a");
+        assert!(last(&dirs).is_some());
     }
 
     /// Setting off: a saved recording does not survive a restart once History

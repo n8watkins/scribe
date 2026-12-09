@@ -126,19 +126,11 @@ impl HistoryEngine for CoreHistory {
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
-        let state = self.0.backend();
-        state.set_unsaved_last_transcript(None);
-        let db = state.db()?;
-        db.clear_transcript_history()?;
-        data_hygiene::clear_history_leftovers(&db, state.dirs())
+        data_hygiene::clear_history(self.0.backend())
     }
 
     fn clear_notes(&self) -> Result<(), CommandError> {
-        let db = self.0.backend().db()?;
-        db.clear_notes()?;
-        // A note recording kept after "Nothing heard" goes with the notes.
-        scribe_core::nothing_heard::forget_note(self.0.backend().dirs());
-        db.vacuum()
+        data_hygiene::clear_notes(self.0.backend())
     }
 
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
@@ -162,22 +154,7 @@ impl HistoryEngine for CoreHistory {
     }
 
     fn save_combined(&self, text: &str) -> Result<(), CommandError> {
-        let transcript = Transcript::new_last_buffer(text, None, None, None).ok_or_else(|| {
-            CommandError::new(
-                "empty_transcript",
-                "Cannot save an empty combined transcript.",
-            )
-        })?;
-        let db = self.0.backend().db()?;
-        let settings = db.get_settings()?;
-        db.save_last_transcript_with_history(&transcript, settings.history_enabled)?;
-        // The save trimmed History to its window; the kept "Nothing heard"
-        // recording follows the same window.
-        scribe_core::nothing_heard::expire(
-            self.0.backend().dirs(),
-            settings.history_retention_days,
-        );
-        Ok(())
+        data_hygiene::save_combined_transcript(self.0.backend(), text).map(|_| ())
     }
 
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {

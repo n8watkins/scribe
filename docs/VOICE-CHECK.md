@@ -24,7 +24,11 @@ It follows the privacy settings (`nothing_heard.rs`):
 "Clear notes" forgets it when it was a note.
 The startup sweep runs in each shell's setup, before any command or dictation can read or keep a recording, never on the later clean-up thread.
 It also removes half-kept leftovers (audio without a readable description, or the reverse, from a crash mid-write); the description is written to a partial file and renamed into place.
-Deciding where to keep a recording and moving it after a settings change share one lock, so a recording decided "saved" just before History is turned off is still moved.
+A recording dated after now (the clock was set back) counts as recorded now, so the retention window still runs out for it.
+Every change to the kept recording runs under one lock, a leaf: while it is held nothing takes the database or any other lock, and no caller holds the database lock when it calls in (the rule is written at `nothing_heard::LOCK`).
+So the settings are read outside that lock: a keep reads them, keeps the recording, then reads them again and moves a saved recording to this run only if History or "Save audio clips" was turned off meanwhile.
+A settings change stores the new settings first, then moves a saved recording, so whichever order the two run in, the recording never stays saved.
+"Clear history", "Clear notes" and saving a combined transcript are one shared function each in `data_hygiene.rs`, used by both shells, and each lets go of the database before it touches the kept recording.
 
 The "Nothing heard" notice with "Transcribe anyway" stays until it is used or dismissed, later plain notices never push it out, and it shows even when in-app notifications are off or right after a lost microphone: it is the only way, besides History, to get those words back.
 The History row for it reloads after every dictation, and a note's recording shows in Notes rather than History.
@@ -32,7 +36,8 @@ The History row for it reloads after every dictation, and a note's recording sho
 "Transcribe anyway" never pastes (the user is in Scribe's window, or long past where they meant to type).
 Its text is kept the way a dictation's text is: in History when History is on; with History off, only in the Last Transcript Buffer (Paste last, Copy last), as with any dictation, and the notice says so; a note goes to Notes either way.
 It saves the audio as a clip ("Save audio clips") only when the recording was kept with the app's data; a recording kept for this run only never becomes a clip, so it can't outlive the run through the transcript that points at it.
-If it fails (no speech model, say), its temporary copy is deleted and nothing goes to `failed/`; the kept recording stays for another try.
+It transcribes a copy, made under the lock so a recording being replaced at that moment is never copied halfway.
+If it fails (no speech model, say), or hears nothing again, its temporary copy is deleted and nothing goes to `failed/`; the kept recording stays where it was for another try.
 
 ## The decision
 

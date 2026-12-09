@@ -888,12 +888,16 @@ fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, Strin
 /// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
 /// replacing the one kept before: saved with the app's data when History and
 /// "Save audio clips" are on, for this run only otherwise
-/// ([`crate::nothing_heard::Keeping`]), decided under the same lock as a
-/// settings change moves it. Returns whether it was kept. When it could not
-/// be kept, the audio is quarantined in `failed/` like a failed
-/// transcription; when that fails too, it is left where it is (`cleanup`
-/// spares it): a "no voice" verdict never deletes a recording, and only the
-/// stale-temp sweep may take it a day later.
+/// ([`crate::nothing_heard::keep_following`]). Returns whether it is kept.
+///
+/// "Transcribe anyway" (`forced`) that heard nothing again works on a copy
+/// of the kept recording, which is still kept: the copy goes and the
+/// original stays, so nothing is re-kept, forgotten or quarantined.
+///
+/// When a new recording could not be kept, the audio is quarantined in
+/// `failed/` like a failed transcription; when that fails too, it is left
+/// where it is (`cleanup` spares it): a "no voice" verdict never deletes a
+/// recording, and only the stale-temp sweep may take it a day later.
 fn keep_nothing_heard(
     core: &Core,
     recording: &RecordingResult,
@@ -901,16 +905,12 @@ fn keep_nothing_heard(
     cleanup: &WavCleanup,
 ) -> bool {
     let dirs = core.backend().dirs();
-    let kept = crate::nothing_heard::keep_deciding(
-        dirs,
-        || {
-            // Unreadable settings: the private choice, this run only.
-            core.backend()
-                .db()
-                .and_then(|db| db.get_settings())
-                .map(|settings| crate::nothing_heard::Keeping::for_settings(&settings))
-                .unwrap_or(crate::nothing_heard::Keeping::ThisRunOnly)
-        },
+    if recording.forced {
+        cleanup.remove();
+        return crate::nothing_heard::last(dirs).is_some();
+    }
+    let kept = keep_with_settings(
+        core.backend(),
         wav,
         &crate::nothing_heard::KeptRecording {
             recorded_at: recording.started_at,
@@ -918,14 +918,16 @@ fn keep_nothing_heard(
             is_note: recording.is_note,
         },
     );
-    if !kept
-        && !quarantine_failed_recording(
-            &dirs.data_dir,
-            wav,
-            &recording.session_id,
-            "the \"Nothing heard\" recording could not be kept",
-        )
-    {
+    if kept {
+        // Kept by a copy whose source could not be removed at once: retry,
+        // as for any finished recording.
+        cleanup.remove();
+    } else if !quarantine_failed_recording(
+        &dirs.data_dir,
+        wav,
+        &recording.session_id,
+        "the \"Nothing heard\" recording could not be kept",
+    ) {
         log::warn!(
             "Session {}: the \"Nothing heard\" recording could not be kept or quarantined; leaving it in the temp folder",
             recording.session_id
@@ -933,6 +935,23 @@ fn keep_nothing_heard(
         cleanup.spare();
     }
     kept
+}
+
+/// Keeps `wav` as the "Nothing heard" recording where the stored settings
+/// allow. The settings are read with the database lock held only for the
+/// read, never together with the "Nothing heard" lock (see
+/// `nothing_heard::LOCK`).
+pub(crate) fn keep_with_settings(
+    state: &BackendState,
+    wav: &Path,
+    about: &crate::nothing_heard::KeptRecording,
+) -> bool {
+    crate::nothing_heard::keep_following(
+        state.dirs(),
+        || state.db().and_then(|db| db.get_settings()).ok(),
+        wav,
+        about,
+    )
 }
 
 /// Whether a dictation may save its audio as a clip (with "Save audio clips"
@@ -950,15 +969,11 @@ fn clip_allowed(recording: &RecordingResult, dirs: &crate::data_hygiene::DataDir
 /// Runs on the dictation worker.
 pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, CommandError> {
     let dirs = core.backend().dirs().clone();
-    let (audio, kept) = crate::nothing_heard::last(&dirs).ok_or_else(|| {
-        CommandError::new(
-            "nothing_heard_missing",
-            "There is no recording to transcribe: the last one was already transcribed or replaced.",
-        )
-    })?;
-    // Transcribe a copy, so a failure keeps the original.
+    // Transcribe a copy, so a failure keeps the original. It is made under
+    // the "Nothing heard" lock, so a recording being replaced or removed at
+    // that moment is never copied halfway.
     let session_id = uuid::Uuid::new_v4().to_string();
-    let temp_dir = core.backend().dirs().cache_dir.join("recordings");
+    let temp_dir = dirs.temp_recordings();
     fs::create_dir_all(&temp_dir).map_err(|error| {
         CommandError::new(
             "recording_failed",
@@ -966,12 +981,20 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
         )
     })?;
     let wav = temp_dir.join(format!("{session_id}.wav"));
-    fs::copy(&audio, &wav).map_err(|error| {
-        CommandError::new(
-            "recording_failed",
-            format!("Could not read the kept recording. {error}"),
-        )
-    })?;
+    let kept = crate::nothing_heard::copy_last(&dirs, &wav)
+        .map_err(|error| {
+            let _ = fs::remove_file(&wav);
+            CommandError::new(
+                "recording_failed",
+                format!("Could not read the kept recording. {error}"),
+            )
+        })?
+        .ok_or_else(|| {
+            CommandError::new(
+                "nothing_heard_missing",
+                "There is no recording to transcribe: the last one was already transcribed or replaced.",
+            )
+        })?;
     let settings = core.backend().db()?.get_settings()?;
     crate::session_model::global().pin(&session_id, settings.selected_model_id.as_deref());
     let recording = RecordingResult {
@@ -1558,6 +1581,47 @@ mod kept_recording_tests {
         assert_eq!(files_in(&dirs.temp_recordings()), 0, "the copies are gone");
         let (audio, _) = last(&dirs).expect("still kept");
         assert_eq!(fs::read(audio).unwrap(), b"RIFF-kept");
+        test.core.shutdown();
+    }
+
+    /// "Transcribe anyway" that hears nothing again: its copy goes, the
+    /// original stays kept where it was, and nothing reaches `failed/`, even
+    /// when the kept folders can't be written to (History off here).
+    #[test]
+    fn transcribe_anyway_that_hears_nothing_leaves_the_original_kept() {
+        let test = TestCore::new();
+        change_settings(&test.core, |settings| settings.history_enabled = false);
+        let dirs = test.core.backend().dirs().clone();
+        keep_a_recording(&test.core, Keeping::ThisRunOnly, 0);
+        let copy = dirs.temp_recordings().join("copy.wav");
+        fs::create_dir_all(dirs.temp_recordings()).unwrap();
+
+        fs::write(&copy, b"RIFF-kept").unwrap();
+        let cleanup = WavCleanup::new(copy.clone());
+        assert!(keep_nothing_heard(
+            &test.core,
+            &recording_at(&copy, true),
+            &copy,
+            &cleanup
+        ));
+        assert!(!copy.exists(), "the copy is gone");
+        let (audio, _) = last(&dirs).expect("the original is still kept");
+        assert!(audio.starts_with(&dirs.cache_dir));
+        assert_eq!(fs::read(audio).unwrap(), b"RIFF-kept");
+        assert_eq!(files_in(&dirs.failed_recordings()), 0);
+
+        // With nothing kept any more (cleared meanwhile): not recoverable,
+        // and still nothing in `failed/`.
+        crate::nothing_heard::forget(&dirs);
+        fs::write(&copy, b"RIFF-kept").unwrap();
+        assert!(!keep_nothing_heard(
+            &test.core,
+            &recording_at(&copy, true),
+            &copy,
+            &WavCleanup::new(copy.clone())
+        ));
+        assert!(!copy.exists());
+        assert_eq!(files_in(&dirs.failed_recordings()), 0);
         test.core.shutdown();
     }
 
