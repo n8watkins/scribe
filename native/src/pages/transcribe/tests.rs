@@ -6,7 +6,7 @@ use scribe_core::error::CommandError;
 use super::TranscribeController;
 use super::engine::{FileText, TranscribeEngine};
 use super::fixtures::{FixtureTranscribe, LATENCY_MS, PATH, TEXT};
-use super::model::{TranscribeModel, error_text, readable_ms};
+use super::model::{TranscribeModel, readable_ms};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -37,15 +37,29 @@ fn durations_read_as_today() {
     assert_eq!(readable_ms(125_400), "2 min 5 s");
 }
 
+/// The line a refused transcription shows: what the model puts in its
+/// error line for the engine's answer.
+fn error_line(error: CommandError) -> Option<String> {
+    let mut model = TranscribeModel::default();
+    model.edit("a.wav");
+    model.start();
+    model.finished("a.wav".into(), Err(error));
+    model.error
+}
+
 #[test]
 fn errors_read_as_today() {
-    // A friendly sentence where today's has one.
-    assert_eq!(
-        error_text(&CommandError::new("whisper_transcription_failed", "exit 3")),
-        "Whisper transcription failed. Try again or choose another model."
-    );
+    // The shell's one table of today's friendly sentences, used here too.
+    for (code, text) in crate::friendly_error::FRIENDLY {
+        assert_eq!(
+            error_line(CommandError::new(code, "engine words")).as_deref(),
+            Some(text),
+            "{code}"
+        );
+    }
     assert!(
-        error_text(&CommandError::new("missing_whisper_executable", "x"))
+        error_line(CommandError::new("missing_whisper_executable", "x"))
+            .unwrap()
             .contains("resources/bin/windows/whisper-cli.exe")
     );
     // Else the engine's own words (a missing file, ffmpeg), else the code.
@@ -53,13 +67,16 @@ fn errors_read_as_today() {
         "file_not_found",
         "No file found at C:\\a.wav. Check the path and try again.",
     );
-    assert_eq!(error_text(&missing), missing.message);
+    assert_eq!(error_line(missing.clone()), Some(missing.message));
     let ffmpeg = CommandError::new(
         "ffmpeg_required",
         "This file format needs ffmpeg to decode. Install ffmpeg and add it to PATH, or provide a WAV, MP3, FLAC, or OGG file.",
     );
-    assert_eq!(error_text(&ffmpeg), ffmpeg.message);
-    assert_eq!(error_text(&CommandError::new("odd", "")), "odd");
+    assert_eq!(error_line(ffmpeg.clone()), Some(ffmpeg.message));
+    assert_eq!(
+        error_line(CommandError::new("odd", "")).as_deref(),
+        Some("odd")
+    );
 }
 
 #[test]
@@ -176,6 +193,52 @@ fn the_controller_transcribes_copies_and_saves_through_the_engine() {
     assert_eq!(
         page.model().error.as_deref(),
         Some("This file format needs ffmpeg to decode.")
+    );
+}
+
+/// The page's transcribe, copy and save threads write the journal at once
+/// by design: each line must still be whole, never two calls on one line.
+#[test]
+fn the_fixture_s_journal_keeps_each_call_on_its_own_line_when_threads_write_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let journal = folder.path().join("transcribe-calls.txt");
+    let engine = Arc::new(FixtureTranscribe::new(Some(journal.clone())));
+    const THREADS: usize = 8;
+    const EACH: usize = 300;
+    let start = Arc::new(std::sync::Barrier::new(THREADS));
+    let workers: Vec<_> = (0..THREADS)
+        .map(|i| {
+            let engine = engine.clone();
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..EACH {
+                    match i % 3 {
+                        0 => engine.copy_text("abc").unwrap(),
+                        1 => drop(engine.save_text(PATH, "abcd").unwrap()),
+                        _ => drop(engine.transcribe("a.wav").unwrap()),
+                    }
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let written = std::fs::read_to_string(&journal).unwrap();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), THREADS * EACH, "one line per call");
+    let whole = [
+        "copy 3 characters",
+        "save fixture path, 4 characters",
+        "transcribe other path",
+    ];
+    let broken: Vec<&&str> = lines.iter().filter(|l| !whole.contains(l)).collect();
+    assert!(broken.is_empty(), "lines that are not one call: {broken:?}");
+    assert_eq!(
+        engine.calls().join("\n") + "\n",
+        written,
+        "the journal is in the order of the calls"
     );
 }
 
@@ -435,7 +498,10 @@ fn a_late_save_answer_does_not_land_on_a_newer_result() {
         assert!(std::time::Instant::now() < deadline, "B never finished");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!page.model().saving, "B's Save does not wait on A's");
+    assert!(
+        !page.model().saving,
+        "B's Save is ready (its write would queue behind A's)"
+    );
     *engine.held.lock().unwrap() = false;
     engine.let_go.notify_all();
     assert!(page.wait_idle(WAIT));
@@ -447,6 +513,86 @@ fn a_late_save_answer_does_not_land_on_a_newer_result() {
     page.save();
     assert!(page.wait_idle(WAIT));
     assert_eq!(page.model().saved_path.as_deref(), Some("b.wav.txt"));
+}
+
+/// An engine whose saves wait until let go, counting how many write at once.
+struct CountedSave {
+    inner: FixtureTranscribe,
+    held: Mutex<bool>,
+    let_go: Condvar,
+    writing: Mutex<(usize, usize)>,
+}
+
+impl TranscribeEngine for CountedSave {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        self.inner.transcribe(path)
+    }
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        {
+            let mut writing = self.writing.lock().unwrap();
+            writing.0 += 1;
+            writing.1 = writing.1.max(writing.0);
+        }
+        {
+            let mut held = self.held.lock().unwrap();
+            while *held {
+                held = self.let_go.wait(held).unwrap();
+            }
+        }
+        let answer = self.inner.save_text(path, text);
+        self.writing.lock().unwrap().0 -= 1;
+        answer
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.inner.copy_text(text)
+    }
+}
+
+/// The same file transcribed twice, each result saved: the second save
+/// writes the same `<file>.txt`, so it must wait for the first, or two
+/// truncate-then-write calls overlap and a longer text's tail can stay.
+#[test]
+fn saves_write_one_at_a_time() {
+    let engine = Arc::new(CountedSave {
+        inner: FixtureTranscribe::new(None),
+        held: Mutex::new(true),
+        let_go: Condvar::new(),
+        writing: Mutex::new((0, 0)),
+    });
+    let page = TranscribeController::new(engine.clone());
+    page.edit("a.wav");
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    page.save();
+    page.start();
+    let deadline = std::time::Instant::now() + WAIT;
+    while page.model().busy {
+        assert!(std::time::Instant::now() < deadline, "B never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    page.save();
+    // A "never" is watched for a bounded while: with A's save held, a
+    // second writer shows up at once when saves overlap (it did, before
+    // the page took them one at a time), and never when they do not.
+    let watch = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < watch && engine.writing.lock().unwrap().0 < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    *engine.held.lock().unwrap() = false;
+    engine.let_go.notify_all();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(
+        engine
+            .inner
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("save"))
+            .count(),
+        2,
+        "both saves were written"
+    );
+    assert_eq!(engine.writing.lock().unwrap().1, 1, "never two at once");
+    assert_eq!(page.model().saved_path.as_deref(), Some("a.wav.txt"));
 }
 
 #[test]

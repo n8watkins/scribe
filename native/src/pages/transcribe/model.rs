@@ -3,10 +3,14 @@
 //! no toolkit in it: the typed path, Transcribe (waiting while one runs),
 //! the error line, the result with "Done in", Copy ("Copied") and Save
 //! ("Saving...", "Saved to ...").
+//!
+//! A refusal's line is today's `commandErrorMessage` on Windows, through
+//! the shell's one table ([`friendly_message`]).
 
 use scribe_core::error::CommandError;
 
 use super::engine::FileText;
+use crate::friendly_error::friendly_message;
 
 /// Today's `formatMsReadable` (`app/src/lib/format.ts`): "0 s", "3.2 s",
 /// "2 min 5 s", "3 min".
@@ -30,38 +34,6 @@ pub fn readable_ms(ms: u32) -> String {
         format!("{minutes:.0} min {rest:.0} s")
     } else {
         format!("{minutes:.0} min")
-    }
-}
-
-/// Today's `commandErrorMessage` (`app/src/backend.ts`) for the codes the
-/// file commands can give: its friendly sentence (the Windows one where
-/// it differs per system), else the engine's message, else the code.
-pub fn error_text(error: &CommandError) -> String {
-    let friendly = match error.code.as_str() {
-        "whisper_model_missing" => Some(
-            "The selected speech model is missing. Re-download the model or choose another downloaded model.",
-        ),
-        "missing_whisper_executable" => Some(
-            "The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/windows/whisper-cli.exe.",
-        ),
-        "whisper_transcription_failed" => {
-            Some("Whisper transcription failed. Try again or choose another model.")
-        }
-        "empty_transcript" => Some(
-            "Whisper returned an empty transcript. The previous Last Transcript Buffer was preserved.",
-        ),
-        "app_database_error" => Some(
-            "Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder.",
-        ),
-        "app_data_dir_unavailable" => Some(
-            "Scribe could not locate its app data folder. Check Windows profile permissions and restart.",
-        ),
-        _ => None,
-    };
-    match friendly {
-        Some(text) => text.to_string(),
-        None if !error.message.is_empty() => error.message.clone(),
-        None => error.code.clone(),
     }
 }
 
@@ -123,7 +95,7 @@ impl TranscribeModel {
                 self.result = Some(result);
                 self.result_path = path;
             }
-            Err(error) => self.error = Some(error_text(&error)),
+            Err(error) => self.error = Some(friendly_message(&error)),
         }
     }
 
@@ -142,7 +114,7 @@ impl TranscribeModel {
         }
         match answer {
             Ok(()) => self.copied = true,
-            Err(error) => self.error = Some(error_text(&error)),
+            Err(error) => self.error = Some(friendly_message(&error)),
         }
     }
 
@@ -172,7 +144,7 @@ impl TranscribeModel {
         self.saving = false;
         match answer {
             Ok(path) => self.saved_path = Some(path),
-            Err(error) => self.error = Some(error_text(&error)),
+            Err(error) => self.error = Some(friendly_message(&error)),
         }
     }
 }

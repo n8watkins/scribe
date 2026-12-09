@@ -78,17 +78,22 @@ impl FixtureTranscribe {
         // The log names the command only, the journal the command and what
         // kind of path it had: the rule is the same as for the real engine.
         log::info!("Fixture transcribe engine: {verb}");
+        // The page's transcribe, copy and save threads call at once: the
+        // line and its break go out in one write, under the calls' lock, so
+        // two calls never share a line and the journal keeps their order.
+        let mut calls = lock(&self.calls);
         if let Some(path) = &self.journal {
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!("The fixture transcribe engine could not write its journal: {error}");
             }
         }
-        lock(&self.calls).push(call);
+        calls.push(call);
         Ok(())
     }
 

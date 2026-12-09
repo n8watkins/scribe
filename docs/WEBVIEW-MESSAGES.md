@@ -159,7 +159,7 @@ Toasts and the page-level error lines.
 
 | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- |
-| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | partial: `native/src/pages/transcribe/model.rs:39` (`error_text`), shown by the `InlineNotice` at `native/ui/pages/transcribe.slint:138`. It has today's Windows friendly text for the 6 codes these commands can give (`whisper_model_missing`, `missing_whisper_executable`, `whisper_transcription_failed`, `empty_transcript`, `app_database_error`, `app_data_dir_unavailable`), else the engine's message, else the code. A refused copy says "Could not write the clipboard." and the system's reason, where today's shows the web view's own clipboard error |
+| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | yes, `native/src/pages/transcribe/model.rs:98`, `117`, `147` (through `friendly_message`) and the notice at `native/ui/pages/transcribe.slint:140`; a refused copy's words differ: "Could not write the clipboard." and the system's reason, where today's shows the web view's own clipboard error |
 
 ## Words (`components/CustomWords.tsx`, `components/Replacements.tsx`)
 

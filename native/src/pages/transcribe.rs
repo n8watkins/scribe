@@ -45,6 +45,10 @@ struct Inner {
     /// Calls still running, for [`TranscribeController::wait_idle`].
     running: Mutex<usize>,
     idle: Condvar,
+    /// Held while a save writes. A save asked after a new transcription
+    /// of the same file writes the same `<file>.txt`; two truncate-then-write
+    /// calls at once could leave a longer text's tail under "Saved to".
+    saving: Mutex<()>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -76,6 +80,7 @@ impl TranscribeController {
                 changed: Mutex::new(None),
                 running: Mutex::new(0),
                 idle: Condvar::new(),
+                saving: Mutex::new(()),
             }),
         }
     }
@@ -122,8 +127,8 @@ impl TranscribeController {
             .spawn(move || {
                 let ran = catch_unwind(AssertUnwindSafe(|| job(&this)));
                 if ran.is_err() {
-                    // The panic's own words can hold the path or the text;
-                    // the log names the call only.
+                    // The shell's panic hook has already logged the panic,
+                    // its words included; this line names the call.
                     log::error!("Transcribe a file: {label} stopped unexpectedly");
                     if catch_unwind(AssertUnwindSafe(|| recover(&this))).is_err() {
                         log::error!("Transcribe a file: {label} could not answer the page");
@@ -230,7 +235,10 @@ impl TranscribeController {
         self.spawn(
             "transcribe-save",
             move |this| {
-                let answer = this.inner.engine.save_text(&path, &text);
+                let answer = {
+                    let _one_at_a_time = lock(&this.inner.saving);
+                    this.inner.engine.save_text(&path, &text)
+                };
                 if let Err(error) = &answer {
                     log::warn!("Transcribe a file could not save: {}", error.code);
                 }

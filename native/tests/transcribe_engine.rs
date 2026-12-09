@@ -12,13 +12,11 @@ use scribe_core::{core::CoreCell, host::Flavor};
 use scribe_native::{
     data_folder::Folders,
     engine,
+    friendly_error::friendly_message,
     host::{NativeHost, NoWindow},
     pages::{
         history::player::tone_wav,
-        transcribe::{
-            engine::{CoreTranscribe, TranscribeEngine},
-            model::error_text,
-        },
+        transcribe::engine::{CoreTranscribe, TranscribeEngine},
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -56,7 +54,7 @@ fn the_page_runs_on_the_real_engine() {
         .unwrap_err();
     assert_eq!(error.code, "file_not_found");
     assert_eq!(
-        error_text(&error),
+        friendly_message(&error),
         format!(
             "No file found at {}. Check the path and try again.",
             missing.display()
@@ -75,7 +73,7 @@ fn the_page_runs_on_the_real_engine() {
     let error = page.transcribe(&clip.display().to_string()).unwrap_err();
     assert_eq!(error.code, "whisper_model_missing", "{}", error.message);
     assert_eq!(
-        error_text(&error),
+        friendly_message(&error),
         "The selected speech model is missing. Re-download the model or choose another downloaded model."
     );
 

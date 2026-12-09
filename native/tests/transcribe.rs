@@ -55,6 +55,20 @@ fn finish(main: &MainWindow) {
     pump(main);
 }
 
+/// Waits (with a deadline) until the engine has heard `count` calls: a held
+/// call records itself on its own thread, which nothing else waits for.
+fn heard(engine: &FixtureTranscribe, count: usize) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while engine.calls().len() < count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the engine heard {:?}, not {count} calls",
+            engine.calls()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
     ElementHandle::find_by_accessible_label(ui, label).find(|e| e.accessible_role() == Some(role))
 }
@@ -153,6 +167,9 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     engine.hold();
     button(&ui, "Transcribe").mock_single_click(PointerEventButton::Left);
     pump(&main);
+    // The held call is on its own thread and `pump` does not wait while
+    // one runs: wait until the engine has it.
+    heard(&engine, 1);
     assert_eq!(engine.calls(), vec!["transcribe fixture path"]);
     let running = button(&ui, "Transcribing...");
     assert_eq!(running.accessible_enabled(), Some(false));
