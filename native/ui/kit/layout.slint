@@ -308,6 +308,8 @@ export component SettingBlock {
     in property <string> description;
     in property <[string]> description-words;
     in property <string> more;
+    // What turns the setting off, in amber under the words.
+    in property <string> blocked;
     callback more-clicked;
     accessible-role: groupbox;
     accessible-label: root.label;
@@ -346,6 +348,20 @@ export component SettingBlock {
                 font-size: Theme.text-small;
                 line-height: 1.35;
                 color: Theme.p.text-muted;
+            }
+            // `.setting-blocked` under the words, as `SettingRow`'s (Local
+            // AI's "Not used while Use local AI is off.").
+            if root.blocked != "": VerticalLayout {
+                padding-top: 3px;
+                // Today's `role="note"`: read by a screen reader.
+                WrapLabel {
+                    text: root.blocked;
+                    font-size: Theme.text-button;
+                    line-height: 1.35;
+                    color: Theme.p.warning;
+                    accessible-role: text;
+                    accessible-label: root.blocked;
+                }
             }
         }
         @children

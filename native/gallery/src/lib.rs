@@ -200,6 +200,14 @@ pub const SPECIMENS: &[Specimen] = &[
         states: &["rest"],
     },
     Specimen {
+        control: "setting-block",
+        states: &["rest", "blocked"],
+    },
+    Specimen {
+        control: "section-heading",
+        states: &["rest"],
+    },
+    Specimen {
         control: "sidebar-item",
         states: &["rest", "hover", "active", "focused"],
     },

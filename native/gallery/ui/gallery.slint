@@ -12,7 +12,7 @@ import {
     Toggle, Checkbox, Radio, Segmented, Slider,
     TextField, Editor, SearchField, SettingsSearch, DropDown, DateFilter, ColorField,
     Badge, BadgeKind, StatusDot, DotKind, Kbd, ProgressBar, Meter, InlineNotice, NoticeKind,
-    Card, SettingRow, Disclosure, Label, WrapLabel,
+    Card, SettingRow, SettingBlock, SectionHeading, Disclosure, Label, WrapLabel,
     SidebarItem, SidebarGroupLabel, Tabs, ThemeCard, Dialog, ScrollArea,
 } from "../../ui/kit/kit.slint";
 
@@ -218,6 +218,26 @@ export component Cell inherits Window {
                     text: "Resize the window to watch these update live. More developer diagnostics will land in this panel.";
                     color: Theme.p.text-muted;
                 }
+            }
+            // Local AI's "Server address": a stacked row, and with the
+            // amber note of a setting another one turns off.
+            if control == "setting-block": SettingBlock {
+                width: 343px;
+                label: "Server address";
+                description: "LM Studio, Ollama or any OpenAI-compatible server.";
+                blocked: root.state == "blocked" ? "Not used while Use local AI is off." : "";
+                TextField {
+                    label: "Local AI server address";
+                    placeholder: "http://127.0.0.1:1234/v1";
+                    text: "http://127.0.0.1:1234/v1";
+                }
+            }
+            // A card's heading with the wand (Local AI's "Transform
+            // selection").
+            if control == "section-heading": SectionHeading {
+                width: 200px;
+                title: "Transform selection";
+                icon: IconName.wand;
             }
             if control == "sidebar-item": SidebarItem {
                 width: 169px;

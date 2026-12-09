@@ -45,6 +45,8 @@ Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itse
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
+Local AI (Stage 4) added `blocked` to `SettingBlock` (the amber "Not used while Use local AI is off." under a stacked row's words, as `SettingRow`'s, read by a screen reader as today's `role="note"`) and the `wand` icon (Lucide's `wand-2`), with the gallery's `setting-block` and `section-heading` specimens and their golden pictures; no existing golden picture changed.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
