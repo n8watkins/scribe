@@ -247,7 +247,8 @@ impl HomeController {
             }
             match engine.replacements() {
                 Ok(replacements) => page.change(|m| m.replacements = Some(replacements)),
-                Err(error) => log::warn!("Home could not read the replacements: {}", error.message),
+                // The code only: the message can quote the file.
+                Err(error) => log::warn!("Home could not read the replacements: {}", error.code),
             }
         });
     }
@@ -275,7 +276,8 @@ impl HomeController {
         });
         self.aside("microphones", |engine, page| match engine.microphones() {
             Ok(mics) => page.change(|m| m.microphones = Some(mics)),
-            Err(error) => log::warn!("Home could not list the microphones: {}", error.message),
+            // The code only: the message can name a device.
+            Err(error) => log::warn!("Home could not list the microphones: {}", error.code),
         });
     }
 
@@ -318,7 +320,7 @@ impl HomeController {
         }
         self.aside("gpu", |engine, page| match engine.gpu() {
             Ok(gpu) => page.change(|m| m.gpu = Some(gpu)),
-            Err(error) => log::warn!("Home could not probe the graphics cards: {}", error.message),
+            Err(error) => log::warn!("Home could not probe the graphics cards: {}", error.code),
         });
     }
 
