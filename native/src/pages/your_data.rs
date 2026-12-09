@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use scribe_core::events::CoreEvent;
+use scribe_core::{error::CommandError, events::CoreEvent};
 
 use engine::{Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine};
 use model::{YourDataModel, error_text, report_text};
@@ -77,6 +77,18 @@ impl Task {
         if let Some(inner) = self.page.upgrade() {
             YourDataController { inner }.change(edit);
         }
+    }
+
+    /// Reads the stored settings and shows them, unless a settings event
+    /// came meanwhile (it is newer: `pages::settings_sync`) or the page
+    /// closed.
+    fn reload(&self) -> Result<(), CommandError> {
+        let Some(asked) = self.page.upgrade().map(|inner| lock(&inner.model).heard()) else {
+            return Ok(());
+        };
+        let settings = self.engine.settings()?;
+        self.change(|m| m.loaded(settings, asked));
+        Ok(())
     }
 }
 
@@ -217,9 +229,8 @@ impl YourDataController {
     /// `refresh` reloads all the window's data; this page shows only its
     /// settings from it. The error lines stay, as today's do.
     pub fn refresh(&self) {
-        self.run(|task| match task.engine.settings() {
-            Ok(settings) => task.change(|m| m.follow(settings)),
-            Err(error) => {
+        self.run(|task| {
+            if let Err(error) = task.reload() {
                 log::warn!("Your data could not read the settings: {}", error.message);
                 task.change(|m| m.error = Some(error_text(&error)));
             }
@@ -325,9 +336,7 @@ impl YourDataController {
             if ok {
                 // Today's `actions.refresh()` after the clear, for what this
                 // page shows of it: the settings.
-                if let Ok(settings) = task.engine.settings() {
-                    task.change(|m| m.follow(settings));
-                }
+                let _ = task.reload();
             }
             done(ok);
         });
@@ -444,14 +453,10 @@ impl YourDataController {
                 .restore(&preview.path, replace, &preview.fingerprint);
             // Today's `actions.refresh()` after a restore, for what this
             // page shows of it: the settings.
-            let settings = result
-                .is_ok()
-                .then(|| task.engine.settings().ok())
-                .flatten();
+            if result.is_ok() {
+                let _ = task.reload();
+            }
             task.change(|m| {
-                if let Some(settings) = settings {
-                    m.follow(settings);
-                }
                 m.importing = false;
                 match result {
                     Ok(report) => {

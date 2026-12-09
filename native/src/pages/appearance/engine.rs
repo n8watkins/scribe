@@ -186,6 +186,10 @@ impl Change {
 
 /// The engine's commands behind the page. Every call blocks; the page runs
 /// them on a thread of its own (`AppearanceController`).
+///
+/// Every save, this page's and every other window's, is announced as
+/// `SettingsChanged` before the save returns, in the order the saves are
+/// stored; the page relies on it (`pages::settings_sync`).
 pub trait AppearanceEngine: Send + Sync + 'static {
     /// `get_settings`.
     fn settings(&self) -> Result<AppearanceSettings, CommandError>;

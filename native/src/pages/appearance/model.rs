@@ -12,6 +12,7 @@ use scribe_core::error::CommandError;
 use scribe_core::settings::CustomTheme;
 
 use super::engine::{AppearanceSettings, Change, CustomColor, PillColor};
+use crate::pages::settings_sync::SettingsSync;
 
 /// A theme card (`THEMES` in `Themes.tsx`): its stored key, its name, a
 /// line about it and its five swatches, copied from today's.
@@ -243,6 +244,9 @@ pub struct AppearanceModel {
     awaiting_resize: bool,
     /// The "Window size" card's own error (`dataError`), with Refresh.
     pub window_error: Option<String>,
+    /// The settings events heard (`pages::settings_sync`): an older answer
+    /// or read does not undo another window's save.
+    sync: SettingsSync<AppearanceSettings>,
 }
 
 impl Default for AppearanceModel {
@@ -256,6 +260,7 @@ impl Default for AppearanceModel {
             window_job: None,
             awaiting_resize: false,
             window_error: None,
+            sync: SettingsSync::default(),
         }
     }
 }
@@ -301,6 +306,9 @@ impl AppearanceModel {
             Change::Pill(color, _) => Change::Pill(*color, self.settings.pill(*color).to_string()),
         };
         self.error = None;
+        if self.saving == 0 {
+            self.sync.save_started();
+        }
         self.saving += 1;
         self.settings = next;
         Some(Save { change, undo })
@@ -330,27 +338,51 @@ impl AppearanceModel {
         self.start(change)
     }
 
-    /// The save's answer: the stored settings, or the refusal.
+    /// The save's answer: the stored settings, or the refusal. When the
+    /// last running save is answered, the last settings event heard while
+    /// the saves ran is shown in place of the answer, as it is never older
+    /// (`pages::settings_sync`).
     pub fn saved(&mut self, save: Save, answer: Result<AppearanceSettings, CommandError>) {
         self.saving = self.saving.saturating_sub(1);
-        match answer {
-            // A later save still running shows what it asked for; its own
-            // answer comes next.
-            Ok(stored) if self.saving == 0 => self.settings = stored,
-            Ok(_) => {}
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 self.settings = self.settings.with(&save.undo);
                 self.error = Some(error_text(&error));
+                None
             }
+        };
+        // A later save still running shows what it asked for; its own
+        // answer comes next.
+        if self.saving == 0
+            && let Some(settings) = self.sync.answered(stored)
+        {
+            self.settings = settings;
         }
         self.settle_drafts();
     }
 
-    /// The stored settings changed elsewhere (another window, a save of
-    /// this page coming back as an event). A save that is running wins:
-    /// its answer comes next.
+    /// The engine announced the stored settings (another window's save, or
+    /// a save of this page). A save of this page that is running keeps
+    /// showing what it asked for; the event is kept for its answer.
     pub fn follow(&mut self, settings: AppearanceSettings) {
-        if self.saving == 0 {
+        if let Some(settings) = self.sync.event(settings, self.saving > 0) {
+            self.settings = settings;
+            self.settle_drafts();
+        }
+    }
+
+    /// The number a read of the settings is asked with (see `loaded`).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read of the stored settings (the page opened, Refresh, the reload
+    /// after a window size save), asked for when [`Self::heard`] was
+    /// `asked`. An event heard since is newer than the read and stays; so
+    /// does a save that is running.
+    pub fn loaded(&mut self, settings: AppearanceSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving > 0) {
             self.settings = settings;
             self.settle_drafts();
         }

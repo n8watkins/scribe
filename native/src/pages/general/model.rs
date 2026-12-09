@@ -9,6 +9,7 @@
 use scribe_core::error::CommandError;
 
 use super::engine::{GeneralSettings, Switch};
+use crate::pages::settings_sync::SettingsSync;
 
 /// The words under each switch's name. The native shell runs on Windows
 /// only, so "Launch at startup" has today's Windows sentence.
@@ -44,6 +45,9 @@ pub struct GeneralModel {
     /// today's `saveError` does (Refresh reads the settings again and
     /// keeps it).
     pub error: Option<String>,
+    /// The settings events heard (`pages::settings_sync`): an older answer
+    /// or read does not undo the tray's or another window's save.
+    sync: SettingsSync<GeneralSettings>,
 }
 
 /// What a flip asks of the engine, if anything.
@@ -65,27 +69,48 @@ impl GeneralModel {
         }
         self.error = None;
         self.saving = true;
+        self.sync.save_started();
         self.settings.set(switch, on);
         Some(Flip { switch, on, before })
     }
 
-    /// The save's answer: the stored settings, or the refusal.
+    /// The save's answer: the stored settings, or the refusal. The last
+    /// settings event heard while it ran is shown in place of the answer,
+    /// as it is never older (`pages::settings_sync`).
     pub fn saved(&mut self, flip: Flip, answer: Result<GeneralSettings, CommandError>) {
         self.saving = false;
-        match answer {
-            Ok(stored) => self.settings = stored,
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 self.settings.set(flip.switch, flip.before);
                 self.error = Some(error_text(&error));
+                None
             }
+        };
+        if let Some(settings) = self.sync.answered(stored) {
+            self.settings = settings;
         }
     }
 
-    /// The stored settings changed elsewhere (the tray, another window,
-    /// Windows' Startup apps switch). A save that is running wins: its
-    /// answer comes next.
+    /// The engine announced the stored settings (the tray, another window,
+    /// Windows' Startup apps switch, a save of this page). A save that is
+    /// running keeps showing its flip; the event is kept for its answer.
     pub fn follow(&mut self, settings: GeneralSettings) {
-        if !self.saving {
+        if let Some(settings) = self.sync.event(settings, self.saving) {
+            self.settings = settings;
+        }
+    }
+
+    /// The number a read of the settings is asked with (see `loaded`).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read of the stored settings (the page opened, Refresh), asked for
+    /// when [`Self::heard`] was `asked`: an event heard since is newer and
+    /// stays; so does a running save.
+    pub fn loaded(&mut self, settings: GeneralSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving) {
             self.settings = settings;
         }
     }

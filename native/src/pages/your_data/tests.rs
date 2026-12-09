@@ -1,15 +1,20 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use scribe_core::{
-    error::CommandError, events::CoreEvent, import::ImportReport, settings::AppSettings,
+    error::CommandError,
+    events::CoreEvent,
+    import::{ImportReport, TranscriptImportPreview},
+    settings::AppSettings,
 };
 
-use super::YourDataController;
 use super::engine::{
-    Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, default_export_name,
+    Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, YourDataEngine,
+    default_export_name,
 };
 use super::fixtures::{self, Dialogs, FixtureYourData};
 use super::model::{YourDataModel, count, import_message, report_text, retention_index};
+use super::{WeakYourData, YourDataController};
+use crate::pages::settings_sync::pause::{Pause, stopped};
 
 #[test]
 fn every_change_names_a_stored_setting() {
@@ -47,10 +52,8 @@ fn retention_rows_are_todays() {
 
 #[test]
 fn the_models_folder_is_the_data_folders_with_its_separator() {
-    let mut model = YourDataModel {
-        data_dir: Some("C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\".into()),
-        ..YourDataModel::default()
-    };
+    let mut model = YourDataModel::default();
+    model.data_dir = Some("C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\".into());
     assert_eq!(
         model.models_dir().as_deref(),
         Some("C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\models")
@@ -373,4 +376,152 @@ fn what_was_asked_reaches_the_engine_after_the_page_closed() {
         !engine.stored().save_clips,
         "the setting shown off was saved"
     );
+}
+
+/// The fixture engine for everything but the settings, which it stores in
+/// memory and announces to the page on every save, as the real engine does
+/// (in the order of the saves); it can stop once after a read or a save,
+/// with its answer made.
+struct Announcing {
+    inner: FixtureYourData,
+    settings: Mutex<AppSettings>,
+    page: Mutex<Option<WeakYourData>>,
+    after_read: Pause,
+    after_set: Pause,
+}
+
+impl Announcing {
+    fn page() -> (Arc<Announcing>, YourDataController) {
+        let engine = Arc::new(Announcing {
+            inner: FixtureYourData::new(None),
+            settings: Mutex::default(),
+            page: Mutex::default(),
+            after_read: Pause::default(),
+            after_set: Pause::default(),
+        });
+        let page = YourDataController::new(engine.clone());
+        *engine.page.lock().unwrap() = Some(page.downgrade());
+        (engine, page)
+    }
+
+    /// A save, this page's or another window's: stored and announced.
+    fn save(&self, change: Change) -> DataSettings {
+        let mut settings = self.settings.lock().unwrap();
+        let (key, value) = change.patch();
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.into(), value);
+        *settings = scribe_core::settings_store::merge_patch(&settings, &patch).unwrap();
+        let open = self.page.lock().unwrap().as_ref().and_then(|p| p.upgrade());
+        if let Some(page) = open {
+            page.on_event(&CoreEvent::SettingsChanged(settings.clone()));
+        }
+        DataSettings::from_settings(&settings)
+    }
+
+    fn stored(&self) -> DataSettings {
+        DataSettings::from_settings(&self.settings.lock().unwrap())
+    }
+}
+
+impl YourDataEngine for Announcing {
+    fn settings(&self) -> Result<DataSettings, CommandError> {
+        let read = self.stored();
+        self.after_read.here();
+        Ok(read)
+    }
+    fn set(&self, change: Change) -> Result<DataSettings, CommandError> {
+        let answer = self.save(change);
+        self.after_set.here();
+        Ok(answer)
+    }
+    fn data_dir(&self) -> Result<String, CommandError> {
+        self.inner.data_dir()
+    }
+    fn logs_dir(&self) -> Result<String, CommandError> {
+        self.inner.logs_dir()
+    }
+    fn failed_dir(&self) -> Result<String, CommandError> {
+        self.inner.failed_dir()
+    }
+    fn open(&self, folder: Folder) -> Result<(), CommandError> {
+        self.inner.open(folder)
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.inner.copy_text(text)
+    }
+    fn clear_last_transcript(&self) -> Result<(), CommandError> {
+        self.inner.clear_last_transcript()
+    }
+    fn clear_history(&self) -> Result<(), CommandError> {
+        self.inner.clear_history()
+    }
+    fn export(
+        &self,
+        scope: ExportScope,
+        format: ExportFormat,
+    ) -> Result<Option<String>, CommandError> {
+        self.inner.export(scope, format)
+    }
+    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
+        self.inner.preview_import()
+    }
+    fn restore(
+        &self,
+        path: &str,
+        replace_existing: bool,
+        fingerprint: &str,
+    ) -> Result<ImportReport, CommandError> {
+        self.inner.restore(path, replace_existing, fingerprint)
+    }
+}
+
+/// The page's read (it opened, or Refresh) made before another window
+/// saved must not undo that window's change when it comes back after.
+#[test]
+fn a_late_read_does_not_undo_another_windows_change() {
+    let (engine, page) = Announcing::page();
+    let (stop, go) = engine.after_read.arm();
+    let before = engine.stored().save_clips;
+    page.refresh();
+    stopped(&stop);
+    engine.save(Change::SaveClips(!before));
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().settings.save_clips, !before);
+}
+
+/// The same for the read after "Clear history" (today's refresh).
+#[test]
+fn the_read_after_a_clear_does_not_undo_another_windows_change() {
+    let (engine, page) = Announcing::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_read.arm();
+    let before = engine.stored().save_clips;
+    page.clear_history(|_| {});
+    stopped(&stop);
+    engine.save(Change::SaveClips(!before));
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().settings.save_clips, !before);
+}
+
+/// A setting saved here while another window saves another one: this
+/// save's answer was made before, so the other window's change is shown.
+#[test]
+fn a_saves_older_answer_does_not_undo_another_windows_change() {
+    let (engine, page) = Announcing::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_set.arm();
+    let before = engine.stored().save_clips;
+    page.set(Change::KeepHistory(!engine.stored().keep_history));
+    stopped(&stop);
+    engine.save(Change::SaveClips(!before));
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert!(!page.model().saving);
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().settings.save_clips, !before);
 }

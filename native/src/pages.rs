@@ -9,6 +9,7 @@
 pub mod appearance;
 pub mod general;
 pub mod history;
+pub mod settings_sync;
 pub mod your_data;
 
 use crate::nav::Page;
