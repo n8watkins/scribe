@@ -349,10 +349,17 @@ function Tray-Rect {
 # Shell_NotifyIconGetRect reports the place of that arrow (seen on Server
 # 2025, build 26100), so the icon is looked for where a person looks: on
 # the taskbar, then in the flyout the arrow opens with a real click.
+# The taskbar's button for the shell's own window is named after the exe's
+# FileDescription, which is the product name too ("Scribe Dev - 1 running
+# window"): it is not the icon, and a right-click on it opens the window's
+# jump list (seen once the exe carried version resources, #267).
+function Is-TaskButton($e) {
+  $e.Current.Name -match ' - \d+ running windows?$' -or $e.Current.ClassName -like "*TaskListButton*"
+}
 function Named-Button($root) {
   foreach ($e in (All-Els $root)) {
     try {
-      if ($e.Current.Name.StartsWith("$($script:appName) - ")) {
+      if ($e.Current.Name.StartsWith("$($script:appName) - ") -and -not (Is-TaskButton $e)) {
         $b = $e.Current.BoundingRectangle
         if ($b.Width -gt 0 -and -not $e.Current.IsOffscreen) { return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height; name = $e.Current.Name; type = $e.Current.ControlType.ProgrammaticName } }
       }
@@ -435,8 +442,12 @@ function Close-Menu {
     try { Wait-Until "the menu to close" { (Menu-Window) -eq [IntPtr]::Zero } 5 | Out-Null } catch { Note "the tray menu could not be closed" }
   }
 }
-# Chooses an item with a real click on it.
+# Chooses an item with a real click on it, and waits for the shell to log
+# the choice, so a click that missed the item fails here, saying so, and not
+# later as a wait for what the item should have done.
 function Invoke-TrayItem([string]$name) {
+  $chosen = "Tray menu: $name"
+  $chosenBefore = Count-In (Shell-Log) $chosen
   $menu = Open-TrayMenu
   Start-Sleep -Milliseconds 300
   $item = Menu-Items $menu | Where-Object { $_.name -eq $name } | Select-Object -First 1
@@ -445,6 +456,8 @@ function Invoke-TrayItem([string]$name) {
   try { Wait-Until "the menu to close" { (Menu-Window) -eq [IntPtr]::Zero } 5 | Out-Null } catch { Close-Menu; throw "the menu stayed open after a click on '$name'" }
   Close-Overflow
   Log "tray menu: clicked '$name' (menu opened by $($script:menuBy))"
+  try { Wait-Until "the shell to log '$chosen'" { (Count-In (Shell-Log) $chosen) -gt $chosenBefore } 10 | Out-Null }
+  catch { Shot-Screen "after-menu-click"; throw "the click on '$name' (menu opened by $($script:menuBy)) did not reach the shell: its log has no new '$chosen' within 10 s (screen-after-menu-click.png)" }
 }
 
 # ---- memory ------------------------------------------------------------------
@@ -690,7 +703,13 @@ try {
     $saved = Wait-Until "the position saved" { if ((Shell-Log).Contains("Saved the pill's position $($r1.x),$($r1.y)")) { $true } } 10
     $fgNow = [W]::GetForegroundWindow()
     $moved = ($r1.x -eq $r0.x - 120) -and ($r1.y -eq $r0.y - 60)
-    Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
+    # How many moves the pill handled for the 12 sent: winit drops a move
+    # whose spot inside the pill is the one it saw last (and Windows adds
+    # one when the pill moves under the cursor), and the pill ends where the
+    # button went up whatever the count.
+    $dragLines = [regex]::Matches((Shell-Log), "The pill was dragged to [-\d]+,[-\d]+ \((\d+) moves seen")
+    $moves = if ($dragLines.Count) { $dragLines[$dragLines.Count - 1].Groups[1].Value } else { "?" }
+    Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved; the pill handled $moves moves for the 12 sent); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
     $script:draggedTo = $r1
   }
   Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
