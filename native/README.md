@@ -375,7 +375,7 @@ Do not define a function with one of these names in a page script: it replaces t
 **15. After a key opened a page from About, keys do nothing on the next About (About, not solved).**
 - Symptom: `2 Tabs went TabItem 'Setup' > TabItem 'Setup' and Enter opened 'About'` after Space (run 48197068257) and after Enter (runs 48208640016 and 48218186076) had opened a page from a Setup button; the first visit works.
 - What is known: the app is the foreground window, Right on the open tab does not change it, and the picture shows About still open with no focus ring after the Tabs (48218186076), so the page did not change behind a stale UI Automation answer. A click still works. Not seen headless, where Slint's own focus is asserted on each button.
-- Cause: not found. The proof now records the window's own focus and page (`focus-report`) beside UI Automation's after each key, and reads the page opened from the window, so the next run tells keys that never reach Slint from a focus Slint cannot move. Moving the page change out of the key handler (d972c2c) did not help.
+- Cause: see lesson 29. Moving the page change out of the key handler (d972c2c) did not help.
 
 **16. Shift+Tab is never `Key.Backtab` on Windows (found in review of #241).**
 - Symptom: a key handler that steps back on `Key.Backtab` passes headless and does nothing on Windows.
@@ -458,10 +458,22 @@ Do not define a function with one of these names in a page script: it replaces t
 
 ### Keys the runner holds back
 
-**29. A runner can keep injected keys from the app: a press counts only when the app's own thread hook sees it (About).**
-- Symptom: About's Setup check failed in seven runs: from the second visit on, Tab moved nothing and Enter opened nothing, with the app the foreground window holding the keyboard focus; clicks still worked, and keys worked again in the next check.
-- Cause: between Windows and the app's thread, not in the app's code. In run 48334536859, SendInput took every key (1 sent) and the system's key state showed it down; FilterKeys, StickyKeys and ToggleKeys were off; the app was the foreground window and its thread's focus; no process came or went; yet the keyboard hook on the app's own UI thread (`WH_KEYBOARD`, called as the thread takes a key from its queue, before winit) never counted one. (Run 48266680905 read the key state too early and saw it up.) Clicks sent after those keys were handled, and Windows hands a thread its keys and clicks in the order they came, so the keys never entered the app's queue: Windows set the key state and then sent the key elsewhere, as it does with a registered hotkey. In run 48343051132 the keys stayed away for the rest of the check (84 presses over 5 minutes) and worked again in the next check. A key posted straight to the window did reach winit. Which part of Windows holds the keys back is not known yet.
-- Fix: `Verified-Press` (`about.ps1`) counts a press only when the app's thread hook (proof runs only, reported by `focus-report`) counts a new key-down; a press the app did not get is released and, once the key reads up, sent again, for up to 8 s. Each try records whether the system's key state showed the key. When a press still does not get through, the Setup visit tries steps back by mouse (the Setup tab again; App details, then Setup; Home, About, then Setup), sends its Tabs and Enter again after each, and says which step brought the keys back. The check counts the presses that never reached the app in its evidence and its title, and fails when none does. It is still real input through SendInput; a posted key is no stand-in (winit decodes it as `Unidentified`, and Slint drops it). The check also records Windows' keyboard accessibility settings (FilterKeys, StickyKeys, ToggleKeys), which act before any application, and switches FilterKeys off for the run if it is on.
+**29. After a key opened an empty placeholder page, the keys sent next never reached the app (About).**
+- Symptom: About's Setup check failed in nine runs (48197068257 to 48343051132), always at the same step.
+  The first visit's Tab and Enter worked, and Enter opened the empty "Models & language" placeholder.
+  From the next visit on, Tab moved nothing and Enter opened nothing, for the rest of the check (84 presses over 5 minutes in 48343051132).
+  The app was the foreground window with the keyboard focus the whole time, and clicks still worked.
+  The very next check's keys worked at once.
+- What is known: the evidence ruled out FilterKeys, StickyKeys and ToggleKeys, a held modifier, a menu loop, mouse capture, a new process and Slint's own focus.
+  A keyboard hook on the app's UI thread (`WH_KEYBOARD`, before winit) never counted one of those keys.
+  A 1.5 s press did no better than a short one.
+  The system key state read "up" in one run and "down" in two, so the logs cannot say where the key was lost.
+  This is not a runner that drops keys now and then: it never hit the checks before and after it, or any other page's proof.
+  No other proof presses Enter into an empty placeholder page and then goes on with keys; "Open General" by Enter, into a built page, does not cause it.
+- Cause: not named. The trigger is most likely the keyboard Enter into the empty placeholder page. Which part of Windows then holds the keys back is not known.
+- What the proof does now: the Setup check walks Hotkeys and Microphone (built pages) by keyboard before Models and language. It sends each key at most three times and counts it only when its effect shows (the focus moved, the page opened). The evidence says how many presses were sent again. A Tab after the placeholder visit is reported in a note, not judged. The three buttons are also pressed by mouse and by UI Automation's Invoke.
+  The hook and the counters the earlier attempts added are gone.
+  `focus-report` keeps the open page and Slint's focus, because UI Automation can lag behind a page change.
 
 ### Before asking for review
 

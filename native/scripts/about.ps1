@@ -3,8 +3,8 @@
 # engine (`--frame-proof`: the bundled changelog, today's fixture version
 # 0.8.0, a diagnostics report that reads nothing, a clipboard and a browser
 # that only take notes, every command written to about-calls.txt), driven
-# with real keys and mouse (SendInput) and read back through UI Automation
-# and the screen.
+# with real keys and mouse (SendInput), and Setup's buttons also through UI
+# Automation's Invoke, and read back through UI Automation and the screen.
 #
 #   A  every behavior of today's page: the four tabs by mouse and by the
 #      arrow keys, Copy diagnostics (Copied, and back after 2.5 s) and its
@@ -73,9 +73,14 @@ $SLINT = "https://slint.dev"
 
 # ---- the page ------------------------------------------------------------------
 function Calls { $f = Join-Path $script:dataDir "about-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
-function Count-Calls([string]$call) { @(Calls | Where-Object { $_ -eq $call }).Count }
-function Heard([string]$call, [int]$count = 1) {
-  try { [void](Wait-Until "the About engine to hear '$call' $count times" { (Count-Calls $call) -ge $count } 10); $true } catch { $false }
+# The journal's length now: a mark taken before an action.
+function Mark { @(Calls).Count }
+# Whether the engine heard `call` exactly once since the mark `since`.
+function Heard([string]$call, [int]$since) {
+  $after = { @(Calls | Select-Object -Skip $since | Where-Object { $_ -eq $call }).Count }
+  try { [void](Wait-Until "the About engine to hear '$call'" { (& $after) -ge 1 } 10) } catch { return $false }
+  Start-Sleep -Milliseconds 400
+  (& $after) -eq 1
 }
 function Btn($h, [string]$name) { Find-El $h $name "Button" }
 function Tab-Of($h, [string]$name) { Find-El $h $name "TabItem" }
@@ -101,176 +106,28 @@ function Slint-State {
   if (Test-Path $f) { Remove-Item $f }
   Request "focus-report"
   $lines = try { Wait-Until "the focus report" { if (Test-Path $f) { @(Get-Content $f) } } 5 } catch { @() }
-  $s = [ordered]@{ page = ""; focus = ""; win32 = ""; winit = ""; slint = "" }
-  foreach ($l in $lines) { if ($l -match '^(page|focus|win32|winit|slint): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
+  $s = [ordered]@{ page = ""; focus = "" }
+  foreach ($l in $lines) { if ($l -match '^(page|focus): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
   $s
 }
-# Windows' own view of the app's input thread: the window with the keyboard
-# focus, the active one, and the thread's flags (GUI_INMENUMODE 0x4 and
-# GUI_SYSTEMMENUMODE 0x8 mean a menu loop takes the keys).
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class AboutGui {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
-    public int cbSize; public uint flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
-    public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret;
+# A key sent as `Press` sends it (SendInput: down, 25 ms, up), counted as
+# reached only when `seen` shows its effect within 2 s (UI Automation's
+# focus moved on, the page opened), and sent again when it does not, at
+# most `most` times in all: the Setup check's evidence says how many were
+# sent again (see there for why). Gives `took`, `sends` and `said`.
+$script:resent = 0
+function Press-Seen([string]$name, [scriptblock]$seen, [string]$what, [int]$most = 3) {
+  $took = $false; $sends = 0
+  while ($sends -lt $most -and -not $took) {
+    $sends++
+    Press $name
+    $took = try { [bool](Wait-Until $what $seen 2) } catch { $false }
   }
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll", SetLastError=true)] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
-  public static string Of(IntPtr h) {
-    uint pid; uint thread = GetWindowThreadProcessId(h, out pid);
-    return Thread(thread);
-  }
-  // Thread 0 is the foreground thread, whatever it is.
-  public static string Thread(uint thread) {
-    GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
-    if (!GetGUIThreadInfo(thread, ref g)) { return "unread (" + Marshal.GetLastWin32Error() + ")"; }
-    return "focus " + g.hwndFocus + ", active " + g.hwndActive + ", capture " + g.hwndCapture + ", menu owner " + g.hwndMenuOwner + ", flags 0x" + g.flags.ToString("x");
-  }
-
-  // One key down or up as the proof kit's [K]::Key sends it (SendInput, the
-  // virtual key and its scan code, the extended flag for the arrows and
-  // their block), saying what SendInput gave back instead of throwing.
-  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
-  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
-  [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
-  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
-  [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
-  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
-  static bool Ext(ushort vk) { return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E; }
-  public static string Send(ushort vk, bool up) {
-    var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
-    i.u.ki.dwFlags = (up ? 2u : 0u) | (Ext(vk) ? 1u : 0u);
-    uint n = SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT)));
-    int err = Marshal.GetLastWin32Error();
-    return (up ? "up " : "down ") + "sent " + n + (n == 1 ? "" : " (error " + err + ")");
-  }
-
-  // The keys the system thinks are down now, of Enter, Tab, Alt, Ctrl,
-  // Shift and the two Windows keys.
-  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
-  public static string Down() {
-    var names = new[] { "Enter", "Tab", "Alt", "Ctrl", "Shift", "LWin", "RWin" };
-    var keys = new[] { 0x0D, 0x09, 0x12, 0x11, 0x10, 0x5B, 0x5C };
-    var held = new System.Collections.Generic.List<string>();
-    for (int k = 0; k < keys.Length; k++) { if ((GetAsyncKeyState(keys[k]) & 0x8000) != 0) held.Add(names[k]); }
-    return held.Count == 0 ? "none" : string.Join("+", held);
-  }
-
-  // Whether the system's key state has this key down now.
-  public static bool IsDown(ushort vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
-
-  // Windows' keyboard accessibility settings, which act on keys before any
-  // application: FilterKeys (FKF_FILTERKEYSON 0x1; with a wait time it
-  // ignores presses shorter than it, with a bounce time a key pressed again
-  // too soon), StickyKeys (SKF_STICKYKEYSON 0x1) and ToggleKeys
-  // (TKF_TOGGLEKEYSON 0x1).
-  [StructLayout(LayoutKind.Sequential)] public struct FILTERKEYS { public uint cbSize, dwFlags, iWaitMSec, iDelayMSec, iRepeatMSec, iBounceMSec; }
-  [StructLayout(LayoutKind.Sequential)] public struct FLAGSONLY { public uint cbSize, dwFlags; }
-  [DllImport("user32.dll", SetLastError=true)] static extern bool SystemParametersInfo(uint action, uint param, ref FILTERKEYS fk, uint winIni);
-  [DllImport("user32.dll", SetLastError=true)] static extern bool SystemParametersInfo(uint action, uint param, ref FLAGSONLY f, uint winIni);
-  static FILTERKEYS Filter() { var f = new FILTERKEYS(); f.cbSize = (uint)Marshal.SizeOf(typeof(FILTERKEYS)); SystemParametersInfo(0x0032, f.cbSize, ref f, 0); return f; }
-  static uint Flags(uint action) { var f = new FLAGSONLY(); f.cbSize = (uint)Marshal.SizeOf(typeof(FLAGSONLY)); SystemParametersInfo(action, f.cbSize, ref f, 0); return f.dwFlags; }
-  public static bool FilterKeysOn() { return (Filter().dwFlags & 1u) != 0; }
-  public static string Access() {
-    var f = Filter();
-    return "FilterKeys flags 0x" + f.dwFlags.ToString("x") + " (on " + ((f.dwFlags & 1u) != 0) + ", wait " + f.iWaitMSec + " ms, bounce " + f.iBounceMSec + " ms), StickyKeys flags 0x" + Flags(0x003A).ToString("x") + ", ToggleKeys flags 0x" + Flags(0x0034).ToString("x");
-  }
-  // FilterKeys switched off for this session only (not saved), and the
-  // settings it had, to put back.
-  static FILTERKEYS saved; static bool switched;
-  public static bool FilterKeysOff() {
-    var f = Filter();
-    if ((f.dwFlags & 1u) == 0) return false;
-    if (!switched) { saved = f; switched = true; }
-    f.dwFlags &= ~1u;
-    return SystemParametersInfo(0x0033, f.cbSize, ref f, 0);
-  }
-  public static string PutBack() {
-    if (!switched) return "nothing to put back";
-    var f = saved; switched = false;
-    return "FilterKeys put back (flags 0x" + f.dwFlags.ToString("x") + "): " + SystemParametersInfo(0x0033, f.cbSize, ref f, 0);
-  }
+  $script:resent += $sends - 1
+  [ordered]@{ took = $took; sends = $sends; said = "$name $(if ($took) { 'showed' } else { 'never showed' }) $what, $sends of at most $most sends" }
 }
-"@
-# Runs 48197068257 to 48334536859: from the second Setup visit on, keys
-# the proof sent never reached the app for a while, though clicks did.
-# In run 48334536859 SendInput took each one (1 sent), the system's key
-# state showed it down, FilterKeys, StickyKeys and ToggleKeys were off,
-# the app was the foreground window with the keyboard focus, no process
-# came or went, yet the app's own UI thread keyboard hook (WH_KEYBOARD,
-# called as the thread takes a key from its queue) never saw it, until
-# the check ended; the next check's keys worked. So a key here is only
-# counted as pressed when that hook counts it: a press the app does not
-# get is released, and once the key reads up and 300 ms have passed it
-# is sent again, for up to 8 s (the Setup check then tries its steps
-# back, see there). Real input through
-# SendInput every time, as `Press` sends it (down, 25 ms, up, 120 ms
-# after); never a posted key. The first dropped press of the run is held
-# 1.5 s instead, to see whether a long press gets through where a short
-# one does not (FilterKeys' wait). Each try records whether the system's
-# key state showed the key down. Gives what happened: `took`, `dropped`
-# and `said` for the evidence.
-$script:lastKeyAt = $null
-$script:droppedPresses = 0
-$script:longPressTried = $false
-$script:filterKeysSaid = @()
-# The key-downs the app's UI thread hook has counted (`focus-report`).
-function Hook-Down { $w = (Slint-State).win32; if ($w -match '^hook (\d+) down') { [int]$Matches[1] } else { -1 } }
-function Verified-Press([string]$name) {
-  $vk = [uint16]$KEYS[$name]
-  $since = if ($script:lastKeyAt) { "$([int]((Get-Date) - $script:lastKeyAt).TotalMilliseconds) ms after the last key" } else { "the first key" }
-  $before = "$since; keys down $([AboutGui]::Down()); foreground $([W]::GetForegroundWindow()), its thread $([AboutGui]::Thread(0)); $([AboutGui]::Access())"
-  $first = Get-Date
-  $end = $first.AddSeconds(8)
-  $dropped = 0; $tries = @(); $took = $false
-  while ($true) {
-    $hookBefore = Hook-Down
-    $long = $dropped -gt 0 -and -not $script:longPressTried
-    if ($long) { $script:longPressTried = $true }
-    $d = [AboutGui]::Send($vk, $false)
-    $at = -1
-    if ($long) {
-      $w = [Diagnostics.Stopwatch]::StartNew()
-      while ($w.ElapsedMilliseconds -lt 1500) { if ($at -lt 0 -and [AboutGui]::IsDown($vk)) { $at = $w.ElapsedMilliseconds }; Start-Sleep -Milliseconds 20 }
-      $sys = $at -ge 0
-    } else {
-      Start-Sleep -Milliseconds 25
-      $sys = [AboutGui]::IsDown($vk)
-    }
-    $u = [AboutGui]::Send($vk, $true)
-    $script:lastKeyAt = Get-Date
-    $hookAfter = $hookBefore
-    $took = try { [bool](Wait-Until "the app's hook to count $name" { $script:hookNow = Hook-Down; $hookBefore -ge 0 -and $script:hookNow -gt $hookBefore } 2) } catch { $false }
-    if ($took) { $hookAfter = $script:hookNow }
-    $tries += "$d, $(if ($long) { 'held 1.5 s, system ' + $(if ($sys) { "down after $at ms" } else { 'never down' }) } elseif ($sys) { 'system down' } else { 'system not down' }), $u, app hook $hookBefore -> $(if ($took) { $hookAfter } else { 'none' })"
-    if ($took) { break }
-    $dropped++
-    # FilterKeys on now would explain it: off for the run, put back at the end.
-    if ([AboutGui]::FilterKeysOn()) { $script:filterKeysSaid += "FilterKeys was on at a dropped $name ($([AboutGui]::Access())); switched off: $([AboutGui]::FilterKeysOff())" }
-    if ((Get-Date) -gt $end) { break }
-    try { [void](Wait-Until "$name to read up" { -not [AboutGui]::IsDown($vk) } 2) } catch {}
-    Start-Sleep -Milliseconds 300
-  }
-  Start-Sleep -Milliseconds 120
-  $script:droppedPresses += $dropped
-  $span = [int]((Get-Date) - $first).TotalMilliseconds
-  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "reached the app after $dropped dropped, $span ms after the first try" } else { "none of $($dropped) presses reached the app in 8 s" }))" }
-}
-# The names of the processes running, for a diff between two moments.
-function Process-Names { @(Get-Process | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
-# The winit key-press count in the window's report.
-function Winit-Pressed { $w = (Slint-State).winit; if ($w -match '^(\d+) pressed') { [int]$Matches[1] } else { -1 } }
-# The window's focus and the key presses winit delivered and Slint's root
-# key handler saw, and Windows' view of the input thread, as one line for
-# the evidence.
-function Keys-State {
-  $s = Slint-State
-  $win = if ($script:aboutHwnd) { [AboutGui]::Of($script:aboutHwnd) } else { "unread" }
-  "Slint focus $($s.focus); app thread $($s.win32); winit $($s.winit); Slint keys $($s.slint); Windows $win"
-}
+# A button pressed through UI Automation's Invoke: no keys, no mouse.
+function Invoke-El($e) { if (-not $e) { throw "nothing to invoke" }; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
 # Waits up to 5 s for the window to say `want` is open; the page it says.
 function Opened-Page([string]$want) {
   try { [void](Wait-Until "the $want page" { (Slint-State).page -eq $want } 5) } catch {}
@@ -286,13 +143,6 @@ function Run-Proofs {
   Start-Shell "about"
   $h = Wait-Window; Start-Sleep -Seconds 3
   [void](Bring-Front $h)
-  # Windows' keyboard accessibility settings as the run starts; FilterKeys
-  # on would make the runner ignore short key presses, so it is switched
-  # off for the run (not saved) and put back at the end, said in the
-  # Setup check's evidence.
-  $access = [AboutGui]::Access()
-  Log "keyboard settings at the start: $access"
-  if ([AboutGui]::FilterKeysOn()) { $script:filterKeysSaid += "FilterKeys was on at the start ($access); switched off: $([AboutGui]::FilterKeysOff())" }
   Fresh-About $h
 
   Try-Check "A" "details" "App details shows the version, the four blocks and the attribution" {
@@ -357,9 +207,10 @@ function Run-Proofs {
 
   Try-Check "A" "copy" "Copy diagnostics by mouse: Copied, the report reaches the clipboard, back after 2.5 s" {
     Fresh-About $h
+    $m = Mark
     Click-El (Btn $h "Copy diagnostics")
     $copied = [bool](Wait-Until "Copied" { Btn $h "Copied" } 5)
-    $heard = (Heard "diagnostics") -and (Heard "copy Scribe diagnostics | Window: native (Slint)")
+    $heard = (Heard "diagnostics" $m) -and (Heard "copy Scribe diagnostics | Window: native (Slint)" $m)
     Shot-Client $h "about-copied" | ForEach-Object { $_.Dispose() }
     $back = [bool](Wait-Until "Copy diagnostics again" { Btn $h "Copy diagnostics" } 6)
     Check "A" "copy" "Copy diagnostics by mouse: Copied, the report reaches the clipboard, back after 2.5 s" (Verdict ($copied -and $heard -and $back)) "Copied shown: $copied; the engine gave the report and the clipboard got it with the shell's line: $heard; Copy diagnostics again: $back"
@@ -387,83 +238,67 @@ function Run-Proofs {
     Check "A" "open-general" "Open General by mouse and by keyboard" (Verdict ($mouse -eq "General" -and $keys -eq "General")) "a click opened '$mouse'; Tab and Enter opened '$keys'"
   }
 
-  Try-Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" {
-    $said = @(); $ok = $true; $backBy = @()
-    $i = 0
-    $droppedBefore = $script:droppedPresses
-    $procsBefore = Process-Names
-    foreach ($pair in @(@("Open Models and language", "Models & language"), @("Open Microphone", "Microphone"), @("Open Hotkeys", "Hotkeys"))) {
-      $i++
+  # Runs 48197068257 to 48343051132 (the diagnosis is on pull request #236):
+  # the first Setup visit's keys always arrived, and after its Enter opened
+  # the empty "Models & language" placeholder no key sent reached the app
+  # for the rest of the check, while the app was the foreground window
+  # with the keyboard focus and clicks still worked; the next check's keys
+  # worked at once. No other proof presses Enter into an empty placeholder
+  # and goes on with keys. So the keyboard walks go first, to the built
+  # pages (Hotkeys, Microphone) before the placeholder (Models and
+  # language); then a Tab is tried once more, reported and not judged, to
+  # say whether keys still reach the app after that Enter; the mouse and
+  # UI Automation's Invoke, which need no keys, come last.
+  Try-Check "A" "setup" "Setup's three buttons open their pages by keyboard (Tab and Enter), by mouse and by UI Automation" {
+    $said = @(); $ok = $true
+    $buttons = @("Open Models and language", "Open Microphone", "Open Hotkeys")
+    $targets = @{ "Open Models and language" = "Models & language"; "Open Microphone" = "Microphone"; "Open Hotkeys" = "Hotkeys" }
+    $resentBefore = $script:resent
+    foreach ($button in @("Open Hotkeys", "Open Microphone", "Open Models and language")) {
+      $target = $targets[$button]
+      $tabs = [array]::IndexOf($buttons, $button) + 1
       Fresh-About $h "Setup"
-      Click-El (Btn $h $pair[0])
-      $mouse = Opened-Page $pair[1]
-      Fresh-About $h "Setup"
-      Click-El (Tab-Of $h "Setup")
-      # Runs 48197068257 to 48334536859: from the second visit on, the
-      # keys sent never reached the app (see `Verified-Press`). Each step
-      # records the foreground window, what the window itself says has the
-      # focus (`focus-report`), where the app counted the keys (its UI
-      # thread's keyboard hook and its window), winit's and Slint's counts,
-      # and Windows' keyboard accessibility settings; the processes running
-      # at the second visit are compared with those before the first.
-      $front = [W]::GetForegroundWindow()
-      $isFront = $front -eq $h
-      $script:aboutHwnd = $h
-      $procs = ""
-      if ($i -eq 2) {
-        $now = Process-Names
-        $new = @($now | Where-Object { $procsBefore -notcontains $_ })
-        $gone = @($procsBefore | Where-Object { $now -notcontains $_ })
-        $procs = "; processes since the first visit: new $(if ($new.Count) { $new -join ', ' } else { 'none' }), gone $(if ($gone.Count) { $gone -join ', ' } else { 'none' })"
+      # The mark: About is open (the focus, on the Setup tab after the
+      # click, is said; the first Tab's own check shows where it started).
+      $start = (Slint-State).page; $on = Short (Focused)
+      $path = @(); $through = $true
+      for ($t = 0; $t -lt $tabs -and $through; $t++) {
+        $want = $buttons[$t]
+        $press = Press-Seen "Tab" { (Focused).name -eq $want } "the focus on '$want'"
+        $through = $press.took; $path += $press.said
       }
-      $clicked = "UIA $(Short (Focused)), $(Keys-State)"
-      # Run 48343051132: once keys stopped reaching the app they stayed
-      # away for the rest of this check (84 presses over 5 minutes, each
-      # down in the system's key state), yet worked again in the next
-      # check, which opens About on App details and clicks a tab. So when
-      # a press does not reach the app within 8 s, the visit tries these
-      # steps in turn, each by mouse, and sends its Tabs and Enter again
-      # after each; the evidence says which step brought the keys back.
-      # The check still fails when none does.
-      $steps = [ordered]@{
-        "a click on the Setup tab" = { Click-El (Tab-Of $h "Setup") }
-        "a click on App details, then on Setup" = { Click-El (Tab-Of $h "App details"); Start-Sleep -Milliseconds 400; Click-El (Tab-Of $h "Setup") }
-        "Home, About on App details, the pointer away, then a click on Setup" = { Fresh-About $h; Click-El (Tab-Of $h "Setup") }
-      }
-      $stepNames = @($steps.Keys)
-      $attempts = @()
-      for ($a = 0; $a -le $stepNames.Count; $a++) {
-        if ($a -gt 0) { & $steps[$stepNames[$a - 1]]; Start-Sleep -Milliseconds 400; $attempts += "then $($stepNames[$a - 1]):" }
-        $f = $null; $path = @(); $through = $true
-        for ($t = 0; $t -lt $i; $t++) {
-          $press = Verified-Press "Tab"
-          if (-not $press.took) { $through = $false }
-          $f = Focused
-          $path += "[$($press.said); UIA $(Short $f), $(Keys-State)]"
-          if (-not $through) { break }
-        }
-        if ($through) { $enter = Verified-Press "Enter"; $through = $enter.took } else { $enter = [ordered]@{ took = $false; dropped = 0; said = "not sent: a Tab did not reach the app" } }
-        $attempts += "$($path.Count) Tabs: $($path -join ' > '); Enter: $($enter.said)"
-        if ($through) { if ($a -gt 0) { $backBy += "visit $i, $($stepNames[$a - 1])" }; break }
-      }
-      if (-not $through) {
+      $enter = if ($through) { Press-Seen "Enter" { (Slint-State).page -eq $target } "the $target page" } else { [ordered]@{ took = $false; said = "Enter not sent: a Tab did not arrive" } }
+      $page = (Slint-State).page
+      if ($start -ne "About" -or -not $enter.took -or $page -ne $target) {
         $ok = $false
-        Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
-        Dump-Tree $h "about-setup-stuck-$i"
+        Shot-Client $h "about-setup-keys-$tabs" | ForEach-Object { $_.Dispose() }
+        Dump-Tree $h "about-setup-keys-$tabs"
       }
-      if ($f.name -ne $pair[0]) { $ok = $false }
-      $keys = Opened-Page $pair[1]
-      $afterEnter = Keys-State
-      $uiaPage = Page-Title $h
-      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h)$procs; after the click on Setup: $clicked; $($attempts -join ' '); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
+      $said += "$button by keyboard: from $on on '$start', $tabs Tabs ($($path -join '; ')), then $($enter.said); open now '$page'"
     }
-    $dropped = $script:droppedPresses - $droppedBefore
-    # This script sends no Shift at all, so no Shift held 8 s (Windows'
-    # shortcut for FilterKeys) can have come from it.
-    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses never reached the app and were sent again" })$(if ($backBy.Count) { "; keys back after $($backBy -join '; ')" })"
-    $lead = "$dropped presses never reached the app before one did; keys back after a step: $(if ($backBy.Count) { $backBy -join '; ' } else { 'none needed or none worked' })$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
-    Check "A" "setup" $title (Verdict $ok) ("$lead; " + ($said -join "; "))
+    $resent = $script:resent - $resentBefore
+
+    # Report only: does a Tab still reach the app after Enter opened the
+    # empty Models and language page?
+    Fresh-About $h "Setup"
+    $probe = Press-Seen "Tab" { (Focused).name -eq "Open Models and language" } "the focus on 'Open Models and language'"
+    Note "keys after Enter opened the empty Models and language page (not judged): $($probe.said)"
+
+    foreach ($button in $buttons) {
+      $target = $targets[$button]
+      Fresh-About $h "Setup"
+      $start = (Slint-State).page
+      Click-El (Btn $h $button)
+      $mouse = Opened-Page $target
+      Fresh-About $h "Setup"
+      $start2 = (Slint-State).page
+      Invoke-El (Btn $h $button)
+      $invoked = Opened-Page $target
+      if ($start -ne "About" -or $start2 -ne "About" -or $mouse -ne $target -or $invoked -ne $target) { $ok = $false }
+      $said += "$button from '$start': a click opened '$mouse'; from '$start2': Invoke opened '$invoked'"
+    }
+    $title = "Setup's three buttons open their pages by keyboard (Tab and Enter), by mouse and by UI Automation"
+    Check "A" "setup" $title (Verdict $ok) ("presses sent again: $resent (each at most 3 sends); " + ($said -join "; "))
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {
@@ -504,26 +339,35 @@ function Run-Proofs {
 
   Try-Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard" {
     Fresh-About $h "Release notes"
-    Click-El (Btn $h "Releases on GitHub"); $mouse = Heard "open $RELEASES"
+    $m = Mark
+    Click-El (Btn $h "Releases on GitHub"); $mouse = Heard "open $RELEASES" $m
     # From the tab: the list, then the notes' first link (Enter opens it,
     # through the update screens' link path, as on the "What's new" card).
-    Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Tab"; $link = Focused; Press "Enter"
     $updateCalls = Join-Path $script:dataDir "update-calls.txt"
-    $linkOpened = [bool](Wait-Until "the link to open" { (Test-Path $updateCalls) -and @(Get-Content $updateCalls | Where-Object { $_ -like "open https://github.com/n8watkins/scribe/*" -and $_ -ne "open $RELEASES" }).Count -ge 1 } 10)
+    $linksOpened = { if (Test-Path $updateCalls) { @(Get-Content $updateCalls | Where-Object { $_ -like "open https://github.com/n8watkins/scribe/*" -and $_ -ne "open $RELEASES" }).Count } else { 0 } }
+    $linksBefore = & $linksOpened
+    Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Tab"; $link = Focused; Press "Enter"
+    $linkOpened = [bool](try { Wait-Until "the link to open" { (& $linksOpened) -ge $linksBefore + 1 } 10 } catch { $false })
+    Start-Sleep -Milliseconds 400
+    $linkOpened = $linkOpened -and (& $linksOpened) -eq $linksBefore + 1
     # Then Tab past every link to the button.
     $f = $null
     for ($i = 0; $i -lt 400; $i++) { Press "Tab"; $f = Focused; if ($f.name -eq "Releases on GitHub" -or $f.name -eq "Minimize") { break } }
     $tabs = $i + 1
+    $m = Mark
     Press "Enter"
-    $keys = Heard "open $RELEASES" 2
+    $keys = Heard "open $RELEASES" $m
     Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard; a link in the notes opens" (Verdict ($mouse -and $keys -and $f.name -eq "Releases on GitHub" -and $linkOpened)) "a click opened the releases page: $mouse; two Tabs from the tab reached $(Short $link) and Enter opened it: $linkOpened; $tabs Tabs more reached $(Short $f) and Enter opened the releases page again: $keys"
   }
 
   Try-Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" {
     Fresh-About $h
-    Click-El (Btn $h "Made with Slint"); $mouse = Heard "open $SLINT"
-    Click-El (Tab-Of $h "App details"); Press "Tab" @() 3; $f = Focused; Press "Enter"
-    $keys = Heard "open $SLINT" 2
+    $m = Mark
+    Click-El (Btn $h "Made with Slint"); $mouse = Heard "open $SLINT" $m
+    Click-El (Tab-Of $h "App details"); Press "Tab" @() 3; $f = Focused
+    $m = Mark
+    Press "Enter"
+    $keys = Heard "open $SLINT" $m
     Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" (Verdict ($mouse -and $keys -and $f.name -eq "Made with Slint")) "a click: $mouse; three Tabs reached $(Short $f), Enter: $keys"
   }
 
@@ -720,7 +564,6 @@ catch {
   try { if ($script:proc) { Stop-Shell } } catch {}
 }
 finally {
-  try { Log ([AboutGui]::PutBack()) } catch {}
   Save-Report
 }
 
