@@ -40,8 +40,21 @@
 //!
 //! The entry's name is the product name (`Scribe`, `Scribe Dev`), so the two
 //! flavors never write each other's entry.
+//!
+//! The Windows values are reached through [`RunKeys`]: the real registry
+//! (`UserRunKeys`, Windows only) or [`MemoryRunKeys`], a fake that never
+//! touches the registry, so the rules are tested on every system.
+//! [`SignInEntry`] is the native shell's entry on top of it: the same value
+//! the Tauri app writes, never removed when it starts another program.
 
-use std::{io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use scribe_core::autostart::{classify, Kind};
 
 /// What to write: the entry's name (`Flavor::product_name()`), the program it
 /// starts and the arguments it starts it with (`SIGN_IN_FLAG` on Windows,
@@ -95,11 +108,254 @@ pub fn disable(entry: &Entry) -> io::Result<()> {
     imp::disable(entry)
 }
 
+/// The 12 bytes Windows' Startup apps list stores for "on".
+pub const APPROVED_ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// One Windows user's sign-in values: the `Run` values under
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and the values
+/// Windows' Startup apps list keeps beside them under
+/// `...\Explorer\StartupApproved\Run`. `UserRunKeys` is the real registry
+/// (Windows only); [`MemoryRunKeys`] is a fake for tests.
+pub trait RunKeys: Send + Sync {
+    /// The `Run` value called `name`, or `None` when there is none.
+    fn command(&self, name: &str) -> io::Result<Option<String>>;
+    /// The Startup apps list's value for `name`, or `None` when there is none.
+    fn approved(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    /// Writes the `Run` value (replacing one of the same name).
+    fn set_command(&self, name: &str, command: &str) -> io::Result<()>;
+    /// Writes the Startup apps list's value, only when Windows has made that
+    /// list's key; without it, does nothing.
+    fn set_approved_if_listed(&self, name: &str, value: &[u8]) -> io::Result<()>;
+    /// Removes the `Run` value; there being none is not an error.
+    fn remove_command(&self, name: &str) -> io::Result<()>;
+}
+
+/// Writes the Windows entry through `keys`: the quoted `Run` value, and
+/// "on" in Windows' Startup apps list when that list has a key (as the
+/// plugin did). What [`enable`] does on Windows.
+pub fn enable_with(keys: &dyn RunKeys, entry: &Entry) -> io::Result<()> {
+    keys.set_command(&entry.name, &windows_command(entry))?;
+    keys.set_approved_if_listed(&entry.name, &APPROVED_ON)
+}
+
+/// A [`RunKeys`] held in memory, for tests: it never touches the registry.
+/// Clones share the same values, so a test keeps one to look at what the
+/// code under test wrote through another. Names compare exactly (the
+/// registry ignores case).
+#[derive(Clone, Default)]
+pub struct MemoryRunKeys {
+    inner: Arc<Mutex<Memory>>,
+}
+
+#[derive(Default)]
+struct Memory {
+    run: BTreeMap<String, String>,
+    /// `None` until Windows has made the Startup apps list's key.
+    approved: Option<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MemoryRunKeys {
+    /// No values, and no Startup apps list key (a user who never opened it).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// No values, with the Startup apps list's key there (most PCs).
+    pub fn with_startup_list() -> Self {
+        let keys = Self::default();
+        keys.memory().approved = Some(BTreeMap::new());
+        keys
+    }
+
+    fn memory(&self) -> std::sync::MutexGuard<'_, Memory> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Puts a `Run` value there as another program (the Tauri app) left it.
+    pub fn put_command(&self, name: &str, command: &str) {
+        self.memory().run.insert(name.into(), command.into());
+    }
+
+    /// Puts a Startup apps list value there as Windows wrote it (making the
+    /// list's key when there was none).
+    pub fn put_approved(&self, name: &str, value: &[u8]) {
+        self.memory()
+            .approved
+            .get_or_insert_with(BTreeMap::new)
+            .insert(name.into(), value.to_vec());
+    }
+
+    /// Every `Run` value, by name.
+    pub fn commands(&self) -> BTreeMap<String, String> {
+        self.memory().run.clone()
+    }
+}
+
+impl RunKeys for MemoryRunKeys {
+    fn command(&self, name: &str) -> io::Result<Option<String>> {
+        Ok(self.memory().run.get(name).cloned())
+    }
+
+    fn approved(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self
+            .memory()
+            .approved
+            .as_ref()
+            .and_then(|list| list.get(name).cloned()))
+    }
+
+    fn set_command(&self, name: &str, command: &str) -> io::Result<()> {
+        self.memory().run.insert(name.into(), command.into());
+        Ok(())
+    }
+
+    fn set_approved_if_listed(&self, name: &str, value: &[u8]) -> io::Result<()> {
+        if let Some(list) = self.memory().approved.as_mut() {
+            list.insert(name.into(), value.to_vec());
+        }
+        Ok(())
+    }
+
+    fn remove_command(&self, name: &str) -> io::Result<()> {
+        self.memory().run.remove(name);
+        Ok(())
+    }
+}
+
+/// The native shell's sign-in entry: the `Run` value named after the
+/// product (`Scribe`, `Scribe Dev`), the same value the Tauri app writes,
+/// starting this copy with the sign-in flag. One value per flavor, so
+/// turning it on over the Tauri app's entry replaces that entry and never
+/// adds a second one.
+///
+/// It never removes a value that starts another program that exists:
+/// turning it off removes the value when it starts this executable (with
+/// any arguments, quoted or not, any case) or a program that no longer
+/// exists (as the Tauri app does, `scribe_core::autostart::entry_for_toggle`),
+/// and leaves another existing copy's entry where it is.
+///
+/// A refused entry ([`SignInEntry::refused`]) reads as off and refuses to
+/// write or remove anything, with the reason; the native shell uses one
+/// whenever it is not the installed copy.
+pub struct SignInEntry {
+    state: SignIn,
+}
+
+/// Whether a program path names a file; [`SignInEntry::with_program_check`]
+/// replaces it in tests, where the paths are invented.
+type ProgramExists = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+enum SignIn {
+    Allowed {
+        entry: Entry,
+        keys: Box<dyn RunKeys>,
+        program_exists: ProgramExists,
+    },
+    Refused(String),
+}
+
+impl SignInEntry {
+    /// The entry `entry`, kept in `keys`.
+    pub fn new(entry: Entry, keys: impl RunKeys + 'static) -> Self {
+        Self {
+            state: SignIn::Allowed {
+                entry,
+                keys: Box::new(keys),
+                program_exists: Box::new(|path| std::path::Path::new(path).is_file()),
+            },
+        }
+    }
+
+    /// The same entry, deciding whether another entry's program still
+    /// exists with `exists` instead of the file system (for tests).
+    pub fn with_program_check(
+        mut self,
+        exists: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        if let SignIn::Allowed { program_exists, .. } = &mut self.state {
+            *program_exists = Box::new(exists);
+        }
+        self
+    }
+
+    /// An entry that is never read, written or removed, and says why.
+    pub fn refused(reason: impl Into<String>) -> Self {
+        Self {
+            state: SignIn::Refused(reason.into()),
+        }
+    }
+
+    /// Whether this copy may read and write its entry.
+    pub fn is_allowed(&self) -> bool {
+        matches!(self.state, SignIn::Allowed { .. })
+    }
+
+    /// Whether the system starts this copy at sign-in: the value is there,
+    /// starts this executable, and Windows' Startup apps switch is not off.
+    /// Another program's value under the same name is not this copy's, so
+    /// it reads as off. A refused entry reads as off.
+    pub fn is_enabled(&self) -> io::Result<bool> {
+        let SignIn::Allowed { entry, keys, .. } = &self.state else {
+            return Ok(false);
+        };
+        let Some(command) = keys.command(&entry.name)? else {
+            return Ok(false);
+        };
+        let approved = keys.approved(&entry.name)?;
+        let registration = classify(Some(&command), approved.as_deref(), &entry.exe, |_| true);
+        Ok(starts_this_copy(registration.kind) && registration.on)
+    }
+
+    /// Writes the entry for this copy, replacing whatever value had its name.
+    pub fn enable(&self) -> io::Result<()> {
+        match &self.state {
+            SignIn::Allowed { entry, keys, .. } => enable_with(keys.as_ref(), entry),
+            SignIn::Refused(reason) => Err(io::Error::other(reason.clone())),
+        }
+    }
+
+    /// Removes the entry when it starts this executable or a program that no
+    /// longer exists; a value that starts another existing program is left
+    /// alone (that is not an error). There being no value is not an error
+    /// either.
+    pub fn disable(&self) -> io::Result<()> {
+        let (entry, keys, program_exists) = match &self.state {
+            SignIn::Allowed {
+                entry,
+                keys,
+                program_exists,
+            } => (entry, keys, program_exists),
+            SignIn::Refused(reason) => return Err(io::Error::other(reason.clone())),
+        };
+        let Some(command) = keys.command(&entry.name)? else {
+            return Ok(());
+        };
+        let registration = classify(Some(&command), None, &entry.exe, |path| {
+            program_exists(path)
+        });
+        if starts_this_copy(registration.kind) || registration.kind == Kind::Broken {
+            keys.remove_command(&entry.name)
+        } else {
+            log::info!(
+                "Left the sign-in entry {:?} in place: it starts another program",
+                entry.name
+            );
+            Ok(())
+        }
+    }
+}
+
+/// An entry of this copy: with the sign-in flag or without it.
+fn starts_this_copy(kind: Kind) -> bool {
+    matches!(kind, Kind::Current | Kind::Outdated)
+}
+
 // The text of each system's entry. Plain functions on every system, so the
 // byte-for-byte tests run everywhere; each is used by its own system.
 
 /// The Windows `Run` value: the quoted program and its arguments.
-#[allow(dead_code)]
 fn windows_command(entry: &Entry) -> String {
     let mut command = format!("\"{}\"", entry.exe);
     for arg in &entry.args {
@@ -195,16 +451,97 @@ fn xml_escape(text: &str) -> String {
 }
 
 #[cfg(windows)]
+pub use imp::UserRunKeys;
+
+#[cfg(windows)]
 mod imp {
-    use super::{windows_command, Entry};
+    #[cfg(test)]
+    use super::APPROVED_ON;
+    use super::{enable_with, Entry, RunKeys};
     use std::io;
     use windows_registry::{Key, CURRENT_USER, LOCAL_MACHINE};
 
     const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     const APPROVED: &str =
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    /// The 12 bytes Windows' Startup apps list stores for "on".
-    const APPROVED_ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// The current user's real `Run` and Startup apps list values (`HKCU`
+    /// only), at [`UserRunKeys::system`]'s places or, in tests, under a key
+    /// of the test's own.
+    pub struct UserRunKeys {
+        run: String,
+        approved: String,
+    }
+
+    impl UserRunKeys {
+        /// The real places, `HKCU\...\CurrentVersion\Run` and
+        /// `...\Explorer\StartupApproved\Run`.
+        pub fn system() -> Self {
+            Self::at(&Places::system())
+        }
+
+        fn at(places: &Places) -> Self {
+            Self {
+                run: places.run.to_string(),
+                approved: places.approved.to_string(),
+            }
+        }
+    }
+
+    impl RunKeys for UserRunKeys {
+        fn command(&self, name: &str) -> io::Result<Option<String>> {
+            match CURRENT_USER
+                .open(&self.run)
+                .and_then(|key| key.get_string(name))
+            {
+                Ok(command) => Ok(Some(command)),
+                Err(error) if is_not_found(&error) => Ok(None),
+                Err(error) => Err(io_error(error)),
+            }
+        }
+
+        fn approved(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            match CURRENT_USER
+                .open(&self.approved)
+                .and_then(|key| key.get_value(name))
+            {
+                Ok(value) => Ok(Some(value.to_vec())),
+                Err(error) if is_not_found(&error) => Ok(None),
+                Err(error) => Err(io_error(error)),
+            }
+        }
+
+        fn set_command(&self, name: &str, command: &str) -> io::Result<()> {
+            CURRENT_USER
+                .create(&self.run)
+                .and_then(|key| key.set_string(name, command))
+                .map_err(io_error)
+        }
+
+        fn set_approved_if_listed(&self, name: &str, value: &[u8]) -> io::Result<()> {
+            // Windows' own switch: set only when its key exists, as before.
+            match CURRENT_USER.options().write().open(&self.approved) {
+                Ok(key) => key
+                    .set_bytes(name, windows_registry::Type::Bytes, value)
+                    .map_err(io_error),
+                Err(error) if is_not_found(&error) => Ok(()),
+                Err(error) => Err(io_error(error)),
+            }
+        }
+
+        fn remove_command(&self, name: &str) -> io::Result<()> {
+            match CURRENT_USER
+                .options()
+                .write()
+                .open(&self.run)
+                .and_then(|key| key.remove_value(name))
+            {
+                Ok(()) => Ok(()),
+                Err(error) if is_not_found(&error) => Ok(()),
+                Err(error) => Err(io_error(error)),
+            }
+        }
+    }
 
     /// Where the entry lives. [`Places::system`] is the real place; the tests
     /// use a key of their own.
@@ -259,18 +596,7 @@ mod imp {
     }
 
     pub fn enable_in(entry: &Entry, places: &Places) -> io::Result<()> {
-        CURRENT_USER
-            .create(places.run)
-            .and_then(|key| key.set_string(&entry.name, windows_command(entry)))
-            .map_err(io_error)?;
-        // Windows' own switch: set "on" only when its key exists, as before.
-        match CURRENT_USER.options().write().open(places.approved) {
-            Ok(key) => key
-                .set_bytes(&entry.name, windows_registry::Type::Bytes, &APPROVED_ON)
-                .map_err(io_error),
-            Err(error) if is_not_found(&error) => Ok(()),
-            Err(error) => Err(io_error(error)),
-        }
+        enable_with(&UserRunKeys::at(places), entry)
     }
 
     pub fn disable_in(entry: &Entry, places: &Places) -> io::Result<()> {
@@ -751,6 +1077,196 @@ mod tests {
         let plist = launch_agent(&entry);
         assert!(
             plist.contains("<string>/Apps/A&amp;B &lt;x&gt;/Scribe</string><string>--a</string>")
+        );
+    }
+
+    // The native shell's entry, on the fake registry only: no test here
+    // reads or writes the real one.
+
+    /// Where the Tauri app installs, with a space in the user's folder.
+    const TAURI_EXE: &str = r"C:\Users\A User\AppData\Local\Scribe\Scribe.exe";
+    /// A native exe somewhere else, with spaces.
+    const NATIVE_EXE: &str = r"C:\Program Files\Scribe Native\scribe-native.exe";
+
+    /// The entry on the fake registry, where both invented exes exist and
+    /// nothing else does.
+    fn native(name: &str, exe: &str, keys: &MemoryRunKeys) -> SignInEntry {
+        SignInEntry::new(Entry::new(name, exe, &["--minimized"]), keys.clone())
+            .with_program_check(|path| path == TAURI_EXE || path == NATIVE_EXE)
+    }
+
+    #[test]
+    fn enable_writes_the_quoted_path_with_spaces_and_disable_removes_it() {
+        let keys = MemoryRunKeys::with_startup_list();
+        let entry = native("Scribe", NATIVE_EXE, &keys);
+        assert!(entry.is_allowed());
+        assert!(!entry.is_enabled().unwrap());
+
+        entry.enable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([(
+                "Scribe".to_string(),
+                r#""C:\Program Files\Scribe Native\scribe-native.exe" --minimized"#.to_string()
+            )])
+        );
+        assert_eq!(keys.approved("Scribe").unwrap(), Some(APPROVED_ON.to_vec()));
+        assert!(entry.is_enabled().unwrap());
+
+        entry.disable().unwrap();
+        assert!(keys.commands().is_empty());
+        assert!(!entry.is_enabled().unwrap());
+        // Removing what is not there is fine.
+        entry.disable().unwrap();
+    }
+
+    /// As the plugin did: Windows' list gets "on" only when it has a key.
+    #[test]
+    fn enable_leaves_the_startup_list_alone_when_it_has_no_key() {
+        let keys = MemoryRunKeys::new();
+        native("Scribe", NATIVE_EXE, &keys).enable().unwrap();
+        assert_eq!(keys.approved("Scribe").unwrap(), None);
+        assert!(native("Scribe", NATIVE_EXE, &keys).is_enabled().unwrap());
+    }
+
+    /// The Tauri app's entry, when the native exe replaced it in the same
+    /// place: it is this copy's, in either form the Tauri app wrote (the
+    /// plugin's unquoted one and today's quoted one), so it reads as on and
+    /// turning it off removes it; turning it on rewrites the one value.
+    #[test]
+    fn the_tauri_apps_entry_for_the_same_exe_is_this_copys() {
+        for left in [
+            format!("{TAURI_EXE} --minimized"),
+            format!("\"{TAURI_EXE}\" --minimized"),
+        ] {
+            let keys = MemoryRunKeys::with_startup_list();
+            keys.put_command("Scribe", &left);
+            let entry = native("Scribe", TAURI_EXE, &keys);
+            assert!(entry.is_enabled().unwrap(), "{left}");
+
+            entry.enable().unwrap();
+            assert_eq!(
+                keys.commands(),
+                BTreeMap::from([("Scribe".to_string(), format!("\"{TAURI_EXE}\" --minimized"))]),
+                "{left}"
+            );
+
+            entry.disable().unwrap();
+            assert!(keys.commands().is_empty(), "{left}");
+        }
+    }
+
+    /// The Tauri app's entry for another program: not this copy's, so it
+    /// reads as off and turning it off leaves it exactly as it was; turning
+    /// it on takes the name over, one value and no duplicate.
+    #[test]
+    fn the_tauri_apps_entry_for_another_exe_is_never_removed() {
+        let keys = MemoryRunKeys::with_startup_list();
+        let tauri = format!("\"{TAURI_EXE}\" --minimized");
+        keys.put_command("Scribe", &tauri);
+        let entry = native("Scribe", NATIVE_EXE, &keys);
+        assert!(!entry.is_enabled().unwrap());
+
+        entry.disable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([("Scribe".to_string(), tauri.clone())])
+        );
+
+        entry.enable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([(
+                "Scribe".to_string(),
+                format!("\"{NATIVE_EXE}\" --minimized")
+            )])
+        );
+    }
+
+    /// As the Tauri app: turning it off removes a value of this product's
+    /// name whose program no longer exists (quoted or not, with or without
+    /// the flag), and still never one that starts another existing program.
+    #[test]
+    fn an_entry_whose_program_is_gone_is_removed_when_turned_off() {
+        let gone = r"C:\Users\A User\AppData\Local\Scribe\app.exe";
+        for left in [
+            format!("{gone} "),
+            format!("{gone} --minimized"),
+            format!("\"{gone}\" --minimized"),
+        ] {
+            let keys = MemoryRunKeys::with_startup_list();
+            keys.put_command("Scribe", &left);
+            let entry = native("Scribe", NATIVE_EXE, &keys);
+            // Not this copy's, so it reads as off.
+            assert!(!entry.is_enabled().unwrap(), "{left}");
+            entry.disable().unwrap();
+            assert!(keys.commands().is_empty(), "{left}");
+        }
+
+        // The same value with its program there is another copy's: kept.
+        let keys = MemoryRunKeys::with_startup_list();
+        let other = format!("\"{gone}\" --minimized");
+        keys.put_command("Scribe", &other);
+        let entry = SignInEntry::new(
+            Entry::new("Scribe", NATIVE_EXE, &["--minimized"]),
+            keys.clone(),
+        )
+        .with_program_check(move |path| path == gone);
+        entry.disable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([("Scribe".to_string(), other)])
+        );
+    }
+
+    /// An entry this copy wrote without the flag (as older releases did)
+    /// is still this copy's; one the user switched off in Windows'
+    /// Startup apps list reads as off and is switched on by enable.
+    #[test]
+    fn outdated_and_switched_off_entries() {
+        let keys = MemoryRunKeys::with_startup_list();
+        keys.put_command("Scribe", &format!("{TAURI_EXE} "));
+        let entry = native("Scribe", TAURI_EXE, &keys);
+        assert!(entry.is_enabled().unwrap());
+
+        keys.put_approved("Scribe", &[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(!entry.is_enabled().unwrap());
+        entry.enable().unwrap();
+        assert_eq!(keys.approved("Scribe").unwrap(), Some(APPROVED_ON.to_vec()));
+        assert!(entry.is_enabled().unwrap());
+
+        entry.disable().unwrap();
+        assert!(keys.commands().is_empty());
+    }
+
+    /// Each flavor writes and removes only the value with its own name.
+    #[test]
+    fn a_flavor_never_touches_the_other_flavors_value() {
+        let keys = MemoryRunKeys::with_startup_list();
+        let stable = format!("\"{TAURI_EXE}\" --minimized");
+        keys.put_command("Scribe", &stable);
+        let dev = native("Scribe Dev", NATIVE_EXE, &keys);
+        dev.enable().unwrap();
+        dev.disable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([("Scribe".to_string(), stable)])
+        );
+    }
+
+    /// A refused entry reads as off and refuses both writes with its reason.
+    #[test]
+    fn a_refused_entry_reads_off_and_writes_nothing() {
+        let entry = SignInEntry::refused("not the installed copy");
+        assert!(!entry.is_allowed());
+        assert!(!entry.is_enabled().unwrap());
+        assert_eq!(
+            entry.enable().unwrap_err().to_string(),
+            "not the installed copy"
+        );
+        assert_eq!(
+            entry.disable().unwrap_err().to_string(),
+            "not the installed copy"
         );
     }
 
