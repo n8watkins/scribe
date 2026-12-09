@@ -243,7 +243,7 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | Behavior today | Native | Proof |
 | --- | --- | --- |
 | "Download a model to start dictating" banner with "Get a model" when no downloaded model is selected (not while the models load) | Done; the button opens Models & language | headless, pictures (`no-model`) |
-| The banner is announced (`role="alert"`) | Done: a named group and an assertive live region | headless, windows (UI Automation's LiveSetting), and on the real engine in a fresh data folder |
+| The banner is announced (`role="alert"`) | Done: a named group and an assertive live region | headless, windows (UI Automation's LiveSetting, read through the COM client as a screen reader reads it), and on the real engine in a fresh data folder |
 | Four status cards (Status, Microphone, Model, After dictation), four a row, two a row in a window 880 px wide or less, as tall as the tallest | Done | pictures (`narrow`) |
 | The whole card is a button that opens its page (Dictation, Microphone, Models & language, Dictation); the arrow in its corner; the card's own icon hidden at every size | Done, through the window's navigation after the click | headless (mouse and keys), windows (a click, Enter) |
 | A card's `title` says what it opens ("Open Microphone") | Different: the card's accessible description, with its detail; no hover tooltip drawn | headless |
@@ -284,12 +284,15 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | A job that breaks off (an engine bug, a panic on one of the page's threads) | The panic stays in the job: what it ran ends (Inserting..., a save), the error line says "Something went wrong." with Refresh, and the page's threads go on; today's has no threads of its own | unit, headless |
 | The page scrolls when it does not fit (below 220 px for the lower cards, 170 px in Compact) | Different: the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
 | One column below 880 px: the transcript card over the Hotkeys card | Approximate: the transcript card keeps at least three lines of text and the Hotkeys card its own height | pictures (`narrow`) |
-| The Compact window's tighter cards, cells and stats | Done | pictures (`compact`) |
+| The Compact window's tighter cards and stats; the setup cells keep their full size (today's tighter cell rules come before the cells' own in `App.css`, so they never apply) | Done, as drawn, not as the stylesheet reads | pictures (`compact`), look (150 percent) |
+| The transcript card's footer in a narrow card: the chips and the buttons shrink in proportion to their widths (flex), then each wraps in its share (in Compact, Clear goes under Insert) | Done | pictures (`compact`, `narrow`), look (150 percent) |
+| A fix link's box includes its 4 px padding each side (`.setup-cell-quiet`) | Done (the kit's `LinkButton` `padding-x`) | look (`warnings`) |
+| The date chip's width | Approximate on the CI runner: the narrow no-break space before AM or PM comes from a fallback font there, which WebView2 draws about 1.4 px wider at 11 px; the look compares the chip's other three edges | look |
 | Every control a Tab stop in page order, Space and Enter on each | Done (cards, cells, fixes, the transcript's buttons, All hotkeys) | headless (Tab, Shift+Tab, Space, Enter), windows (the order both ways, each stop in view) |
 | The keyboard's place stays when the page changes (an event, a read) | Done: the lists are updated in place, so a focused card, cell or link keeps its element | headless (a focused fix link, an event, Enter), windows (the same with real keys) |
 | Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the Last transcript and Hotkeys cards are named groups | headless, windows |
 | The page's place and size beside today's | Measured: every box `home-scenes.mjs` names, in six scenes, at 100, 125 and 150 percent | look |
-| The page's memory | Measured with the page open, reopened five times, left and with the window closed, and once on the real engine | windows |
+| The page's memory | Measured with the page open, after one round to About (so About's own first drawing is not counted), reopened five times, left and with the window closed, and once on the real engine | windows |
 | On the real engine, the hotkeys are registered by the shell | The native shell registers them only with `--hotkeys` until the switch to the native build; without it Home lists them as not working | not checked on the real engine |
 | A list of recent dictations | Not in today's Home (History has it) | |
 

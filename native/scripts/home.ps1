@@ -156,23 +156,65 @@ function Home-Tree($h, $name) {
   Set-Content (Join-Path $out "tree-$name.txt") $lines -Encoding utf8
 }
 # UI Automation's LiveSetting (property 30135: 0 off, 1 polite, 2
-# assertive), as a word; "unreadable" when this client cannot ask.
-$HM_LIVE_PROPERTY = $null
-try { $HM_LIVE_PROPERTY = [Windows.Automation.AutomationProperty]::LookupById(30135) } catch {}
-function Live-Of($e) {
-  if (-not $e) { return "missing" }
-  if (-not $HM_LIVE_PROPERTY) { return "unreadable (this UI Automation client does not know LiveSetting)" }
-  try {
-    $v = [int]$e.GetCurrentPropertyValue($HM_LIVE_PROPERTY)
-    switch ($v) { 0 { "off" } 1 { "polite" } 2 { "assertive" } default { "unknown ($v)" } }
-  } catch { "unreadable ($($_.Exception.Message))" }
+# assertive). The .NET client (System.Windows.Automation) answers
+# "Unsupported Property" for it, so it is read through the COM client
+# (UIAutomationCore's CUIAutomation), as a screen reader reads it. Only the
+# methods used are declared; the others hold their places in the tables.
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IHmAutomation {
+  void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+  IHmElement ElementFromHandle(IntPtr hwnd);
+  void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache();
+  void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
+  void CreateTreeWalker(); void ControlViewWalker(); void ContentViewWalker(); void RawViewWalker();
+  void RawViewCondition(); void ControlViewCondition(); void ContentViewCondition(); void CreateCacheRequest();
+  [return: MarshalAs(UnmanagedType.IUnknown)] object CreateTrueCondition();
 }
-# The live setting of the element named `$name` that has one, else of the
-# first so named: a label and its region can share a name.
+
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IHmElement {
+  void SetFocus(); void GetRuntimeId(); void FindFirst();
+  IHmElementArray FindAll(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
+  void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+  [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int property);
+}
+
+[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IHmElementArray {
+  int Length { get; }
+  IHmElement GetElement(int index);
+}
+
+public static class HmLive {
+  const int Name = 30005, Live = 30135, Descendants = 4;
+  // The LiveSetting of every element under the window named `name`.
+  public static int[] Named(IntPtr hwnd, string name) {
+    var type = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+    var uia = (IHmAutomation)Activator.CreateInstance(type);
+    var all = uia.ElementFromHandle(hwnd).FindAll(Descendants, uia.CreateTrueCondition());
+    var found = new List<int>();
+    for (int i = 0; i < all.Length; i++) {
+      var e = all.GetElement(i);
+      if (Convert.ToString(e.GetCurrentPropertyValue(Name)) == name) {
+        found.Add(Convert.ToInt32(e.GetCurrentPropertyValue(Live)));
+      }
+    }
+    return found.ToArray();
+  }
+}
+"@
+# The live setting, as a word, of the element named `$name` in the window
+# `$h` that has one, else of the first so named (a label and its region can
+# share a name); "missing" when none is so named.
 function Live-Named($h, [string]$name) {
-  $seen = @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq $name) { $e } } catch {} })
-  if ($seen.Count -eq 0) { return "missing" }
-  $said = @($seen | ForEach-Object { Live-Of $_ })
+  try { $values = @([HmLive]::Named([IntPtr]$h.Current.NativeWindowHandle, $name)) } catch { return "unreadable ($($_.Exception.Message))" }
+  if ($values.Count -eq 0) { return "missing" }
+  $said = @($values | ForEach-Object { switch ($_) { 0 { "off" } 1 { "polite" } 2 { "assertive" } default { "unknown ($_)" } } })
   $set = @($said | Where-Object { $_ -in @("polite", "assertive") })
   if ($set.Count) { $set[0] } else { $said[0] }
 }
@@ -382,7 +424,12 @@ function Run-Proofs {
     Start-Shell "memory"
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     [void](Wait-Until "the Home page's cards" { Status-Card $hm } 15)
-    $m1 = Sample "Home open (fixture engine)"
+    $m0 = Sample "Home open (fixture engine), first"
+    # One round to About and back before the first measure, so the growth
+    # counts Home's reopenings, not About's first drawing.
+    Open-Page $hm "About"; Open-Page $hm "Home"; [void](Wait-Until "the Home page's cards" { Status-Card $hm } 15)
+    Mouse-Away; Start-Sleep -Seconds 2
+    $m1 = Sample "Home open (fixture engine), after About once"
     for ($i = 0; $i -lt 5; $i++) { Open-Page $hm "About"; Open-Page $hm "Home"; [void](Wait-Until "the Home page's cards" { Status-Card $hm } 15) }
     Mouse-Away; Start-Sleep -Seconds 2
     $m2 = Sample "Home open after five reopenings"
@@ -390,11 +437,11 @@ function Run-Proofs {
     $m3 = Sample "About open (Home left)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     $m4 = Sample "window closed, 5 s after"
-    foreach ($m in @($m1, $m2, $m3, $m4)) { [void]$report.memory.Add($m) }
-    $over = @($m1, $m2, $m3 | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $HM_MEMORY_OPEN_MB })
+    foreach ($m in @($m0, $m1, $m2, $m3, $m4)) { [void]$report.memory.Add($m) }
+    $over = @($m0, $m1, $m2, $m3 | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $HM_MEMORY_OPEN_MB })
     $growth = if ($null -ne $m1.privateWorkingSetMb -and $null -ne $m2.privateWorkingSetMb) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     Check-All "memory" "Memory: Home open, after reopening it five times, on another page, the window closed" ([ordered]@{
-      "at most $HM_MEMORY_OPEN_MB MB private working set with the window open" = @(($over.Count -eq 0), (($m1, $m2, $m3 | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB" }) -join "; "))
+      "at most $HM_MEMORY_OPEN_MB MB private working set with the window open" = @(($over.Count -eq 0), (($m0, $m1, $m2, $m3 | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB" }) -join "; "))
       "five reopenings added at most $HM_MEMORY_GROWTH_MB MB" = @(($null -ne $growth -and $growth -le $HM_MEMORY_GROWTH_MB), "$growth MB")
       "at most $HM_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m4.privateWorkingSetMb -and $m4.privateWorkingSetMb -le $HM_MEMORY_CLOSED_MB), "$($m4.privateWorkingSetMb) MB")
       "the window was gone after Close" = (-not $m4.windowExists)
@@ -421,8 +468,7 @@ function Run-Proofs {
     # Then for five seconds more, the page's other reads coming in.
     $until = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $until) { $ms = [W]::Answers($hr, 2000); $asks++; if ($ms -lt 0) { $hung++ } elseif ($ms -gt $slowest) { $slowest = $ms }; Start-Sleep -Milliseconds 250 }
-    $banner = Find-El $hr $HM_BANNER "Group"
-    $bannerLive = Live-Of $banner
+    $bannerLive = Live-Named $hr $HM_BANNER
     $placeholder = Has-Text $hr $HM_PLACEHOLDER
     $waiting = @($HM_BUTTONS | Where-Object { $e = Btn $hr $_; $e -and -not $e.Current.IsEnabled }).Count
     Mouse-Away
@@ -438,7 +484,7 @@ function Run-Proofs {
     Check-All "real-engine" "On the real engine: the page answers while the window keeps answering Windows, the banner, the empty card with its buttons waiting, Get a model by keyboard" ([ordered]@{
       "the page showed its cards within 60 s" = @([bool]$card, $(if ($card) { "'$cardName'" } else { "no Status card" }))
       "the window answered Windows every time it was asked" = @(($hung -eq 0), "$asks asks, $hung not answered within 2 s, the slowest $slowest ms")
-      "the '$HM_BANNER' banner, assertive (a fresh data folder has no model)" = @(([bool]$banner -and $bannerLive -eq "assertive"), $bannerLive)
+      "the '$HM_BANNER' banner, assertive (a fresh data folder has no model)" = @(($bannerLive -eq "assertive"), $bannerLive)
       "the transcript card shows its placeholder" = $placeholder
       "Insert, Copy and Clear wait with nothing to insert" = @(($waiting -eq 3), "$waiting of 3 disabled")
       "Enter on Get a model (reached by Tab) opened Models & language" = @($models, ($f -join " > "))
@@ -592,7 +638,12 @@ function Run-Look {
     }
     $native = To-Dict (Get-Content -Raw $nf | ConvertFrom-Json)
     $todayBoxes = To-Dict $g.boxes
-    $result = Compare-Boxes $native $todayBoxes $fac $Height
+    # The date chip's right edge is left out: the narrow no-break space
+    # before AM or PM (U+202F, today's `Intl.DateTimeFormat` and
+    # `format_date_time`) is drawn from a fallback font on the runner, which
+    # WebView2 and Slint pick differently (today's is about 1.4 px wider at
+    # 11 px). Its other three edges are compared.
+    $result = Compare-Boxes $native $todayBoxes $fac $Height @{ "chip 3" = @(0, 1, 3) }
     $report.look["boxes-$scene-$pct"] = $result
     $worst[$scene] = "$($result.worstDevicePx) ($($result.worstBox))"
     Box-Check $id $title $result $expected
