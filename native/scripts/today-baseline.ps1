@@ -9,7 +9,8 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens and the History scenes
+#                                 screens, the History scenes, the
+#                                 Appearance scenes and the Your data scenes
 #                                 (gallery/web/frame-capture.mjs)
 #   <Out>\frame\today-125         the History scenes only
 #
@@ -84,9 +85,7 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
   With-App $exe {
-    # The Your data page too (frame-capture.mjs --your-data), at 100 and 150
-    # percent (not under --only-history); its failure fails only its look.
-    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures --your-data @extra
+    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }
 }
@@ -96,13 +95,13 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates)
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance", "--your-data")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates)
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance", "--your-data")
 
 # 125%, the History page only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"

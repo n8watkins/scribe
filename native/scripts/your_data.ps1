@@ -286,7 +286,7 @@ function Run-Look {
   # The baseline pictures today's page at 100 and 150 percent only (the
   # 125 percent capture is History's alone); at 125 there is no look.
   if (-not (Test-Path $todayDir) -and $pct -eq 125) { Note "no picture of today's page at 125%: the baseline takes them at 100 and 150 percent"; return }
-  $failedFile = Join-Path $todayDir "capture-failed.txt"
+  $failedFile = Join-Path $todayDir "capture-error.txt"
   if (Test-Path $failedFile) {
     $why = (Get-Content -Raw $failedFile).Trim()
     Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" "fail" "today's page could not be pictured: $why"

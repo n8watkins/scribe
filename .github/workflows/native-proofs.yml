@@ -70,6 +70,7 @@ env:
   NATIVE_PAGES: |
     history
     general
+    appearance
     your_data
 
   # Rust caches are saved from main only, one per system for all the native
@@ -452,7 +453,7 @@ jobs:
   # percent (<page>.ps1 -Look, report-only so every scale is drawn, its
   # checks gating after: each picture there, every box within a device
   # pixel). A page runs when its own files change (with or without the lines
-# that wire it in), and on anything shared.
+  # that wire it in), and on anything shared.
   page:
     name: Native proofs, ${{ matrix.page }} page (Windows)
     needs: [changes, build, shell, baseline]

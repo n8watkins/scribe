@@ -150,19 +150,21 @@ export component FlowText {
     }
 }
 
-// `.section-heading.compact`: a 13 px bold title with its 16 px icon.
+// `.section-heading.compact`: a 13 px bold title with its 16 px icon (15 px
+// on a few cards, `icon-size`).
 export component SectionHeading {
     in property <string> title;
     in property <IconName> icon: IconName.none;
+    in property <length> icon-size: 16px;
     in property <length> font-size: 13px;
     height: root.font-size * 1.25;
-    preferred-width: (root.icon == IconName.none ? 0px : 22px) + label.preferred-width;
+    preferred-width: (root.icon == IconName.none ? 0px : root.icon-size + 6px) + label.preferred-width;
     HorizontalLayout {
         spacing: 6px;
         if root.icon != IconName.none: Icon {
             y: (parent.height - self.height) / 2;
             name: root.icon;
-            size: 16px;
+            size: root.icon-size;
             colorize: Theme.p.text;
         }
         label := Label {
@@ -181,6 +183,7 @@ export component SectionHeading {
 export component Card {
     in property <string> title;
     in property <IconName> icon: IconName.none;
+    in property <length> icon-size: 16px;
     in property <length> inset: 10px;
     in property <length> spacing: 6px;
     // The Compact window (`@media (max-height: 660px)`): 8 px of padding
@@ -217,6 +220,7 @@ export component Card {
             SectionHeading {
                 title: root.title;
                 icon: root.icon;
+                icon-size: root.icon-size;
             }
         }
         VerticalLayout {

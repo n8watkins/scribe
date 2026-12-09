@@ -3262,8 +3262,10 @@ mod live_check_end_to_end {
             "lost after {} ms",
             error.1
         );
-        assert_eq!(bench.notifications(), ["Scribe lost your microphone"]);
+        // The notification follows the cue on the dictation worker: wait for
+        // the worker to finish before reading it.
         bench.wait_idle(3_000);
+        assert_eq!(bench.notifications(), ["Scribe lost your microphone"]);
     }
 
     /// Two quick presses on a watched microphone that sends nothing yet:

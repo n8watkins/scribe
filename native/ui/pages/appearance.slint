@@ -1,0 +1,579 @@
+// The Appearance page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `AppearancePage` (app/src/views/pages.tsx), a stack (`.stack`) of the
+// "Color theme" card (`ThemesView`, views/Themes.tsx) over a two-column
+// grid (`.view-grid`) of the "Pill colors" card (`PillColorSettings`,
+// views/Settings.tsx) and the "Window size" card (`WindowSizeSettings`,
+// views/DataPrivacy.tsx), built from the kit.
+//
+// The page draws what `AppearanceData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/appearance/
+// show.rs`, `window.rs`) fills it. A theme picked here is saved, and the
+// window follows the engine's settings event: the page never paints the
+// window itself.
+//
+// The cards are 8 px apart (6 px in Compact); a window 880 px wide or less
+// puts the two lower cards one under the other (`@media (max-width:
+// 880px)`); a Large window (1280 x 840 or more) has thicker theme cards.
+// When they do not fit, the page scrolls with today's bar in the frame's
+// 10 px gutter, as General's does.
+import {
+    Theme, IconName, Card, SettingRow, InlineNotice, NoticeKind, Button, ButtonKind,
+    ScrollArea, ThemeCard, ColorField, Label, WrapLabel, Pressable, FocusRing,
+} from "../kit/kit.slint";
+
+// A theme card: today's key, name, line and five swatches.
+export struct AppearanceTheme {
+    key: string,
+    name: string,
+    description: string,
+    swatches: [color],
+    active: bool,
+    enabled: bool,
+}
+
+// A window size preset.
+export struct AppearancePreset {
+    id: string,
+    label: string,
+    size: string,
+    active: bool,
+}
+
+// The page's eight color fields: the custom theme's five, the pill's three.
+export enum AppearanceField {
+    background, surface, accent, text, muted, pill-normal, pill-note, pill-background,
+}
+
+export global AppearanceData {
+    // The six preset cards and Custom, in today's order.
+    in property <[AppearanceTheme]> themes;
+    // Custom is chosen: its five colors show under the cards.
+    in property <bool> custom-open;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+
+    // Each color field: its color, the code its palette shows (typed into,
+    // so both ways), and whether that code is no color yet; a custom
+    // color's stored code, beside it on the page.
+    in property <color> background;
+    in-out property <string> background-hex;
+    in property <string> background-code;
+    in property <bool> background-invalid;
+    in property <color> surface;
+    in-out property <string> surface-hex;
+    in property <string> surface-code;
+    in property <bool> surface-invalid;
+    in property <color> accent;
+    in-out property <string> accent-hex;
+    in property <string> accent-code;
+    in property <bool> accent-invalid;
+    in property <color> text;
+    in-out property <string> text-hex;
+    in property <string> text-code;
+    in property <bool> text-invalid;
+    in property <color> muted;
+    in-out property <string> muted-hex;
+    in property <string> muted-code;
+    in property <bool> muted-invalid;
+    in property <color> pill-normal;
+    in-out property <string> pill-normal-hex;
+    in property <bool> pill-normal-invalid;
+    in property <color> pill-note;
+    in-out property <string> pill-note-hex;
+    in property <bool> pill-note-invalid;
+    in property <color> pill-background;
+    in-out property <string> pill-background-hex;
+    in property <bool> pill-background-invalid;
+
+    // "Window size": the line with the size now, the presets, Keep the
+    // current size ("Saving..." while it saves) and the card's own error.
+    in property <string> size-hint;
+    in property <[AppearancePreset]> presets;
+    in property <bool> window-busy;
+    in property <bool> keep-enabled;
+    in property <string> keep-label: "Keep the current size";
+    in property <string> window-error;
+
+    callback pick-theme(string);
+    callback color-edited(AppearanceField, string);
+    callback color-picked(AppearanceField, color);
+    // A color's palette opened or closed.
+    callback palette(AppearanceField);
+    callback retry();
+    callback preset(string);
+    callback keep-size();
+    callback window-retry();
+    // The window's size in logical pixels, each time it changes.
+    callback resized(int, int);
+}
+
+// A muted paragraph (`p.muted`), read by a screen reader as today's is.
+component Hint inherits WrapLabel {
+    color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// The code beside a custom color (`.custom-theme-field-input code`): the
+// global `code` chip (7 x 9 px padding, the accent-soft border) in 12 px
+// monospace capitals, on one line.
+component CodeChip {
+    in property <string> text;
+    property <length> line: 12px * Theme.line-height;
+    preferred-height: 2 * (7px + Theme.hairline) + self.line;
+    preferred-width: 2 * (9px + Theme.hairline) + code.preferred-width;
+    min-width: self.preferred-width;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 6px;
+        border-color: Theme.p.accent-soft;
+        background: Theme.inset(0.45);
+    }
+    code := Text {
+        x: 9px + Theme.hairline;
+        y: (parent.height - self.height) / 2;
+        height: root.line;
+        vertical-alignment: center;
+        text: root.text.to-uppercase();
+        font-family: Theme.mono-family;
+        font-size: 12px;
+        letter-spacing: 0.3px;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+}
+
+// One of the custom theme's colors (`.custom-theme-field`): its name over
+// the color field and its code, in a bordered box.
+component CustomField {
+    in property <string> label;
+    in property <AppearanceField> field;
+    in property <color> value;
+    in-out property <string> hex;
+    in property <string> code;
+    in property <bool> invalid;
+    preferred-height: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + 2 * (7px + Theme.hairline) + 12px * Theme.line-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 8px;
+        border-color: Theme.p.border;
+        background: Theme.inset(0.32);
+    }
+    VerticalLayout {
+        padding: 10px + Theme.hairline;
+        spacing: 5px;
+        Label {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.p.text-secondary;
+        }
+        // Today's color input and its code side by side, 8 px apart, the
+        // input taking the rest of the width.
+        HorizontalLayout {
+            spacing: 8px;
+            ColorField {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                boxed: true;
+                label: root.label + " color";
+                value: root.value;
+                hex <=> root.hex;
+                invalid: root.invalid;
+                edited(t) => {
+                    AppearanceData.color-edited(root.field, t);
+                }
+                picked(c) => {
+                    AppearanceData.color-picked(root.field, c);
+                }
+                opened => {
+                    AppearanceData.palette(root.field);
+                }
+                closed => {
+                    AppearanceData.palette(root.field);
+                }
+            }
+            CodeChip {
+                text: root.code;
+            }
+        }
+    }
+}
+
+// One of the pill's colors: a setting row with its color field at the right.
+component PillSetting inherits SettingRow {
+    in property <AppearanceField> field;
+    in property <string> field-label;
+    in property <color> value;
+    in-out property <string> hex;
+    in property <bool> invalid;
+    ColorField {
+        boxed: true;
+        label: root.field-label;
+        value: root.value;
+        hex <=> root.hex;
+        invalid: root.invalid;
+        edited(t) => {
+            AppearanceData.color-edited(root.field, t);
+        }
+        picked(c) => {
+            AppearanceData.color-picked(root.field, c);
+        }
+        opened => {
+            AppearanceData.palette(root.field);
+        }
+        closed => {
+            AppearanceData.palette(root.field);
+        }
+    }
+}
+
+// `.window-preset`: a size's name over its numbers; the one the window is at
+// has the accent border and ring.
+component SizePreset {
+    in property <string> label;
+    in property <string> size;
+    in property <bool> active;
+    in property <bool> enabled <=> press.enabled;
+    callback clicked <=> press.clicked;
+    accessible-role: radio-button;
+    accessible-label: root.label + " " + root.size;
+    accessible-checked: root.active;
+    accessible-checkable: true;
+    accessible-action-default => { press.clicked(); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        // `box-shadow: 0 0 0 1px var(--scribe-accent)`.
+        if root.active: Rectangle {
+            x: -1px;
+            y: -1px;
+            width: parent.width + 2px;
+            height: parent.height + 2px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.dim(Theme.p.accent, root.enabled);
+        }
+        Rectangle {
+            border-width: Theme.hairline;
+            border-radius: 7px;
+            border-color: Theme.dim(root.active ? Theme.p.accent : press.hovered && root.enabled ? Theme.p.accent-soft : Theme.p.border, root.enabled);
+            background: Theme.inset(0.32);
+            animate border-color { duration: Theme.quick; easing: ease; }
+        }
+        VerticalLayout {
+            padding-top: 7px + Theme.hairline;
+            padding-bottom: 7px + Theme.hairline;
+            padding-left: 8px + Theme.hairline;
+            padding-right: 8px + Theme.hairline;
+            spacing: 1px;
+            Label {
+                text: root.label;
+                font-weight: Theme.weight-strong;
+                color: Theme.dim(Theme.p.text, root.enabled);
+            }
+            Label {
+                text: root.size;
+                font-size: 11.5px;
+                color: Theme.dim(Theme.p.text-muted, root.enabled);
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: 7px;
+        }
+    }
+}
+
+// The "Color theme" card: the line about it, the theme cards in a grid of
+// columns at least 165 px wide (`repeat(auto-fill, minmax(165px, 1fr))`, 6
+// px apart), and with Custom chosen its five colors under them.
+component ThemeCardList inherits Card {
+    in property <bool> large;
+    title: "Color theme";
+    icon: IconName.palette;
+    icon-size: 15px;
+    VerticalLayout {
+        Hint {
+            text: "For this window. The floating pill has its own colors below.";
+        }
+        // The line's 2 px margin and the grid's 6 px, which collapse to 6.
+        Rectangle {
+            height: 6px;
+        }
+        grid := Rectangle {
+            property <int> columns: max(1, floor((self.width + 6px) / 171px));
+            property <length> column: (self.width - (self.columns - 1) * 6px) / self.columns;
+            property <int> rows: ceil(AppearanceData.themes.length / self.columns);
+            // A `ThemeCard`'s height: its padding and border, the strip, the
+            // gap, the name's line and the description's.
+            property <length> card: 2 * ((root.large ? 11px : 8px) + Theme.hairline) + (root.large ? 20px : 12px) + (root.large ? 9px : 7px) + (root.large ? 14px : 13px) * Theme.line-height + 2px + 11.5px * 1.35;
+            height: self.rows * self.card + (self.rows - 1) * 6px;
+            for theme[i] in AppearanceData.themes: ThemeCard {
+                x: Math.mod(i, grid.columns) * (grid.column + 6px);
+                y: floor(i / grid.columns) * (grid.card + 6px);
+                width: grid.column;
+                height: grid.card;
+                name: theme.name;
+                description: theme.description;
+                swatches: theme.swatches;
+                active: theme.active;
+                enabled: theme.enabled;
+                large: root.large;
+                clicked => {
+                    AppearanceData.pick-theme(theme.key);
+                }
+            }
+        }
+        if AppearanceData.custom-open: VerticalLayout {
+            // The hint's margin: 8 px above, 4 px under it.
+            padding-top: 8px;
+            spacing: 4px;
+            Hint {
+                text: "Pick a background, surface, accent, text, and muted-text color. The rest of the palette (borders, secondary text, glows) is derived to match.";
+            }
+            // `repeat(auto-fit, minmax(160px, 1fr))`, 8 px apart: as many
+            // columns as fit, at most five.
+            fields := Rectangle {
+                property <int> columns: max(1, min(5, floor((self.width + 8px) / 168px)));
+                property <length> column: (self.width - (self.columns - 1) * 8px) / self.columns;
+                property <length> field: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + 2 * (7px + Theme.hairline) + 12px * Theme.line-height;
+                property <int> rows: ceil(5 / self.columns);
+                height: self.rows * self.field + (self.rows - 1) * 8px;
+                CustomField {
+                    x: 0;
+                    y: 0;
+                    width: fields.column;
+                    height: fields.field;
+                    label: "Background";
+                    field: AppearanceField.background;
+                    value: AppearanceData.background;
+                    hex <=> AppearanceData.background-hex;
+                    code: AppearanceData.background-code;
+                    invalid: AppearanceData.background-invalid;
+                }
+                CustomField {
+                    x: Math.mod(1, fields.columns) * (fields.column + 8px);
+                    y: floor(1 / fields.columns) * (fields.field + 8px);
+                    width: fields.column;
+                    height: fields.field;
+                    label: "Surface";
+                    field: AppearanceField.surface;
+                    value: AppearanceData.surface;
+                    hex <=> AppearanceData.surface-hex;
+                    code: AppearanceData.surface-code;
+                    invalid: AppearanceData.surface-invalid;
+                }
+                CustomField {
+                    x: Math.mod(2, fields.columns) * (fields.column + 8px);
+                    y: floor(2 / fields.columns) * (fields.field + 8px);
+                    width: fields.column;
+                    height: fields.field;
+                    label: "Accent";
+                    field: AppearanceField.accent;
+                    value: AppearanceData.accent;
+                    hex <=> AppearanceData.accent-hex;
+                    code: AppearanceData.accent-code;
+                    invalid: AppearanceData.accent-invalid;
+                }
+                CustomField {
+                    x: Math.mod(3, fields.columns) * (fields.column + 8px);
+                    y: floor(3 / fields.columns) * (fields.field + 8px);
+                    width: fields.column;
+                    height: fields.field;
+                    label: "Text";
+                    field: AppearanceField.text;
+                    value: AppearanceData.text;
+                    hex <=> AppearanceData.text-hex;
+                    code: AppearanceData.text-code;
+                    invalid: AppearanceData.text-invalid;
+                }
+                CustomField {
+                    x: Math.mod(4, fields.columns) * (fields.column + 8px);
+                    y: floor(4 / fields.columns) * (fields.field + 8px);
+                    width: fields.column;
+                    height: fields.field;
+                    label: "Muted text";
+                    field: AppearanceField.muted;
+                    value: AppearanceData.muted;
+                    hex <=> AppearanceData.muted-hex;
+                    code: AppearanceData.muted-code;
+                    invalid: AppearanceData.muted-invalid;
+                }
+            }
+        }
+    }
+}
+
+component PillCard inherits Card {
+    title: "Pill colors";
+    icon: IconName.palette;
+    PillSetting {
+        compact: root.compact;
+        label: "Pill color";
+        description: "Waveform and dot color while you dictate.";
+        field: AppearanceField.pill-normal;
+        field-label: "Pill color";
+        value: AppearanceData.pill-normal;
+        hex <=> AppearanceData.pill-normal-hex;
+        invalid: AppearanceData.pill-normal-invalid;
+    }
+    PillSetting {
+        compact: root.compact;
+        label: "Note pill color";
+        description: "Waveform and dot color while you take a note.";
+        field: AppearanceField.pill-note;
+        field-label: "Note pill color";
+        value: AppearanceData.pill-note;
+        hex <=> AppearanceData.pill-note-hex;
+        invalid: AppearanceData.pill-note-invalid;
+    }
+    PillSetting {
+        compact: root.compact;
+        label: "Pill background";
+        description: "Background color of the pill.";
+        field: AppearanceField.pill-background;
+        field-label: "Pill background color";
+        value: AppearanceData.pill-background;
+        hex <=> AppearanceData.pill-background-hex;
+        invalid: AppearanceData.pill-background-invalid;
+    }
+}
+
+component WindowSizeCard inherits Card {
+    title: "Window size";
+    icon: IconName.maximize;
+    Hint {
+        text: AppearanceData.size-hint;
+    }
+    // Three columns, 6 px apart; a preset's 7 px of padding, its name on a
+    // 13 px line of 1.45, a 1 px gap and its numbers on an 11.5 px line.
+    presets := Rectangle {
+        property <length> column: (self.width - 2 * 6px) / 3;
+        height: 2 * (7px + Theme.hairline) + 13px * Theme.line-height + 1px + 11.5px * Theme.line-height;
+        for preset[i] in AppearanceData.presets: SizePreset {
+            x: i * (presets.column + 6px);
+            y: 0;
+            width: presets.column;
+            height: presets.height;
+            label: preset.label;
+            size: preset.size;
+            active: preset.active;
+            enabled: !AppearanceData.window-busy;
+            clicked => {
+                AppearanceData.preset(preset.id);
+            }
+        }
+    }
+    Button {
+        text: AppearanceData.keep-label;
+        icon: IconName.maximize;
+        kind: ButtonKind.ghost;
+        stretch: true;
+        enabled: AppearanceData.keep-enabled;
+        clicked => {
+            AppearanceData.keep-size();
+        }
+    }
+    if AppearanceData.window-error != "": InlineNotice {
+        kind: NoticeKind.error;
+        text: AppearanceData.window-error;
+        Button {
+            text: "Refresh";
+            kind: ButtonKind.compact;
+            clicked => {
+                AppearanceData.window-retry();
+            }
+        }
+    }
+}
+
+export component AppearancePage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    // The window's size: the "Now" of the size line, and the Large window's
+    // thicker theme cards (`@media (min-width: 1280px) and (min-height:
+    // 840px)`).
+    in property <length> window-width;
+    in property <length> window-height;
+    property <bool> large: root.window-width >= 1280px && root.window-height >= 840px;
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: AppearanceData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> card-width: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <length> lower-y: root.top + themes.preferred-height + root.gap;
+    property <length> row-height: max(pill.preferred-height, size.preferred-height);
+    property <length> content: root.lower-y + (root.narrow ? pill.preferred-height + root.gap + size.preferred-height : root.row-height);
+
+    function report-size() {
+        AppearanceData.resized(round(root.window-width / 1px), round(root.window-height / 1px));
+    }
+    init => {
+        root.report-size();
+    }
+    changed window-width => {
+        root.report-size();
+    }
+    changed window-height => {
+        root.report-size();
+    }
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding (16 px left and right, the bar in the right padding's
+    // 10 px gutter, to the window's bottom and up to the top bar), so the
+    // cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: AppearanceData.error != "";
+            kind: NoticeKind.error;
+            text: AppearanceData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    AppearanceData.retry();
+                }
+            }
+        }
+        themes := ThemeCardList {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+            large: root.large;
+        }
+        pill := PillCard {
+            x: root.left;
+            y: root.above + root.lower-y;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row-height;
+            compact: root.compact;
+        }
+        size := WindowSizeCard {
+            x: root.left + (root.narrow ? 0px : root.card-width + root.gap);
+            y: root.above + root.lower-y + (root.narrow ? pill.preferred-height + root.gap : 0px);
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row-height;
+            compact: root.compact;
+        }
+    }
+}
