@@ -272,7 +272,7 @@ function Run-Look {
       return
     }
     # frame-capture.mjs writes why it could not capture the page.
-    $why = Join-Path $todayDir "capture-error.txt"
+    $why = Join-Path $todayDir "capture-failed.txt"
     Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
     return
   }
