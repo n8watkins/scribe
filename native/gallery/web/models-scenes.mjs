@@ -99,7 +99,13 @@ export async function geometry(page) {
       scroll: box(document.querySelector("main .model-scroll")),
       rows,
       languageSelect: box(document.querySelector('main .settings-row[data-setting="Language"] select')),
-      gpuSelect: box(document.querySelector("main .control-grid.single select")),
+      gpuSelect: box(titled("GPU acceleration")?.querySelector("select") ?? null),
+      // The catalog's first line ("Downloads go to ...").
+      hint: box(document.querySelector("main .vocab-hint")),
+      // The catalog's "Show" filter (its card has no `data-setting`).
+      showSelect: box(cards.find((c) => c.querySelector(".accordion-toggle"))?.querySelector("select") ?? null),
+      // The active model's "Active" pill in its row.
+      activePill: box(document.querySelector("main .model-row .pill.selected")),
       modelRows: [...document.querySelectorAll("main .model-row")].map((row) => ({
         // The name is the first text in its `strong` ("Recommended" follows).
         name: (row.querySelector(".model-row-main strong")?.childNodes[0]?.textContent ?? "").trim(),

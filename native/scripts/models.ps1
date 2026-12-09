@@ -441,6 +441,9 @@ $BOX_TABLE = @(
   , @("row Use GPU acceleration", "Use GPU acceleration", 0, { param($g) $g.rows.'Use GPU acceleration' })
   , @("select Language", "Language", "Combobox", { param($g) $g.languageSelect })
   , @("select Graphics card", "Graphics card", "Combobox", { param($g) $g.gpuSelect })
+  , @("line Downloads go to", "Downloads go to Scribe's models folder on this computer and work offline after that.", 0, { param($g) $g.hint })
+  , @("select Show", "Show", "Combobox", { param($g) $g.showSelect })
+  , @("badge Active", "Active", 0, { param($g) $g.activePill }, "scroll")
 )
 # The catalog's rows, by the models' names (the fixture's catalog, which is
 # the mock's), compared in the catalog scene.
@@ -526,7 +529,8 @@ function Run-Look {
     $readScenes++
     $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
     $entries = New-Object System.Collections.ArrayList
-    foreach ($e in $BOX_TABLE) { [void]$entries.Add(@($e[0], $e[1], $e[2], (& ($e[3]) $g), $null)) }
+    # A fifth item names the scrolling box the part must lie inside.
+    foreach ($e in $BOX_TABLE) { [void]$entries.Add(@($e[0], $e[1], $e[2], (& ($e[3]) $g), $(if ($e.Count -gt 4) { $g.($e[4]) }))) }
     if ($scene -eq "catalog") {
       foreach ($name in $CATALOG_NAMES) {
         $t = @($g.modelRows | Where-Object { $_.name -eq $name }) | Select-Object -First 1

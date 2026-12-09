@@ -327,6 +327,9 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
         "Translate to English",
         "Use GPU acceleration",
         "Graphics card",
+        "Show",
+        "Active",
+        "Downloads go to Scribe's models folder on this computer and work offline after that.",
     ]
     .map(str::to_owned)
     .to_vec();

@@ -358,7 +358,10 @@ component ModelRowItem {
                 label: "Downloading " + root.item.name;
             }
         }
+        // Today's status and actions columns are `auto`: as wide as what is
+        // in them, the name column taking the rest.
         if root.item.selected || root.item.pill != "": HorizontalLayout {
+            horizontal-stretch: 0;
             spacing: 6px;
             alignment: end;
             if root.item.selected: VerticalLayout {
@@ -378,6 +381,7 @@ component ModelRowItem {
             }
         }
         if root.has-actions: HorizontalLayout {
+            horizontal-stretch: 0;
             spacing: 6px;
             alignment: end;
             if root.item.show-download: VerticalLayout {
@@ -555,50 +559,59 @@ component ModelsCard inherits Card {
             }
         }
     }
-    HorizontalLayout {
-        spacing: 8px;
-        SummaryTile {
-            horizontal-stretch: 1;
-            label: "ACTIVE MODEL";
-            accessible-label: "Active model";
-            value: ModelsData.active-name;
-            line: ModelsData.engine-line;
-        }
-        SummaryTile {
-            horizontal-stretch: 1;
-            label: "STORAGE USED";
-            accessible-label: "Storage used";
-            value: ModelsData.storage;
-            line: ModelsData.storage-count;
-        }
-    }
-    if ModelsData.keep-shown: MoreRow {
-        compact: root.compact;
-        label: "Keep the speech model loaded";
-        words: ModelsData.keep-caveat;
-        opened-more => {
-            keep.focus();
-        }
-        keep := Toggle {
-            label: "Keep the speech model loaded";
-            checked <=> ModelsData.keep-on;
-            enabled: ModelsData.keep-enabled;
-            toggled(on) => {
-                ModelsData.keep-loaded(on);
+    // Today's card is a block, not a grid: the tiles and the rows below
+    // them meet with no gap.
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            spacing: 8px;
+            // `flex: 1 1 200px`: both tiles grow from the same 200 px, so they
+            // share the width equally whatever their words.
+            SummaryTile {
+                horizontal-stretch: 1;
+                preferred-width: 200px;
+                label: "ACTIVE MODEL";
+                accessible-label: "Active model";
+                value: ModelsData.active-name;
+                line: ModelsData.engine-line;
+            }
+            SummaryTile {
+                horizontal-stretch: 1;
+                preferred-width: 200px;
+                label: "STORAGE USED";
+                accessible-label: "Storage used";
+                value: ModelsData.storage;
+                line: ModelsData.storage-count;
             }
         }
-    }
-    if ModelsData.unload-shown: SettingRow {
-        compact: root.compact;
-        label: "Unload the model after";
-        description: "How long after your last dictation the model stays ready before it is unloaded.";
-        DropDown {
+        if ModelsData.keep-shown: MoreRow {
+            compact: root.compact;
+            label: "Keep the speech model loaded";
+            words: ModelsData.keep-caveat;
+            opened-more => {
+                keep.focus();
+            }
+            keep := Toggle {
+                label: "Keep the speech model loaded";
+                checked <=> ModelsData.keep-on;
+                enabled: ModelsData.keep-enabled;
+                toggled(on) => {
+                    ModelsData.keep-loaded(on);
+                }
+            }
+        }
+        if ModelsData.unload-shown: SettingRow {
+            compact: root.compact;
             label: "Unload the model after";
-            options: ModelsData.unload-options;
-            current <=> ModelsData.unload-index;
-            enabled: !ModelsData.saving;
-            selected(index) => {
-                ModelsData.unload(index);
+            description: "How long after your last dictation the model stays ready before it is unloaded.";
+            DropDown {
+                label: "Unload the model after";
+                options: ModelsData.unload-options;
+                current <=> ModelsData.unload-index;
+                enabled: !ModelsData.saving;
+                selected(index) => {
+                    ModelsData.unload(index);
+                }
             }
         }
     }
@@ -731,8 +744,12 @@ component CatalogCard inherits Card {
                     accessible-item-count: ModelsData.rows.length;
                     // A control the keyboard reaches below the box: Slint
                     // scrolls it into view (`native/tests/models.rs`).
+                    // The scroll area's own width less its bar's gutter
+                    // (`scrollbar-gutter: stable`): `parent` here is the
+                    // ScrollArea, not the Flickable it puts its children in.
                     list := VerticalLayout {
-                        width: parent.width;
+                        x: 0;
+                        width: box.width - Theme.scrollbar;
                         for row[index] in ModelsData.rows: ModelRowItem {
                             item: row;
                             last: index == ModelsData.rows.length - 1;
@@ -836,19 +853,22 @@ component GpuCard inherits Card {
         }
     }
     HorizontalLayout {
+        // A `<p>` in the card's grid: the browser's 1em (13 px) margin above
+        // and below adds to the grid's gap, and the line wraps (the icon
+        // centered on it, `align-items: center`).
+        padding-top: 13px;
+        padding-bottom: 13px;
         spacing: 6px;
-        alignment: start;
         Icon {
             y: (parent.height - self.height) / 2;
             name: IconName.cpu;
             size: 14px;
             colorize: Theme.p.text-muted;
         }
-        Label {
+        SpokenLabel {
+            horizontal-stretch: 1;
             text: ModelsData.gpu-line;
             color: Theme.p.text-muted;
-            accessible-role: text;
-            accessible-label: self.text;
         }
     }
     if ModelsData.gpu-devices.length > 1: VerticalLayout {
