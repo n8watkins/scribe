@@ -117,6 +117,18 @@ fn a_failed_copy_says_why_until_the_next_one() {
     let round = model.copy_round;
     model.copied(round, Err(CommandError::new("db_locked", "")));
     assert_eq!(model.error.as_deref(), Some("db_locked"));
+    // A code today maps shows its friendly text, not the engine's words.
+    model.begin_copy().unwrap();
+    let round = model.copy_round;
+    model.copied(
+        round,
+        Err(CommandError::new("app_database_error", "disk I/O error")),
+    );
+    assert_eq!(
+        model.error.as_deref(),
+        crate::friendly_error::friendly_text("app_database_error")
+    );
+    assert_ne!(model.error.as_deref(), Some("disk I/O error"));
 }
 
 #[test]
@@ -253,6 +265,89 @@ fn a_held_clipboard_does_not_hold_up_the_page() {
     release.send(()).unwrap();
     page.wait_idle();
     assert_eq!(page.model().copy, CopyState::Copied);
+}
+
+/// The fixture engine whose next diagnostics read and next clipboard write
+/// panic, as an engine bug would.
+struct Panicky {
+    fixture: FixtureAbout,
+    diagnostics: std::sync::atomic::AtomicBool,
+    copy: std::sync::atomic::AtomicBool,
+}
+
+impl super::engine::AboutEngine for Panicky {
+    fn version(&self) -> String {
+        self.fixture.version()
+    }
+    fn changelog(&self) -> String {
+        self.fixture.changelog()
+    }
+    fn diagnostics(&self) -> Result<String, CommandError> {
+        if self
+            .diagnostics
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("an engine bug in diagnostics");
+        }
+        self.fixture.diagnostics()
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        if self.copy.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            panic!("an engine bug in the clipboard");
+        }
+        self.fixture.copy_text(text)
+    }
+    fn open_url(&self, url: &str) -> Result<(), CommandError> {
+        self.fixture.open_url(url)
+    }
+}
+
+#[test]
+fn a_panicking_engine_call_fails_that_copy_and_the_page_goes_on() {
+    let engine = Arc::new(Panicky {
+        fixture: FixtureAbout::invented(),
+        diagnostics: true.into(),
+        copy: false.into(),
+    });
+    let page = AboutController::with(engine.clone(), Duration::from_millis(50));
+    // The report's read panics on the page's job thread: the copy fails
+    // with a reason, and the thread still runs the next job.
+    page.copy_diagnostics();
+    page.open_releases();
+    page.wait_idle();
+    assert_eq!(page.model().copy, CopyState::Idle);
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("Could not collect the diagnostics.")
+    );
+    let opened = format!("open {RELEASES_URL}");
+    assert_eq!(
+        engine
+            .fixture
+            .calls()
+            .iter()
+            .filter(|c| **c == opened)
+            .count(),
+        1,
+        "{:?}",
+        engine.fixture.calls()
+    );
+
+    // The clipboard write panics on its own thread: the same.
+    engine.copy.store(true, std::sync::atomic::Ordering::SeqCst);
+    page.copy_diagnostics();
+    page.wait_idle();
+    assert_eq!(page.model().copy, CopyState::Idle);
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("Could not write the clipboard.")
+    );
+
+    // And the next copy works.
+    page.copy_diagnostics();
+    page.wait_idle();
+    assert_eq!(page.model().copy, CopyState::Copied);
+    assert!(page.model().error.is_none());
 }
 
 #[test]

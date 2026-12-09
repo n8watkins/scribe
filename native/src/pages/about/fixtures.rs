@@ -114,12 +114,17 @@ impl FixtureAbout {
 
     fn record(&self, call: String) -> Result<(), CommandError> {
         log::info!("Fixture About engine: {call}");
+        // The list's lock is held across the journal's write, and the line
+        // goes in one `write_all`, so two threads' calls (the page's job
+        // thread and a clipboard thread) never interleave in the file.
+        let mut calls = lock(&self.calls);
         if let Some(path) = &self.journal {
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!(
                     "The fixture About engine could not write {}: {error}",
@@ -127,7 +132,8 @@ impl FixtureAbout {
                 );
             }
         }
-        lock(&self.calls).push(call);
+        calls.push(call);
+        drop(calls);
         match lock(&self.fail_next).take() {
             Some(message) => Err(CommandError::new("fixture_failure", message)),
             None => Ok(()),

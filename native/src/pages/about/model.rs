@@ -188,14 +188,10 @@ pub fn diagnostics_text(report: &str) -> String {
     format!("{}\nWindow: native (Slint)\n", report.trim_end())
 }
 
-/// Today's `commandErrorMessage`: the message, or the code when there is
-/// none.
+/// Today's `commandErrorMessage`: the friendly text of a mapped code, else
+/// the message, else the code (`crate::friendly_error`).
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

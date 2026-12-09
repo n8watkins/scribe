@@ -77,12 +77,24 @@ impl Busy {
     }
 }
 
+/// Runs `job`; a panic in it is logged and the page goes on (its thread
+/// keeps taking jobs). `None` when it panicked.
+fn contained<R>(what: &str, job: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(result) => Some(result),
+        Err(_) => {
+            log::error!("An About page job ({what}) panicked; the page goes on");
+            None
+        }
+    }
+}
+
 /// A copy's answer on the page, unless the page closed meanwhile (the copy
 /// is made then, and there is nothing to show); whether it was copied.
 fn copied(page: &WeakAbout, round: u64, answer: Result<(), CommandError>) -> bool {
     match &answer {
         Ok(()) => log::info!("Diagnostics copied"),
-        Err(error) => log::warn!("Could not copy the diagnostics. {}", error.message),
+        Err(error) => log::warn!("Could not copy the diagnostics ({})", error.code),
     }
     let ok = answer.is_ok();
     if let Some(this) = page.upgrade() {
@@ -124,7 +136,7 @@ impl AboutController {
             .name("about".into())
             .spawn(move || {
                 for job in receive {
-                    job();
+                    contained("a queued job", job);
                 }
             });
         if let Err(error) = spawned {
@@ -215,7 +227,15 @@ impl AboutController {
         let copied_for = self.inner.copied_for;
         let clipboard = self.inner.clipboard.clone();
         self.run(move |engine, page| {
-            let report = engine.diagnostics();
+            // A panic reading the report fails this copy, as an error would,
+            // and never leaves it "Copying".
+            let report = contained("reading the diagnostics", || engine.diagnostics())
+                .unwrap_or_else(|| {
+                    Err(CommandError::new(
+                        "diagnostics_failed",
+                        "Could not collect the diagnostics.",
+                    ))
+                });
             // The clipboard on a thread of its own (another program can hold
             // it open), so the page's other jobs never wait behind it.
             let engine = engine.clone();
@@ -226,8 +246,17 @@ impl AboutController {
             let spawned = std::thread::Builder::new()
                 .name("about-clipboard".into())
                 .spawn(move || {
-                    let answer =
-                        report.and_then(|report| engine.copy_text(&diagnostics_text(&report)));
+                    // A panic in the clipboard write fails this copy, as
+                    // an error would, and never leaves it "Copying".
+                    let answer = contained("the clipboard write", || {
+                        report.and_then(|report| engine.copy_text(&diagnostics_text(&report)))
+                    })
+                    .unwrap_or_else(|| {
+                        Err(CommandError::new(
+                            "clipboard_write_failed",
+                            "Could not write the clipboard.",
+                        ))
+                    });
                     let copied = copied(&page, round, answer);
                     busy.end();
                     if copied {
@@ -262,7 +291,7 @@ impl AboutController {
     fn open(&self, url: &'static str) {
         self.run(move |engine, _| {
             if let Err(error) = engine.open_url(url) {
-                log::warn!("Could not open {url}. {}", error.message);
+                log::warn!("Could not open {url} ({})", error.code);
             }
         });
     }
