@@ -143,11 +143,5 @@ pub async fn transcribe_nothing_heard(
 pub async fn paste_last_transcript(
     core: tauri::State<'_, Core>,
 ) -> Result<OutputResult, CommandError> {
-    match dictation_worker::request(core.inner().clone(), DictationCommand::PasteLast).await? {
-        Outcome::Output(result) => Ok(result),
-        _ => Err(CommandError::new(
-            "paste_failed",
-            "The last transcript could not be pasted.",
-        )),
-    }
+    dictation_worker::paste_last(core.inner().clone()).await
 }

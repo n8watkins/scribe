@@ -24,8 +24,7 @@ pub async fn bind_portal_shortcuts(
         {
             crate::platform::shortcuts::bind_again()
                 .map_err(|message| CommandError::new("portal_shortcuts_failed", message))?;
-            let settings = core.backend().db()?.get_settings()?;
-            hotkeys::status(core, &settings.hotkeys)
+            hotkeys::saved_status(core)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -62,11 +61,7 @@ pub async fn configure_portal_shortcuts(core: tauri::State<'_, Core>) -> Result<
 
 #[tauri::command]
 pub async fn get_hotkey_status(core: tauri::State<'_, Core>) -> Result<HotkeyStatus, CommandError> {
-    off_main_core(core.inner().clone(), |core| {
-        let settings = core.backend().db()?.get_settings()?;
-        hotkeys::status(core, &settings.hotkeys)
-    })
-    .await
+    off_main_core(core.inner().clone(), hotkeys::saved_status).await
 }
 
 #[tauri::command]
