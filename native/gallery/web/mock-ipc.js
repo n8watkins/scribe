@@ -297,6 +297,16 @@
         ? { rid: 1, currentVersion: "0.8.0", version: "0.9.0", date: iso(600), body: "Security fixes and faster model loading.", rawJson: {} }
         : null,
     "plugin:notification|is_permission_granted": () => true,
+    // Transcribe a file (transcribe-scenes.mjs): `transcribe` is "done" (the
+    // text and time given), "busy" (never answers) or "error" (the error
+    // given, as the backend rejects).
+    transcribe_file: () =>
+      S.transcribe === "busy"
+        ? new Promise(() => {})
+        : S.transcribe === "error"
+          ? { __error: S.transcribeError }
+          : { text: S.transcribeText || "", durationMs: null, latencyMs: S.transcribeLatencyMs || 0 },
+    save_text_file: (a) => `${String(a.path || "").trim()}.txt`,
   };
 
   const listeners = new Map();
@@ -316,7 +326,12 @@
       return null;
     }
     if (cmd === "plugin:event|emit") return null;
-    if (cmd in handlers) return handlers[cmd](args || {});
+    if (cmd in handlers) {
+      const answer = await handlers[cmd](args || {});
+      // A handler's `{ __error }` is the backend's rejection (a CommandError).
+      if (answer && answer.__error) throw answer.__error;
+      return answer;
+    }
     if (cmd.startsWith("plugin:")) return null;
     (window.__SCRIBE_UNMOCKED = window.__SCRIBE_UNMOCKED || new Set()).add(cmd);
     return null;
@@ -341,11 +356,19 @@
       try {
         if (init && typeof init.body === "string") args = JSON.parse(init.body);
       } catch (e) {}
-      const result = await invoke(cmd, args);
+      let result;
+      let reply = "ok";
+      try {
+        result = await invoke(cmd, args);
+      } catch (error) {
+        // Tauri's IPC rejects a reply whose `Tauri-Response` is not "ok".
+        result = error;
+        reply = "error";
+      }
       (window.__SCRIBE_ANSWERED = window.__SCRIBE_ANSWERED || []).push(cmd);
       return new Response(JSON.stringify(result === undefined ? null : result), {
         status: 200,
-        headers: { "Content-Type": "application/json", "Tauri-Response": "ok" },
+        headers: { "Content-Type": "application/json", "Tauri-Response": reply },
       });
     };
   }

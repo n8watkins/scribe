@@ -57,7 +57,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Home: status, setup strip, fix links | web UI only | Same | Not started | `views/Dashboard.tsx`, `components/SetupStrip.tsx`. |
 | First run | web UI only | Same | Not started | No wizard; Home prompts "Download a model" (`SETTINGS-MAP.md`). |
 | History page (tabs, search, date filter, sort, expand, combine, row actions, clip playback) | web UI only | Same | Built (Stage 4, the pathfinder) | `views/pages.tsx` (`HistoryPage`), `views/History.tsx`, `components/transcript.tsx`, `views/history.css`; Slint `native/ui/pages/history.slint`, `native/src/pages/history*` on the real engine (`CoreHistory`), proven on the fixture engine (`docs/NATIVE-PHASE3.md`, "Stage 4, History"; every behavior and how it compares is in "History, behavior by behavior" below). Today's page has no in-app editor (editing is "Open in external editor") and no date grouping. Slint differences: "Sync to GitHub" on the Notes tab is left out until the shell's GitHub credential is its own (`native/README.md`, "Known gaps"); clips play through the shell's own player on the engine's sound library (the engine plays only its cues); the date fields take the arrow keys, Delete and the calendar, not typed digits; the combine preview keeps the keyboard inside it; dates are always the en-US form. |
-| Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
+| Transcribe a file page | web UI only | Same | Built (Stage 4, one pass) | `views/Transcribe.tsx`; Slint `native/ui/pages/transcribe.slint`, `native/src/pages/transcribe*` on the real engine (`CoreTranscribe`, today's `transcribe_file` and `save_text_file`, the engine's own `file_transcribe`). Proven headless only (no Windows run, no comparison with today's window yet); every behavior and how it compares is in "Transcribe a file, behavior by behavior" below. |
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
@@ -184,6 +184,38 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 | The window size card's own error line with Refresh | Done | unit, headless |
 | Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
 | Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
+
+## Transcribe a file, behavior by behavior
+
+Every behavior of today's Transcribe a file page (`TranscribeFilePage` in `views/pages.tsx`, `FileTranscribeCard` in `views/Transcribe.tsx`, `transcribe.css`, `.file-transcribe-card` in `App.css`, the `transcribe_file` and `save_text_file` commands in `app/src-tauri/src/commands/audio.rs`), and what the native page does.
+Built in one pass (2026-12-09); the Windows proof and the measured comparison with today's window come in the lane's second stage.
+"Proof" names where it is checked: "headless" is `native/tests/transcribe.rs`, "unit" is `native/src/pages/transcribe/tests.rs`, "real engine" is `native/tests/transcribe_engine.rs`, "pictures" is `native/tests/transcribe_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux).
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| One card, "Transcribe a file" with its icon, 8 px under the top bar across the page, its parts 8 px apart; the Compact window's tighter padding | Done | pictures (`compact`) |
+| The sentence about formats (WAV, MP3, FLAC and OGG as they are; MP4, MKV, M4A need ffmpeg) | Done | pictures |
+| A path field ("Audio or video file path", placeholder `C:\Users\you\Videos\meeting.mp4`) and Transcribe, which waits until a path is typed | Done | headless, unit |
+| Transcribe, or Enter in the field, transcribes the trimmed path with the engine's `transcribe_file` (whisper-cli on its own, ffmpeg first for other formats, the resident model unloaded first) | Done: the same `scribe_core::file_transcribe::transcribe_file`, on a thread of its own | headless (mouse and Enter), unit, real engine |
+| While it runs: "Transcribing..." on the button, the field and the button wait, "Transcribing. Large files can take a while." | Done | headless, pictures (`busy`) |
+| A progress bar or percentage | Not in today's page; not built (the engine reports none) | |
+| Cancel | Not in today's page; not built: the engine's `transcribe_file` cannot be stopped once whisper-cli runs, and a Cancel button would change today's page. Left for the owner to decide | |
+| Choosing the file in a dialog | Not in today's page (the path is typed); not built | |
+| Dropping a file on the page | Not in today's page; not built | |
+| Leaving the page while it runs | Different, on purpose: today's page is unmounted, the transcription goes on in the backend and its text is lost, and the page comes back empty. The native page's state is kept while the shell runs: the transcription goes on after the page or the window closes, and the page opens again on it, then on its text | headless (left and closed while held, opened again on the text), unit |
+| A second file while one runs | Same on the page: the field and Transcribe wait, and a start does nothing. Different after leaving: today's empty page lets a second start, which waits for the first (the engine runs one whisper at a time); the native page still shows the first running | headless, unit |
+| The page opened again after a finished transcription | Different: shows the typed path and the last result; today's starts empty | headless |
+| A refusal: the error line in today's words: the friendly sentence for the model, whisper, database and data-folder codes, else the engine's own (no file at the path, a folder, ffmpeg needed, ffmpeg's own failure line, could not write) | Done | unit, headless, real engine, pictures (`error`) |
+| Unsupported, huge, empty and unreadable files | Same: the engine's own checks and words; no size limit (a huge file takes long), an empty transcript shows an empty result, an unreadable file is whisper-cli's failure | real engine (no file, a folder, no model) |
+| A new transcription clears the last result, error, "Copied" and "Saved to" | Done | unit, headless |
+| The result: a read-only text box six lines tall, and "Done in 3.2 s" at the heading's right (`formatMsReadable`) | Done | headless, unit, pictures (`done`) |
+| The result box's scroll bar (`scrollbar-gutter: stable`, at most 220 px tall) and its vertical resize | Different: the kit's `Editor` scrolls by wheel, keys and selection with no bar and no reserved gutter, so its text wraps 10 px wider; the grip is drawn but does not resize. A kit change (`Editor` with today's gutter and bar) would follow #238, which changes `Editor` too | pictures |
+| Copy writes the text to the clipboard and says "Copied" until the next transcription; a refused copy shows the error line | Done, off the interface thread | headless (Space, Enter, mouse), unit |
+| Save as .txt next to the file writes `<file>.txt` beside the file the result came from (also after the field is edited), "Saving..." while it writes, "Saved to <path>" after; a refused save shows the error line and keeps the result | Done, off the interface thread | headless, unit, real engine, pictures (`saved`) |
+| History | Same: a file transcription is not saved to History, today or here | real engine, headless |
+| Logs | The text and the file's path are never logged; a failure logs its code only | review |
+| Tab order: the field, Transcribe, the result, Copy, Save | Done; Shift+Tab as Windows sends it | headless |
+| "Transcribe a file" found by the settings search (Ctrl+K) | Opens the page | not checked |
 
 ## Known gaps
 

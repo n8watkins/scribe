@@ -1,0 +1,129 @@
+//! A fixture engine for the Transcribe a file page's proofs and tests: no
+//! file is read, no speech engine runs, nothing is written and the
+//! clipboard is not touched. A proof run (`--frame-proof`) gets it instead
+//! of the real engine; every command it hears is written, one per line, to
+//! its journal (`transcribe-calls.txt` in the data folder), so a proof can
+//! tell that a control reached the engine. Its answers are invented: the
+//! text below, "Done in 3.2 s", and `<path>.txt` for a save.
+//!
+//! A transcription can be held (`hold`) until it is let go (`release`), so
+//! a proof and a test can see the page while one runs, leave the page and
+//! come back to it.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use scribe_core::error::CommandError;
+
+use super::engine::{FileText, TranscribeEngine};
+
+/// The invented transcript every fixture transcription gives.
+pub const TEXT: &str = "Thanks everyone for joining. First item: the kite festival moves to Saturday, so we need the banners printed by Thursday. Second item: Priya will bring the spare string and the repair kit. Last item: the picnic tables are booked from ten until two, and the park asks us to leave the lawn as we found it.";
+/// The invented path the proofs and pictures type.
+pub const PATH: &str = r"C:\Users\you\Videos\meeting.mp4";
+/// How long the invented transcription took.
+pub const LATENCY_MS: u32 = 3200;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub struct FixtureTranscribe {
+    /// The next command fails with this code and message.
+    fail_next: Mutex<Option<(String, String)>>,
+    /// Transcriptions wait while this is set.
+    held: Mutex<bool>,
+    let_go: Condvar,
+    calls: Mutex<Vec<String>>,
+    journal: Option<PathBuf>,
+}
+
+impl FixtureTranscribe {
+    pub fn new(journal: Option<PathBuf>) -> Self {
+        Self {
+            fail_next: Mutex::new(None),
+            held: Mutex::new(false),
+            let_go: Condvar::new(),
+            calls: Mutex::new(Vec::new()),
+            journal,
+        }
+    }
+
+    /// The next command fails with `code` and `message`.
+    pub fn fail_next(&self, code: &str, message: &str) {
+        *lock(&self.fail_next) = Some((code.to_string(), message.to_string()));
+    }
+
+    /// Transcriptions wait from now on, until [`Self::release`].
+    pub fn hold(&self) {
+        *lock(&self.held) = true;
+    }
+
+    /// Lets every waiting transcription finish.
+    pub fn release(&self) {
+        *lock(&self.held) = false;
+        self.let_go.notify_all();
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+
+    fn record(&self, verb: &str, call: String) -> Result<(), CommandError> {
+        // The log names the command only: a path typed in a proof is the
+        // proof's, but the rule is the same as for the real engine.
+        log::info!("Fixture transcribe engine: {verb}");
+        if let Some(path) = &self.journal {
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{call}"));
+            if let Err(error) = written {
+                log::warn!("The fixture transcribe engine could not write its journal: {error}");
+            }
+        }
+        lock(&self.calls).push(call);
+        Ok(())
+    }
+
+    fn failure(&self) -> Result<(), CommandError> {
+        match lock(&self.fail_next).take() {
+            Some((code, message)) => Err(CommandError::new(code, message)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl TranscribeEngine for FixtureTranscribe {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        self.record("transcribe", format!("transcribe {path}"))?;
+        let mut held = lock(&self.held);
+        while *held {
+            held = self
+                .let_go
+                .wait_timeout(held, Duration::from_secs(1))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(held);
+        self.failure()?;
+        Ok(FileText {
+            text: TEXT.to_string(),
+            latency_ms: LATENCY_MS,
+        })
+    }
+
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        self.record("save", format!("save {path} ({} characters)", text.len()))?;
+        self.failure()?;
+        Ok(format!("{}.txt", path.trim()))
+    }
+
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.record("copy", format!("copy ({} characters)", text.len()))?;
+        self.failure()
+    }
+}

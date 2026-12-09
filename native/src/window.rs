@@ -52,6 +52,11 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    transcribe::{
+        TranscribeController,
+        engine::{CoreTranscribe, TranscribeEngine},
+        fixtures::FixtureTranscribe,
+    },
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
@@ -75,7 +80,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the
 /// Appearance page `appearance-fail <message>` (its next command fails) and
-/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
+/// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Transcribe a file page `transcribe-fail <code> <message>` (its next
+/// command fails) and `transcribe-hold on|off` (its transcriptions wait). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -94,6 +101,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Transcribe a file engine ([`FixtureTranscribe`])
+/// writes each command it hears.
+pub const TRANSCRIBE_CALLS_FILE: &str = "transcribe-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -392,6 +402,14 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The Transcribe a file page's controller, made when the page first
+    /// opens and kept while the shell runs (a transcription outlives the
+    /// page and the window), whether the page is drawn now, an engine a
+    /// test gives it, and a proof run's fixture engine.
+    transcribe: RefCell<Option<TranscribeController>>,
+    transcribe_shown: Cell<bool>,
+    transcribe_source: RefCell<Option<Arc<dyn TranscribeEngine>>>,
+    transcribe_fixture: RefCell<Option<Arc<FixtureTranscribe>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -451,6 +469,10 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            transcribe: RefCell::new(None),
+            transcribe_shown: Cell::new(false),
+            transcribe_source: RefCell::new(None),
+            transcribe_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -683,6 +705,17 @@ impl MainWindow {
     pub fn appearance(&self) -> Option<AppearanceController> {
         self.inner.appearance.borrow().clone()
     }
+
+    /// The Transcribe a file page runs on `engine` from its first opening
+    /// on (a test's), instead of the real engine.
+    pub fn use_transcribe(&self, engine: Arc<dyn TranscribeEngine>) {
+        *self.inner.transcribe_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Transcribe a file page's controller, once the page has opened.
+    pub fn transcribe(&self) -> Option<TranscribeController> {
+        self.inner.transcribe.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -770,6 +803,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_transcribe(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -843,6 +877,58 @@ impl Inner {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.transcribe_shown.set(false);
+    }
+
+    /// Transcribe a file: its controller is made when the page first opens
+    /// and kept, so a transcription goes on and its text stays after the
+    /// page or the window closes; each opening draws it again.
+    fn sync_transcribe(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::TranscribeFile;
+        if wanted && !self.transcribe_shown.get() {
+            let existing = self.transcribe.borrow().clone();
+            let controller = match existing {
+                Some(controller) => controller,
+                None => {
+                    let Some(engine) = self.transcribe_engine() else {
+                        log::warn!("The Transcribe a file page has no engine yet");
+                        return;
+                    };
+                    let controller = TranscribeController::new(engine);
+                    *self.transcribe.borrow_mut() = Some(controller.clone());
+                    controller
+                }
+            };
+            pages::transcribe::show::bind(ui, &controller);
+            self.transcribe_shown.set(true);
+        } else if !wanted {
+            self.transcribe_shown.set(false);
+        }
+    }
+
+    /// What the Transcribe a file page runs on: a test's engine, a proof
+    /// run's fixture, or the real engine once it runs.
+    fn transcribe_engine(&self) -> Option<Arc<dyn TranscribeEngine>> {
+        if let Some(engine) = self.transcribe_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = self.transcribe_fixture_for(requests);
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreTranscribe(self.core()?)))
+    }
+
+    /// A proof run's fixture engine, made once.
+    fn transcribe_fixture_for(&self, requests: &std::path::Path) -> Arc<FixtureTranscribe> {
+        self.transcribe_fixture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(FixtureTranscribe::new(Some(
+                    requests.with_file_name(TRANSCRIBE_CALLS_FILE),
+                )))
+            })
+            .clone()
     }
 
     fn drop_appearance(&self) {
@@ -1646,6 +1732,22 @@ impl Inner {
                 ("history-fail", words) => {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
+                }
+                ("transcribe-fail", [code, message @ ..]) => {
+                    if let Some(requests) = &self.requests {
+                        self.transcribe_fixture_for(requests)
+                            .fail_next(code, &message.join(" "));
+                    }
+                }
+                ("transcribe-hold", [on]) => {
+                    if let Some(requests) = &self.requests {
+                        let fixture = self.transcribe_fixture_for(requests);
+                        if *on == "on" {
+                            fixture.hold();
+                        } else {
+                            fixture.release();
+                        }
+                    }
                 }
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),

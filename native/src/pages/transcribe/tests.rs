@@ -1,0 +1,257 @@
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use scribe_core::error::CommandError;
+
+use super::TranscribeController;
+use super::engine::{FileText, TranscribeEngine};
+use super::fixtures::{FixtureTranscribe, LATENCY_MS, PATH, TEXT};
+use super::model::{TranscribeModel, error_text, readable_ms};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn done() -> FileText {
+    FileText {
+        text: "Hello there.".into(),
+        latency_ms: 1500,
+    }
+}
+
+#[test]
+fn today_s_capture_uses_the_fixture_s_invented_file() {
+    // gallery/web/transcribe-scenes.mjs feeds today's page the same path,
+    // text and time, so the two pictures show the same page.
+    let scenes = include_str!("../../../gallery/web/transcribe-scenes.mjs");
+    assert!(scenes.contains(&format!("String.raw`{PATH}`")));
+    assert!(scenes.contains(&format!("\"{TEXT}\"")));
+    assert!(scenes.contains(&format!("LATENCY_MS = {LATENCY_MS};")));
+}
+
+#[test]
+fn durations_read_as_today() {
+    assert_eq!(readable_ms(0), "0 s");
+    assert_eq!(readable_ms(3200), "3.2 s");
+    assert_eq!(readable_ms(3000), "3 s");
+    assert_eq!(readable_ms(59_960), "60 s");
+    assert_eq!(readable_ms(60_000), "1 min");
+    assert_eq!(readable_ms(125_400), "2 min 5 s");
+}
+
+#[test]
+fn errors_read_as_today() {
+    // A friendly sentence where today's has one.
+    assert_eq!(
+        error_text(&CommandError::new("whisper_transcription_failed", "exit 3")),
+        "Whisper transcription failed. Try again or choose another model."
+    );
+    assert!(
+        error_text(&CommandError::new("missing_whisper_executable", "x"))
+            .contains("resources/bin/windows/whisper-cli.exe")
+    );
+    // Else the engine's own words (a missing file, ffmpeg), else the code.
+    let missing = CommandError::new(
+        "file_not_found",
+        "No file found at C:\\a.wav. Check the path and try again.",
+    );
+    assert_eq!(error_text(&missing), missing.message);
+    let ffmpeg = CommandError::new(
+        "ffmpeg_required",
+        "This file format needs ffmpeg to decode. Install ffmpeg and add it to PATH, or provide a WAV, MP3, FLAC, or OGG file.",
+    );
+    assert_eq!(error_text(&ffmpeg), ffmpeg.message);
+    assert_eq!(error_text(&CommandError::new("odd", "")), "odd");
+}
+
+#[test]
+fn transcribe_waits_for_a_path_and_for_the_one_running() {
+    let mut model = TranscribeModel::default();
+    assert!(!model.can_start());
+    assert_eq!(model.start(), None, "nothing typed");
+    model.edit("   ");
+    assert_eq!(model.start(), None, "only spaces");
+    model.edit("  C:\\clip.wav ");
+    assert!(model.can_start());
+    assert_eq!(model.start().as_deref(), Some("C:\\clip.wav"), "trimmed");
+    assert!(model.busy);
+    assert!(!model.can_start());
+    assert_eq!(model.start(), None, "a second while one runs");
+    model.finished("C:\\clip.wav".into(), Ok(done()));
+    assert!(!model.busy);
+    assert_eq!(model.result, Some(done()));
+    assert_eq!(model.result_path, "C:\\clip.wav");
+}
+
+#[test]
+fn a_new_transcription_clears_the_last_one() {
+    let mut model = TranscribeModel::default();
+    model.edit("a.wav");
+    model.start();
+    model.finished("a.wav".into(), Ok(done()));
+    model.copied(Ok(()));
+    model.save();
+    model.saved(Ok("a.wav.txt".into()));
+    assert!(model.copied);
+    assert_eq!(model.saved_path.as_deref(), Some("a.wav.txt"));
+    model.edit("b.wav");
+    model.start();
+    assert_eq!(model.result, None);
+    assert!(!model.copied);
+    assert_eq!(model.saved_path, None);
+    assert_eq!(model.error, None);
+    model.finished(
+        "b.wav".into(),
+        Err(CommandError::new(
+            "file_not_found",
+            "No file found at b.wav.",
+        )),
+    );
+    assert_eq!(model.error.as_deref(), Some("No file found at b.wav."));
+    assert_eq!(model.result, None);
+}
+
+#[test]
+fn save_writes_beside_the_result_s_file_even_after_the_field_changed() {
+    let mut model = TranscribeModel::default();
+    assert_eq!(model.save(), None, "no result yet");
+    model.edit("a.wav");
+    model.start();
+    model.finished("a.wav".into(), Ok(done()));
+    model.edit("something else");
+    assert_eq!(
+        model.save(),
+        Some(("a.wav".to_string(), "Hello there.".to_string()))
+    );
+    assert!(model.saving);
+    assert_eq!(model.save(), None, "a second while one saves");
+    model.saved(Err(CommandError::new(
+        "save_text_failed",
+        "Could not write a.wav.txt. Access is denied.",
+    )));
+    assert!(!model.saving);
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Could not write a.wav.txt. Access is denied.")
+    );
+    // The next save clears the line.
+    model.save();
+    assert_eq!(model.error, None);
+}
+
+#[test]
+fn the_controller_transcribes_copies_and_saves_through_the_engine() {
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    assert!(engine.calls().is_empty(), "nothing typed, nothing asked");
+
+    page.edit(&format!("  {PATH}  "));
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(engine.calls(), vec![format!("transcribe {PATH}")]);
+    let model = page.model();
+    assert_eq!(model.result.as_ref().map(|r| r.text.as_str()), Some(TEXT));
+    assert_eq!(model.result.map(|r| r.latency_ms), Some(LATENCY_MS));
+
+    page.copy();
+    assert!(page.wait_idle(WAIT));
+    assert!(page.model().copied);
+    page.save();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(
+        page.model().saved_path.as_deref(),
+        Some(format!("{PATH}.txt").as_str())
+    );
+
+    engine.fail_next(
+        "ffmpeg_required",
+        "This file format needs ffmpeg to decode.",
+    );
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("This file format needs ffmpeg to decode.")
+    );
+}
+
+/// An engine whose clipboard write waits until let go, to show that a held
+/// call holds up nothing else.
+struct SlowClipboard {
+    inner: FixtureTranscribe,
+    held: Mutex<bool>,
+    let_go: Condvar,
+}
+
+impl TranscribeEngine for SlowClipboard {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        self.inner.transcribe(path)
+    }
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        self.inner.save_text(path, text)
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        let mut held = self.held.lock().unwrap();
+        while *held {
+            held = self.let_go.wait(held).unwrap();
+        }
+        self.inner.copy_text(text)
+    }
+}
+
+#[test]
+fn a_held_clipboard_does_not_hold_up_a_save_or_a_transcription() {
+    let engine = Arc::new(SlowClipboard {
+        inner: FixtureTranscribe::new(None),
+        held: Mutex::new(true),
+        let_go: Condvar::new(),
+    });
+    let page = TranscribeController::new(engine.clone());
+    page.edit("a.wav");
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    page.copy();
+    page.save();
+    page.edit("b.wav");
+    page.start();
+    // The save and the second transcription answer while Copy still waits.
+    let deadline = std::time::Instant::now() + WAIT;
+    while page.model().busy || page.model().saving {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "held up by the clipboard"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!page.model().copied);
+    assert!(
+        engine
+            .inner
+            .calls()
+            .contains(&"transcribe b.wav".to_string())
+    );
+    *engine.held.lock().unwrap() = false;
+    engine.let_go.notify_all();
+    assert!(page.wait_idle(WAIT));
+}
+
+#[test]
+fn a_transcription_outlives_every_handle_but_its_own() {
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    engine.hold();
+    let page = TranscribeController::new(engine.clone());
+    let weak = page.downgrade();
+    page.edit("a.wav");
+    page.start();
+    assert!(page.model().busy);
+    // The window's handle goes; the running job keeps the state.
+    drop(page);
+    let held = weak.upgrade().expect("the job holds the page's state");
+    engine.release();
+    assert!(held.wait_idle(WAIT));
+    assert_eq!(
+        held.model().result.map(|r| r.text),
+        Some(TEXT.to_string()),
+        "the answer reached the state"
+    );
+}
