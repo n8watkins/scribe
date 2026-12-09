@@ -173,15 +173,20 @@ jobs:
           $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
           $text = Get-Content $nsi -Raw
           if (-not $text.Contains($nativeHooks)) { throw "installer.nsi does not include $nativeHooks" }
+          # With /PPO, makensis only echoes the script's own `!addplugindir`,
+          # so the nsis_tauri_utils calls fail as unknown plugins. A /X line
+          # placed before /PPO runs in normal mode and adds the directory.
+          $plugin = Get-ChildItem "$env:LOCALAPPDATA\tauri" -Recurse -Filter nsis_tauri_utils.dll | Select-Object -First 1
+          if (-not $plugin) { throw "nsis_tauri_utils.dll not found under $env:LOCALAPPDATA\tauri" }
           $outputs = @{}
           foreach ($pair in @(@("main", "$env:RUNNER_TEMP\hooks-main.nsh"), @("branch", $branchHooks))) {
             $copy = Join-Path $nsiDir "installer-$($pair[0]).nsi"
             Set-Content $copy $text.Replace($nativeHooks, $pair[1]) -Encoding utf8
             Push-Location $nsiDir
-            $pp = & $makensis.FullName /V1 /PPO $copy 2>&1
+            $pp = & $makensis.FullName /V1 "/X!addplugindir /x86-unicode `"$($plugin.DirectoryName)`"" /PPO $copy 2>&1
             $code = $LASTEXITCODE
             Pop-Location
-            if ($code -ne 0) { throw "makensis /PPO failed for the $($pair[0]) hooks: $pp" }
+            if ($code -ne 0) { throw "makensis /PPO failed for the $($pair[0]) hooks: $((@($pp) | Select-Object -Last 8) -join "`n")" }
             # Comments and blank lines aside.
             $outputs[$pair[0]] = @($pp | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") })
           }
@@ -189,7 +194,10 @@ jobs:
           if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; throw "The preprocessed Tauri installer script differs with this branch's hooks" }
           Write-Host "Preprocessed with main's and this branch's hooks: $($outputs['main'].Count) identical lines."
 
+      # Runs even when the script comparison above fails, so one run
+      # reports both.
       - name: Install over the newest release, launch, uninstall
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: pwsh
         run: >-
           ./native/installer/bridge.ps1
