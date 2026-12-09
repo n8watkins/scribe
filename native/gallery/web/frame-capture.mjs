@@ -35,8 +35,9 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
-// With --update-states, also the General page in Midnight and Daylight, in
-// each state the native proof pictures (native/scripts/general.ps1 -Look):
+// With --general (and --update-states, whose "available" state its update
+// scene shows), also the General page in Midnight and Daylight, in each
+// state the native proof pictures (native/scripts/general.ps1 -Look):
 //
 //   <out>/general/<scene>-<theme>.png   default, update (the engine's
 //                                       "available" state), error (a refused
@@ -44,19 +45,24 @@
 //                                       (960 x 660), narrow (860 x 660);
 //   <out>/general/geometry.json         where the page's parts are, in CSS
 //                                       pixels, per scene.
+// A failure here is written to <out>/general/capture-error.txt and does not
+// fail the capture of the frame and the other pages; the General look fails
+// on the missing pictures instead.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]]
+//          [--history <file> [--only-history]] [--general] [--appearance]
 //
 // --only-history leaves out the frame and the update screens (the 125
-// percent look, which has no frame pictures); the pages are still pictured.
+// percent look, which has no frame pictures); the pages asked for are still
+// pictured.
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import * as general from "./general-scenes.mjs";
+import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -69,6 +75,11 @@ const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+// The General page's scenes (native/scripts/general.ps1 -Look).
+const GENERAL = args.includes("--general");
+// The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
+const APPEARANCE = args.includes("--appearance");
+if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -267,10 +278,23 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-if (UPDATE_STATES) {
-  const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
+if (GENERAL) {
   const dir = path.join(OUT, "general");
   mkdirSync(dir, { recursive: true });
+  try {
+    await captureGeneral(dir);
+  } catch (error) {
+    console.error(`today's General page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+  } finally {
+    // Its compact and narrow scenes change the size; the pages after it are
+    // pictured at the size asked for.
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+  }
+}
+
+async function captureGeneral(dir) {
+  const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
   const generalGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of general.SCENES) {
@@ -292,7 +316,51 @@ if (UPDATE_STATES) {
       console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
     }
   }
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(generalGeometry, null, 2));
+}
+
+// With --appearance, the Appearance page in each scene the native proof
+// pictures (native/scripts/appearance.ps1 -Look): the page as it opens in
+// Midnight and Daylight, and with Custom chosen in the custom theme above.
+//
+//   <out>/appearance/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                          custom-custom;
+//   <out>/appearance/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+// A failure here is written to <out>/appearance/capture-error.txt and does
+// not fail the capture of the frame and the other pages; the Appearance look
+// fails on the missing pictures instead.
+if (APPEARANCE) {
+  const dir = path.join(OUT, "appearance");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureAppearance(dir);
+  } catch (error) {
+    console.error(`today's Appearance page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureAppearance(dir) {
+  const appearanceGeometry = {};
+  for (const { scene, themes } of APPEARANCE_SCENES) {
+    for (const theme of themes) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageAppearance(page, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme !== "daylight") appearanceGeometry[scene] = await appearanceGeometryOf(page);
+      console.log(`today's Appearance, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 await browser.close().catch(() => {});

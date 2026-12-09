@@ -319,7 +319,13 @@ function Run-Look {
   $pct = [int]($fac * 100)
   $todayDir = Join-Path $Today "general"
   $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
+  if (-not (Test-Path $geoFile)) {
+    # frame-capture.mjs writes why it could not capture the page.
+    $why = Join-Path $todayDir "capture-error.txt"
+    Check "L" "general-look-$pct" "The General page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
+    return
+  }
+  $tg = Get-Content -Raw $geoFile | ConvertFrom-Json
   Start-Shell "look" $Scale
   $h = Wait-Window; Start-Sleep -Seconds 4
   Request "badge off"
