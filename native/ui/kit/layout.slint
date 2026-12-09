@@ -113,24 +113,468 @@ export component FlowText {
             font-size: root.font-size;
         }
     }
-    // A paragraph whose last line keeps the link: word by word.
-    if root.text-lines > 1 && root.link != "" && !root.link-alone: FlexboxLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        spacing-horizontal: root.space;
-        spacing-vertical: 0px;
-        // `Label` measures its words exactly (see there).
-        for word in root.words: Label {
-            min-width: self.preferred-width;
-            text: word;
+    // A paragraph whose last line keeps the link: word by word, each where
+    // an inline box puts it (after the one before and a space, or at the
+    // start of the next line when it would not fit), for up to 32 words.
+    // (Slint's FlexboxLayout put the wrapped lines too far down.)
+    if root.text-lines > 1 && root.link != "" && !root.link-alone: Rectangle {
+        property <int> count: min(root.words.length, 32);
+        property <length> x0: 0px;
+        property <int> l0: 0;
+        property <bool> f1: self.x0 + w0.preferred-width + root.space + w1.preferred-width <= root.width;
+        property <length> x1: self.f1 ? self.x0 + w0.preferred-width + root.space : 0px;
+        property <int> l1: self.f1 ? self.l0 : self.l0 + 1;
+        property <bool> f2: self.x1 + w1.preferred-width + root.space + w2.preferred-width <= root.width;
+        property <length> x2: self.f2 ? self.x1 + w1.preferred-width + root.space : 0px;
+        property <int> l2: self.f2 ? self.l1 : self.l1 + 1;
+        property <bool> f3: self.x2 + w2.preferred-width + root.space + w3.preferred-width <= root.width;
+        property <length> x3: self.f3 ? self.x2 + w2.preferred-width + root.space : 0px;
+        property <int> l3: self.f3 ? self.l2 : self.l2 + 1;
+        property <bool> f4: self.x3 + w3.preferred-width + root.space + w4.preferred-width <= root.width;
+        property <length> x4: self.f4 ? self.x3 + w3.preferred-width + root.space : 0px;
+        property <int> l4: self.f4 ? self.l3 : self.l3 + 1;
+        property <bool> f5: self.x4 + w4.preferred-width + root.space + w5.preferred-width <= root.width;
+        property <length> x5: self.f5 ? self.x4 + w4.preferred-width + root.space : 0px;
+        property <int> l5: self.f5 ? self.l4 : self.l4 + 1;
+        property <bool> f6: self.x5 + w5.preferred-width + root.space + w6.preferred-width <= root.width;
+        property <length> x6: self.f6 ? self.x5 + w5.preferred-width + root.space : 0px;
+        property <int> l6: self.f6 ? self.l5 : self.l5 + 1;
+        property <bool> f7: self.x6 + w6.preferred-width + root.space + w7.preferred-width <= root.width;
+        property <length> x7: self.f7 ? self.x6 + w6.preferred-width + root.space : 0px;
+        property <int> l7: self.f7 ? self.l6 : self.l6 + 1;
+        property <bool> f8: self.x7 + w7.preferred-width + root.space + w8.preferred-width <= root.width;
+        property <length> x8: self.f8 ? self.x7 + w7.preferred-width + root.space : 0px;
+        property <int> l8: self.f8 ? self.l7 : self.l7 + 1;
+        property <bool> f9: self.x8 + w8.preferred-width + root.space + w9.preferred-width <= root.width;
+        property <length> x9: self.f9 ? self.x8 + w8.preferred-width + root.space : 0px;
+        property <int> l9: self.f9 ? self.l8 : self.l8 + 1;
+        property <bool> f10: self.x9 + w9.preferred-width + root.space + w10.preferred-width <= root.width;
+        property <length> x10: self.f10 ? self.x9 + w9.preferred-width + root.space : 0px;
+        property <int> l10: self.f10 ? self.l9 : self.l9 + 1;
+        property <bool> f11: self.x10 + w10.preferred-width + root.space + w11.preferred-width <= root.width;
+        property <length> x11: self.f11 ? self.x10 + w10.preferred-width + root.space : 0px;
+        property <int> l11: self.f11 ? self.l10 : self.l10 + 1;
+        property <bool> f12: self.x11 + w11.preferred-width + root.space + w12.preferred-width <= root.width;
+        property <length> x12: self.f12 ? self.x11 + w11.preferred-width + root.space : 0px;
+        property <int> l12: self.f12 ? self.l11 : self.l11 + 1;
+        property <bool> f13: self.x12 + w12.preferred-width + root.space + w13.preferred-width <= root.width;
+        property <length> x13: self.f13 ? self.x12 + w12.preferred-width + root.space : 0px;
+        property <int> l13: self.f13 ? self.l12 : self.l12 + 1;
+        property <bool> f14: self.x13 + w13.preferred-width + root.space + w14.preferred-width <= root.width;
+        property <length> x14: self.f14 ? self.x13 + w13.preferred-width + root.space : 0px;
+        property <int> l14: self.f14 ? self.l13 : self.l13 + 1;
+        property <bool> f15: self.x14 + w14.preferred-width + root.space + w15.preferred-width <= root.width;
+        property <length> x15: self.f15 ? self.x14 + w14.preferred-width + root.space : 0px;
+        property <int> l15: self.f15 ? self.l14 : self.l14 + 1;
+        property <bool> f16: self.x15 + w15.preferred-width + root.space + w16.preferred-width <= root.width;
+        property <length> x16: self.f16 ? self.x15 + w15.preferred-width + root.space : 0px;
+        property <int> l16: self.f16 ? self.l15 : self.l15 + 1;
+        property <bool> f17: self.x16 + w16.preferred-width + root.space + w17.preferred-width <= root.width;
+        property <length> x17: self.f17 ? self.x16 + w16.preferred-width + root.space : 0px;
+        property <int> l17: self.f17 ? self.l16 : self.l16 + 1;
+        property <bool> f18: self.x17 + w17.preferred-width + root.space + w18.preferred-width <= root.width;
+        property <length> x18: self.f18 ? self.x17 + w17.preferred-width + root.space : 0px;
+        property <int> l18: self.f18 ? self.l17 : self.l17 + 1;
+        property <bool> f19: self.x18 + w18.preferred-width + root.space + w19.preferred-width <= root.width;
+        property <length> x19: self.f19 ? self.x18 + w18.preferred-width + root.space : 0px;
+        property <int> l19: self.f19 ? self.l18 : self.l18 + 1;
+        property <bool> f20: self.x19 + w19.preferred-width + root.space + w20.preferred-width <= root.width;
+        property <length> x20: self.f20 ? self.x19 + w19.preferred-width + root.space : 0px;
+        property <int> l20: self.f20 ? self.l19 : self.l19 + 1;
+        property <bool> f21: self.x20 + w20.preferred-width + root.space + w21.preferred-width <= root.width;
+        property <length> x21: self.f21 ? self.x20 + w20.preferred-width + root.space : 0px;
+        property <int> l21: self.f21 ? self.l20 : self.l20 + 1;
+        property <bool> f22: self.x21 + w21.preferred-width + root.space + w22.preferred-width <= root.width;
+        property <length> x22: self.f22 ? self.x21 + w21.preferred-width + root.space : 0px;
+        property <int> l22: self.f22 ? self.l21 : self.l21 + 1;
+        property <bool> f23: self.x22 + w22.preferred-width + root.space + w23.preferred-width <= root.width;
+        property <length> x23: self.f23 ? self.x22 + w22.preferred-width + root.space : 0px;
+        property <int> l23: self.f23 ? self.l22 : self.l22 + 1;
+        property <bool> f24: self.x23 + w23.preferred-width + root.space + w24.preferred-width <= root.width;
+        property <length> x24: self.f24 ? self.x23 + w23.preferred-width + root.space : 0px;
+        property <int> l24: self.f24 ? self.l23 : self.l23 + 1;
+        property <bool> f25: self.x24 + w24.preferred-width + root.space + w25.preferred-width <= root.width;
+        property <length> x25: self.f25 ? self.x24 + w24.preferred-width + root.space : 0px;
+        property <int> l25: self.f25 ? self.l24 : self.l24 + 1;
+        property <bool> f26: self.x25 + w25.preferred-width + root.space + w26.preferred-width <= root.width;
+        property <length> x26: self.f26 ? self.x25 + w25.preferred-width + root.space : 0px;
+        property <int> l26: self.f26 ? self.l25 : self.l25 + 1;
+        property <bool> f27: self.x26 + w26.preferred-width + root.space + w27.preferred-width <= root.width;
+        property <length> x27: self.f27 ? self.x26 + w26.preferred-width + root.space : 0px;
+        property <int> l27: self.f27 ? self.l26 : self.l26 + 1;
+        property <bool> f28: self.x27 + w27.preferred-width + root.space + w28.preferred-width <= root.width;
+        property <length> x28: self.f28 ? self.x27 + w27.preferred-width + root.space : 0px;
+        property <int> l28: self.f28 ? self.l27 : self.l27 + 1;
+        property <bool> f29: self.x28 + w28.preferred-width + root.space + w29.preferred-width <= root.width;
+        property <length> x29: self.f29 ? self.x28 + w28.preferred-width + root.space : 0px;
+        property <int> l29: self.f29 ? self.l28 : self.l28 + 1;
+        property <bool> f30: self.x29 + w29.preferred-width + root.space + w30.preferred-width <= root.width;
+        property <length> x30: self.f30 ? self.x29 + w29.preferred-width + root.space : 0px;
+        property <int> l30: self.f30 ? self.l29 : self.l29 + 1;
+        property <bool> f31: self.x30 + w30.preferred-width + root.space + w31.preferred-width <= root.width;
+        property <length> x31: self.f31 ? self.x30 + w30.preferred-width + root.space : 0px;
+        property <int> l31: self.f31 ? self.l30 : self.l30 + 1;
+        property <bool> f32: self.x31 + w31.preferred-width + root.space + link.preferred-width <= root.width;
+        property <length> x32: self.f32 ? self.x31 + w31.preferred-width + root.space : 0px;
+        property <int> l32: self.f32 ? self.l31 : self.l31 + 1;
+        property <length> link-x: self.count == 1 ? (self.x0 + w0.preferred-width + root.space + link.preferred-width <= root.width ? self.x0 + w0.preferred-width + root.space : 0px) : self.count == 2 ? (self.x1 + w1.preferred-width + root.space + link.preferred-width <= root.width ? self.x1 + w1.preferred-width + root.space : 0px) : self.count == 3 ? (self.x2 + w2.preferred-width + root.space + link.preferred-width <= root.width ? self.x2 + w2.preferred-width + root.space : 0px) : self.count == 4 ? (self.x3 + w3.preferred-width + root.space + link.preferred-width <= root.width ? self.x3 + w3.preferred-width + root.space : 0px) : self.count == 5 ? (self.x4 + w4.preferred-width + root.space + link.preferred-width <= root.width ? self.x4 + w4.preferred-width + root.space : 0px) : self.count == 6 ? (self.x5 + w5.preferred-width + root.space + link.preferred-width <= root.width ? self.x5 + w5.preferred-width + root.space : 0px) : self.count == 7 ? (self.x6 + w6.preferred-width + root.space + link.preferred-width <= root.width ? self.x6 + w6.preferred-width + root.space : 0px) : self.count == 8 ? (self.x7 + w7.preferred-width + root.space + link.preferred-width <= root.width ? self.x7 + w7.preferred-width + root.space : 0px) : self.count == 9 ? (self.x8 + w8.preferred-width + root.space + link.preferred-width <= root.width ? self.x8 + w8.preferred-width + root.space : 0px) : self.count == 10 ? (self.x9 + w9.preferred-width + root.space + link.preferred-width <= root.width ? self.x9 + w9.preferred-width + root.space : 0px) : self.count == 11 ? (self.x10 + w10.preferred-width + root.space + link.preferred-width <= root.width ? self.x10 + w10.preferred-width + root.space : 0px) : self.count == 12 ? (self.x11 + w11.preferred-width + root.space + link.preferred-width <= root.width ? self.x11 + w11.preferred-width + root.space : 0px) : self.count == 13 ? (self.x12 + w12.preferred-width + root.space + link.preferred-width <= root.width ? self.x12 + w12.preferred-width + root.space : 0px) : self.count == 14 ? (self.x13 + w13.preferred-width + root.space + link.preferred-width <= root.width ? self.x13 + w13.preferred-width + root.space : 0px) : self.count == 15 ? (self.x14 + w14.preferred-width + root.space + link.preferred-width <= root.width ? self.x14 + w14.preferred-width + root.space : 0px) : self.count == 16 ? (self.x15 + w15.preferred-width + root.space + link.preferred-width <= root.width ? self.x15 + w15.preferred-width + root.space : 0px) : self.count == 17 ? (self.x16 + w16.preferred-width + root.space + link.preferred-width <= root.width ? self.x16 + w16.preferred-width + root.space : 0px) : self.count == 18 ? (self.x17 + w17.preferred-width + root.space + link.preferred-width <= root.width ? self.x17 + w17.preferred-width + root.space : 0px) : self.count == 19 ? (self.x18 + w18.preferred-width + root.space + link.preferred-width <= root.width ? self.x18 + w18.preferred-width + root.space : 0px) : self.count == 20 ? (self.x19 + w19.preferred-width + root.space + link.preferred-width <= root.width ? self.x19 + w19.preferred-width + root.space : 0px) : self.count == 21 ? (self.x20 + w20.preferred-width + root.space + link.preferred-width <= root.width ? self.x20 + w20.preferred-width + root.space : 0px) : self.count == 22 ? (self.x21 + w21.preferred-width + root.space + link.preferred-width <= root.width ? self.x21 + w21.preferred-width + root.space : 0px) : self.count == 23 ? (self.x22 + w22.preferred-width + root.space + link.preferred-width <= root.width ? self.x22 + w22.preferred-width + root.space : 0px) : self.count == 24 ? (self.x23 + w23.preferred-width + root.space + link.preferred-width <= root.width ? self.x23 + w23.preferred-width + root.space : 0px) : self.count == 25 ? (self.x24 + w24.preferred-width + root.space + link.preferred-width <= root.width ? self.x24 + w24.preferred-width + root.space : 0px) : self.count == 26 ? (self.x25 + w25.preferred-width + root.space + link.preferred-width <= root.width ? self.x25 + w25.preferred-width + root.space : 0px) : self.count == 27 ? (self.x26 + w26.preferred-width + root.space + link.preferred-width <= root.width ? self.x26 + w26.preferred-width + root.space : 0px) : self.count == 28 ? (self.x27 + w27.preferred-width + root.space + link.preferred-width <= root.width ? self.x27 + w27.preferred-width + root.space : 0px) : self.count == 29 ? (self.x28 + w28.preferred-width + root.space + link.preferred-width <= root.width ? self.x28 + w28.preferred-width + root.space : 0px) : self.count == 30 ? (self.x29 + w29.preferred-width + root.space + link.preferred-width <= root.width ? self.x29 + w29.preferred-width + root.space : 0px) : self.count == 31 ? (self.x30 + w30.preferred-width + root.space + link.preferred-width <= root.width ? self.x30 + w30.preferred-width + root.space : 0px) : self.count == 32 ? (self.x31 + w31.preferred-width + root.space + link.preferred-width <= root.width ? self.x31 + w31.preferred-width + root.space : 0px) : 0px;
+        property <int> link-l: self.count == 1 ? (self.x0 + w0.preferred-width + root.space + link.preferred-width <= root.width ? self.l0 : self.l0 + 1) : self.count == 2 ? (self.x1 + w1.preferred-width + root.space + link.preferred-width <= root.width ? self.l1 : self.l1 + 1) : self.count == 3 ? (self.x2 + w2.preferred-width + root.space + link.preferred-width <= root.width ? self.l2 : self.l2 + 1) : self.count == 4 ? (self.x3 + w3.preferred-width + root.space + link.preferred-width <= root.width ? self.l3 : self.l3 + 1) : self.count == 5 ? (self.x4 + w4.preferred-width + root.space + link.preferred-width <= root.width ? self.l4 : self.l4 + 1) : self.count == 6 ? (self.x5 + w5.preferred-width + root.space + link.preferred-width <= root.width ? self.l5 : self.l5 + 1) : self.count == 7 ? (self.x6 + w6.preferred-width + root.space + link.preferred-width <= root.width ? self.l6 : self.l6 + 1) : self.count == 8 ? (self.x7 + w7.preferred-width + root.space + link.preferred-width <= root.width ? self.l7 : self.l7 + 1) : self.count == 9 ? (self.x8 + w8.preferred-width + root.space + link.preferred-width <= root.width ? self.l8 : self.l8 + 1) : self.count == 10 ? (self.x9 + w9.preferred-width + root.space + link.preferred-width <= root.width ? self.l9 : self.l9 + 1) : self.count == 11 ? (self.x10 + w10.preferred-width + root.space + link.preferred-width <= root.width ? self.l10 : self.l10 + 1) : self.count == 12 ? (self.x11 + w11.preferred-width + root.space + link.preferred-width <= root.width ? self.l11 : self.l11 + 1) : self.count == 13 ? (self.x12 + w12.preferred-width + root.space + link.preferred-width <= root.width ? self.l12 : self.l12 + 1) : self.count == 14 ? (self.x13 + w13.preferred-width + root.space + link.preferred-width <= root.width ? self.l13 : self.l13 + 1) : self.count == 15 ? (self.x14 + w14.preferred-width + root.space + link.preferred-width <= root.width ? self.l14 : self.l14 + 1) : self.count == 16 ? (self.x15 + w15.preferred-width + root.space + link.preferred-width <= root.width ? self.l15 : self.l15 + 1) : self.count == 17 ? (self.x16 + w16.preferred-width + root.space + link.preferred-width <= root.width ? self.l16 : self.l16 + 1) : self.count == 18 ? (self.x17 + w17.preferred-width + root.space + link.preferred-width <= root.width ? self.l17 : self.l17 + 1) : self.count == 19 ? (self.x18 + w18.preferred-width + root.space + link.preferred-width <= root.width ? self.l18 : self.l18 + 1) : self.count == 20 ? (self.x19 + w19.preferred-width + root.space + link.preferred-width <= root.width ? self.l19 : self.l19 + 1) : self.count == 21 ? (self.x20 + w20.preferred-width + root.space + link.preferred-width <= root.width ? self.l20 : self.l20 + 1) : self.count == 22 ? (self.x21 + w21.preferred-width + root.space + link.preferred-width <= root.width ? self.l21 : self.l21 + 1) : self.count == 23 ? (self.x22 + w22.preferred-width + root.space + link.preferred-width <= root.width ? self.l22 : self.l22 + 1) : self.count == 24 ? (self.x23 + w23.preferred-width + root.space + link.preferred-width <= root.width ? self.l23 : self.l23 + 1) : self.count == 25 ? (self.x24 + w24.preferred-width + root.space + link.preferred-width <= root.width ? self.l24 : self.l24 + 1) : self.count == 26 ? (self.x25 + w25.preferred-width + root.space + link.preferred-width <= root.width ? self.l25 : self.l25 + 1) : self.count == 27 ? (self.x26 + w26.preferred-width + root.space + link.preferred-width <= root.width ? self.l26 : self.l26 + 1) : self.count == 28 ? (self.x27 + w27.preferred-width + root.space + link.preferred-width <= root.width ? self.l27 : self.l27 + 1) : self.count == 29 ? (self.x28 + w28.preferred-width + root.space + link.preferred-width <= root.width ? self.l28 : self.l28 + 1) : self.count == 30 ? (self.x29 + w29.preferred-width + root.space + link.preferred-width <= root.width ? self.l29 : self.l29 + 1) : self.count == 31 ? (self.x30 + w30.preferred-width + root.space + link.preferred-width <= root.width ? self.l30 : self.l30 + 1) : self.count == 32 ? (self.x31 + w31.preferred-width + root.space + link.preferred-width <= root.width ? self.l31 : self.l31 + 1) : 0;
+        w0 := Label {
+            visible: 0 < parent.count;
+            x: parent.x0;
+            y: parent.l0 * root.line;
+            width: self.preferred-width;
+            text: 0 < root.words.length ? root.words[0] : "";
             font-size: root.font-size;
             line-height: root.line-height;
             color: root.color;
             overflow: clip;
         }
-        LinkButton {
-            min-width: self.preferred-width;
+        w1 := Label {
+            visible: 1 < parent.count;
+            x: parent.x1;
+            y: parent.l1 * root.line;
+            width: self.preferred-width;
+            text: 1 < root.words.length ? root.words[1] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w2 := Label {
+            visible: 2 < parent.count;
+            x: parent.x2;
+            y: parent.l2 * root.line;
+            width: self.preferred-width;
+            text: 2 < root.words.length ? root.words[2] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w3 := Label {
+            visible: 3 < parent.count;
+            x: parent.x3;
+            y: parent.l3 * root.line;
+            width: self.preferred-width;
+            text: 3 < root.words.length ? root.words[3] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w4 := Label {
+            visible: 4 < parent.count;
+            x: parent.x4;
+            y: parent.l4 * root.line;
+            width: self.preferred-width;
+            text: 4 < root.words.length ? root.words[4] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w5 := Label {
+            visible: 5 < parent.count;
+            x: parent.x5;
+            y: parent.l5 * root.line;
+            width: self.preferred-width;
+            text: 5 < root.words.length ? root.words[5] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w6 := Label {
+            visible: 6 < parent.count;
+            x: parent.x6;
+            y: parent.l6 * root.line;
+            width: self.preferred-width;
+            text: 6 < root.words.length ? root.words[6] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w7 := Label {
+            visible: 7 < parent.count;
+            x: parent.x7;
+            y: parent.l7 * root.line;
+            width: self.preferred-width;
+            text: 7 < root.words.length ? root.words[7] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w8 := Label {
+            visible: 8 < parent.count;
+            x: parent.x8;
+            y: parent.l8 * root.line;
+            width: self.preferred-width;
+            text: 8 < root.words.length ? root.words[8] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w9 := Label {
+            visible: 9 < parent.count;
+            x: parent.x9;
+            y: parent.l9 * root.line;
+            width: self.preferred-width;
+            text: 9 < root.words.length ? root.words[9] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w10 := Label {
+            visible: 10 < parent.count;
+            x: parent.x10;
+            y: parent.l10 * root.line;
+            width: self.preferred-width;
+            text: 10 < root.words.length ? root.words[10] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w11 := Label {
+            visible: 11 < parent.count;
+            x: parent.x11;
+            y: parent.l11 * root.line;
+            width: self.preferred-width;
+            text: 11 < root.words.length ? root.words[11] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w12 := Label {
+            visible: 12 < parent.count;
+            x: parent.x12;
+            y: parent.l12 * root.line;
+            width: self.preferred-width;
+            text: 12 < root.words.length ? root.words[12] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w13 := Label {
+            visible: 13 < parent.count;
+            x: parent.x13;
+            y: parent.l13 * root.line;
+            width: self.preferred-width;
+            text: 13 < root.words.length ? root.words[13] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w14 := Label {
+            visible: 14 < parent.count;
+            x: parent.x14;
+            y: parent.l14 * root.line;
+            width: self.preferred-width;
+            text: 14 < root.words.length ? root.words[14] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w15 := Label {
+            visible: 15 < parent.count;
+            x: parent.x15;
+            y: parent.l15 * root.line;
+            width: self.preferred-width;
+            text: 15 < root.words.length ? root.words[15] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w16 := Label {
+            visible: 16 < parent.count;
+            x: parent.x16;
+            y: parent.l16 * root.line;
+            width: self.preferred-width;
+            text: 16 < root.words.length ? root.words[16] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w17 := Label {
+            visible: 17 < parent.count;
+            x: parent.x17;
+            y: parent.l17 * root.line;
+            width: self.preferred-width;
+            text: 17 < root.words.length ? root.words[17] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w18 := Label {
+            visible: 18 < parent.count;
+            x: parent.x18;
+            y: parent.l18 * root.line;
+            width: self.preferred-width;
+            text: 18 < root.words.length ? root.words[18] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w19 := Label {
+            visible: 19 < parent.count;
+            x: parent.x19;
+            y: parent.l19 * root.line;
+            width: self.preferred-width;
+            text: 19 < root.words.length ? root.words[19] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w20 := Label {
+            visible: 20 < parent.count;
+            x: parent.x20;
+            y: parent.l20 * root.line;
+            width: self.preferred-width;
+            text: 20 < root.words.length ? root.words[20] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w21 := Label {
+            visible: 21 < parent.count;
+            x: parent.x21;
+            y: parent.l21 * root.line;
+            width: self.preferred-width;
+            text: 21 < root.words.length ? root.words[21] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w22 := Label {
+            visible: 22 < parent.count;
+            x: parent.x22;
+            y: parent.l22 * root.line;
+            width: self.preferred-width;
+            text: 22 < root.words.length ? root.words[22] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w23 := Label {
+            visible: 23 < parent.count;
+            x: parent.x23;
+            y: parent.l23 * root.line;
+            width: self.preferred-width;
+            text: 23 < root.words.length ? root.words[23] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w24 := Label {
+            visible: 24 < parent.count;
+            x: parent.x24;
+            y: parent.l24 * root.line;
+            width: self.preferred-width;
+            text: 24 < root.words.length ? root.words[24] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w25 := Label {
+            visible: 25 < parent.count;
+            x: parent.x25;
+            y: parent.l25 * root.line;
+            width: self.preferred-width;
+            text: 25 < root.words.length ? root.words[25] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w26 := Label {
+            visible: 26 < parent.count;
+            x: parent.x26;
+            y: parent.l26 * root.line;
+            width: self.preferred-width;
+            text: 26 < root.words.length ? root.words[26] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w27 := Label {
+            visible: 27 < parent.count;
+            x: parent.x27;
+            y: parent.l27 * root.line;
+            width: self.preferred-width;
+            text: 27 < root.words.length ? root.words[27] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w28 := Label {
+            visible: 28 < parent.count;
+            x: parent.x28;
+            y: parent.l28 * root.line;
+            width: self.preferred-width;
+            text: 28 < root.words.length ? root.words[28] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w29 := Label {
+            visible: 29 < parent.count;
+            x: parent.x29;
+            y: parent.l29 * root.line;
+            width: self.preferred-width;
+            text: 29 < root.words.length ? root.words[29] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w30 := Label {
+            visible: 30 < parent.count;
+            x: parent.x30;
+            y: parent.l30 * root.line;
+            width: self.preferred-width;
+            text: 30 < root.words.length ? root.words[30] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        w31 := Label {
+            visible: 31 < parent.count;
+            x: parent.x31;
+            y: parent.l31 * root.line;
+            width: self.preferred-width;
+            text: 31 < root.words.length ? root.words[31] : "";
+            font-size: root.font-size;
+            line-height: root.line-height;
+            color: root.color;
+            overflow: clip;
+        }
+        link := LinkButton {
+            x: parent.link-x;
+            y: parent.link-l * root.line;
+            width: self.preferred-width;
             text: root.link;
             font-size: root.font-size;
             line-height: root.line-height;
