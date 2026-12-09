@@ -8,6 +8,7 @@
 
 pub mod about;
 pub mod appearance;
+pub mod dictation_page;
 pub mod general;
 pub mod history;
 pub mod your_data;
@@ -22,6 +23,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::General => PageKind::General,
         Page::About => PageKind::About,
         Page::Appearance => PageKind::Appearance,
+        Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
         _ => PageKind::None,
     }

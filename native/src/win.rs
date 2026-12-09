@@ -17,12 +17,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement,
-    GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY,
-    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessagePos, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
@@ -570,6 +571,21 @@ pub fn cursor() -> (i32, i32) {
         GetCursorPos(&raw mut p);
     }
     (p.x, p.y)
+}
+
+/// Where the mouse was when the message being handled was posted, in
+/// physical screen pixels. A press or a move is handled a little after it
+/// happened, and the live cursor may have moved on by then; this is where
+/// the event itself took place.
+pub fn message_pos() -> (i32, i32) {
+    // SAFETY: no arguments; reads the calling thread's last message.
+    let packed = unsafe { GetMessagePos() };
+    // The low and high words are signed 16-bit coordinates (a monitor left
+    // of or above the primary one is negative).
+    (
+        i32::from(packed as u16 as i16),
+        i32::from((packed >> 16) as u16 as i16),
+    )
 }
 
 fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
