@@ -52,6 +52,11 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    models::{
+        ModelsController, WeakModels,
+        engine::{CoreModels, ModelsEngine},
+        fixtures::FixtureModels,
+    },
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
@@ -94,6 +99,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Models and language engine ([`FixtureModels`])
+/// writes each command it hears.
+pub const MODELS_CALLS_FILE: &str = "models-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -392,6 +400,10 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same three for the Models and language page (`pages::models`).
+    models: RefCell<Option<ModelsController>>,
+    models_events: Arc<Mutex<Option<WeakModels>>>,
+    models_source: RefCell<Option<Arc<dyn ModelsEngine>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -451,6 +463,9 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            models: RefCell::new(None),
+            models_events: Arc::default(),
+            models_source: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -487,6 +502,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Models and language (a download's progress among them).
+        let models = inner.models_events.clone();
+        state.on_event(move |event| {
+            let open = models
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakModels::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -683,6 +710,17 @@ impl MainWindow {
     pub fn appearance(&self) -> Option<AppearanceController> {
         self.inner.appearance.borrow().clone()
     }
+
+    /// The Models and language page runs on `engine` from its next opening
+    /// on (a test's), instead of the real engine.
+    pub fn use_models(&self, engine: Arc<dyn ModelsEngine>) {
+        *self.inner.models_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Models and language page's controller while the page is open.
+    pub fn models(&self) -> Option<ModelsController> {
+        self.inner.models.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -770,6 +808,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_models(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -839,10 +878,63 @@ impl Inner {
         }
     }
 
+    /// The same for Models and language. A download it started goes on
+    /// when it closes (`pages::models`).
+    fn sync_models(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::ModelsLanguage;
+        let open = self.models.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.models_engine() else {
+                log::warn!("The Models and language page has no engine yet");
+                return;
+            };
+            let dictating = pages::models::is_dictating(&self.state.view().status);
+            let controller = ModelsController::new(engine, dictating);
+            pages::models::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .models_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.models.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_models();
+        }
+    }
+
+    fn drop_models(&self) {
+        self.models.borrow_mut().take();
+        *self
+            .models_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What Models and language runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; it announces
+    /// what the real engine does through the shell's state), or the real
+    /// engine once it runs.
+    fn models_engine(&self) -> Option<Arc<dyn ModelsEngine>> {
+        if let Some(engine) = self.models_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let state = self.state.clone();
+            let fixture: Arc<dyn ModelsEngine> = Arc::new(
+                FixtureModels::new(Some(requests.with_file_name(MODELS_CALLS_FILE)))
+                    .with_emit(move |event| state.apply(event)),
+            );
+            *self.models_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreModels(self.core()?)))
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.drop_models();
     }
 
     fn drop_appearance(&self) {

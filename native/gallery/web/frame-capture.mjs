@@ -37,13 +37,14 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--models]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { SCENES as MODELS_SCENES, THEMES as MODELS_THEMES, engineStatus, stage as stageModels } from "./models-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -58,6 +59,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Models and language page's scenes (native/tests/models_pictures.rs).
+const MODELS = args.includes("--models");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -299,5 +302,59 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --models, the Models and language page in each scene the native
+// golden pictures show (native/tests/models_pictures.rs), in Midnight and
+// Daylight, each at its own window size:
+//
+//   <out>/models/<scene>-<theme>.png   default, catalog (open), delete (its
+//                                      dialog), suggestion (Base English in
+//                                      use), compact (960 x 660), narrow
+//                                      (860 x 660).
+// A failure here is written to <out>/models/capture-failed.txt and does not
+// fail the capture of the frame and the other pages.
+if (MODELS) {
+  const dir = path.join(OUT, "models");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureModels(dir);
+  } catch (error) {
+    console.error(`today's Models and language page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+  // The window's own size again, for whatever runs after.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+}
+
+async function captureModels(dir) {
+  for (const { scene, size, model } of MODELS_SCENES) {
+    const [width, height] = size;
+    for (const theme of MODELS_THEMES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = {
+        theme,
+        customTheme: CUSTOM,
+        developer: false,
+        status: "Idle",
+        realShell: true,
+        selectedModelId: model,
+        engineStatus: engineStatus(model),
+      };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      // A reload can drop the size override: set the scene's size again.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageModels(page, scene, width, height);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      console.log(`today's Models and language, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
+    }
+  }
 }
 await browser.close().catch(() => {});

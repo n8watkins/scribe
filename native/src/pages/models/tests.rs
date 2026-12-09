@@ -1,0 +1,511 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
+    error::CommandError,
+    events::CoreEvent,
+    models::ModelStatus,
+    settings::AppSettings,
+    speech_engine::LoadState,
+};
+
+use super::engine::{Change, ModelsSettings};
+use super::fixtures::{FixtureModels, engine_status};
+use super::model::{self, ModelsModel, Pill};
+use super::{ModelsController, WeakModels};
+
+/// A page on a fixture whose events reach the page that is open, as the
+/// window routes the engine's events.
+struct Page {
+    engine: Arc<FixtureModels>,
+    open: Arc<Mutex<Option<WeakModels>>>,
+}
+
+impl Page {
+    fn new() -> Self {
+        let open: Arc<Mutex<Option<WeakModels>>> = Arc::default();
+        let route = open.clone();
+        let engine = Arc::new(FixtureModels::new(None).with_emit(move |event| {
+            let page = route.lock().unwrap().as_ref().and_then(WeakModels::upgrade);
+            if let Some(page) = page {
+                page.on_event(event);
+            }
+        }));
+        Self { engine, open }
+    }
+
+    /// Opens the page (a new controller, as the window builds one).
+    fn open(&self) -> ModelsController {
+        let page = ModelsController::new(self.engine.clone(), false);
+        *self.open.lock().unwrap() = Some(page.downgrade());
+        page.start();
+        page.wait_idle();
+        page
+    }
+
+    fn close(&self, page: ModelsController) {
+        *self.open.lock().unwrap() = None;
+        drop(page);
+    }
+}
+
+/// Waits (with a deadline) until `done` holds for the page's model.
+fn until(page: &ModelsController, what: &str, done: impl Fn(&ModelsModel) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(&page.model()) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits (with a deadline) until `done` holds.
+fn until_true(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn row<'a>(view: &'a model::View, id: &str) -> &'a model::Row {
+    view.rows
+        .iter()
+        .find(|r| r.id == id)
+        .unwrap_or_else(|| panic!("no row {id}"))
+}
+
+#[test]
+fn every_change_names_a_stored_setting() {
+    // The engine rejects a key that is not a setting, so each must merge
+    // and come back as the page shows it.
+    let changes = [
+        Change::Language("de".into()),
+        Change::Language("auto".into()),
+        Change::Translate(true),
+        Change::Gpu(false),
+        Change::GpuDevice(Some(1)),
+        Change::GpuDevice(None),
+        Change::KeepWhisperLoaded(false),
+        Change::KeepParakeetLoaded(false),
+        Change::UnloadAfter(15),
+        Change::DismissSuggestion,
+    ];
+    let start = AppSettings {
+        gpu_device_index: Some(0),
+        ..AppSettings::default()
+    };
+    for change in changes {
+        let merged = scribe_core::settings_store::merge_patch(&start, &change.patch())
+            .unwrap_or_else(|e| panic!("{}: {}", change.describe(), e.message));
+        assert_eq!(
+            ModelsSettings::from_settings(&merged),
+            ModelsSettings::from_settings(&start).with(&change),
+            "{}",
+            change.describe()
+        );
+    }
+}
+
+#[test]
+fn the_words_are_todays() {
+    assert_eq!(model::disk_used_label(0), "0 MiB");
+    assert_eq!(model::disk_used_label(3 * 189_000_000), "541 MiB");
+    assert_eq!(model::disk_used_label(1024 * 1024 * 1024), "1 GiB");
+    assert_eq!(model::disk_used_label(1_610_612_736), "1.5 GiB");
+    assert_eq!(model::disk_used_label(10), "1 MiB");
+    assert_eq!(model::status_pill(ModelStatus::Downloaded), None);
+    assert_eq!(
+        model::status_pill(ModelStatus::Failed),
+        Some(("Failed", Pill::Error))
+    );
+    assert_eq!(
+        model::guide("small.en-q5_1", scribe_core::models::EngineKind::Whisper),
+        Some((3, 3, true))
+    );
+    assert_eq!(
+        model::guide("large-v3-turbo", scribe_core::models::EngineKind::Whisper),
+        Some((5, 1, false))
+    );
+    assert_eq!(
+        model::guide("odd", scribe_core::models::EngineKind::Whisper),
+        None
+    );
+    let status = engine_status("small.en-q5_1", true);
+    assert_eq!(
+        model::engine_state_label(&status),
+        "Loaded · 412 MB RAM · 808 MB graphics memory"
+    );
+    assert_eq!(
+        model::keep_loaded_caveat(&status),
+        "Saves about 412 MB of RAM and 808 MB of graphics memory while you're not dictating. The first dictation after a pause can take up to 1.4 s longer."
+    );
+    assert!(model::keep_loaded_more(&status).starts_with("Windows also sets aside 1.2 GB for it"));
+    let mut per = status.clone();
+    per.state = LoadState::PerDictation;
+    assert_eq!(model::keep_loaded_more(&per), "");
+    assert_eq!(model::language_options()[0], "Auto-detect");
+    assert_eq!(model::language_code(0).as_deref(), Some("auto"));
+    assert_eq!(model::language_index("en"), 1);
+    assert_eq!(
+        model::unload_options(),
+        ["1 minute", "5 minutes", "15 minutes"]
+    );
+    assert_eq!(
+        model::error_text(&CommandError::new("model_download_failed", "raw")),
+        "Model download failed. Check your connection and retry the download."
+    );
+    assert_eq!(
+        model::error_text(&CommandError::new("other", "As said.")),
+        "As said."
+    );
+}
+
+#[test]
+fn the_page_opens_on_the_engines_state() {
+    let page = Page::new();
+    let p = page.open();
+    until(&p, "the probe", |m| !m.gpu.probing);
+    let view = p.model().view();
+    assert_eq!(view.active_name, "Small English Q5_1");
+    // The engine's status is about the active model: its state shows.
+    assert_eq!(
+        view.engine_line,
+        "Loaded · 412 MB RAM · 808 MB graphics memory"
+    );
+    assert_eq!(view.storage, "541 MiB");
+    assert_eq!(view.storage_count, "3 models downloaded");
+    assert!(view.keep.as_ref().is_some_and(|k| k.on));
+    assert_eq!(view.unload, None, "hidden while the model is kept loaded");
+    assert!(!view.catalog_open, "closed while a model is downloaded");
+    assert_eq!(view.catalog_meta, "3 of 11 downloaded");
+    // Downloaded models first, in the catalog's order.
+    let order: Vec<&str> = view.rows.iter().take(3).map(|r| r.id.as_str()).collect();
+    assert_eq!(order, ["base.en", "small.en-q5_1", "large-v3-turbo-q5_0"]);
+    let active = row(&view, "small.en-q5_1");
+    assert!(active.selected && !active.can_select && active.show_delete);
+    assert_eq!(
+        active.sub,
+        "181 MiB · English-only · ggml-small.en-q5_1.bin"
+    );
+    assert!(row(&view, "base.en").can_select);
+    let tiny = row(&view, "tiny.en");
+    assert!(tiny.show_download && !tiny.can_select && !tiny.show_delete);
+    assert_eq!(view.gpu_badge, ("GPU".to_string(), Pill::Ready));
+    assert_eq!(
+        view.gpu_line,
+        "Detected: AMD Radeon RX 7800 XT, AMD Radeon(TM) Graphics"
+    );
+    assert_eq!(
+        view.gpu_devices,
+        [
+            "Automatic",
+            "AMD Radeon RX 7800 XT",
+            "AMD Radeon(TM) Graphics (integrated)"
+        ]
+    );
+}
+
+#[test]
+fn nothing_downloaded_opens_the_catalog_once() {
+    let page = Page::new();
+    page.engine.set_scene("none", Some("small.en-q5_1"));
+    let p = page.open();
+    let view = p.model().view();
+    assert!(view.catalog_open);
+    assert_eq!(view.engine_line, "Download this model to use it");
+    assert_eq!(view.storage_count, "0 models downloaded");
+    // Closed by hand, a refresh leaves it closed.
+    p.toggle_catalog();
+    p.refresh();
+    p.wait_idle();
+    assert!(!p.model().view().catalog_open);
+}
+
+#[test]
+fn a_download_shows_its_progress_and_survives_the_page_closing() {
+    let page = Page::new();
+    page.engine.hold("download tiny.en");
+    let p = page.open();
+    p.download("tiny.en");
+    until(&p, "downloading", |m| {
+        m.view()
+            .rows
+            .iter()
+            .any(|r| r.id == "tiny.en" && r.downloading)
+    });
+    let view = p.model().view();
+    let tiny = row(&view, "tiny.en");
+    assert!(
+        tiny.show_cancel && !tiny.show_download && !tiny.busy,
+        "Cancel works at once"
+    );
+    assert_eq!(tiny.pill, Some(("Downloading".to_string(), Pill::Pending)));
+    assert!(
+        !tiny.can_select,
+        "a model still downloading is never offered"
+    );
+
+    // The page closes; the download goes on.
+    page.close(p);
+    page.engine.release("download tiny.en");
+    until_true("the download's end", || {
+        page.engine.status_of("tiny.en") == Some(ModelStatus::Downloaded)
+    });
+    let p = page.open();
+    let view = p.model().view();
+    let tiny = row(&view, "tiny.en");
+    assert!(tiny.can_select && tiny.show_delete && !tiny.downloading);
+    assert_eq!(view.storage_count, "4 models downloaded");
+}
+
+#[test]
+fn a_page_opened_during_a_download_follows_it() {
+    let page = Page::new();
+    page.engine.hold("download tiny.en");
+    let first = page.open();
+    first.download("tiny.en");
+    until_true("the download", || page.engine.is_downloading("tiny.en"));
+    page.close(first);
+    let p = page.open();
+    assert!(
+        row(&p.model().view(), "tiny.en").downloading,
+        "listed as downloading"
+    );
+    page.engine.release("download tiny.en");
+    until(&p, "the end", |m| {
+        m.view()
+            .rows
+            .iter()
+            .any(|r| r.id == "tiny.en" && r.can_select)
+    });
+}
+
+#[test]
+fn cancel_really_stops_the_download_and_leaves_no_model() {
+    let page = Page::new();
+    page.engine.hold("download tiny.en");
+    let p = page.open();
+    p.download("tiny.en");
+    until_true("the download", || page.engine.is_downloading("tiny.en"));
+    until(&p, "Cancel", |m| row(&m.view(), "tiny.en").show_cancel);
+    p.cancel("tiny.en");
+    until_true("the cancel", || {
+        page.engine.calls().contains(&"cancel tiny.en".to_string())
+    });
+    page.engine.release("download tiny.en");
+    until_true("the stop", || !page.engine.is_downloading("tiny.en"));
+    until(&p, "the row back", |m| {
+        let view = m.view();
+        let tiny = row(&view, "tiny.en");
+        tiny.show_download && !tiny.downloading
+    });
+    assert_eq!(
+        page.engine.status_of("tiny.en"),
+        Some(ModelStatus::NotDownloaded)
+    );
+    let view = p.model().view();
+    assert!(!row(&view, "tiny.en").can_select);
+    assert_eq!(view.error, "Download for Tiny English was cancelled.");
+    assert_eq!(view.storage_count, "3 models downloaded");
+}
+
+#[test]
+fn a_failed_download_says_why_and_retries() {
+    let page = Page::new();
+    page.engine.fail_download("tiny.en");
+    let p = page.open();
+    p.download("tiny.en");
+    until(&p, "the failure", |m| row(&m.view(), "tiny.en").show_retry);
+    let view = p.model().view();
+    assert_eq!(
+        view.error,
+        "The downloaded model failed verification. Delete it and retry the download."
+    );
+    let tiny = row(&view, "tiny.en");
+    assert_eq!(tiny.pill, Some(("Failed".to_string(), Pill::Error)));
+    assert!(!tiny.can_select && !tiny.show_download);
+    p.retry("tiny.en");
+    until(&p, "the retry", |m| row(&m.view(), "tiny.en").can_select);
+    assert!(page.engine.calls().contains(&"retry tiny.en".to_string()));
+}
+
+#[test]
+fn a_held_command_holds_up_nothing_else() {
+    let page = Page::new();
+    page.engine.hold("select");
+    page.engine.hold("open-folder");
+    let p = page.open();
+    p.select("base.en");
+    p.open_folder();
+    // The page's own thread still answers: a save and a refresh.
+    p.set(Change::Translate(true));
+    p.wait_idle();
+    assert!(page.engine.stored().translate);
+    p.refresh();
+    p.wait_idle();
+    assert!(!p.model().loading);
+    assert!(
+        row(&p.model().view(), "base.en").busy,
+        "the chosen row waits"
+    );
+    page.engine.release("select");
+    page.engine.release("open-folder");
+    until(&p, "the selection", |m| {
+        m.view().active_name == "Base English"
+    });
+}
+
+#[test]
+fn the_gpu_probe_runs_on_its_own_thread() {
+    let page = Page::new();
+    page.engine.hold("probe");
+    let p = page.open();
+    let view = p.model().view();
+    assert_eq!(view.active_name, "Small English Q5_1", "the page opened");
+    assert_eq!(view.gpu_badge, ("Detecting".to_string(), Pill::Pending));
+    assert_eq!(view.gpu_line, "Detecting your graphics card...");
+    page.engine.release("probe");
+    until(&p, "the probe", |m| !m.gpu.probing);
+}
+
+#[test]
+fn saves_queued_when_the_page_closes_still_arrive() {
+    let page = Page::new();
+    page.engine.hold("models");
+    let p = ModelsController::new(page.engine.clone(), false);
+    p.start();
+    // Behind the held list: the save waits its turn on the page's thread.
+    p.set(Change::Gpu(false));
+    drop(p);
+    page.engine.release("models");
+    until_true("the save", || !page.engine.stored().gpu);
+}
+
+#[test]
+fn a_refused_save_rolls_back_and_says_why() {
+    let page = Page::new();
+    let p = page.open();
+    page.engine.fail_next("Could not save the settings.");
+    p.set(Change::Language("de".into()));
+    assert_eq!(p.model().settings.language, "de", "shown at once");
+    assert!(p.model().saving);
+    p.wait_idle();
+    let m = p.model();
+    assert_eq!(m.settings.language, "en");
+    assert_eq!(m.view().save_error, "Could not save the settings.");
+    // The next save clears it.
+    p.set(Change::Translate(true));
+    p.wait_idle();
+    assert_eq!(p.model().view().save_error, "");
+}
+
+#[test]
+fn deleting_asks_in_todays_words_and_clears_the_selection() {
+    let page = Page::new();
+    let p = page.open();
+    let confirm = super::show::delete_confirm(&p.model(), "small.en-q5_1").unwrap();
+    assert_eq!(confirm.title, "Delete Small English Q5_1?");
+    assert_eq!(
+        confirm.message,
+        "This frees 181 MiB on this device. You can download it again any time. It's the model Scribe uses now, so pick another one before dictating."
+    );
+    assert_eq!(confirm.confirm, "Delete model");
+    let other = super::show::delete_confirm(&p.model(), "base.en").unwrap();
+    assert_eq!(
+        other.message,
+        "This frees 142 MiB on this device. You can download it again any time."
+    );
+
+    page.engine.hold("delete");
+    let closed = Arc::new(Mutex::new(false));
+    let flag = closed.clone();
+    p.delete("small.en-q5_1", move || *flag.lock().unwrap() = true);
+    assert!(row(&p.model().view(), "small.en-q5_1").busy);
+    assert!(!*closed.lock().unwrap(), "the dialog waits for the delete");
+    page.engine.release("delete");
+    until_true("the dialog closing", || *closed.lock().unwrap());
+    let view = p.model().view();
+    assert_eq!(view.active_name, "No model selected");
+    assert_eq!(view.engine_line, "Select a downloaded model below");
+    assert!(row(&view, "small.en-q5_1").show_download);
+}
+
+#[test]
+fn the_suggestion_switches_to_small_english() {
+    let page = Page::new();
+    page.engine.set_scene("models", Some("base.en"));
+    let mut settings = page.engine.stored();
+    settings.selected_model_id = Some("base.en".into());
+    page.engine.set_settings(settings);
+    let p = page.open();
+    let suggestion = p.model().view().suggestion.expect("a suggestion");
+    assert_eq!(
+        suggestion.text,
+        "More accurate than Base English, a 181 MiB download."
+    );
+    assert_eq!(suggestion.accept, "Switch to Small English");
+    assert_eq!(suggestion.keep, "Keep Base English");
+    p.accept_suggestion();
+    until(&p, "the switch", |m| {
+        m.view().active_name == "Small English Q5_1"
+    });
+    assert!(page.engine.stored().suggestion_dismissed);
+    assert!(p.model().view().suggestion.is_none());
+}
+
+#[test]
+fn the_dictation_state_and_the_engine_status_follow_events() {
+    let page = Page::new();
+    let p = page.open();
+    assert!(!p.model().view().dictating);
+    p.on_event(&CoreEvent::AppState(AppStateSnapshot {
+        status: AppStatus::Transcribing,
+        error: None,
+        updated_at: chrono::Utc::now(),
+    }));
+    assert!(p.model().view().dictating);
+    let mut status = engine_status("small.en-q5_1", false);
+    status.state = LoadState::NotLoaded;
+    p.on_event(&CoreEvent::EngineStatus(status));
+    let view = p.model().view();
+    assert_eq!(view.engine_line, "Not loaded, loads on next dictation");
+    assert_eq!(
+        view.unload,
+        Some(0),
+        "shown once the model is not kept loaded"
+    );
+}
+
+#[test]
+fn parakeet_detects_the_language() {
+    let page = Page::new();
+    page.engine
+        .set_scene("parakeet", Some(scribe_core::models::PARAKEET_V3_ID));
+    let p = page.open();
+    let view = p.model().view();
+    assert!(view.parakeet);
+    let parakeet = row(&view, scribe_core::models::PARAKEET_V3_ID);
+    assert_eq!(parakeet.license, "CC BY 4.0");
+    assert_eq!(
+        parakeet.support[0],
+        ("Custom words (not used)".to_string(), false)
+    );
+    assert!(parakeet.sub.contains("25 European languages"));
+    p.open_license(scribe_core::models::PARAKEET_V3_ID);
+    until_true("the link", || {
+        page.engine
+            .calls()
+            .contains(&"open-link https://creativecommons.org/licenses/by/4.0/".to_string())
+    });
+}
+
+#[test]
+fn an_english_only_model_warns_about_other_languages() {
+    let page = Page::new();
+    let p = page.open();
+    assert!(!p.model().view().multilingual_notice);
+    p.set(Change::Language("auto".into()));
+    p.wait_idle();
+    assert!(p.model().view().multilingual_notice);
+}

@@ -1,0 +1,927 @@
+// The Models and language page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `ModelsAndLanguagePage` (app/src/views/pages.tsx), a two-column grid
+// (`.view-grid`) of the "Models" card and the "Browse models" catalog
+// (`ModelsView`, views/Models.tsx), each a full row (`span-2`), over the
+// "Language" card (`LanguageSettings`, views/Settings.tsx) beside the "GPU
+// acceleration" card (`GpuSettings`, views/Audio.tsx), built from the kit.
+//
+// The page draws what `ModelsData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/models/show.rs`)
+// fills it. Every word that changes with the state comes from Rust; the
+// fixed labels of buttons and headings are here.
+//
+// The cards are 8 px apart (6 px in Compact); a window 880 px wide or less
+// puts Language and GPU acceleration one under the other
+// (`@media (max-width: 880px)`). The page scrolls with today's bar in the
+// frame's 10 px gutter; the catalog scrolls inside its own 320 px box
+// (`.model-scroll`).
+import {
+    Theme, IconName, Icon, Label, WrapLabel, Card, SectionHeading, SettingRow, Toggle, Radio,
+    InlineNotice, NoticeKind, Button, ButtonKind, IconButton, LinkButton, Badge, BadgeKind,
+    DropDown, ProgressBar, ScrollArea, Pressable, FocusRing,
+} from "../kit/kit.slint";
+
+export enum ModelsPill { ready, pending, error, selected, preserve }
+
+// One of a row's "Custom words", "Replacements", "Filler removal".
+export struct ModelsSupport {
+    text: string,
+    on: bool,
+}
+
+// One model of the catalog, as `show.rs` draws it.
+export struct ModelsRow {
+    id: string,
+    name: string,
+    recommended: bool,
+    // 1 to 5 bars; 0 when the model has no guide.
+    accuracy: int,
+    speed: int,
+    support: [ModelsSupport],
+    sub: string,
+    credit: string,
+    license: string,
+    downloading: bool,
+    progress: float,
+    selected: bool,
+    can-select: bool,
+    pill: string,
+    pill-kind: ModelsPill,
+    show-download: bool,
+    download-label: string,
+    show-retry: bool,
+    show-cancel: bool,
+    show-delete: bool,
+    busy: bool,
+}
+
+// A description that ends in "More", and the words behind it.
+export struct ModelsMore {
+    text: string,
+    split: [string],
+    more: string,
+}
+
+export global ModelsData {
+    // Today's save error above the page, and the Models card's own error.
+    in property <string> save-error;
+    in property <string> error;
+    in property <bool> refreshing;
+    // The "Try Small English" suggestion.
+    in property <bool> suggestion;
+    in property <string> suggestion-text;
+    in property <string> suggestion-accept;
+    in property <string> suggestion-keep;
+    in property <bool> suggestion-enabled;
+    in property <bool> dictating;
+    in property <string> active-name;
+    in property <string> engine-line;
+    in property <string> storage;
+    in property <string> storage-count;
+    in property <bool> keep-shown;
+    in-out property <bool> keep-on;
+    in property <bool> keep-enabled;
+    in property <ModelsMore> keep-caveat;
+    in property <bool> unload-shown;
+    in-out property <int> unload-index;
+    in property <[string]> unload-options;
+    // A settings save is running: the settings wait (`savingSettings`).
+    in property <bool> saving;
+    in property <bool> catalog-open;
+    in property <string> catalog-meta;
+    in property <bool> loading;
+    in property <string> empty;
+    in property <bool> show-filter;
+    in-out property <int> filter-index;
+    in property <[ModelsRow]> rows;
+    // Language.
+    in property <bool> parakeet;
+    in property <ModelsMore> parakeet-text;
+    in property <ModelsMore> language-text;
+    in property <ModelsMore> translate-text;
+    in property <[string]> language-options;
+    in-out property <int> language-index;
+    in-out property <bool> translate;
+    in property <bool> multilingual-notice;
+    // GPU acceleration.
+    in property <string> gpu-badge;
+    in property <ModelsPill> gpu-badge-kind;
+    in property <ModelsMore> gpu-text;
+    in-out property <bool> gpu-on;
+    in property <string> gpu-line;
+    in property <[string]> gpu-devices;
+    in-out property <int> gpu-device;
+
+    callback retry-save();
+    callback refresh();
+    callback open-folder();
+    callback accept-suggestion();
+    callback keep-suggestion();
+    callback keep-loaded(bool);
+    callback unload(int);
+    callback toggle-catalog();
+    callback filter(int);
+    callback download(string);
+    callback retry(string);
+    callback cancel(string);
+    callback delete(string);
+    callback select(string);
+    callback license(string);
+    callback language(int);
+    callback translate-to-english(bool);
+    callback gpu(bool);
+    callback gpu-device-chosen(int);
+}
+
+global Pills {
+    public pure function badge-kind(kind: ModelsPill) -> BadgeKind {
+        return kind == ModelsPill.ready ? BadgeKind.ready
+            : kind == ModelsPill.pending ? BadgeKind.pending
+            : kind == ModelsPill.error ? BadgeKind.error
+            : kind == ModelsPill.selected ? BadgeKind.selected
+            : BadgeKind.preserve;
+    }
+}
+
+// A `.settings-row` whose description ends with "More": the link, then
+// the words behind it in place of the link once clicked.
+component MoreRow inherits SettingRow {
+    in property <ModelsMore> words;
+    property <bool> opened;
+    description: root.opened || root.words.more == "" ? root.words.text + (root.words.more == "" ? "" : " " + root.words.more) : root.words.text;
+    description-words: root.opened || root.words.more == "" ? [] : root.words.split;
+    more: root.opened || root.words.more == "" ? "" : "More";
+    more-clicked => {
+        root.opened = true;
+    }
+}
+
+// `.models-summary-item`: a small capital label, the value and a line.
+component SummaryTile {
+    in property <string> label;
+    in property <string> value;
+    in property <string> line;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.line(0.14);
+        background: Theme.inset(0.36);
+    }
+    VerticalLayout {
+        padding-top: 8px + Theme.hairline;
+        padding-bottom: 8px + Theme.hairline;
+        padding-left: 10px + Theme.hairline;
+        padding-right: 10px + Theme.hairline;
+        spacing: 2px;
+        Label {
+            text: root.label;
+            font-size: 10px;
+            font-weight: Theme.weight-heavy;
+            color: Theme.p.text-muted;
+        }
+        Label {
+            text: root.value;
+            font-size: 14px;
+            font-weight: Theme.weight-strong;
+            color: Theme.p.text;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        Label {
+            text: root.line;
+            color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
+// `.model-meter`: "Accuracy" and five 9 x 6 px bars, `value` of them lit.
+component Bars {
+    in property <string> label;
+    in property <int> value;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + " " + root.value + " of 5";
+    HorizontalLayout {
+        spacing: 2px;
+        alignment: start;
+        HorizontalLayout {
+            padding-right: 4px;
+            Label {
+                text: root.label;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+        }
+        for step in 5: Rectangle {
+            y: (parent.height - 6px) / 2;
+            width: 9px;
+            height: 6px;
+            border-radius: 2px;
+            background: step < root.value ? Theme.p.accent : Theme.line(0.22);
+        }
+    }
+}
+
+// One `.model-row`: [radio] [name, guide, sizes, credit, progress]
+// [Active and the download state] [actions].
+component ModelRowItem {
+    in property <ModelsRow> item;
+    in property <bool> last;
+    in property <bool> narrow;
+    property <bool> has-guide: root.item.accuracy > 0;
+    property <bool> has-actions: root.item.show-download || root.item.show-retry || root.item.show-cancel || root.item.show-delete;
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    min-height: layout.preferred-height;
+    preferred-height: layout.preferred-height;
+
+    Rectangle {
+        background: root.item.selected ? Theme.p.accent-glow : transparent;
+    }
+    if !root.last: Rectangle {
+        y: parent.height - Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line(0.13);
+    }
+    layout := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px + (root.last ? 0px : Theme.hairline);
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Radio {
+                checked: root.item.selected;
+                enabled: root.item.can-select;
+                label: "Use " + root.item.name;
+                chosen => {
+                    ModelsData.select(root.item.id);
+                }            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Label {
+                    text: root.item.name;
+                    font-weight: Theme.weight-strong;
+                    color: Theme.p.text;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                if root.item.recommended: VerticalLayout {
+                    alignment: center;
+                    Badge {
+                        text: "Recommended";
+                        kind: BadgeKind.ready;
+                    }
+                }
+            }
+            if root.has-guide: HorizontalLayout {
+                padding-top: 2px;
+                spacing: 12px;
+                alignment: start;
+                Bars {
+                    label: "Accuracy";
+                    value: root.item.accuracy;
+                }
+                Bars {
+                    label: "Speed";
+                    value: root.item.speed;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    for support in root.item.support: HorizontalLayout {
+                        spacing: 3px;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: support.text;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: support.on ? IconName.check : IconName.x;
+                            size: 12px;
+                            colorize: support.on ? Theme.p.success : Theme.p.danger;
+                        }
+                        Label {
+                            text: support.text;
+                            font-size: 11.5px;
+                            color: support.on ? Theme.p.text-secondary : Theme.p.text-muted;
+                        }
+                    }
+                }
+            }
+            Label {
+                text: root.item.sub;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            if root.item.credit != "": HorizontalLayout {
+                spacing: 3px;
+                alignment: start;
+                Label {
+                    text: root.item.credit;
+                    font-size: 11px;
+                    line-height: 1.35;
+                    color: Theme.p.text-faint;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                LinkButton {
+                    text: root.item.license;
+                    font-size: 11px;
+                    line-height: 1.35;
+                    clicked => {
+                        ModelsData.license(root.item.id);
+                    }                }
+            }
+            if root.item.downloading: ProgressBar {
+                progress: root.item.progress;
+                label: "Downloading " + root.item.name;
+            }
+        }
+        if root.item.selected || root.item.pill != "": HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if root.item.selected: VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: "Active";
+                    kind: BadgeKind.selected;
+                    icon: IconName.check;
+                }
+            }
+            if root.item.pill != "": VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: root.item.pill;
+                    kind: Pills.badge-kind(root.item.pill-kind);
+                }
+            }
+        }
+        if root.has-actions: HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if root.item.show-download: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.item.download-label;
+                    icon: IconName.download;
+                    icon-size: 15px;
+                    enabled: !root.item.busy;
+                    clicked => {
+                        ModelsData.download(root.item.id);
+                    }                }
+            }
+            if root.item.show-retry: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Retry";
+                    icon: IconName.refresh;
+                    icon-size: 15px;
+                    enabled: !root.item.busy;
+                    clicked => {
+                        ModelsData.retry(root.item.id);
+                    }                }
+            }
+            if root.item.show-cancel: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Cancel";
+                    icon: IconName.square;
+                    icon-size: 15px;
+                    enabled: !root.item.busy;
+                    clicked => {
+                        ModelsData.cancel(root.item.id);
+                    }                }
+            }
+            if root.item.show-delete: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: IconName.trash;
+                    label: "Delete model";
+                    danger: true;
+                    tip-leftward: true;
+                    enabled: !root.item.busy && !root.item.downloading;
+                    clicked => {
+                        ModelsData.delete(root.item.id);
+                    }                }
+            }
+        }
+    }
+}
+
+// The "Models" card: Refresh and Open models folder, the error, the
+// suggestion, the dictating note, the two summary tiles, and the speech
+// engine's two settings.
+component ModelsCard inherits Card {
+    in property <bool> narrow;
+    accessible-label: "Models";
+    HorizontalLayout {
+        padding-bottom: 2px;
+        spacing: 6px;
+        alignment: start;
+        Button {
+            text: "Refresh";
+            icon: IconName.refresh;
+            icon-size: 15px;
+            enabled: !ModelsData.refreshing;
+            clicked => {
+                ModelsData.refresh();
+            }
+        }
+        Button {
+            text: "Open models folder";
+            icon: IconName.folder-open;
+            icon-size: 15px;
+            clicked => {
+                ModelsData.open-folder();
+            }
+        }
+    }
+    if ModelsData.error != "": InlineNotice {
+        kind: NoticeKind.error;
+        text: ModelsData.error;
+        Button {
+            text: "Refresh";
+            kind: ButtonKind.compact;
+            clicked => {
+                ModelsData.refresh();
+            }
+        }
+    }
+    if ModelsData.suggestion: Rectangle {
+        accessible-role: groupbox;
+        accessible-label: "Try Small English";
+        border-width: Theme.hairline;
+        border-radius: 7px;
+        border-color: Theme.p.accent-soft;
+        background: Theme.p.accent-glow;
+        min-height: suggest.preferred-height;
+        suggest := HorizontalLayout {
+            padding: 8px + Theme.hairline;
+            padding-left: 10px + Theme.hairline;
+            padding-right: 10px + Theme.hairline;
+            spacing: 10px;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: IconName.sparkles;
+                size: 16px;
+                colorize: Theme.p.accent-bright;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Label {
+                    text: "Try Small English";
+                    font-size: Theme.text-small;
+                    font-weight: Theme.weight-strong;
+                    color: Theme.p.text;
+                }
+                WrapLabel {
+                    text: ModelsData.suggestion-text;
+                    font-size: Theme.text-small;
+                    color: Theme.p.text-secondary;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: ModelsData.suggestion-accept;
+                        kind: ButtonKind.primary;
+                        enabled: ModelsData.suggestion-enabled;
+                        clicked => {
+                            ModelsData.accept-suggestion();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: ModelsData.suggestion-keep;
+                        kind: ButtonKind.ghost;
+                        clicked => {
+                            ModelsData.keep-suggestion();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ModelsData.dictating: Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.p.accent-soft;
+        background: Theme.inset(0.5);
+        min-height: note.preferred-height;
+        note := VerticalLayout {
+            padding-top: 7px + Theme.hairline;
+            padding-bottom: 7px + Theme.hairline;
+            padding-left: 9px + Theme.hairline;
+            padding-right: 9px + Theme.hairline;
+            WrapLabel {
+                text: "You're dictating. A model you pick now is used from your next dictation, and loads in the background when this one is done.";
+                font-size: Theme.text-small;
+                color: Theme.p.text-secondary;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        SummaryTile {
+            horizontal-stretch: 1;
+            label: "ACTIVE MODEL";
+            accessible-label: "Active model";
+            value: ModelsData.active-name;
+            line: ModelsData.engine-line;
+        }
+        SummaryTile {
+            horizontal-stretch: 1;
+            label: "STORAGE USED";
+            accessible-label: "Storage used";
+            value: ModelsData.storage;
+            line: ModelsData.storage-count;
+        }
+    }
+    if ModelsData.keep-shown: MoreRow {
+        compact: root.compact;
+        label: "Keep the speech model loaded";
+        words: ModelsData.keep-caveat;
+        Toggle {
+            label: "Keep the speech model loaded";
+            checked <=> ModelsData.keep-on;
+            enabled: ModelsData.keep-enabled;
+            toggled(on) => {
+                ModelsData.keep-loaded(on);
+            }
+        }
+    }
+    if ModelsData.unload-shown: SettingRow {
+        compact: root.compact;
+        label: "Unload the model after";
+        description: "How long after your last dictation the model stays ready before it is unloaded.";
+        DropDown {
+            label: "Unload the model after";
+            options: ModelsData.unload-options;
+            current <=> ModelsData.unload-index;
+            enabled: !ModelsData.saving;
+            selected(index) => {
+                ModelsData.unload(index);
+            }
+        }
+    }
+}
+
+// `.accordion-toggle`: "Browse models" with its drive icon at the left,
+// "N of M downloaded" and the chevron at the right; a button that opens
+// and closes the catalog.
+component CatalogToggle {
+    accessible-role: button;
+    accessible-label: "Browse models";
+    accessible-description: ModelsData.catalog-meta;
+    accessible-expanded: ModelsData.catalog-open;
+    accessible-action-default => { ModelsData.toggle-catalog(); }
+    forward-focus: press;
+    height: 13px * Theme.line-height + 4px;
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            ModelsData.toggle-catalog();
+        }
+        HorizontalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 7px;
+                horizontal-stretch: 0;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: IconName.hard-drive;
+                    size: 15px;
+                    colorize: Theme.p.text;
+                }
+                Label {
+                    text: "Browse models";
+                    font-weight: Theme.weight-button;
+                    color: Theme.p.text;
+                }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                spacing: 8px;
+                Label {
+                    text: ModelsData.catalog-meta;
+                    color: Theme.p.text-muted;
+                }
+                // `.accordion-chevron.is-open`: turned half round.
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    transform-rotation: ModelsData.catalog-open ? 180deg : 0deg;
+                    Icon {
+                        name: IconName.chevron-down;
+                        size: 16px;
+                        colorize: Theme.p.text-muted;
+                    }
+                }
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+// The "Browse models" card: the toggle, and when open the hint, the
+// "Show" filter and the catalog in its own scrolling box.
+component CatalogCard inherits Card {
+    in property <bool> narrow;
+    accessible-label: "Browse models";
+    spacing: 0px;
+    CatalogToggle { }
+    if ModelsData.catalog-open: VerticalLayout {
+        spacing: 0px;
+        WrapLabel {
+            text: "Downloads go to Scribe's models folder on this computer and work offline after that.";
+            color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if ModelsData.loading: InlineNotice {
+            kind: NoticeKind.pending;
+            icon: IconName.refresh;
+            text: "Loading model catalog...";
+        }
+        if ModelsData.empty != "": InlineNotice {
+            kind: NoticeKind.empty;
+            text: ModelsData.empty;
+        }
+        if ModelsData.show-filter: VerticalLayout {
+            spacing: 4px;
+            Label {
+                // `.control-grid label`: 11 px, 760, muted.
+                text: "Show";
+                font-size: 11px;
+                font-weight: Theme.weight-button;
+                color: Theme.p.text-muted;
+            }
+            DropDown {
+                label: "Show";
+                options: ["All models", "English-only", "Multilingual"];
+                current <=> ModelsData.filter-index;
+                selected(index) => {
+                    ModelsData.filter(index);
+                }
+            }
+        }
+        if ModelsData.rows.length > 0: VerticalLayout {
+            padding-top: 8px;
+            Rectangle {
+                property <length> content: list.preferred-height;
+                height: min(320px, self.content + 2 * Theme.hairline);
+                border-width: Theme.hairline;
+                border-radius: Theme.radius-control;
+                border-color: Theme.line(0.13);
+                background: Theme.inset(0.28);
+                clip: true;
+                box := ScrollArea {
+                    x: Theme.hairline;
+                    y: Theme.hairline;
+                    width: parent.width - 2 * Theme.hairline;
+                    height: parent.height - 2 * Theme.hairline;
+                    content-height: parent.content;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Models";
+                    accessible-item-count: ModelsData.rows.length;
+                    // A control the keyboard reaches below the box: Slint
+                    // scrolls it into view (`native/tests/models.rs`).
+                    list := VerticalLayout {
+                        width: parent.width;
+                        for row[index] in ModelsData.rows: ModelRowItem {
+                            item: row;
+                            last: index == ModelsData.rows.length - 1;
+                            narrow: root.narrow;
+                            accessible-item-index: index;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component LanguageCard inherits Card {
+    title: "Language";
+    icon: IconName.languages;
+    if ModelsData.parakeet: MoreRow {
+        compact: root.compact;
+        label: "Language";
+        words: ModelsData.parakeet-text;
+        Badge {
+            text: "Detected";
+            kind: BadgeKind.ready;
+        }
+    }
+    if !ModelsData.parakeet: MoreRow {
+        compact: root.compact;
+        label: "Language";
+        words: ModelsData.language-text;
+        DropDown {
+            label: "Language";
+            options: ModelsData.language-options;
+            current <=> ModelsData.language-index;
+            enabled: !ModelsData.saving;
+            selected(index) => {
+                ModelsData.language(index);
+            }
+        }
+    }
+    if !ModelsData.parakeet: MoreRow {
+        compact: root.compact;
+        label: "Translate to English";
+        words: ModelsData.translate-text;
+        Toggle {
+            label: "Translate to English";
+            checked <=> ModelsData.translate;
+            enabled: !ModelsData.saving;
+            toggled(on) => {
+                ModelsData.translate-to-english(on);
+            }
+        }
+    }
+    if !ModelsData.parakeet && ModelsData.multilingual-notice: WrapLabel {
+        text: "Your model only understands English, so this won't take effect. Pick a multilingual one above, such as Small (Multilingual).";
+        color: Theme.p.text-muted;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+}
+
+// "GPU acceleration": its badge (Detecting, GPU or CPU) where other cards
+// have an icon, the switch, the detected line, and the card list when
+// there is more than one.
+component GpuCard inherits Card {
+    accessible-label: "GPU acceleration";
+    HorizontalLayout {
+        // 8 px to the first row (6 in Compact), less the card's own gap.
+        padding-bottom: 2px;
+        spacing: 6px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Badge {
+                text: ModelsData.gpu-badge;
+                kind: Pills.badge-kind(ModelsData.gpu-badge-kind);
+            }
+        }
+        SectionHeading {
+            y: (parent.height - self.height) / 2;
+            title: "GPU acceleration";
+        }
+    }
+    MoreRow {
+        compact: root.compact;
+        label: "Use GPU acceleration";
+        words: ModelsData.gpu-text;
+        Toggle {
+            label: "Use GPU acceleration";
+            checked <=> ModelsData.gpu-on;
+            enabled: !ModelsData.saving;
+            toggled(on) => {
+                ModelsData.gpu(on);
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            name: IconName.cpu;
+            size: 14px;
+            colorize: Theme.p.text-muted;
+        }
+        Label {
+            text: ModelsData.gpu-line;
+            color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+    if ModelsData.gpu-devices.length > 1: VerticalLayout {
+        spacing: 4px;
+        Label {
+            text: "Graphics card";
+            font-size: 11px;
+            font-weight: Theme.weight-button;
+            color: Theme.p.text-muted;
+        }
+        DropDown {
+            label: "Graphics card";
+            options: ModelsData.gpu-devices;
+            current <=> ModelsData.gpu-device;
+            enabled: !ModelsData.saving && ModelsData.gpu-on;
+            selected(index) => {
+                ModelsData.gpu-device-chosen(index);
+            }
+        }
+        if !ModelsData.gpu-on: WrapLabel {
+            text: "Off because Use GPU acceleration is off.";
+            font-size: Theme.text-button;
+            line-height: 1.35;
+            color: Theme.p.warning;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
+export component ModelsPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: Language and GPU one under the other.
+    in property <bool> narrow;
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding (as General's does).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    property <length> half: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <length> pair-height: root.narrow
+        ? language.preferred-height + root.gap + gpu.preferred-height
+        : max(language.preferred-height, gpu.preferred-height);
+    property <length> top: ModelsData.save-error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> pair-y: root.top + models.preferred-height + root.gap + catalog.preferred-height + root.gap;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.pair-y + root.pair-height + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: ModelsData.save-error != "";
+            kind: NoticeKind.error;
+            text: ModelsData.save-error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    ModelsData.retry-save();
+                }
+            }
+        }
+        models := ModelsCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+            narrow: root.narrow;
+        }
+        catalog := CatalogCard {
+            x: root.left;
+            y: root.above + root.top + models.preferred-height + root.gap;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+            narrow: root.narrow;
+        }
+        language := LanguageCard {
+            x: root.left;
+            y: root.above + root.pair-y;
+            width: root.half;
+            height: root.narrow ? self.preferred-height : root.pair-height;
+            compact: root.compact;
+        }
+        gpu := GpuCard {
+            x: root.left + (root.narrow ? 0px : root.half + root.gap);
+            y: root.above + root.pair-y + (root.narrow ? language.preferred-height + root.gap : 0px);
+            width: root.half;
+            height: root.narrow ? self.preferred-height : root.pair-height;
+            compact: root.compact;
+        }
+    }
+}

@@ -61,7 +61,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
-| Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
+| Models and language page | web UI only | Differs | Built (Stage 4, one pass) | `views/pages.tsx` (`ModelsAndLanguagePage`), `views/Models.tsx`, `views/Settings.tsx` (`LanguageSettings`), `views/Audio.tsx` (`GpuSettings`); keep-loaded wording differs on macOS and Linux. Slint `native/ui/pages/models.slint`, `native/src/pages/models*` on the real engine (`CoreModels`: the same `model_manager` and `gpu` functions today's commands call, moved into `scribe-core` so both shells run them). Downloads, deletes, the selection's hash check and the GPU probe each run on a thread of their own and report by events; a download goes on when the page or the window closes. Proven headless only (no Windows run, no comparison with today's window yet); every behavior and how it compares is in "Models and language, behavior by behavior" below. |
 | Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
@@ -184,6 +184,49 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 | The window size card's own error line with Refresh | Done | unit, headless |
 | Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
 | Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
+
+## Models and language, behavior by behavior
+
+Every behavior of today's Models and language page (`ModelsAndLanguagePage` in `views/pages.tsx`: `ModelsView` in `views/Models.tsx`, `LanguageSettings` in `views/Settings.tsx`, `GpuSettings` in `views/Audio.tsx`, `lib/engineStatus.ts`, `App.css`), and what the native page does.
+"Proof" names where it is checked: "headless" is `native/tests/models.rs`, "unit" is `native/src/pages/models/tests.rs`, "pictures" is `native/tests/models_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux).
+Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/models-scenes.mjs`), not yet compared with the native pictures.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| The "Models" card and the "Browse models" card each a full row, over "Language" beside "GPU acceleration", 8 px apart (6 px in Compact); one column for the lower two at 880 px wide or less | Done | pictures (`default`, `compact`, `narrow`) |
+| Refresh and Open models folder | Done: Refresh reads the list, the settings and the engine's status again; the folder opens on a thread of its own | unit, headless |
+| A list that failed to load: the error with Refresh | Done | unit |
+| "Try Small English" for Tiny English or Base English users, with "Switch to Small English" (downloads it first when needed, then selects it) and "Keep Base English" (never asks again) | Done | unit, pictures (`suggestion`) |
+| The note while dictating ("You're dictating. A model you pick now ...") | Done: follows the engine's dictation state | unit |
+| "Active model" (its name and the engine's state, or "Download this model to use it", "Select a downloaded model below") and "Storage used" (MiB or GiB, "N models downloaded") | Done | unit, headless, pictures |
+| "Keep the speech model loaded", its caveat in the engine's measured figures and the commit sentence behind More; the switch shows the engine's own state (`EngineStatus.keepLoaded`) | Done | unit, headless, pictures |
+| "Unload the model after" (1, 5 or 15 minutes) only while the model is not kept loaded | Done | unit |
+| "Browse models" opens and closes the catalog; "N of M downloaded"; it starts open once when nothing is downloaded | Done | unit, headless, pictures (`catalog`) |
+| "Show": All models, English-only, Multilingual | Done | headless |
+| Downloaded models first, then the catalog's order | Done | unit |
+| Each row: the radio (only a downloaded model can be chosen), name, Recommended, Accuracy and Speed bars, Custom words, Replacements and Filler removal, size, language and file, Parakeet's credit and license link | Done | unit, headless, pictures |
+| The radio's name | Different: "Use Small English Q5_1", where today's radio has no name of its own (only the "Use this model" tooltip) | headless |
+| Rows are Tab stops one by one (the radios are not one group with arrow keys) | Same as today's | headless |
+| A row the keyboard reaches below the catalog's 320 px box scrolls into view | Done: Slint scrolls a focused control into view, as the browser does | headless |
+| Download: the row shows "Downloading", a progress bar and Cancel at once | Done | unit, headless, pictures (`downloading`, native only) |
+| Cancel while the page's own download runs | Different: Cancel works at once. Today's Cancel stays disabled for the whole download the page itself started (the page's busy flag is held until the download's promise ends), so only a download started elsewhere can be cancelled; a fault of today's page | unit, headless |
+| Cancel really stops the download; the half-downloaded file is never offered | Same as today's (`model_manager`: the `.part` file is renamed only after the size and checksum check); the row is back to Download with "Download for X was cancelled." | unit, headless |
+| A download that fails: "Failed", Retry, and today's words for the error (`model_checksum_mismatch`, `model_download_failed`) | Done | unit, headless |
+| After a download that failed or was cancelled, the row as it now is | Different: the list is read again after every command, so the row is back at once. Today's row keeps "Downloading" (its progress entry stays) until Refresh | unit, headless |
+| A download goes on when the page closes, and when the window closes to the tray | Done: its thread holds the engine; a page opened meanwhile lists it as downloading and follows its progress | unit, headless |
+| A download that fails while the page is closed | Same as today's: the row shows Failed when the list is read again; the error text is not shown | not checked |
+| Resume a download, and a disk-space check before one | Neither, as today: Retry starts again from the beginning; a full disk shows as the write's error | not checked |
+| Choosing a model checks its file (hashing it) | Done, on a thread of its own: the page and its other commands keep working; the chosen row waits | unit, headless |
+| Delete (only Scribe's own downloads, not while downloading) asks first: "Delete Small English Q5_1?", "This frees 181 MiB on this device. You can download it again any time." and, for the model in use, "It's the model Scribe uses now, so pick another one before dictating."; "Delete model" in red; Escape keeps it | Done: the file goes on a thread of its own and the dialog says "Working..." until it is gone | unit, headless, pictures (`delete`) |
+| "Language": Auto-detect and the languages, with More; "Translate to English" with More; the multilingual note for an English-only model | Done | unit, headless, pictures |
+| Parakeet in use: "Detected" and the 25 languages behind More, no language list or translate switch | Done | unit, pictures (`parakeet`, native only: today's mock has no Parakeet) |
+| "GPU acceleration": Detecting, GPU or CPU in the heading; the switch with More; the detected cards; the card list when there is more than one, off with "Off because Use GPU acceleration is off." while the switch is off | Done: the probe runs on a thread of its own when the page opens | unit, headless, pictures |
+| The settings wait while a save runs | Done | unit |
+| A refused save puts the old value back and shows the error line with Refresh until the next save | Done | unit, headless, pictures (`error`) |
+| The error line's place | Different: on the page, above the cards, as General's | pictures (`error`) |
+| More | Different: the link is named "More", as today's; once opened it is gone, and with it the keyboard's focus (the browser goes on from where it was; the native window starts the Tab order again) | headless |
+| Tab through the page in order, focus scrolled into view | Done for the order through the Models card and into the catalog; the order through Language and GPU acceleration, and the page's own scrolling to a focused control, are not checked | headless |
+| Each setting found by the settings search | Opens the page and says the setting, but does not scroll to it or flash it | not checked |
 
 ## Known gaps
 
