@@ -49,6 +49,10 @@ Your data (Stage 4) added three icons (`hard-drive`, `upload`, `file-json`), `Bu
 It also made `Pressable` (every button, switch, check box and link) act on a key's first press only: a held Space or Enter repeats, and a repeat landed on the danger dialog the first press had opened and confirmed it.
 And it added `SpokenLabel`, a `WrapLabel` a screen reader says as a text of its own, for `SettingRow`'s amber `blocked` note, which no control's name or description carried (a plain `WrapLabel` is silent, as its text is usually a row's description already).
 
+A kit pull request of its own (2026-12-08) made one version of two faults pages had each patched: `FlowText`'s words and link are one line box tall (`height`, replacing Your data's `min-height` and `max-height`) and its lines keep to the top where the flexbox makes fewer lines than the measured paragraph; and `Tabs` left the keyboard focus on the old tab when an arrow key opened another, so the opened tab now takes it, as `Segmented` does.
+It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `SettingBlock` (the link's name for a screen reader, its text by default), `strong-words` to `FlowText` (the first words in bold; the paragraph is then laid out word by word and is as tall as its lines), and `live` to `InlineNotice`, a live region (assertive for an error, polite otherwise) so a notice that appears is read out.
+`tests/kit.rs` in the gallery checks these on the headless platform; the only new golden pictures are `flow-text`'s.
+
 GitHub backup (Stage 4) added two icons, `git-branch` (the GitHub destination and "Connect GitHub") and `cloud-off` (the "Unavailable" badge), and `focus-visible` on `Button` (a button swapped for another hands the focus on only when it came from the keyboard); no golden picture changed.
 `gallery/tests/icons.rs` checks that every icon file is one `web/icons.mjs` writes and one `Icon` draws.
 
