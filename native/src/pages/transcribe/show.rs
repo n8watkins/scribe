@@ -6,6 +6,7 @@
 use slint::ComponentHandle;
 
 use super::TranscribeController;
+use super::fixtures::FixtureTranscribe;
 use super::model::{TranscribeModel, readable_ms};
 use crate::ui::{ScribeWindow, TranscribeData};
 
@@ -34,6 +35,34 @@ pub fn show(ui: &ScribeWindow, model: &TranscribeModel) {
     data.set_copied(model.copied);
     data.set_saving(model.saving);
     data.set_saved_path(model.saved_path.as_deref().unwrap_or_default().into());
+}
+
+/// A proof run's request for the page (`transcribe <words>` in the window's
+/// request file): `fail <code> <message>` (the fixture's next command
+/// fails), `hold on|off` (its transcriptions and saves wait), and what a
+/// person does, for the look's scenes: `path <text>` (typed into the
+/// field), `start`, `copy` and `save`.
+pub fn proof_request(
+    controller: Option<&TranscribeController>,
+    fixture: &FixtureTranscribe,
+    words: &[&str],
+) {
+    match (words, controller) {
+        (["fail", code, message @ ..], _) => fixture.fail_next(code, &message.join(" ")),
+        (["hold", on], _) => {
+            if *on == "on" {
+                fixture.hold();
+            } else {
+                fixture.release();
+            }
+        }
+        (["path", text @ ..], Some(c)) => c.edit(&text.join(" ")),
+        (["start"], Some(c)) => c.start(),
+        (["copy"], Some(c)) => c.copy(),
+        (["save"], Some(c)) => c.save(),
+        (_, None) => log::warn!("Proof run: the Transcribe a file page has not opened yet"),
+        _ => log::warn!("Proof run: no such Transcribe a file request"),
+    }
 }
 
 /// Wires the open page to `controller`: what it shows follows the model,

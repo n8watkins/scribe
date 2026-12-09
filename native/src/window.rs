@@ -88,9 +88,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
-/// Transcribe a file page `transcribe-fail <code> <message>` (its next
-/// command fails) and `transcribe-hold on|off` (its transcriptions and saves
-/// wait). Read and
+/// Transcribe a file page `transcribe <request>`
+/// (`pages::transcribe::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -1838,20 +1837,15 @@ impl Inner {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
                 }
-                ("transcribe-fail", [code, message @ ..]) => {
-                    if let Some(requests) = &self.requests {
-                        self.transcribe_fixture_for(requests)
-                            .fail_next(code, &message.join(" "));
-                    }
-                }
-                ("transcribe-hold", [on]) => {
+                ("transcribe", words) => {
                     if let Some(requests) = &self.requests {
                         let fixture = self.transcribe_fixture_for(requests);
-                        if *on == "on" {
-                            fixture.hold();
-                        } else {
-                            fixture.release();
-                        }
+                        let controller = self.transcribe.borrow().clone();
+                        pages::transcribe::show::proof_request(
+                            controller.as_ref(),
+                            &fixture,
+                            words,
+                        );
                     }
                 }
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {

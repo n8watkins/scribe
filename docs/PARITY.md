@@ -228,8 +228,9 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 ## Transcribe a file, behavior by behavior
 
 Every behavior of today's Transcribe a file page (`TranscribeFilePage` in `views/pages.tsx`, `FileTranscribeCard` in `views/Transcribe.tsx`, `transcribe.css`, `.file-transcribe-card` in `App.css`, the `transcribe_file` and `save_text_file` commands in `app/src-tauri/src/commands/audio.rs`), and what the native page does.
-Built in one pass (2026-12-09); the Windows proof and the measured comparison with today's window come in the lane's second stage.
+Built in one pass (2026-12-09).
 "Proof" names where it is checked: "headless" is `native/tests/transcribe.rs`, "unit" is `native/src/pages/transcribe/tests.rs`, "real engine" is `native/tests/transcribe_engine.rs`, "pictures" is `native/tests/transcribe_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux).
+The Windows proof, `native/scripts/transcribe.ps1`, drives the release window on the fixture engine with real keys and mouse and reads it through UI Automation (`D` behaviors, `K` keyboard and names, `M` memory), and with `-Look` measures every box of each of today's scenes against today's window at 100, 125 and 150 percent.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |

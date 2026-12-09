@@ -39,6 +39,28 @@ export async function stage(page, scene, width, height) {
   await page.locator("nav.nav-list button.nav-item", { hasText: "Transcribe a file" }).first().click();
   const card = page.locator(".file-transcribe-card");
   await card.waitFor({ timeout: 15000 });
+  if (scene === "error") {
+    // The fixture's refusal (mock-ipc.js throws) must reach the page as the
+    // backend's: Tauri's IPC rejects a reply whose `Tauri-Response` is not
+    // "ok", but a fetch that throws makes it fall back to postMessage, which
+    // the real backend answers. Until mock-ipc.js answers a thrown command
+    // that way itself (#233, #235), this scene does.
+    await page.evaluate(() => {
+      const answered = window.fetch;
+      window.fetch = async (input, init) => {
+        try {
+          return await answered(input, init);
+        } catch (refusal) {
+          const url = new URL(typeof input === "string" ? input : (input.url ?? String(input)), location.href);
+          if (url.hostname !== "ipc.localhost") throw refusal;
+          return new Response(JSON.stringify(refusal), {
+            status: 200,
+            headers: { "Content-Type": "application/json", "Tauri-Response": "error" },
+          });
+        }
+      };
+    });
+  }
   if (scene !== "default") {
     await card.locator("input").fill(PATH);
     await card.locator(".primary-button").click();

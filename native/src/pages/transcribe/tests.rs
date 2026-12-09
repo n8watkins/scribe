@@ -287,3 +287,43 @@ fn a_transcription_outlives_every_handle_but_its_own() {
         "the answer reached the state"
     );
 }
+
+#[test]
+fn a_proof_run_s_requests_drive_the_page_and_its_fixture() {
+    use super::show::proof_request;
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    let ask = |words: &str| {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        proof_request(Some(&page), &engine, &words);
+    };
+    // The look's busy scene: a path typed, held while it runs.
+    ask("hold on");
+    ask(&format!("path {PATH}"));
+    ask("start");
+    assert_eq!(page.model().path, PATH);
+    assert!(page.model().busy);
+    // Done, then Copy and Save.
+    ask("hold off");
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().result.map(|r| r.text), Some(TEXT.to_string()));
+    ask("copy");
+    assert!(page.wait_idle(WAIT));
+    ask("save");
+    assert!(page.wait_idle(WAIT));
+    assert!(page.model().copied);
+    assert_eq!(
+        page.model().saved_path.as_deref(),
+        Some(format!("{PATH}.txt").as_str())
+    );
+    // A refusal in the engine's words, which keep their spaces.
+    ask("fail ffmpeg_required This file format needs ffmpeg to decode.");
+    ask("start");
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("This file format needs ffmpeg to decode.")
+    );
+    // Before the page opens there is no page to drive, and nothing breaks.
+    proof_request(None, &engine, &["start"]);
+}
