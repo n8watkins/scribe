@@ -248,6 +248,65 @@ pub enum More {
     Pause,
 }
 
+impl More {
+    /// The row's description as it opens, and the rest that "More" adds:
+    /// the one place each is written.
+    fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            More::Remove => (
+                "Remove \"um\" and \"uh\" when you pause around them.",
+                "Fluent uses such as \"oh no\" or \"like this\" stay. Runs on this computer.",
+            ),
+            More::Words => (
+                "Words to remove, separated by commas.",
+                "Riskier ones such as oh, like and so are safe to add because of the pause check.",
+            ),
+            More::Pause => (
+                "The pause around a filler before it goes.",
+                "Lower removes more (100 to 1500 ms).",
+            ),
+        }
+    }
+}
+
+/// With Parakeet: the note in the Custom words card, its first four words
+/// in bold ("Not used by Parakeet.").
+pub const PARAKEET_NOTE: &str =
+    "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+
+/// A paragraph as the kit's `FlowText` takes it: the whole text, and its
+/// words when they are laid out one by one (empty: the text as one).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paragraph {
+    pub text: String,
+    pub words: Vec<String>,
+}
+
+impl Paragraph {
+    /// Laid out word by word, split at its spaces, where the browser may
+    /// break it.
+    pub fn by_words(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            words: text.split_whitespace().map(str::to_string).collect(),
+        }
+    }
+
+    /// A row's description: shut, its first sentence with "More" after its
+    /// last word; opened, the whole text as one.
+    pub fn description(row: More, open: bool) -> Self {
+        let (shut, rest) = row.texts();
+        if open {
+            Self {
+                text: format!("{shut} {rest}"),
+                words: Vec::new(),
+            }
+        } else {
+            Self::by_words(shut)
+        }
+    }
+}
+
 /// A save the page asked for, and what to put back if it is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Save {

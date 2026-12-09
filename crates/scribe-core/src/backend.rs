@@ -67,6 +67,10 @@ pub struct Backend {
     /// test's engine did is never read as another's.
     #[cfg(test)]
     pub(crate) test_id: u64,
+    /// Tests: what the voice detector answers, in place of the bundled
+    /// tool (`None`: the tool, which tests don't have).
+    #[cfg(test)]
+    pub(crate) test_voice_detector: Mutex<Option<Result<std::time::Duration, String>>>,
 }
 
 impl BackendState {
@@ -86,6 +90,8 @@ impl BackendState {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
+            #[cfg(test)]
+            test_voice_detector: Mutex::new(None),
             dirs,
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),

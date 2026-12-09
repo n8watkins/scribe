@@ -87,7 +87,8 @@ function Value-Of($e) { (Describe $e).value }
 # True once `test` holds, false when it does not within `seconds`: what a
 # step waits for instead of a fixed sleep.
 function Waited([string]$what, [scriptblock]$test, [int]$seconds = 5) { try { [void](Wait-Until $what $test $seconds); $true } catch { $false } }
-function Mores($h) { @(All-Els $h | Where-Object { $_.Current.Name -eq "More" }) }
+# The rows' "More" links, named as today's: "More about <setting>".
+function Mores($h) { @(All-Els $h | Where-Object { $_.Current.Name -like "More about *" }) }
 # The Remove filler words switch (not its row, a Group of the same name),
 # and its state as UI Automation's Toggle pattern says it: On or Off.
 function Filler-Switch($h) { @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0] }
@@ -164,7 +165,7 @@ function Run-Proofs {
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
       if (-not (Inside $r $page)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
-    $want = @("Edit 'Custom words'", "Button 'Write it as a sentence'", "Button 'More'", "Button 'Remove filler words'", "Button 'More'",
+    $want = @("Edit 'Custom words'", "Button 'Write it as a sentence'", "Button 'More about Remove filler words'", "Button 'Remove filler words'", "Button 'More about Filler words'",
       "Edit 'Filler words, comma-separated'", "Button 'Advanced'", "Button 'Open file'", "Button 'Copy all'", "Button 'Format'",
       "Edit 'Heard'", "Edit 'Written'", "Edit 'Find a replacement'", "Button 'Remove nate builds'")
     $head = @($stops | Select-Object -First $want.Count)
@@ -206,17 +207,18 @@ function Run-Proofs {
     Click-El $switch; $on = Heard "set fillerSuppressionEnabled=true"
     Press "Space"; $off = Heard "set fillerSuppressionEnabled=false"
     $mores = @(Mores $h | Sort-Object { (Rect-Of $_).y })
+    $named = @($mores | ForEach-Object { $_.Current.Name })
     Click-El $mores[0]
     # The row's words are its description, which UI Automation does not
     # report: the link that showed the rest is gone, the other one stays.
     [void](Waited "the clicked More to go" { (Mores $h).Count -lt $mores.Count })
-    $left = @(Mores $h)
-    $more = $mores.Count -eq 2 -and $left.Count -eq 1 -and (Rect-Of $left[0]).y -gt (Rect-Of $switch).y
+    $left = @(Mores $h | ForEach-Object { $_.Current.Name })
+    $more = ($named -join "|") -eq "More about Remove filler words|More about Filler words" -and ($left -join "|") -eq "More about Filler words"
     Shot-Client $h "words-more" | ForEach-Object { $_.Dispose() }
     Retype $h "Filler words, comma-separated" "um uh Like"; Press "Tab"
     $words = Heard 'set fillerWords=["um","uh","like"]'
     $shown = (Value-Of (Edit-Of $h "Filler words, comma-separated")) -eq "um, uh, like"
-    Check "W" "filler" "Remove filler words by mouse and Space, More, the words saved when left" (Verdict ($on -and $off -and $more -and $words -and $shown)) "a click turned it on: $on; Space off: $off; More showed the rest: $more; the words saved: $words and show as stored: $shown"
+    Check "W" "filler" "Remove filler words by mouse and Space, More, the words saved when left" (Verdict ($on -and $off -and $more -and $words -and $shown)) "a click turned it on: $on; Space off: $off; the links before: $($named -join ', '); after the first was clicked: $($left -join ', '); More showed the rest: $more; the words saved: $words and show as stored: $shown"
   }
 
   Try-Check "W" "pause" "Advanced opens the pause; it keeps digits, holds the range and saves on Enter" {
@@ -384,22 +386,14 @@ $MEASURED = [ordered]@{
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "words"
-  $failedFile = Join-Path $todayDir "capture-failed.txt"
-  $pictured = (Test-Path $todayDir) -and -not (Test-Path $failedFile)
-  # Today's app is pictured on Words at 100 and 150 percent only (the 125
-  # percent baseline pictures History alone): no Words look there.
-  if ($pct -eq 125 -and -not (Test-Path $todayDir)) { Note "today's app is not pictured on the Words page at 125%: no look at this scale"; return }
-  # At 100 and 150 percent missing pictures are a failed capture: every look
-  # check of this scale fails and says why.
-  if (-not $pictured) {
-    $why = if (Test-Path $failedFile) { "the capture failed: " + ((Get-Content -Raw $failedFile) -replace '\s+', ' ').Trim() } else { "no folder $todayDir" }
-    Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict $false) "today's app was not pictured on the Words page at ${pct}%: $why"
-    foreach ($scene in $MEASURED.Keys) {
-      Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict $false) "nothing compared: $why"
-    }
-    return
-  }
+  # Today's pictures (proof-kit's Today-Pictures): at 125 percent, which
+  # today-baseline.ps1 does not capture for Words, a note and no look; at
+  # 100 and 150 percent a missing folder or geometry, or a
+  # capture-failed.txt, fails the look check and every box check with the
+  # reason.
+  $boxChecks = @(foreach ($scene in $MEASURED.Keys) { , @("words-boxes-$scene-$pct", "Every measured box of the $scene scene within one device pixel of today's, at $pct%") })
+  $todayDir = Today-Pictures "words" $pct @("words-look-$pct", "The Words page beside today's, at $pct%") $boxChecks
+  if (-not $todayDir) { return }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale

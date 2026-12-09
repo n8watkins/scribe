@@ -9,12 +9,10 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens, the History scenes, the Appearance
-#                                 scenes and the Words scenes
-#                                 (gallery/web/frame-capture.mjs); a page
-#                                 whose capture fails leaves its own failure
-#                                 file (words\capture-failed.txt) and keeps
-#                                 the rest
+#                                 screens, the History scenes, the
+#                                 Appearance scenes, the Your data scenes and
+#                                 the Words scenes
+#                                 (gallery/web/frame-capture.mjs)
 #   <Out>\frame\today-125         the History scenes only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
@@ -87,13 +85,8 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 }
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
-  # Each page's fixtures are written beside History's (the build job's
-  # `scribe-<page>-fixtures` programs).
-  $pages = @()
-  $words = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
-  if (Test-Path $words) { $pages += @("--words", $words) }
   With-App $exe {
-    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @pages @extra
+    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }
 }
@@ -101,15 +94,19 @@ function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$wid
 python app/e2e/windows/webview_debug_config.py --conf app/src-tauri/tauri.conf.json --cargo-lock Cargo.lock --port $Port --out $debugConfig
 if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" }
 
+# The Words page's fixtures, written beside History's by the build job
+# (`scribe-words-fixtures`).
+$wordsFixtures = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
+
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance", "--your-data", "--words", $wordsFixtures)
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance", "--your-data", "--words", $wordsFixtures)
 
 # 125%, the History page only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"

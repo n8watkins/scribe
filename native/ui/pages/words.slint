@@ -25,6 +25,14 @@ export struct WordsRow {
     to: string,
 }
 
+// A paragraph as the kit's `FlowText` takes it (`model::Paragraph`, where
+// the words are written once): the whole text, and its words when it is
+// laid out word by word (none: one text).
+export struct WordsParagraph {
+    text: string,
+    words: [string],
+}
+
 export global WordsData {
     // ---- Custom words ----
     // Parakeet is the model in use: the words are kept, not read.
@@ -40,6 +48,8 @@ export global WordsData {
     in property <bool> hint-buttons;
     in property <bool> offer-sentence;
     in property <bool> offer-keep;
+    // With Parakeet: "Not used by Parakeet. …", its first four words bold.
+    in property <WordsParagraph> parakeet-note;
     callback vocabulary-edited(string);
     callback vocabulary-left();
     callback as-sentence();
@@ -52,10 +62,14 @@ export global WordsData {
     in-out property <string> pause;
     // "≈ 0.3 s".
     in property <string> pause-readable;
-    // Each row's "More" was opened.
+    // Each row's "More" was opened, and the row's description: shut, its
+    // first sentence word by word with "More" after it; open, all of it.
     in property <bool> more-remove;
     in property <bool> more-words;
     in property <bool> more-pause;
+    in property <WordsParagraph> remove-description;
+    in property <WordsParagraph> words-description;
+    in property <WordsParagraph> pause-description;
     in-out property <bool> advanced;
     // A save is running: the switch, the pause and the hint's buttons wait.
     in property <bool> saving;
@@ -201,10 +215,9 @@ component DashedBox {
 // `.custom-words-unused`: "Not used by Parakeet." in bold, the rest, and
 // the Change model link after the last word, in a dashed box.
 component UnusedNote {
-    property <string> note: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
     // `role="status"`: read out when it appears.
     accessible-role: AccessibleRole.text;
-    accessible-label: root.note;
+    accessible-label: WordsData.parakeet-note.text;
     accessible-live-region: polite;
     preferred-height: flow.preferred-height + 14px + 2 * Theme.hairline;
     min-height: self.preferred-height;
@@ -223,8 +236,8 @@ component UnusedNote {
         y: 7px + Theme.hairline;
         width: root.width - 18px - 2 * Theme.hairline;
         height: self.preferred-height;
-        text: root.note;
-        words: ["Not", "used", "by", "Parakeet.", "Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
+        text: WordsData.parakeet-note.text;
+        words: WordsData.parakeet-note.words;
         strong-words: 4;
         link: "Change model";
         font-size: Theme.text-small;
@@ -365,9 +378,10 @@ component FillerCard inherits Card {
     SettingRow {
         compact: root.compact;
         label: "Remove filler words";
-        description: WordsData.more-remove ? "Remove \"um\" and \"uh\" when you pause around them. Fluent uses such as \"oh no\" or \"like this\" stay. Runs on this computer." : "Remove \"um\" and \"uh\" when you pause around them.";
-        description-words: WordsData.more-remove ? [] : ["Remove", "\"um\"", "and", "\"uh\"", "when", "you", "pause", "around", "them."];
+        description: WordsData.remove-description.text;
+        description-words: WordsData.remove-description.words;
         more: WordsData.more-remove ? "" : "More";
+        more-label: "More about Remove filler words";
         more-clicked => {
             WordsData.more(0);
         }
@@ -383,9 +397,10 @@ component FillerCard inherits Card {
     SettingBlock {
         compact: root.compact;
         label: "Filler words";
-        description: WordsData.more-words ? "Words to remove, separated by commas. Riskier ones such as oh, like and so are safe to add because of the pause check." : "Words to remove, separated by commas.";
-        description-words: WordsData.more-words ? [] : ["Words", "to", "remove,", "separated", "by", "commas."];
+        description: WordsData.words-description.text;
+        description-words: WordsData.words-description.words;
         more: WordsData.more-words ? "" : "More";
+        more-label: "More about Filler words";
         more-clicked => {
             WordsData.more(1);
         }
@@ -415,9 +430,10 @@ component FillerCard inherits Card {
         if WordsData.advanced: SettingRow {
             compact: root.compact;
             label: "Pause before removing (ms)";
-            description: WordsData.more-pause ? "The pause around a filler before it goes. Lower removes more (100 to 1500 ms)." : "The pause around a filler before it goes.";
-            description-words: WordsData.more-pause ? [] : ["The", "pause", "around", "a", "filler", "before", "it", "goes."];
+            description: WordsData.pause-description.text;
+            description-words: WordsData.pause-description.words;
             more: WordsData.more-pause ? "" : "More";
+            more-label: "More about Pause before removing (ms)";
             blocked: WordsData.filler-on ? "" : "Off because Remove filler words is off.";
             more-clicked => {
                 WordsData.more(2);

@@ -12,14 +12,28 @@ use scribe_core::text_replace::TextReplacement;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::WordsController;
-use super::model::{More, WordsView};
+use super::model::{More, PARAKEET_NOTE, Paragraph, WordsView};
 use crate::nav::Page;
 use crate::pages::history::show::PageShell;
-use crate::ui::{ScribeWindow, WordsData, WordsRow};
+use crate::ui::{ScribeWindow, WordsData, WordsParagraph, WordsRow};
 
 fn set_text(get: SharedString, value: &str, set: impl FnOnce(SharedString)) {
     if get.as_str() != value {
         set(value.into());
+    }
+}
+
+/// A paragraph, set only when its text changed, so its words are not laid
+/// out again on every redraw.
+fn set_paragraph(get: WordsParagraph, value: &Paragraph, set: impl FnOnce(WordsParagraph)) {
+    let words: Vec<SharedString> = value.words.iter().map(|w| w.as_str().into()).collect();
+    let same_words =
+        get.words.row_count() == words.len() && get.words.iter().zip(&words).all(|(a, b)| a == *b);
+    if get.text.as_str() != value.text || !same_words {
+        set(WordsParagraph {
+            text: value.text.as_str().into(),
+            words: ModelRc::from(Rc::new(VecModel::from(words))),
+        });
     }
 }
 
@@ -65,6 +79,11 @@ pub fn show(ui: &ScribeWindow, view: &WordsView) {
     let data = ui.global::<WordsData>();
     // Custom words.
     data.set_parakeet(view.parakeet);
+    set_paragraph(
+        data.get_parakeet_note(),
+        &Paragraph::by_words(PARAKEET_NOTE),
+        |p| data.set_parakeet_note(p),
+    );
     set_text(data.get_vocabulary(), &view.vocabulary, |t| {
         data.set_vocabulary(t)
     });
@@ -85,6 +104,22 @@ pub fn show(ui: &ScribeWindow, view: &WordsView) {
     data.set_more_remove(view.more.contains(&More::Remove));
     data.set_more_words(view.more.contains(&More::Words));
     data.set_more_pause(view.more.contains(&More::Pause));
+    let description = |row: More| Paragraph::description(row, view.more.contains(&row));
+    set_paragraph(
+        data.get_remove_description(),
+        &description(More::Remove),
+        |p| data.set_remove_description(p),
+    );
+    set_paragraph(
+        data.get_words_description(),
+        &description(More::Words),
+        |p| data.set_words_description(p),
+    );
+    set_paragraph(
+        data.get_pause_description(),
+        &description(More::Pause),
+        |p| data.set_pause_description(p),
+    );
     data.set_advanced(view.advanced);
     data.set_saving(view.saving);
     data.set_error(view.error.as_deref().unwrap_or_default().into());

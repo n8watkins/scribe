@@ -23,6 +23,8 @@ const NAMES = [
   "filter", "type", "scissors", "clipboard-copy", "file-up",
   // Appearance (Stage 4).
   "maximize-2",
+  // Your data (Stage 4).
+  "hard-drive", "upload", "file-json",
 ];
 
 mkdirSync(out, { recursive: true });

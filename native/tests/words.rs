@@ -192,17 +192,26 @@ fn the_words_page_works_on_the_fixture_engine() {
         "{:?}",
         engine.calls()
     );
-    // More shows the rest of the sentence.
-    let mores: Vec<_> = ElementHandle::find_by_accessible_label(&ui, "More")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        .collect();
-    assert!(!mores.is_empty(), "Remove filler words' More");
-    click(&mores[0]);
+    // More (named as today's, "More about <setting>") shows the rest of the
+    // sentence, and only its own row's.
+    click(&button(&ui, "More about Remove filler words"));
     pump(&main);
     let row = with_role(&ui, "Remove filler words", AccessibleRole::Groupbox).unwrap();
-    assert!(row.accessible_description().is_some_and(|d| {
-        d.ends_with("Fluent uses such as \"oh no\" or \"like this\" stay. Runs on this computer.")
-    }));
+    assert_eq!(
+        row.accessible_description().as_deref(),
+        Some(
+            "Remove \"um\" and \"uh\" when you pause around them. Fluent uses such as \"oh no\" or \"like this\" stay. Runs on this computer."
+        )
+    );
+    assert!(
+        with_role(
+            &ui,
+            "More about Remove filler words",
+            AccessibleRole::Button
+        )
+        .is_none()
+    );
+    assert!(with_role(&ui, "More about Filler words", AccessibleRole::Button).is_some());
     // The list, saved when left.
     retype(&ui, "Filler words, comma-separated", "um uh Like");
     press(&ui, Key::Tab);
@@ -225,21 +234,9 @@ fn the_words_page_works_on_the_fixture_engine() {
     );
     click(&button(&ui, "Advanced"));
     pump(&main);
-    // With removal off the pause field is disabled and the row shows the
-    // note on what turns it off. The kit draws that note as plain text (a
-    // `WrapLabel`), not an accessible one, so it is seen as one more drawn
-    // text in the row.
-    let pause_row =
-        || with_role(&ui, "Pause before removing (ms)", AccessibleRole::Groupbox).unwrap();
-    let texts_in_row = || {
-        pause_row()
-            .query_descendants()
-            .match_type_name("WrapLabel")
-            .find_all()
-            .into_iter()
-            .filter(|e| e.size().height > 0.0)
-            .count()
-    };
+    // With removal off the pause field is disabled and the row says what
+    // turns it off; with removal on, neither.
+    const BLOCKED: &str = "Off because Remove filler words is off.";
     let pause_field = || {
         field(
             &ui,
@@ -247,16 +244,11 @@ fn the_words_page_works_on_the_fixture_engine() {
         )
     };
     assert_eq!(pause_field().accessible_enabled(), Some(false));
-    let with_note = texts_in_row();
+    assert!(says(&ui, BLOCKED), "the note shows while removal is off");
     switch.invoke_accessible_default_action();
     pump(&main);
     assert_eq!(pause_field().accessible_enabled(), Some(true));
-    let without_note = texts_in_row();
-    assert_eq!(
-        with_note,
-        without_note + 1,
-        "the note on what turns the pause off is shown only while removal is off"
-    );
+    assert!(!says(&ui, BLOCKED), "the note goes when removal is on");
     retype(
         &ui,
         "Pause length before removing a filler, in milliseconds",

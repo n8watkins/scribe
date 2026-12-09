@@ -540,6 +540,13 @@ fn an_open_picker_holds_up_nothing_and_loses_nothing() {
     page.add_one();
     page.remove(row("clawed", "Claude"));
     page.wait_idle_queue();
+    // The picker runs on a thread of its own: wait until it has asked.
+    for _ in 0..500 {
+        if engine.calls().iter().any(|c| c == "pick-file") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let calls = engine.calls();
     assert!(
         calls.contains(&"set vocabularyPrompt=\"edited while picking\"".to_string()),

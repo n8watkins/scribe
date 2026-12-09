@@ -71,6 +71,10 @@ arboard = "3.4"
 # Unicode line breaking, as the browser breaks today's notes; the version
 # Slint already builds with.
 unicode-linebreak = "0.1.5"
+# A word wider than a whole line is drawn character by character
+# (`Word::characters`), one user-perceived character (a grapheme) at a time,
+# so an accent or an emoji is never split; the version already in the tree.
+unicode-segmentation = "1.13"
 # Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
 # the winit backend with the software renderer only: no Skia (Traybay's D41).
 slint = { version = "=1.19.1", default-features = false, features = [
@@ -104,8 +108,9 @@ windows-sys = { version = "0.61", features = [
 tray-icon = { version = "=0.27.0", default-features = false }
 # The tray icon's picture, the app's own 32 px icon (the gallery's version).
 png = "0.18.1"
-# Words' Import file (src/pages/words/engine.rs): the system's file picker,
-# as the shipping app's data commands open it (its version and features).
+# Your data's save and open dialogs (export, restore) and Words' Import file
+# (src/pages/words/engine.rs), as the Tauri app's data commands show them:
+# the same library and version, without its portal and GTK pieces.
 rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]

@@ -13,6 +13,7 @@ export enum IconName {
     archive, layers, list-checks, square-check-big, settings, save,
     filter, type, scissors, clipboard-copy, file-up,
     maximize,
+    hard-drive, upload, file-json,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -80,6 +81,9 @@ export component Icon {
         : root.name == IconName.clipboard-copy ? @image-url("icons/clipboard-copy.svg")
         : root.name == IconName.file-up ? @image-url("icons/file-up.svg")
         : root.name == IconName.maximize ? @image-url("icons/maximize-2.svg")
+        : root.name == IconName.hard-drive ? @image-url("icons/hard-drive.svg")
+        : root.name == IconName.upload ? @image-url("icons/upload.svg")
+        : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
         : @image-url("icons/circle-check.svg");
     }
 }
@@ -188,6 +192,13 @@ export component WrapLabel {
         max-lines: root.max-lines;
         accessible-role: none;
     }
+}
+
+// A `WrapLabel` said to a screen reader as a text of its own: for a note
+// that no control's name or description carries (a setting's amber note).
+export component SpokenLabel inherits WrapLabel {
+    accessible-role: text;
+    accessible-label: root.text;
 }
 
 // The ring Chromium draws for `:focus-visible` on a control the CSS leaves

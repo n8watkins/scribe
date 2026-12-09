@@ -36,7 +36,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
 | `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse, and (`-Look`) its pictures beside today's. It refuses to run anywhere but a GitHub-hosted runner. |
 | `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
-| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`), compared word by word with today's at 100, 125 and 150 percent by `gallery/web/notes-boxes.mjs` (see `docs/NATIVE-PHASE3.md`, "Rich release notes"). In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
+| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`; the full-window screen's Tab walk in the main window: `tests/update_trap.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`), compared word by word with today's at 100, 125 and 150 percent by `gallery/web/notes-boxes.mjs` (see `docs/NATIVE-PHASE3.md`, "Rich release notes"). In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
 | `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures), `scripts/history.ps1` (Windows) and `gallery/web/history-compare.mjs` (beside today's in headless Chromium). |
 | `scripts/proof-kit.ps1` | What the main window's Windows proofs share (`frame.ps1`, `history.ps1`): the Windows calls, the report, keys and mouse, the shell, UI Automation, pictures and memory. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
@@ -225,6 +225,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 
 Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.
 The baseline job hashes exactly those into a cache key, captures on a miss (three builds of today's app), and otherwise builds nothing.
+On a miss it hands the pictures to that run's look jobs as an artifact, and caches them only when no page's capture failed twice, so a flaky capture is never kept.
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
 
 To add a page's checks (one page per pull request):
@@ -232,8 +233,10 @@ To add a page's checks (one page per pull request):
 1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow (any other change to it runs everything).
 2. Name the page's files as above, so a change to them runs only this page; wire it in through the registration files only, and land any kit, frame or Cargo change it needs in an earlier pull request of its own.
 3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
+   Write it with the helpers in "Helpers every page proof uses" below (`Today-Pictures`, `Compare-Boxes`, `Box-Check`, `Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
+   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario, extraMock)`, and pass the flag in `today-baseline.ps1`.
 6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
 
 ## What Windows does differently (read before writing a page's proof)
@@ -241,6 +244,32 @@ To add a page's checks (one page per pull request):
 The first seven page lanes (#232 Appearance, #233 Microphone, #234 Dictation, #235 General, #236 About, #237 Your data, #238 Words) each failed their Windows proof at least once on something the headless tests cannot see.
 Each lesson below says what the CI log showed, why, and the fix to copy.
 A place is given as `file:line` on the lane's branch at the commit named; once a lane merges, the same code is on main a few lines away.
+
+### Helpers every page proof uses
+
+The fixes below that every page needs are helpers now; call them instead of copying a lane's code.
+`scripts/proof-kit.ps1` has them, after "helpers every page proof uses", and `scripts/proof-kit.selftest.ps1` proves the ones that need no window in the shell job.
+
+- `Named-Text <text>`: the text with each `\uXXXX` escape (backslash, u, four hex digits) turned into its character, so a script names "Export" and an ellipsis in ASCII (lesson 1).
+- `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).
+- `Wait-Shown $h { param($w) [bool](<test>) } <what> [seconds]`: `$true` once what a change shows is there, within 10 seconds by default, else `$false` (lesson 19).
+  The test must give exactly one bool; an exception counts as not yet and the last one is logged, and when every attempt threw, it is thrown.
+- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared and records the edges compared per box (lessons 9 and 10).
+  A box with a number that is missing or not finite is unmeasured.
+  A missing native box is excused when today's ends below the window or has no size, or when the page's excuse gives a reason (lessons 6 and 24); every excuse is listed with its reason.
+  Both script blocks are given (name, native box, today's box).
+- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one (at least 1), when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
+- `Check-All <id> <title> ([ordered]@{ <fact> = <bool or @(bool, string)> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
+- `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
+  Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
+  A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
+- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
+  A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
+
+Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Today` or `$h` gets the page's.
+Call the helpers by position.
+Do not define a function with one of these names in a page script: it replaces the helper for that page (General's branch has its own `Tab-To`, which first presses Ctrl+K and Escape and gives the focused element, not the path).
 
 ### Windows PowerShell 5
 
@@ -357,24 +386,31 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 **21. A reload drops the page's size (Your data).**
 - Symptom: the "today's app's pictures" job found today's page at the window's own 960 x 660 after a reload (run 48166875636).
 - Cause: `page.reload()` can drop the CDP `Emulation.setDeviceMetricsOverride`.
-- Fix: one `reload()` that asks for the size again, used by every scene loop (`frame-capture.mjs:93`, c2e31cc).
+- Fix: one `reload(scenario, extraMock)` that asks for the size again, used by every scene loop (`frame-capture.mjs`).
 
 **22. A page's capture block that can fail every page's baseline (Appearance, Words, About, Your data).**
 - Symptom: the "today's app's pictures" job fails, and with it every page's look, for one page's capture error; each of the four lanes found it in review and fixed it separately.
 - Cause: a page's block in `frame-capture.mjs` ran on every capture, with no flag and no `try`, so its exception ended the whole script.
-- Fix: behind the page's own flag and outside `--only-history`, in a `try` that writes why to a file the page's `-Look` reports as a failure: `if (YOUR_DATA && !ONLY_HISTORY) { try { await captureYourData(dir); } catch (error) { writeFileSync(path.join(dir, "capture-failed.txt"), ...) } }` (`frame-capture.mjs:284`, af91a6e).
-  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About writes none; use `capture-failed.txt`.
+- Fix: `await capturePage("<page>", <its flag>, fn)` (`gallery/web/capture-page.mjs`): only the page's own flag gates it, so a page captured at 125% passes its flag beside `--only-history`; a failure is tried once more, and a second one is written to `<page>/capture-failed.txt`, which the page's `-Look` reports through `Today-Pictures` and which keeps the baseline job from caching those pictures.
+  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About wrote none; `capture-failed.txt` is the one.
 
 **23. No pictures of today's page at 125% (Appearance, Words, Your data).**
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
 - Cause: the 125% capture pictures History only (`--only-history`); General and About add themselves on their branches.
 - Fix: return with a note only when the scale is 125 and there are no pictures; at 100% and 150% missing pictures or a failure file are a failed check (`your_data.ps1:286` to `:296`, af91a6e; `appearance.ps1:268`, 9174414).
-  `words.ps1` does the same since #238 (`words.ps1:392` to `:401`): it returns with a note only at 125% with no `words` folder, and at 100% and 150% a missing folder or `capture-failed.txt` fails the look check and every box check with the file's text.
+  `words.ps1` does the same since #238, through proof-kit's `Today-Pictures`: a note only at 125% with no `words` folder, and at 100% and 150% a missing folder or geometry, or `capture-failed.txt`, fails the look check and every box check with the reason.
 
 **24. Today's closed `details` still has boxes (Microphone).**
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
 - Cause: Chromium keeps zero-size boxes, or boxes under the summary, for a closed `details`' rows; the native page does not build them.
 - Fix: skip today's boxes of zero width or height, and those below the summary in the closed scene (`microphone.ps1:464` to `:466`, 87e908c).
+
+### The screen around the window
+
+**25. Something passes over the window's edge for a moment (Frame, General).**
+- Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
+- Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
+- Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
 
 ### Before asking for review
 
