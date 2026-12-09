@@ -292,6 +292,11 @@ impl Host for NativeHost {
             .is_some_and(|service| service.is_registered(shortcut))
     }
 
+    /// Without `--hotkeys` the engine starts no key watcher either.
+    fn hotkeys_enabled(&self) -> bool {
+        self.hotkeys.is_some()
+    }
+
     fn launch_at_login(&self) -> Result<bool, String> {
         self.launch_at_login_stub()
     }
