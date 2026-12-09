@@ -188,9 +188,21 @@ fn pre_rebrand_folder_in(root: &Path) -> (std::path::PathBuf, bool) {
     (old, flipped)
 }
 
+/// Puts a leftover editor copy where the start-up clean-up clears them, and
+/// returns a check that is true once that thread has removed it: the
+/// clean-up's last step, so the rebrand repair before it has run too.
+fn clean_up_marker(root: &Path) -> impl Fn() -> bool {
+    let leftover = root.join("cache/scribe-export/leftover.txt");
+    std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+    std::fs::write(&leftover, b"leftover").unwrap();
+    move || !leftover.exists()
+}
+
 /// By default (no `--updates`) the pre-rebrand migration does not run: the
 /// old folder beside the data folder is neither read nor deleted, and the
-/// clean-up thread is never given it.
+/// clean-up thread is never given it. The second start has the migration's
+/// "complete" marker, so the clean-up would delete the old folder if it were
+/// given it: only the option keeps the folder alive.
 #[test]
 fn a_pre_rebrand_folder_is_left_alone_by_default() {
     let dir = tempfile::tempdir().unwrap();
@@ -198,6 +210,8 @@ fn a_pre_rebrand_folder_is_left_alone_by_default() {
     let (old, flipped) = pre_rebrand_folder_in(root);
     let before = files_under(&old);
 
+    // No copy: the migration does not run.
+    let cleaned = clean_up_marker(root);
     let core = engine::start_with(host_in(root, Flavor::Dev), engine::StartOptions::default())
         .expect("the engine starts");
     let settings = core.backend().db().unwrap().get_settings().unwrap();
@@ -206,14 +220,23 @@ fn a_pre_rebrand_folder_is_left_alone_by_default() {
     assert!(!scribe_core::rebrand::migration_complete(
         &root.join("data")
     ));
+    wait_for("the start-up clean-up to finish", &cleaned);
     core.shutdown();
     assert_eq!(files_under(&old), before, "the old folder is untouched");
-    // `engine::start` is the same default.
+
+    // No delete: with the migration marked complete, the clean-up would
+    // remove the old folder if it were given it. `engine::start` is the same
+    // default.
+    std::fs::write(
+        root.join("data")
+            .join(scribe_core::rebrand::MIGRATED_MARKER),
+        b"migrated\n",
+    )
+    .unwrap();
+    let cleaned = clean_up_marker(root);
     let core = engine::start(host_in(root, Flavor::Dev)).expect("the engine starts again");
+    wait_for("the start-up clean-up to finish", &cleaned);
     core.shutdown();
-    assert!(!scribe_core::rebrand::migration_complete(
-        &root.join("data")
-    ));
     assert_eq!(files_under(&old), before, "the old folder is untouched");
 }
 

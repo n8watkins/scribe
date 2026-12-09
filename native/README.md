@@ -78,7 +78,8 @@ Each of these would act on the installed Scribe or the user's system instead of 
 
 The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared), but only with `--updates`, because its clean-up deletes a folder (`engine::StartOptions`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
 Without `--updates` that folder is neither read nor deleted.
-Its log lines name the folders by kind ("the old data folder"), never by path; the Tauri app's keep the full paths.
+Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
+At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
 Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
 Nothing in the shell starts a GitHub action.

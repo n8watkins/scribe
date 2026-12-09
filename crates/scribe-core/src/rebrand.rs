@@ -20,13 +20,15 @@ use std::path::{Path, PathBuf};
 /// Written into the data folder once a migration finished every step.
 pub const MIGRATED_MARKER: &str = ".rebrand-migrated";
 
-/// How the migration's and the clean-up's log lines name the two folders.
+/// How a log line names a folder or file: the migration's and the clean-up's
+/// folders here, and an update's setup (`updates::launch_pending_logged`,
+/// `updates::start_safe_mode_install_logged`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogPaths {
     /// Their full paths, the lines unchanged (the Tauri shell).
     Full,
     /// Only what each folder is ("the old data folder", "the data folder"),
-    /// so the log holds no path (the native shell).
+    /// or a setup's file name, so the log holds no path (the native shell).
     ByKind,
 }
 

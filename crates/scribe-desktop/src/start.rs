@@ -282,6 +282,31 @@ impl SafeModeUpdater for SafeModeUpdates<'_> {
     }
 }
 
+/// [`SafeModeUpdates`] whose log names the setup by its file name only, with
+/// no path and no parameters (the native shell; `LogPaths::ByKind`).
+pub struct SafeModeUpdatesByFileName<'a>(pub SafeModeUpdates<'a>);
+
+impl SafeModeUpdater for SafeModeUpdatesByFileName<'_> {
+    type Setup = SafeModeInstall;
+
+    fn find(&self, failed_before: u32, on_checking: &mut dyn FnMut()) -> Option<SafeModeInstall> {
+        self.0.find(failed_before, on_checking)
+    }
+
+    fn version(&self, setup: &SafeModeInstall) -> String {
+        self.0.version(setup)
+    }
+
+    fn start(&self, setup: SafeModeInstall) -> Result<(), String> {
+        updates::start_safe_mode_install_logged(
+            self.0.cache_dir,
+            self.0.app_version,
+            setup,
+            scribe_core::rebrand::LogPaths::ByKind,
+        )
+    }
+}
+
 /// Safe mode's notifications, from `sender` (each shell's own).
 pub struct SafeModeToasts {
     pub sender: notify::Sender,

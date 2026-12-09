@@ -74,7 +74,7 @@ fn safe_mode_acts_only_with_updates_on() {
             "START.watch_session_end(",
             "Some(host) => host.exit(0)",
             "if !args.updates {",
-            "SafeModeUpdates {",
+            "SafeModeUpdatesByFileName(SafeModeUpdates {",
             "START.run_safe_mode(",
             "BeforeStart::ExitForSetup",
         ],
@@ -84,6 +84,8 @@ fn safe_mode_acts_only_with_updates_on() {
     let setup = count.find("BeforeStart::ExitForSetup").unwrap();
     assert!(count[setup..].contains("std::process::exit(0);"));
     assert_eq!(count.matches("std::process::exit(0);").count(), 2);
+    // Safe mode's setup is logged by file name only.
+    assert!(!count.contains("let updater = SafeModeUpdates {"));
     // The session is watched in one place only.
     assert!(!MAIN.contains("session::watch_end("));
 }
@@ -112,9 +114,14 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "updates::exit_requested(&core, asked)",
             "take_pending_install()",
             "shutdown.run(if pending.is_some()",
-            "after_engine_stopped(end, pending, args.updates, &START, updates::launch_pending)",
+            "after_engine_stopped(end, pending, args.updates, &START, launch_setup)",
         ],
     );
+    // The setup is logged by file name only.
+    assert!(
+        body("launch_setup").contains("updates::launch_pending_logged(pending, LogPaths::ByKind)")
+    );
+    assert!(!MAIN.contains("updates::launch_pending)"));
     // The launch check is the only `updates::spawn`, and it is inside the
     // `--updates` branch.
     let spawned = run.find("updates::spawn(&core);").unwrap();

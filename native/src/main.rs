@@ -10,13 +10,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use scribe_core::{
-    autostart, diagnostics, host::Host, paths::Paths, remote_command::RemoteCommand, updates,
+    autostart, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
+    remote_command::RemoteCommand, updates,
 };
 use scribe_desktop::{
     instance::{self, Acquired, LaunchGate, SecondLaunch},
     logging::{self, LogConfig, LogGuard},
     notify::Sender,
-    start::{BeforeStart, START, SafeModeToasts, SafeModeUpdates},
+    start::{BeforeStart, START, SafeModeToasts, SafeModeUpdates, SafeModeUpdatesByFileName},
 };
 use scribe_native::{
     args::{self, Args},
@@ -146,11 +147,12 @@ fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
         return;
     }
     let flavor = built_flavor();
-    let updater = SafeModeUpdates {
+    // Its log names the setup by file name only (no path, no parameters).
+    let updater = SafeModeUpdatesByFileName(SafeModeUpdates {
         flavor,
         app_version: APP_VERSION,
         cache_dir,
-    };
+    });
     // This shell's own sender, as `NativeHost::notification_sender`: the
     // host does not exist yet.
     let toasts = SafeModeToasts {
@@ -389,7 +391,14 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     } else {
         "the shell is quitting"
     });
-    after_engine_stopped(end, pending, args.updates, &START, updates::launch_pending)
+    // The setup is logged by file name only (no path, no parameters).
+    after_engine_stopped(end, pending, args.updates, &START, launch_setup)
+}
+
+/// Starts an update's setup at exit (`updates::launch_pending`), its log
+/// naming the setup by file name only.
+fn launch_setup(pending: updates::PendingInstall) -> Result<(), String> {
+    updates::launch_pending_logged(pending, LogPaths::ByKind)
 }
 
 /// The pill and the tray icon, ended when `run` returns on any path. The
