@@ -5,8 +5,10 @@
 //!
 //! The release notes are turned into the update screens' lines by
 //! `update_view` itself (its parsing, and its own conversion for Slint
-//! through [`update_view::overlay_state`]), so the notes here are drawn
-//! exactly as the "What's new" card's.
+//! through [`update_view::note_model`]), so the notes here are drawn
+//! exactly as the "What's new" card's. They are built fresh, not through
+//! the screens' kept notes, and [`unbind`] lets them go when the page
+//! closes.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use super::model::{AboutModel, CopyState, Release, Tab, release_date};
 use crate::nav::Page;
 use crate::ui::{AboutData, AboutRelease, AboutTarget, DiagnosticsState, ScribeWindow};
 use crate::update_ui::NoteLine;
-use crate::update_view::{self, OverlayView, Phase};
+use crate::update_view;
 
 /// The page a button opens.
 pub fn page_of(target: AboutTarget) -> Page {
@@ -33,17 +35,7 @@ pub fn page_of(target: AboutTarget) -> Page {
 
 /// A release's notes as the update screens draw them.
 fn note_lines(notes: &str) -> ModelRc<NoteLine> {
-    let view = OverlayView {
-        phase: Phase::Preparing,
-        title: String::new(),
-        detail: String::new(),
-        progress: 0.0,
-        indeterminate: false,
-        notes_title: String::new(),
-        notes: update_view::parse_notes(notes),
-        hint: String::new(),
-    };
-    update_view::overlay_state(&view).notes
+    update_view::note_model(&update_view::parse_notes(notes))
 }
 
 /// A release's notes as plain text, one block a line, for a screen reader.
@@ -99,14 +91,26 @@ fn show_state(ui: &ScribeWindow, model: &AboutModel) {
     data.set_diagnostics_error(model.error.as_deref().unwrap_or_default().into());
 }
 
+/// The page closed: its release list (every release's lines, words and
+/// characters) is let go, not kept by the window until About opens again.
+pub fn unbind(ui: &ScribeWindow) {
+    ui.global::<AboutData>()
+        .set_releases(ModelRc::new(VecModel::<AboutRelease>::default()));
+}
+
 /// Wires the open page to `controller`: what it shows follows the model
-/// (the release list only when it changed), its tabs and buttons reach the
+/// (the release list only on Release notes, and only when it changed), its
+/// tabs and buttons reach the
 /// controller, and its page buttons `navigate`.
 pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn(Page)>) {
-    // The round of the release list on screen.
+    // The round of the release list on screen. The list (every release's
+    // lines, words and characters) is built once Release notes is shown,
+    // not for the other tabs, which never draw it.
     let shown = Arc::new(AtomicU64::new(u64::MAX));
-    let draw = move |ui: &ScribeWindow, model: &AboutModel, shown: &AtomicU64| {
-        if shown.swap(model.releases_round, Ordering::SeqCst) != model.releases_round {
+    let draw = |ui: &ScribeWindow, model: &AboutModel, shown: &AtomicU64| {
+        if model.tab == Tab::Releases
+            && shown.swap(model.releases_round, Ordering::SeqCst) != model.releases_round
+        {
             show_releases(ui, model);
         }
         show_state(ui, model);
@@ -114,11 +118,12 @@ pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn
     draw(ui, &controller.model(), &shown);
     let weak_ui = ui.as_weak();
     let weak = controller.downgrade();
+    let hook_shown = shown.clone();
     // The hook runs on the engine thread (or the interface thread, for a
     // tab); what it draws goes through the event loop.
     controller.on_change(move || {
         let weak = weak.clone();
-        let shown = shown.clone();
+        let shown = hook_shown.clone();
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
             if let Some(controller) = weak.upgrade() {
                 draw(&ui, &controller.model(), &shown);
@@ -127,9 +132,15 @@ pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn
     });
     let data = ui.global::<AboutData>();
     let w = controller.downgrade();
+    let tab_ui = ui.as_weak();
+    // A tab draws at once, so Release notes never shows a frame without
+    // its list.
     data.on_tab_changed(move |index| {
         if let (Some(c), Some(tab)) = (w.upgrade(), Tab::from_index(index as usize)) {
             c.set_tab(tab);
+            if let Some(ui) = tab_ui.upgrade() {
+                draw(&ui, &c.model(), &shown);
+            }
         }
     });
     let w = controller.downgrade();

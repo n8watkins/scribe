@@ -1293,6 +1293,7 @@ impl Inner {
             controller.start();
         } else if !wanted && open {
             self.drop_about();
+            pages::about::show::unbind(ui);
         }
     }
 

@@ -1545,6 +1545,14 @@ fn lines(notes: &[Note]) -> (ModelRc<NoteLine>, i32) {
     })
 }
 
+/// Notes as the screens draw them, built fresh and kept nowhere: for a
+/// page (About) that draws many sets of notes and drops them when it
+/// closes, which must neither push the screens' kept notes out of
+/// `NOTE_MODELS` nor stay alive in it after the page is gone.
+pub fn note_model(notes: &[Note]) -> ModelRc<NoteLine> {
+    build_lines(notes).0
+}
+
 fn build_lines(notes: &[Note]) -> (ModelRc<NoteLine>, i32) {
     let mut links = 0;
     let lines = notes

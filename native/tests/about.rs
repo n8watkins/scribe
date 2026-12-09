@@ -358,11 +358,21 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     // also when About is open on another tab ----
     main.navigate(Page::Home);
     pump(&main);
+    // Left, the page lets its release list go (every release's lines,
+    // words and characters), and opened again it draws the list anew.
+    let releases = || {
+        use slint::Model as _;
+        ui.global::<scribe_native::ui::AboutData>()
+            .get_releases()
+            .row_count()
+    };
+    assert_eq!(releases(), 0, "the release list outlived the page");
     ui.global::<scribe_native::ui::FrameSlots>()
         .invoke_open_about();
     pump(&main);
     assert_eq!(ui.get_page_title(), "About");
     assert_eq!(open_tab(&main), Tab::Releases);
+    assert!(releases() > 0, "the release list was not drawn again");
     click(&tab(&ui, "Setup"));
     pump(&main);
     ui.global::<scribe_native::ui::FrameSlots>()
