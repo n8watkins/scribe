@@ -196,11 +196,17 @@ export component Segmented {
     // `.output-after-control`: each option its label's width plus 8 px a
     // side, instead of equal columns.
     in property <bool> fit;
+    // A smaller control (Hotkeys' `.trigger-segments`): 2 px of padding
+    // and 22 px options, 28 px in all.
+    in property <bool> dense;
+    // What the group is for, as a screen reader says it.
+    in property <string> label;
     callback changed-to(int);
     accessible-role: tab-list;
+    accessible-label: root.label;
     property <int> count: root.options.length;
-    min-height: 32px;
-    preferred-height: 32px;
+    min-height: root.dense ? 28px : 32px;
+    preferred-height: self.min-height;
     preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 8px);
 
     function step(by: int) {
@@ -215,7 +221,7 @@ export component Segmented {
         background: Theme.inset(0.42);
     }
     row := HorizontalLayout {
-        padding: 4px;
+        padding: root.dense ? 3px : 4px;
         spacing: 4px;
         for option[i] in root.options: seg := Rectangle {
             property <bool> on: i == root.current;
