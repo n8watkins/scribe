@@ -42,7 +42,21 @@ pub fn synced_text(items: u32, files: u32) -> String {
 }
 
 /// What Cancel says while a sign-in waits.
-pub const CANCELLED: &str = "GitHub sign-in cancelled.";
+pub const CANCELED: &str = "GitHub sign-in canceled.";
+
+/// The Readiness line's state (`backupReadiness`), in the order today's
+/// checks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// "Ready to back up"
+    Ready,
+    /// "Set a valid repository"
+    InvalidRepo,
+    /// "Choose what to back up"
+    NothingSelected,
+    /// "Connect GitHub"
+    NotConnected,
+}
 
 /// The repository field's rule (`repoValid`): "owner/name", each part of
 /// letters, digits, `.`, `_` or `-`, after trimming.
@@ -188,16 +202,17 @@ impl GitHubBackupModel {
         !self.busy && self.sync_ready()
     }
 
-    /// The Readiness line (`backupReadiness`), and whether it is ready.
-    pub fn readiness(&self) -> &'static str {
+    /// The Readiness line (`backupReadiness`); its words are the page's
+    /// (`github_backup.slint`).
+    pub fn readiness(&self) -> Readiness {
         if self.sync_ready() {
-            "Ready to back up"
+            Readiness::Ready
         } else if !self.repo_valid() {
-            "Set a valid repository"
+            Readiness::InvalidRepo
         } else if !self.backup_selected() {
-            "Choose what to back up"
+            Readiness::NothingSelected
         } else {
-            "Connect GitHub"
+            Readiness::NotConnected
         }
     }
 
@@ -229,8 +244,9 @@ impl GitHubBackupModel {
         activity_error(self.activity.as_ref(), &self.settings.repo)
     }
 
-    /// The connected account's name (`githubAccountLogin || username ||
-    /// "Connected"`).
+    /// The connected account's name (`githubAccountLogin || username`),
+    /// empty when there is none; the page then says "Connected", as
+    /// today's (`github_backup.slint`).
     pub fn account(&self) -> String {
         if !self.connected() {
             return String::new();
@@ -239,8 +255,8 @@ impl GitHubBackupModel {
             return self.settings.login.clone();
         }
         match &self.connection {
-            Some(c) if !c.username.is_empty() => c.username.clone(),
-            _ => "Connected".into(),
+            Some(c) => c.username.clone(),
+            None => String::new(),
         }
     }
 

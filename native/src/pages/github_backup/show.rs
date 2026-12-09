@@ -7,9 +7,9 @@
 use slint::ComponentHandle;
 
 use super::fixtures::{Account, FixtureGitHubBackup};
-use super::model::GitHubBackupModel;
+use super::model::{GitHubBackupModel, Readiness};
 use super::{GitHubBackupController, WeakGitHubBackup};
-use crate::ui::{GitHubBackupData, ScribeWindow};
+use crate::ui::{GitHubBackupData, GitHubReadiness, ScribeWindow};
 
 /// Draws `model`.
 pub fn show(ui: &ScribeWindow, model: &GitHubBackupModel) {
@@ -37,8 +37,12 @@ pub fn show(ui: &ScribeWindow, model: &GitHubBackupModel) {
     data.set_backup_selected(model.backup_selected());
     data.set_can_sync(model.can_sync());
     data.set_controls_wait(model.controls_wait());
-    data.set_readiness(model.readiness().into());
-    data.set_ready(model.sync_ready());
+    data.set_readiness(match model.readiness() {
+        Readiness::Ready => GitHubReadiness::Ready,
+        Readiness::InvalidRepo => GitHubReadiness::InvalidRepo,
+        Readiness::NothingSelected => GitHubReadiness::NothingSelected,
+        Readiness::NotConnected => GitHubReadiness::NotConnected,
+    });
     data.set_coverage(model.coverage().into());
     data.set_activity(model.activity_text().into());
     data.set_activity_failed(model.activity_failed());
@@ -104,7 +108,10 @@ pub fn bind(ui: &ScribeWindow, controller: &GitHubBackupController) {
     controller.on_change(move || {
         let weak = weak.clone();
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
-            if let Some(controller) = weak.upgrade() {
+            // A page closed (and maybe reopened) since: its model is not
+            // what the window shows any more, and an emptied page stays
+            // empty.
+            if let Some(controller) = weak.upgrade().filter(|c| c.is_current()) {
                 show(&ui, &controller.model());
             }
         });
@@ -165,4 +172,6 @@ pub fn bind(ui: &ScribeWindow, controller: &GitHubBackupController) {
 /// closes): the sign-in code and the account leave the window's memory.
 pub fn clear(ui: &ScribeWindow) {
     show(ui, &GitHubBackupModel::default());
+    // A page opened later never takes the focus a closed one had.
+    ui.global::<GitHubBackupData>().set_card_focus(false);
 }

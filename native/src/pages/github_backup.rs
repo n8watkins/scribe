@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use scribe_core::events::CoreEvent;
 
 use engine::{BackupSettings, GitHubBackupEngine, SignIn};
-use model::{CANCELLED, GitHubBackupModel, Save, ShownSignIn, error_text, synced_text};
+use model::{CANCELED, GitHubBackupModel, Save, ShownSignIn, error_text, synced_text};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -59,8 +59,9 @@ struct NetState {
     epoch: u64,
     /// GitHub threads still running.
     running: usize,
-    /// One of them is waiting for the user to authorize.
-    waiting_user: bool,
+    /// How many of them wait for the user to authorize (a canceled poll
+    /// can still be ending while a new sign-in waits).
+    waiting_user: usize,
 }
 
 /// The page's GitHub work, kept by the window while the page is closed.
@@ -75,6 +76,11 @@ pub struct Network {
 impl Network {
     pub fn new() -> Arc<Self> {
         Arc::default()
+    }
+
+    /// The page closed: no page is told of answers until one opens again.
+    pub fn detach(&self) {
+        *lock(&self.page) = Weak::new();
     }
 
     /// A sign-in is waiting for the user.
@@ -122,10 +128,11 @@ impl Network {
         lock(&self.state).epoch == epoch
     }
 
-    /// Ends the action of `epoch`, if it is still the current one.
+    /// Ends the action of `epoch`, if it is still the current one and has
+    /// not ended yet.
     fn end(&self, epoch: u64) -> bool {
         let mut state = lock(&self.state);
-        if state.epoch != epoch {
+        if state.epoch != epoch || !state.busy {
             return false;
         }
         state.busy = false;
@@ -133,35 +140,60 @@ impl Network {
         true
     }
 
-    /// Runs `work` on a thread of its own.
-    fn spawn(self: &Arc<Self>, name: &str, work: impl FnOnce() + Send + 'static) {
+    /// Runs `work`, the action of `epoch`, on a thread of its own. However
+    /// it ends (an answer, a panic, or no thread at all), the action ends
+    /// with it: "busy" never stays on.
+    fn spawn(self: &Arc<Self>, name: &str, epoch: u64, work: impl FnOnce() + Send + 'static) {
+        struct Done {
+            network: Arc<Network>,
+            epoch: u64,
+        }
+        impl Drop for Done {
+            fn drop(&mut self) {
+                // Only if `work` ended without ending its action (it panicked).
+                if self.network.end(self.epoch) {
+                    self.network.redraw();
+                }
+                lock(&self.network.state).running -= 1;
+                self.network.settled.notify_all();
+            }
+        }
         lock(&self.state).running += 1;
-        let network = self.clone();
+        let done = Done {
+            network: self.clone(),
+            epoch,
+        };
         let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
+                let _done = done;
                 work();
-                lock(&network.state).running -= 1;
-                network.settled.notify_all();
             });
         if let Err(error) = spawned {
+            // The closure, and the guard in it, are dropped with the error.
             log::warn!("The GitHub backup page's {name} thread could not start: {error}");
-            lock(&self.state).running -= 1;
-            self.settled.notify_all();
         }
     }
 
     fn set_waiting_user(&self, on: bool) {
-        lock(&self.state).waiting_user = on;
+        {
+            let mut state = lock(&self.state);
+            if on {
+                state.waiting_user += 1;
+            } else {
+                state.waiting_user = state.waiting_user.saturating_sub(1);
+            }
+        }
         self.settled.notify_all();
     }
 
-    /// Waits until no GitHub thread is working (one waiting for the user to
-    /// authorize counts as settled), for 20 seconds at most (tests, proofs).
+    /// Waits until no GitHub thread is working (those waiting for the user
+    /// to authorize count as settled), for 20 seconds at most (tests,
+    /// proofs).
     pub fn wait_settled(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut state = lock(&self.state);
-        while state.running > usize::from(state.waiting_user) {
+        while state.running > state.waiting_user {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 log::warn!("The GitHub backup page's work did not settle");
@@ -173,6 +205,23 @@ impl Network {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+    }
+}
+
+/// A sign-in's thread waiting for the user, counted while it lives (also
+/// when the wait panics).
+struct Waiting<'a>(&'a Network);
+
+impl<'a> Waiting<'a> {
+    fn new(network: &'a Network) -> Self {
+        network.set_waiting_user(true);
+        Self(network)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.set_waiting_user(false);
     }
 }
 
@@ -413,7 +462,7 @@ impl GitHubBackupController {
         self.change(|m| m.action_started());
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-sign-in", move || {
+        network.spawn("github-sign-in", epoch, move || {
             let finished = match engine.start_sign_in() {
                 Ok(sign_in) => {
                     {
@@ -427,10 +476,8 @@ impl GitHubBackupController {
                         state.sign_in = Some(sign_in.clone());
                     }
                     net.redraw();
-                    net.set_waiting_user(true);
-                    let finished = engine.finish_sign_in(&sign_in);
-                    net.set_waiting_user(false);
-                    finished
+                    let _waiting = Waiting::new(&net);
+                    engine.finish_sign_in(&sign_in)
                 }
                 Err(error) => Err(error),
             };
@@ -463,7 +510,10 @@ impl GitHubBackupController {
     }
 
     /// Cancel, while a sign-in waits for the user: the page lets go at once
-    /// and the engine stops polling and stores nothing.
+    /// and the engine stops polling and stores nothing. The engine is told
+    /// here, on the calling thread (a lock and a flag), not queued behind
+    /// the page's jobs: a poll answered in between must not store a token
+    /// after the page said "canceled".
     pub fn cancel_sign_in(&self) {
         let network = &self.inner.network;
         let sign_in = {
@@ -475,8 +525,17 @@ impl GitHubBackupController {
             state.busy = false;
             sign_in
         };
-        self.change(|m| m.notice = Some(CANCELLED.into()));
-        self.run(move |task| task.engine.cancel_sign_in(&sign_in));
+        self.inner.engine.cancel_sign_in(&sign_in);
+        self.change(|m| m.notice = Some(CANCELED.into()));
+    }
+
+    /// This controller is the one the window shows (a page reopened since
+    /// has a controller of its own).
+    pub fn is_current(&self) -> bool {
+        Weak::ptr_eq(
+            &lock(&self.inner.network.page),
+            &Arc::downgrade(&self.inner),
+        )
     }
 
     /// "Disconnect": the token cleared and the backup settings reset.
@@ -488,7 +547,7 @@ impl GitHubBackupController {
         self.change(|m| m.action_started());
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-disconnect", move || {
+        network.spawn("github-disconnect", epoch, move || {
             let result = engine.disconnect();
             let connection = result.is_ok().then(|| engine.connection());
             if !net.end(epoch) {
@@ -527,7 +586,7 @@ impl GitHubBackupController {
         self.change(|m| m.action_started());
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-sync", move || {
+        network.spawn("github-sync", epoch, move || {
             let result = engine.sync_now();
             let connection = result.is_err().then(|| engine.connection());
             let activity = engine.activity();

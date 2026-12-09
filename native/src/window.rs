@@ -936,6 +936,7 @@ impl Inner {
     /// the sign-in code and the account leave the window too.
     fn drop_github_backup(&self) {
         self.github_backup.borrow_mut().take();
+        self.github_backup_network.detach();
         *self
             .github_backup_events
             .lock()

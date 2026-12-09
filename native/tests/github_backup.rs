@@ -1,8 +1,10 @@
 //! The GitHub backup page in the main window on Slint's headless platform,
 //! on the fixture engine (no GitHub, no credential store): the cards by
 //! account state, the sign-in by mouse with its code and Cancel, the
-//! repository field saved when it loses the focus, the switches and "Sync
-//! now" by keyboard (Tab and Shift+Tab in today's order, Space and Enter),
+//! repository field saved when it loses the focus, the switches, Connect,
+//! Cancel, Disconnect, "Sync now" and Refresh by keyboard (Tab and
+//! Shift+Tab in today's order, Space and Enter, and where the focus goes
+//! when a button turns off or is replaced),
 //! a refused save put back with its reason, a sign-in that goes on while
 //! the page is closed, and a typed draft and the page's state gone when the
 //! page closes. One test, so the testing backend is set up once.
@@ -37,6 +39,27 @@ fn pump(main: &MainWindow) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         slint::platform::update_timers_and_animations();
     }
+}
+
+/// Runs what the page's threads queued for the interface thread, without
+/// waiting for them (one of them is held).
+fn spin(main: &MainWindow) {
+    let _ = main;
+    slint::invoke_from_event_loop(|| {
+        let _ = slint::quit_event_loop();
+    })
+    .unwrap();
+    slint::run_event_loop().unwrap();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+    slint::platform::update_timers_and_animations();
+}
+
+fn says_button(ui: &Ui, label: &str) -> bool {
+    with_role(ui, label, AccessibleRole::Button).is_some()
+}
+
+fn count(engine: &FixtureGitHubBackup, call: &str) -> usize {
+    engine.calls().iter().filter(|c| *c == call).count()
 }
 
 /// Pumps until `done` holds, for 10 seconds at most.
@@ -148,15 +171,38 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     ));
     assert!(says(&ui, "Waiting for authorization…"));
     // Nothing on the page carries the device code.
-    assert!(ElementHandle::find_by_accessible_label(&ui, "invented-device-code").count() == 0);
+    assert!(ElementHandle::find_by_accessible_label(&ui, "invented-device-code-1").count() == 0);
+    // A click hands no focus on: Cancel has none, so Space does nothing.
+    press(&ui, " ");
+    pump(&main);
+    assert!(says(&ui, fixtures::USER_CODE), "a click left no focus");
     click(&button(&ui, "Cancel"));
     pump(&main);
-    assert!(says(&ui, "GitHub sign-in cancelled."));
+    assert!(says(&ui, "GitHub sign-in canceled."));
     assert!(!says(&ui, fixtures::USER_CODE));
     assert!(with_role(&ui, "Connect GitHub", AccessibleRole::Button).is_some());
-    pump_until(&main, "the cancel", || {
-        engine.calls().iter().any(|c| c == "cancel-sign-in")
-    });
+    assert_eq!(count(&engine, "cancel-sign-in"), 1, "the engine heard it");
+    assert_eq!(engine.account(), Account::Disconnected, "nothing stored");
+
+    // ---- keyboard: Connect and Cancel, the focus going with them ----
+    // Shift+Tab from nowhere: the window's last control, Connect GitHub.
+    shift_tab(&ui);
+    press(&ui, Key::Return);
+    pump_until(&main, "the code", || says(&ui, fixtures::USER_CODE));
+    assert_eq!(count(&engine, "start-sign-in"), 2, "Enter connected");
+    // Connect went; Cancel, in its place, has the focus: Space cancels.
+    press(&ui, " ");
+    pump(&main);
+    assert!(says(&ui, "GitHub sign-in canceled."));
+    assert_eq!(count(&engine, "cancel-sign-in"), 2, "Space canceled");
+    // And Connect has it back: Enter connects, Enter cancels.
+    press(&ui, Key::Return);
+    pump_until(&main, "the code", || says(&ui, fixtures::USER_CODE));
+    assert_eq!(count(&engine, "start-sign-in"), 3);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(count(&engine, "cancel-sign-in"), 3);
+    assert!(with_role(&ui, "Connect GitHub", AccessibleRole::Button).is_some());
     assert_eq!(engine.account(), Account::Disconnected, "nothing stored");
 
     // ---- a sign-in goes on while the page is closed ----
@@ -259,13 +305,30 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
-    let before = engine.calls().len();
+    // The backup is held: "Sync now" turns itself off ("Syncing…") while it
+    // runs, so a second press does nothing.
+    engine.hold_sync(true);
+    press(&ui, Key::Return);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&engine, "sync-now") < 1 || !says_button(&ui, "Syncing…") {
+        assert!(Instant::now() < deadline, "the backup to start");
+        spin(&main);
+    }
+    press(&ui, " ");
+    press(&ui, Key::Return);
+    spin(&main);
+    assert_eq!(count(&engine, "sync-now"), 1, "off while it runs");
+    engine.hold_sync(false);
+    pump_until(&main, "the backup", || !network.busy());
+    pump(&main);
+    assert!(says(&ui, "Backed up 5 items into 6 files."));
+    // On again, it still has the focus: Enter backs up again.
     press(&ui, Key::Return);
     pump(&main);
-    assert!(
-        engine.calls()[before..].iter().any(|c| c == "sync-now"),
-        "{:?}",
-        engine.calls()
+    assert_eq!(
+        count(&engine, "sync-now"),
+        2,
+        "the focus stayed on Sync now"
     );
     assert!(says(&ui, "Backed up 5 items into 6 files."));
     assert!(says(
@@ -287,14 +350,30 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(switch(&ui, "Back up notes").accessible_checked(), Some(was));
     assert!(says(&ui, "Could not save the GitHub settings."));
-    let reads = |e: &FixtureGitHubBackup| e.calls().iter().filter(|c| *c == "settings").count();
-    let before = reads(&engine);
-    click(&button(&ui, "Refresh"));
+    // Refresh by keyboard: Shift+Tab from the field, past Disconnect, to the
+    // error line's Refresh; Enter reads the settings again.
+    click(&field(&ui));
+    shift_tab(&ui);
+    shift_tab(&ui);
+    let before = count(&engine, "settings");
+    press(&ui, Key::Return);
     pump(&main);
     assert_eq!(
-        reads(&engine),
+        count(&engine, "settings"),
         before + 1,
         "Refresh reads the settings again"
+    );
+    // As today's (`App.tsx` `refresh`), reading again leaves the error line
+    // and its Refresh in place, so the focus stays on it: Space reads again.
+    // Only a save that goes through takes the line away, from another
+    // control, which has the focus then.
+    assert!(says(&ui, "Could not save the GitHub settings."));
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(
+        count(&engine, "settings"),
+        before + 2,
+        "Refresh kept the focus"
     );
 
     // ---- a typed draft goes with the page ----
@@ -314,11 +393,21 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
         "the field shows the stored repository again"
     );
 
-    // ---- Disconnect ----
-    click(&button(&ui, "Disconnect"));
+    // ---- Disconnect, by keyboard: Shift+Tab from the field ----
+    click(&field(&ui));
+    shift_tab(&ui);
+    press(&ui, Key::Return);
     pump(&main);
     assert!(says(&ui, "Not connected"));
     assert!(with_role(&ui, "What to back up", AccessibleRole::Groupbox).is_none());
+    assert_eq!(engine.account(), Account::Disconnected);
+    // Connect GitHub took Disconnect's place and its focus: Enter connects,
+    // and Space cancels on the Cancel that followed.
+    press(&ui, Key::Return);
+    pump_until(&main, "the code", || says(&ui, fixtures::USER_CODE));
+    press(&ui, " ");
+    pump(&main);
+    assert!(says(&ui, "GitHub sign-in canceled."));
     assert_eq!(engine.account(), Account::Disconnected);
 
     // ---- the page's state goes with the page and the window ----

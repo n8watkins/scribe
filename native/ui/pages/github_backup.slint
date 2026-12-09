@@ -20,6 +20,9 @@ import {
     ButtonKind, Label, WrapLabel, ScrollArea, Icon, Badge, BadgeKind, StatusDot, DotKind, TextField,
 } from "../kit/kit.slint";
 
+// The Readiness line's state (`backupReadiness`); its words are here only.
+export enum GitHubReadiness { ready, invalid-repo, nothing-selected, not-connected }
+
 export global GitHubBackupData {
     // `github_status` has answered: connected (a token is stored), or this
     // build cannot connect at all (`configured === false`).
@@ -31,7 +34,8 @@ export global GitHubBackupData {
     in property <bool> signing-in;
     in property <string> user-code;
     in property <string> verification-uri;
-    // The connected account's name.
+    // The connected account's name; empty when GitHub gave none (the badge
+    // then says "Connected", as today's).
     in property <string> account;
     // The stored repository; the field shows it again whenever it changes.
     in property <string> repo;
@@ -46,8 +50,11 @@ export global GitHubBackupData {
     // The field and the switches wait (`savingSettings || busy`).
     in property <bool> controls-wait;
     // "Backup status": its three lines, the last attempt's error.
-    in property <string> readiness;
-    in property <bool> ready;
+    in property <GitHubReadiness> readiness;
+    // A Connection card button had the keyboard focus when the card last
+    // changed: the button that takes its place takes the focus too (see
+    // `CardButton`). Emptied with the page.
+    in-out property <bool> card-focus;
     in property <string> coverage;
     in property <string> activity;
     in property <bool> activity-failed;
@@ -155,6 +162,22 @@ component DestinationHead {
     }
 }
 
+// The Connection card's buttons (Connect, Cancel, Disconnect) each replace
+// another when they are used. The focus follows: the one that appears takes
+// it if the one it replaced had it from the keyboard (where the browser
+// would drop it to the page's start). A removed button never reports losing
+// the focus, so `card-focus` is still set when its replacement starts.
+component CardButton inherits Button {
+    changed focus-visible => {
+        GitHubBackupData.card-focus = self.focus-visible;
+    }
+    init => {
+        if GitHubBackupData.card-focus {
+            self.focus();
+        }
+    }
+}
+
 // The sign-in waiting for the user (`.sync-device-flow`): where to go and
 // the code, one under the other, and Cancel.
 component DeviceFlow {
@@ -193,7 +216,7 @@ component DeviceFlow {
         }
         HorizontalLayout {
             alignment: start;
-            Button {
+            CardButton {
                 text: "Cancel";
                 kind: ButtonKind.secondary;
                 clicked => {
@@ -208,7 +231,7 @@ component DeviceFlow {
 component ConnectRow {
     HorizontalLayout {
         alignment: end;
-        Button {
+        CardButton {
             text: GitHubBackupData.busy ? "Connecting…" : "Connect GitHub";
             icon: IconName.git-branch;
             icon-size: 15px;
@@ -242,11 +265,11 @@ component ConnectionCard inherits Card {
             VerticalLayout {
                 alignment: center;
                 Badge {
-                    text: GitHubBackupData.account;
+                    text: GitHubBackupData.account != "" ? GitHubBackupData.account : "Connected";
                     kind: BadgeKind.preserve;
                 }
             }
-            Button {
+            CardButton {
                 text: GitHubBackupData.busy ? "Working…" : "Disconnect";
                 kind: ButtonKind.secondary;
                 enabled: !GitHubBackupData.busy;
@@ -414,8 +437,11 @@ component HealthGrid {
         stretch-to: root.band;
         label: "Readiness";
         caps: "READINESS";
-        value: GitHubBackupData.readiness;
-        tone: GitHubBackupData.ready ? Theme.p.success : Theme.p.warning;
+        value: GitHubBackupData.readiness == GitHubReadiness.ready ? "Ready to back up"
+            : GitHubBackupData.readiness == GitHubReadiness.invalid-repo ? "Set a valid repository"
+            : GitHubBackupData.readiness == GitHubReadiness.nothing-selected ? "Choose what to back up"
+            : "Connect GitHub";
+        tone: GitHubBackupData.readiness == GitHubReadiness.ready ? Theme.p.success : Theme.p.warning;
     }
     coverage := HealthItem {
         x: root.cell + 8px;

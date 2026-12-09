@@ -9,6 +9,7 @@
 //! `gallery/web/github_backup-scenes.mjs`), so the two pages show the same
 //! words. Its codes are invented and work nowhere.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -64,15 +65,27 @@ enum Answer {
     Canceled,
 }
 
+/// The sign-ins started, by device code, as the engine's registry keeps
+/// them (`github_device_flows`): each its own answer, so a canceled one
+/// never takes a later one's.
+#[derive(Default)]
+struct Flows {
+    started: u64,
+    answers: HashMap<String, Answer>,
+}
+
 pub struct FixtureGitHubBackup {
     settings: Mutex<BackupSettings>,
     account: Mutex<Account>,
     activity: Mutex<Option<GitHubSyncActivity>>,
-    answer: Mutex<Answer>,
+    flows: Mutex<Flows>,
     answered: Condvar,
     /// "Sync now" waits while held.
     sync_held: Mutex<bool>,
     sync_released: Condvar,
+    /// A save waits while held (it holds up the page's job thread).
+    saves_held: Mutex<bool>,
+    saves_released: Condvar,
     /// The next command fails with this message.
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
@@ -126,10 +139,12 @@ impl FixtureGitHubBackup {
             settings: Mutex::new(settings_of(Account::Connected)),
             account: Mutex::new(Account::Connected),
             activity: Mutex::new(Some(last_backup())),
-            answer: Mutex::new(Answer::Pending),
+            flows: Mutex::default(),
             answered: Condvar::new(),
             sync_held: Mutex::new(false),
             sync_released: Condvar::new(),
+            saves_held: Mutex::new(false),
+            saves_released: Condvar::new(),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -160,15 +175,22 @@ impl FixtureGitHubBackup {
         *lock(&self.account)
     }
 
-    /// The user authorizes on GitHub's page.
+    /// The user authorizes on GitHub's page: every sign-in still waiting.
     pub fn authorize(&self) {
-        *lock(&self.answer) = Answer::Authorized;
-        self.answered.notify_all();
+        self.answer_waiting(Answer::Authorized);
     }
 
     /// The user denies on GitHub's page.
     pub fn deny(&self, message: &str) {
-        *lock(&self.answer) = Answer::Denied(message.into());
+        self.answer_waiting(Answer::Denied(message.into()));
+    }
+
+    fn answer_waiting(&self, given: Answer) {
+        for answer in lock(&self.flows).answers.values_mut() {
+            if *answer == Answer::Pending {
+                *answer = given.clone();
+            }
+        }
         self.answered.notify_all();
     }
 
@@ -176,6 +198,12 @@ impl FixtureGitHubBackup {
     pub fn hold_sync(&self, on: bool) {
         *lock(&self.sync_held) = on;
         self.sync_released.notify_all();
+    }
+
+    /// While true, a save waits before it is stored.
+    pub fn hold_saves(&self, on: bool) {
+        *lock(&self.saves_held) = on;
+        self.saves_released.notify_all();
     }
 
     /// The next command fails with `message`.
@@ -217,6 +245,14 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
     }
 
     fn set(&self, patch: &Patch) -> Result<BackupSettings, CommandError> {
+        let mut held = lock(&self.saves_held);
+        while *held {
+            held = self
+                .saves_released
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(held);
         // Held across the record and the change: a save heard is a save
         // stored for whoever reads the settings next.
         let mut settings = lock(&self.settings);
@@ -246,45 +282,56 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
 
     fn start_sign_in(&self) -> Result<SignIn, CommandError> {
         self.record("start-sign-in".into())?;
-        *lock(&self.answer) = Answer::Pending;
+        let mut flows = lock(&self.flows);
+        flows.started += 1;
+        let device_code = format!("invented-device-code-{}", flows.started);
+        flows.answers.insert(device_code.clone(), Answer::Pending);
         Ok(SignIn {
             user_code: USER_CODE.into(),
             verification_uri: VERIFICATION_URI.into(),
-            device_code: "invented-device-code".into(),
+            device_code,
             interval: 5,
         })
     }
 
-    fn finish_sign_in(&self, _sign_in: &SignIn) -> Result<BackupSettings, CommandError> {
+    /// Waits for the user's answer to this sign-in, then stores the token
+    /// only if it was not canceled first, as the engine does
+    /// (`ensure_attempt_active` before `store_credential`).
+    fn finish_sign_in(&self, sign_in: &SignIn) -> Result<BackupSettings, CommandError> {
         self.record("finish-sign-in".into())?;
-        let mut answer = lock(&self.answer);
-        while *answer == Answer::Pending {
-            answer = self
+        let mut flows = lock(&self.flows);
+        while flows.answers.get(&sign_in.device_code) == Some(&Answer::Pending) {
+            flows = self
                 .answered
-                .wait(answer)
+                .wait(flows)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        let given = std::mem::replace(&mut *answer, Answer::Pending);
-        drop(answer);
+        let given = flows.answers.remove(&sign_in.device_code);
+        drop(flows);
         match given {
-            Answer::Authorized => {
+            Some(Answer::Authorized) => {
                 *lock(&self.account) = Account::Connected;
                 let mut settings = lock(&self.settings);
                 settings.login = LOGIN.into();
                 Ok(settings.clone())
             }
-            Answer::Denied(message) => Err(CommandError::new("github_auth_failed", message)),
-            Answer::Canceled | Answer::Pending => Err(CommandError::new(
+            Some(Answer::Denied(message)) => Err(CommandError::new("github_auth_failed", message)),
+            Some(Answer::Canceled | Answer::Pending) => Err(CommandError::new(
                 "github_auth_cancelled",
-                "GitHub sign-in was cancelled.",
+                "GitHub sign-in was canceled.",
+            )),
+            None => Err(CommandError::new(
+                "github_auth_cancelled",
+                "This GitHub sign-in attempt is no longer active.",
             )),
         }
     }
 
-    fn cancel_sign_in(&self, _sign_in: &SignIn) {
+    /// Cancels this sign-in: an answer not yet taken is dropped, so a later
+    /// authorize stores nothing.
+    fn cancel_sign_in(&self, sign_in: &SignIn) {
         let _ = self.record("cancel-sign-in".into());
-        let mut answer = lock(&self.answer);
-        if *answer == Answer::Pending {
+        if let Some(answer) = lock(&self.flows).answers.get_mut(&sign_in.device_code) {
             *answer = Answer::Canceled;
         }
         self.answered.notify_all();

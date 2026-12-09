@@ -2,8 +2,9 @@
 //! today's words for readiness, coverage and the last attempt; what a
 //! repository change saves; a refused save put back; the sign-in, Cancel,
 //! disconnect and "Sync now"; GitHub work that goes on while the page is
-//! closed; saves that outlive the page; and a backup that is held up not
-//! holding up the page's other work.
+//! closed; saves that outlive the page; a backup that is held up not
+//! holding up the page's other work; Cancel reaching the engine at once;
+//! and an action that panics not leaving the page busy.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,9 @@ use scribe_core::sync_history::{GitHubSyncActivity, SyncSource};
 
 use super::engine::{BackupSettings, Connection};
 use super::fixtures::{self, Account, FixtureGitHubBackup};
-use super::model::{GitHubBackupModel, activity_error, activity_text, coverage, repo_valid};
+use super::model::{
+    GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid,
+};
 use super::{GitHubBackupController, Network};
 
 /// Waits for `done` to hold, for 10 seconds at most.
@@ -67,7 +70,7 @@ fn the_repository_rule_is_todays() {
 #[test]
 fn readiness_and_coverage_say_what_todays_say() {
     let mut m = connected();
-    assert_eq!(m.readiness(), "Ready to back up");
+    assert_eq!(m.readiness(), Readiness::Ready);
     assert!(m.sync_ready() && m.can_sync());
     assert_eq!(m.coverage(), "Notes only");
     m.settings.all_transcripts = true;
@@ -76,11 +79,15 @@ fn readiness_and_coverage_say_what_todays_say() {
     assert_eq!(m.coverage(), "Dictations only");
     m.settings.all_transcripts = false;
     assert_eq!(coverage(&m.settings), "Nothing selected");
-    assert_eq!(m.readiness(), "Choose what to back up");
+    assert_eq!(m.readiness(), Readiness::NothingSelected);
     assert!(!m.can_sync());
     // A bad repository is said first.
     m.settings.repo = "notes".into();
-    assert_eq!(m.readiness(), "Set a valid repository");
+    assert_eq!(m.readiness(), Readiness::InvalidRepo);
+    // Valid and chosen, but nothing connected.
+    let mut gone = connected();
+    gone.connection = None;
+    assert_eq!(gone.readiness(), Readiness::NotConnected);
     // Busy: "Sync now" waits even when ready.
     let mut busy = connected();
     busy.busy = true;
@@ -140,13 +147,13 @@ fn the_last_attempt_reads_as_todays_for_this_repository_only() {
 }
 
 #[test]
-fn the_account_name_is_the_login_then_the_status_then_connected() {
+fn the_account_name_is_the_login_then_the_status_then_none() {
     let mut m = connected();
     assert_eq!(m.account(), fixtures::LOGIN);
     m.settings.login.clear();
     assert_eq!(m.account(), fixtures::LOGIN, "the status's username");
     m.connection.as_mut().unwrap().username.clear();
-    assert_eq!(m.account(), "Connected");
+    assert_eq!(m.account(), "", "no name: the page says \"Connected\"");
     // Not connected: no name, so an emptied page carries none.
     assert_eq!(GitHubBackupModel::default().account(), "");
 }
@@ -263,16 +270,91 @@ fn cancel_lets_go_at_once_and_stores_nothing() {
     page.cancel_sign_in();
     let m = page.model();
     assert!(!m.busy && m.sign_in.is_none());
-    assert_eq!(m.notice.as_deref(), Some("GitHub sign-in cancelled."));
-    page.wait_idle();
-    wait_for("the poll to end", || {
-        engine.calls().iter().any(|c| c == "cancel-sign-in")
-    });
+    assert_eq!(m.notice.as_deref(), Some("GitHub sign-in canceled."));
+    assert!(
+        engine.calls().iter().any(|c| c == "cancel-sign-in"),
+        "the engine is told at once, not after the page's queued jobs"
+    );
     page.wait_idle();
     let m = page.model();
     assert!(!m.connected(), "nothing was stored");
     assert_eq!(m.error, None, "the canceled poll's answer is not shown");
     assert_eq!(engine.account(), Account::Disconnected);
+}
+
+#[test]
+fn a_late_authorize_after_cancel_stores_nothing_even_with_a_save_queued() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    // The page's job thread is held up by a save.
+    engine.hold_saves(true);
+    page.set_notes(true);
+    page.cancel_sign_in();
+    // The user authorizes on GitHub's page after pressing Cancel.
+    engine.authorize();
+    page.inner.network.wait_settled();
+    assert_eq!(engine.account(), Account::Disconnected, "no token stored");
+    let m = page.model();
+    assert!(!m.connected() && m.sign_in.is_none() && !m.busy);
+    assert_eq!(m.error, None, "the canceled sign-in draws nothing");
+    assert_eq!(m.notice.as_deref(), Some("GitHub sign-in canceled."));
+    engine.hold_saves(false);
+    page.wait_idle();
+    assert_eq!(engine.account(), Account::Disconnected);
+}
+
+#[test]
+fn cancel_then_connect_again_signs_in() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    page.connect();
+    wait_for("the first code", || page.model().sign_in.is_some());
+    page.cancel_sign_in();
+    page.connect();
+    wait_for("the second code", || page.model().sign_in.is_some());
+    assert!(page.model().busy);
+    engine.authorize();
+    wait_for("the connection", || page.model().connected());
+    page.wait_idle();
+    let m = page.model();
+    assert!(!m.busy && m.sign_in.is_none() && m.error.is_none());
+    assert_eq!(engine.account(), Account::Connected);
+    assert_eq!(
+        engine
+            .calls()
+            .iter()
+            .filter(|c| *c == "start-sign-in")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn only_the_page_the_window_shows_is_current() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let network = Network::new();
+    let first = GitHubBackupController::with_network(engine.clone(), network.clone());
+    assert!(first.is_current());
+    // Closed: nothing is current, so its late redraws draw nothing.
+    network.detach();
+    assert!(!first.is_current());
+    // Reopened: the new page is current, the old one still is not.
+    let second = GitHubBackupController::with_network(engine, network);
+    assert!(second.is_current() && !first.is_current());
+}
+
+#[test]
+fn a_panicking_action_does_not_leave_the_page_busy() {
+    let network = Network::new();
+    let epoch = network.begin().expect("nothing runs");
+    network.spawn("github-test", epoch, || panic!("an invented failure"));
+    network.wait_settled();
+    assert!(!network.busy(), "the guard ended the action");
+    assert!(network.begin().is_some(), "a new action can start");
 }
 
 #[test]
@@ -371,7 +453,7 @@ fn disconnect_clears_the_account_and_its_backups() {
 }
 
 #[test]
-fn a_held_backup_does_not_hold_up_a_save() {
+fn a_held_backup_does_not_hold_up_the_pages_jobs() {
     let engine = Arc::new(FixtureGitHubBackup::new(None));
     let page = opened(&engine);
     engine.hold_sync(true);
@@ -380,8 +462,9 @@ fn a_held_backup_does_not_hold_up_a_save() {
         engine.calls().iter().any(|c| c == "sync-now")
     });
     assert!(page.model().busy);
-    // The switches wait while busy (today's `busy`), but a save asked for
-    // through the page's job thread still runs while the backup is held.
+    // The switches wait while busy (today's `busy`), but the page's job
+    // thread (here a settings read, Refresh) still runs while the backup is
+    // held.
     page.refresh();
     page.wait_jobs();
     assert_eq!(
