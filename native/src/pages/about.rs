@@ -13,7 +13,9 @@
 //! (`ui/update/`), from `update_view`'s parsing.
 //!
 //! [`AboutController`] holds the model and runs every engine call on one
-//! thread of its own, in order, so the interface never waits on the engine.
+//! thread of its own, in order, so the interface never waits on the engine;
+//! a clipboard write goes on a thread of its own besides, so another
+//! program holding the clipboard never holds up the page's other calls.
 //! The window builds one when About opens (a fresh page, on App details
 //! unless it was asked for another tab) and drops it when the page or the
 //! window closes.
@@ -25,14 +27,18 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
 use engine::AboutEngine;
 use model::{AboutModel, Tab, diagnostics_text};
+use scribe_core::error::CommandError;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
+
+/// The longest [`AboutController::wait_idle`] waits.
+const IDLE_WAIT: Duration = Duration::from_secs(20);
 
 struct Inner {
     engine: Arc<dyn AboutEngine>,
@@ -41,6 +47,48 @@ struct Inner {
     jobs: Mutex<mpsc::Sender<Job>>,
     /// How long "Copied" shows (`model::COPIED_FOR`; a test's shorter).
     copied_for: Duration,
+    /// The clipboard writes under way, each on a thread of its own.
+    clipboard: Arc<Busy>,
+}
+
+/// A count of writes under way that a test or a proof can wait out.
+#[derive(Default)]
+struct Busy {
+    count: Mutex<usize>,
+    done: Condvar,
+}
+
+impl Busy {
+    fn begin(&self) {
+        *lock(&self.count) += 1;
+    }
+
+    fn end(&self) {
+        let mut count = lock(&self.count);
+        *count = count.saturating_sub(1);
+        self.done.notify_all();
+    }
+
+    fn wait(&self, longest: Duration) {
+        let count = lock(&self.count);
+        let _ = self
+            .done
+            .wait_timeout_while(count, longest, |count| *count > 0);
+    }
+}
+
+/// A copy's answer on the page, unless the page closed meanwhile (the copy
+/// is made then, and there is nothing to show); whether it was copied.
+fn copied(page: &WeakAbout, round: u64, answer: Result<(), CommandError>) -> bool {
+    match &answer {
+        Ok(()) => log::info!("Diagnostics copied"),
+        Err(error) => log::warn!("Could not copy the diagnostics. {}", error.message),
+    }
+    let ok = answer.is_ok();
+    if let Some(this) = page.upgrade() {
+        this.change(|m| m.copied(round, answer));
+    }
+    ok
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -89,6 +137,7 @@ impl AboutController {
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
                 copied_for,
+                clipboard: Arc::default(),
             }),
         }
     }
@@ -121,22 +170,24 @@ impl AboutController {
     /// a link) still happens when the page closes before it runs, as a
     /// promise of today's page goes on after it unmounts; only what it
     /// shows needs the page, through the weak handle.
-    fn run(&self, job: impl FnOnce(&dyn AboutEngine, &WeakAbout) + Send + 'static) {
+    fn run(&self, job: impl FnOnce(&Arc<dyn AboutEngine>, &WeakAbout) + Send + 'static) {
         let engine = self.inner.engine.clone();
         let page = self.downgrade();
-        let sent = lock(&self.inner.jobs).send(Box::new(move || job(engine.as_ref(), &page)));
+        let sent = lock(&self.inner.jobs).send(Box::new(move || job(&engine, &page)));
         if sent.is_err() {
             log::warn!("The About page's thread is gone; an action was dropped");
         }
     }
 
-    /// Waits until every job asked for so far has run (tests and proofs).
+    /// Waits until every job asked for so far has run, and every clipboard
+    /// write they started (tests and proofs).
     pub fn wait_idle(&self) {
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_, _| {
             let _ = done.send(());
         });
-        let _ = wait.recv_timeout(Duration::from_secs(20));
+        let _ = wait.recv_timeout(IDLE_WAIT);
+        self.inner.clipboard.wait(IDLE_WAIT);
     }
 
     /// The page opened: the version and the releases.
@@ -161,34 +212,38 @@ impl AboutController {
         let Some(round) = self.change(AboutModel::begin_copy) else {
             return;
         };
+        let copied_for = self.inner.copied_for;
+        let clipboard = self.inner.clipboard.clone();
         self.run(move |engine, page| {
-            let answer = engine
-                .diagnostics()
-                .and_then(|report| engine.copy_text(&diagnostics_text(&report)));
-            match &answer {
-                Ok(()) => log::info!("Diagnostics copied"),
-                Err(error) => log::warn!("Could not copy the diagnostics. {}", error.message),
-            }
-            // The page closed meanwhile: the copy is made, nothing to show.
-            let Some(this) = page.upgrade() else {
-                return;
-            };
-            let copied = answer.is_ok();
-            this.change(|m| m.copied(round, answer));
-            if copied {
-                let weak = this.downgrade();
-                let wait = this.inner.copied_for;
-                let spawned = std::thread::Builder::new()
-                    .name("about-copied".into())
-                    .spawn(move || {
-                        std::thread::sleep(wait);
-                        if let Some(this) = weak.upgrade() {
+            let report = engine.diagnostics();
+            // The clipboard on a thread of its own (another program can hold
+            // it open), so the page's other jobs never wait behind it.
+            let engine = engine.clone();
+            let page = page.clone();
+            clipboard.begin();
+            let busy = clipboard.clone();
+            let shown = page.clone();
+            let spawned = std::thread::Builder::new()
+                .name("about-clipboard".into())
+                .spawn(move || {
+                    let answer =
+                        report.and_then(|report| engine.copy_text(&diagnostics_text(&report)));
+                    let copied = copied(&page, round, answer);
+                    busy.end();
+                    if copied {
+                        std::thread::sleep(copied_for);
+                        if let Some(this) = page.upgrade() {
                             this.change(|m| m.copied_shown(round));
                         }
-                    });
-                if let Err(error) = spawned {
-                    log::warn!("\"Copied\" will stay: no thread to end it. {error}");
-                }
+                    }
+                });
+            if let Err(error) = spawned {
+                let error = CommandError::new(
+                    "clipboard_write_failed",
+                    format!("Could not write the clipboard. {error}"),
+                );
+                copied(&shown, round, Err(error));
+                clipboard.end();
             }
         });
     }

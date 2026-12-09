@@ -37,7 +37,7 @@
 //
 // With --about, also the About page in Midnight and Daylight, each of its
 // four tabs, as the native proof pictures it (native/scripts/about.ps1
-// -Look). A failure there is written to <out>/about/capture-error.txt and
+// -Look). A failure there is written to <out>/about/capture-failed.txt and
 // leaves the other pictures be.
 //
 //   <out>/about/<scene>-<theme>.png     details, releases, features, setup;
@@ -313,10 +313,11 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
-// With --about, the About page's tabs (native/scripts/about.ps1 -Look). A
-// failure here is written to <out>/about/capture-error.txt and does not fail
-// the capture of the frame and the other pages; the About look fails on the
-// missing pictures instead.
+// With --about, the About page's tabs (native/scripts/about.ps1 -Look), at
+// 125% too (today-baseline.ps1 asks for it beside --only-history). A failure
+// here is written to <out>/about/capture-failed.txt (the name
+// native/README.md's lesson 22 gives) and does not fail the capture of the
+// frame and the other pages; the About look reports it as a failure.
 if (ABOUT) {
   const dir = path.join(OUT, "about");
   mkdirSync(dir, { recursive: true });
@@ -324,7 +325,7 @@ if (ABOUT) {
     await captureAbout(dir);
   } catch (error) {
     console.error(`today's About page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   }
 }
 

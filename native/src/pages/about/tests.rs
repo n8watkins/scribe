@@ -203,6 +203,58 @@ fn what_was_asked_still_happens_when_the_page_closes_first() {
     }
 }
 
+/// The fixture engine with a clipboard another program holds until the gate
+/// opens.
+struct HeldClipboard(
+    FixtureAbout,
+    std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+);
+
+impl super::engine::AboutEngine for HeldClipboard {
+    fn version(&self) -> String {
+        self.0.version()
+    }
+    fn changelog(&self) -> String {
+        self.0.changelog()
+    }
+    fn diagnostics(&self) -> Result<String, CommandError> {
+        self.0.diagnostics()
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        let gate = self.1.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+        self.0.copy_text(text)
+    }
+    fn open_url(&self, url: &str) -> Result<(), CommandError> {
+        self.0.open_url(url)
+    }
+}
+
+#[test]
+fn a_held_clipboard_does_not_hold_up_the_page() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let engine = Arc::new(HeldClipboard(
+        FixtureAbout::invented(),
+        std::sync::Mutex::new(Some(gate)),
+    ));
+    let page = AboutController::with(engine.clone(), Duration::from_millis(100));
+    page.copy_diagnostics();
+    page.open_releases();
+    // The link opens while the copy still waits for the clipboard.
+    let opened = format!("open {RELEASES_URL}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !engine.0.calls().contains(&opened) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(engine.0.calls().contains(&opened), "{:?}", engine.0.calls());
+    assert_eq!(page.model().copy, CopyState::Copying);
+    release.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().copy, CopyState::Copied);
+}
+
 #[test]
 fn the_controller_reads_copies_and_opens_through_the_engine() {
     let engine = Arc::new(FixtureAbout::invented());

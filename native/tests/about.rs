@@ -149,8 +149,14 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         engine.clipboard().as_deref(),
         Some("Scribe diagnostics\nApp: Scribe 0.8.0 (fixture)\nWindow: native (Slint)\n")
     );
-    // Its 2.5 s are real time (a thread of the page's).
-    std::thread::sleep(Duration::from_millis(2700));
+    // Its 2.5 s are real time (a thread of the page's): wait for the button
+    // to come back, at most 10 s.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while main.about().unwrap().model().copy != CopyState::Idle
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     pump(&main);
     assert_eq!(main.about().unwrap().model().copy, CopyState::Idle);
     assert!(with_role(&ui, "Copy diagnostics", AccessibleRole::Button).is_some());
@@ -245,28 +251,40 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     assert_eq!(open_tab(&main), Tab::Details, "the arrows go round");
 
     // ---- Setup's three buttons, by mouse and then by keyboard, each from
-    // a fresh page, in the Windows proof's order ----
+    // a fresh page opened from the sidebar, as the Windows proof does them:
+    // About left and opened again by clicks, then Right and Left on the
+    // open tab, then Tab to the button and Enter ----
+    let by_sidebar = |main: &MainWindow| {
+        click(&tab(&ui, "Home"));
+        pump(main);
+        click(&tab(&ui, "About"));
+        pump(main);
+    };
     for (tabs, name, page) in [
         (1, "Open Models and language", "Models & language"),
         (2, "Open Microphone", "Microphone"),
         (3, "Open Hotkeys", "Hotkeys"),
     ] {
-        fresh(&main);
+        by_sidebar(&main);
         click(&tab(&ui, "Setup"));
         pump(&main);
         click(&button(&ui, name));
         pump(&main);
         assert_eq!(ui.get_page_title(), page, "{name}");
+        by_sidebar(&main);
+        click(&tab(&ui, "Setup"));
+        pump(&main);
+        press(&ui, Key::RightArrow);
+        pump(&main);
+        assert_eq!(open_tab(&main), Tab::Details, "Right from Setup");
+        press(&ui, Key::LeftArrow);
+        pump(&main);
+        assert_eq!(open_tab(&main), Tab::Setup, "Left back to Setup");
         // Tab from the Setup tab reaches the steps' buttons in order.
-        fresh(&main);
-        click(&tab(&ui, "Setup"));
-        pump(&main);
-        click(&tab(&ui, "Setup"));
-        pump(&main);
         for _ in 0..tabs {
             press(&ui, Key::Tab);
         }
-        press(&ui, " ");
+        press(&ui, Key::Return);
         pump(&main);
         assert_eq!(ui.get_page_title(), page, "{tabs} Tabs from Setup");
     }

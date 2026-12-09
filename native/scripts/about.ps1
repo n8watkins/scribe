@@ -205,16 +205,30 @@ function Run-Proofs {
       $mouse = Page-Title $h
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
+      # Runs 48197068257 and 48208640016: from the second visit on, every
+      # Tab stayed on the Setup tab and Enter opened nothing. Before the
+      # Tabs: whether the app is the foreground window, what has the focus,
+      # and whether keys arrive at all (Right opens App details from the
+      # open Setup tab, Left comes back).
+      $front = [W]::GetForegroundWindow()
+      $isFront = $front -eq $h
+      $before = Short (Focused)
+      Press "Right"
+      $arrive = try { [bool](Wait-Until "App details after Right" { Btn $h "Copy diagnostics" } 3) } catch { $false }
+      Press "Left"
+      $back = try { [bool](Wait-Until "Setup after Left" { Btn $h "Open Hotkeys" } 3) } catch { $false }
       # Today's count of Tabs, one key at a time; every stop is in the
-      # evidence. Enter activates: after Space had opened a page, the next
-      # About's Tab stayed on the tab bar on Windows (run 48197068257; see
-      # docs/PARITY.md, About), which the kit's key handling owns.
+      # evidence, and a stuck path leaves its picture and tree.
       $f = $null; $path = @()
       for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += (Short $f) }
+      if ($f.name -ne $pair[0]) {
+        Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
+        Dump-Tree $h "about-setup-stuck-$i"
+      }
       Press "Enter"; Start-Sleep -Milliseconds 500
       $keys = Page-Title $h
-      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or $f.name -ne $pair[0]) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; $i Tabs went $($path -join ' > ') and Enter opened '$keys'"
+      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or $f.name -ne $pair[0] -or -not $isFront -or -not $arrive -or -not $back) { $ok = $false }
+      $said += "$($pair[0]): a click opened '$mouse'; then the app was the foreground window: $isFront (foreground $front, app $h), focused before the keys: $before, Right reached App details: $arrive, Left came back to Setup: $back; $i Tabs went $($path -join ' > ') and Enter opened '$keys'"
     }
     Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
   }
@@ -351,6 +365,15 @@ function Run-Look {
   $todayDir = Join-Path $Today "about"
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
+  # Today's capture of the page failed (frame-capture.mjs --about writes why):
+  # a failed look at every scale, with the reason, and nothing compared.
+  $why = Join-Path $todayDir "capture-failed.txt"
+  if (Test-Path $why) {
+    $reason = (Get-Content -Raw $why)
+    Check "L" "about-look-$pct" "The About page beside today's, at $pct%" "fail" "today's About page was not captured: $reason"
+    Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" "fail" "nothing compared: today's About page was not captured"
+    return
+  }
   Start-Shell "look" $Scale
   $h = Wait-Window; Start-Sleep -Seconds 4
   Request "size $Width $Height"
