@@ -409,6 +409,8 @@ component TextBox inherits Rectangle {
     background: Theme.inset(0.48);
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
+    // The live words (`aria-live="polite"`): read out as they come.
+    accessible-live-region: root.live ? AccessibleLiveness.polite : AccessibleLiveness.off;
     scroll := ScrollArea {
         x: Theme.hairline;
         y: Theme.hairline;
@@ -641,6 +643,8 @@ component HotkeysCard inherits Rectangle {
         color: Theme.p.danger;
         accessible-role: AccessibleRole.text;
         accessible-label: self.text;
+        // `role="status"`: read out when it appears.
+        accessible-live-region: AccessibleLiveness.polite;
     }
 }
 
@@ -724,6 +728,8 @@ export component HomePage {
             accessible-role: groupbox;
             accessible-label: "Download a model to start dictating";
             accessible-description: "Transcription needs a local speech model on this device.";
+            // `role="alert"`: read out at once when it appears.
+            accessible-live-region: AccessibleLiveness.assertive;
             Icon {
                 x: 11px + Theme.hairline;
                 y: (parent.height - self.height) / 2;

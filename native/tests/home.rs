@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
@@ -73,6 +73,14 @@ fn button(ui: &Ui, label: &str) -> ElementHandle {
 fn says(ui: &Ui, text: &str) -> bool {
     ElementHandle::find_by_accessible_label(ui, text)
         .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+}
+
+/// How a screen reader is told when the element named `label` appears or
+/// changes.
+fn live(ui: &Ui, label: &str, role: AccessibleRole) -> Option<AccessibleLiveness> {
+    with_role(ui, label, role)
+        .unwrap_or_else(|| panic!("{label}"))
+        .accessible_live_region()
 }
 
 fn click(e: &ElementHandle) {
@@ -272,6 +280,15 @@ fn the_home_page_works_on_the_fixture_engine() {
         &ui,
         "One hotkey isn't working. Another app may use it."
     ));
+    assert_eq!(
+        live(
+            &ui,
+            "One hotkey isn't working. Another app may use it.",
+            AccessibleRole::Text
+        ),
+        Some(AccessibleLiveness::Polite),
+        "the note is a status"
+    );
     fixture.fail_next("set", "The settings could not be saved.");
     click(&button(&ui, "Turn on GPU"));
     pump(&main);
@@ -282,6 +299,15 @@ fn the_home_page_works_on_the_fixture_engine() {
     );
     button(&ui, "GPU: Off");
     assert!(says(&ui, "The settings could not be saved."));
+    assert_eq!(
+        live(
+            &ui,
+            "The settings could not be saved.",
+            AccessibleRole::Text
+        ),
+        Some(AccessibleLiveness::Assertive),
+        "the error line is read out at once"
+    );
     let reads = count(&fixture, "dashboard");
     button(&ui, "Refresh").invoke_accessible_default_action();
     pump(&main);
@@ -342,6 +368,15 @@ fn the_home_page_works_on_the_fixture_engine() {
     main.navigate(Page::About);
     pump(&main);
     home(&main);
+    assert_eq!(
+        live(
+            &ui,
+            "Download a model to start dictating",
+            AccessibleRole::Groupbox
+        ),
+        Some(AccessibleLiveness::Assertive),
+        "the banner is an alert"
+    );
     button(&ui, "Get a model").invoke_accessible_default_action();
     pump(&main);
     assert_eq!(ui.get_page_title(), "Models & language");
@@ -360,6 +395,11 @@ fn the_home_page_works_on_the_fixture_engine() {
     pump(&main);
     button(&ui, "Status: Capturing audio");
     assert!(says(&ui, "Invented live words"));
+    assert_eq!(
+        live(&ui, "Invented live words", AccessibleRole::Text),
+        Some(AccessibleLiveness::Polite),
+        "the live words are read out as they come"
+    );
     assert!(!says(&ui, LAST_TEXT), "the live card takes its place");
     fixture.edit(|s| s.status = AppStatus::Idle);
     state.apply(&status(AppStatus::Idle));

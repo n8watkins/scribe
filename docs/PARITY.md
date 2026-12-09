@@ -234,7 +234,7 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | Behavior today | Native | Proof |
 | --- | --- | --- |
 | "Download a model to start dictating" banner with "Get a model" when no downloaded model is selected (not while the models load) | Done; the button opens Models & language | headless, pictures (`no-model`) |
-| The banner is announced (`role="alert"`) | Different: a named group, not announced when it appears | not checked |
+| The banner is announced (`role="alert"`) | Done: a named group and an assertive live region | headless |
 | Four status cards (Status, Microphone, Model, After dictation), four a row, two a row in a window 880 px wide or less, as tall as the tallest | Done | pictures (`narrow`) |
 | The whole card is a button that opens its page (Dictation, Microphone, Models & language, Dictation); the arrow in its corner; the card's own icon hidden at every size | Done, through the window's navigation after the click | headless (mouse and keys) |
 | A card's `title` says what it opens ("Open Microphone") | Different: the card's accessible description, with its detail; no hover tooltip drawn | headless |
@@ -252,6 +252,7 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | A settings change from elsewhere (another window, the tray) while a fix saves replaces the page's copy | Different: ignored while the fix saves; a saved fix brings the stored settings, so nothing is lost | unit |
 | The same change when the fix is then refused | Different: the page keeps its settings from before the change, with the fix's setting put back, until the next read (Refresh, an event, opening the page) | not checked |
 | The error line's place | Different: on the page, above the cards, as General's; today's sits under the top bar for every page | pictures (`error`) |
+| The error line is announced when it appears | Done: the kit's `InlineNotice`, an assertive live region for an error | headless |
 | Refresh reads the dashboard, the microphones and the models again | Done | headless |
 | Stats row: words today, dictations today, speaking speed, transcribe time, recording time, total words; six a row, three in a narrow window; a unit after a number drawn small | Done | headless, pictures |
 | Last transcript card: "Paste it again with <hotkey>", the clipboard badge (what happened to this transcript when known, else what the settings will do), the text in a scrolling box, words, length, model and date chips | Done | headless, pictures |
@@ -259,9 +260,9 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up | headless (mouse, keys, a held Insert), unit |
 | A clipboard that could not be restored after Insert says why in the error line | Done | unit |
 | While a dictation records, stops or transcribes, the live card takes the transcript card's place: "Hearing you", the pulsing dot, the words as they come, kept scrolled to the end | Done, from the engine's `PartialTranscript` and `AppState` events; the dot fades as today's but does not grow | headless, pictures (`dictating`) |
-| The live words are announced (`aria-live`) | Different: not announced | not checked |
+| The live words are announced (`aria-live="polite"`) | Done: a polite live region | headless |
 | Hotkeys card: hold to talk, toggle, paste last, open Scribe, discard, transform (when Local AI is on), any other only when it failed; rows spread over the card; "All hotkeys" opens Hotkeys | Done | headless, unit, pictures |
-| A hotkey that did not register: red with a warning sign and a red key cap, its `title`, and the note under the list | Done; the row's title is in its accessible label | headless, unit, pictures (`warnings`) |
+| A hotkey that did not register: red with a warning sign and a red key cap, its `title`, and the note under the list | Done; the row's title is in its accessible label; the note is a polite live region (`role="status"`) | headless, unit, pictures (`warnings`) |
 | The hotkey list is read again when the hotkeys or the Local AI switch change | Done (from the engine's `SettingsChanged`, wherever the change came from) | unit |
 | The dashboard, models and microphones are read again 250 ms after a burst of engine events (a dictation, a download, an output, a mute) | Done: each event moves the page's one debounce thread on, as today's timer; nothing polls | unit (200 events, one read, no thread each), headless |
 | Replacements count follows `replacements.txt` changes | Done (`ReplacementsChanged`) | unit |
