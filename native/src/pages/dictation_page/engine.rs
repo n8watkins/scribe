@@ -22,16 +22,9 @@ pub enum After {
 }
 
 impl After {
-    /// The segmented control's options, in today's order.
+    /// The segmented control's options, in today's order (their words are
+    /// the page's, `ui/pages/dictation_page.slint`).
     pub const ALL: [After; 3] = [After::Insert, After::Copy, After::Save];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            After::Insert => "Insert at cursor",
-            After::Copy => "Copy only",
-            After::Save => "Save only",
-        }
-    }
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|a| *a == self).unwrap_or(0)
@@ -47,36 +40,22 @@ pub enum Method {
 }
 
 impl Method {
-    /// The drop-down's options, in today's order.
+    /// The drop-down's options, in today's order (their words are the
+    /// page's).
     pub const ALL: [Method; 3] = [Method::PasteRestore, Method::PasteKeep, Method::Type];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Method::PasteRestore => "Paste, keeps your clipboard",
-            Method::PasteKeep => "Paste, leaves it on the clipboard",
-            Method::Type => "Type it out",
-        }
-    }
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
 }
 
-/// "Pill style", today's drop-down's options in order.
+/// "Pill style", today's drop-down's options in order (their words are the
+/// page's).
 pub const PILL_STYLES: [PillDisplayMode; 3] = [
     PillDisplayMode::Dot,
     PillDisplayMode::Visualizer,
     PillDisplayMode::VisualizerWithText,
 ];
-
-pub fn pill_style_label(mode: &PillDisplayMode) -> &'static str {
-    match mode {
-        PillDisplayMode::Dot => "Dot",
-        PillDisplayMode::Visualizer => "Waveform",
-        PillDisplayMode::VisualizerWithText => "Waveform and text",
-    }
-}
 
 pub fn pill_style_index(mode: &PillDisplayMode) -> usize {
     PILL_STYLES.iter().position(|m| m == mode).unwrap_or(2)

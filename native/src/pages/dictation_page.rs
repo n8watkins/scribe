@@ -155,14 +155,24 @@ impl DictationController {
             self.edit(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.save(&save.patch);
+        // The save holds the engine itself: the page showed the change as
+        // made, so it is saved even when the page or the window closes
+        // before its turn comes. Only the page's answer needs the page.
+        let engine = self.inner.engine.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+            let answer = engine.save(&save.patch);
             if let Err(error) = &answer {
                 let keys: Vec<&str> = save.patch.keys().map(String::as_str).collect();
                 log::warn!("Could not change {}. {}", keys.join(", "), error.message);
             }
-            this.edit(|m| m.saved(save, answer));
-        });
+            if let Some(inner) = weak.upgrade() {
+                DictationController { inner }.edit(|m| m.saved(save, answer));
+            }
+        }));
+        if sent.is_err() {
+            log::warn!("The Dictation page's thread is gone; a save was dropped");
+        }
     }
 
     /// The engine's events while the page is open: the stored settings

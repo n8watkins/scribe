@@ -11,6 +11,65 @@ use super::engine::{After, Change, DictationSettings, Method, PILL_STYLES};
 use super::fixtures::{FixtureDictation, SCENES, scene};
 use super::model::{DictationModel, after_description, format_hotkey, method_description};
 
+/// An engine whose settings read waits until the test lets it go, so a
+/// save can be queued behind it.
+struct Held {
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    saved: std::sync::Mutex<Vec<serde_json::Map<String, serde_json::Value>>>,
+}
+
+impl super::engine::DictationEngine for Held {
+    fn settings(&self) -> Result<DictationSettings, CommandError> {
+        let _ = self
+            .go
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10));
+        Ok(DictationSettings::default())
+    }
+
+    fn save(
+        &self,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<DictationSettings, CommandError> {
+        self.saved.lock().unwrap().push(patch.clone());
+        DictationSettings::default().patched(patch)
+    }
+}
+
+#[test]
+fn a_save_still_waiting_when_the_page_closes_is_still_made() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let engine = Arc::new(Held {
+        go: std::sync::Mutex::new(wait),
+        saved: std::sync::Mutex::new(Vec::new()),
+    });
+    let page = DictationController::new(engine.clone());
+    // The read runs first and waits; the save is queued behind it.
+    page.start();
+    page.change(Change::ShowPill(false));
+    assert!(!page.model().settings.show_pill, "shown at once");
+    // The page closes before the save's turn.
+    drop(page);
+    go.send(()).unwrap();
+    for _ in 0..200 {
+        if !engine.saved.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        engine.saved.lock().unwrap().first().cloned(),
+        Some(
+            serde_json::json!({ "showFloatingPill": false })
+                .as_object()
+                .unwrap()
+                .clone()
+        ),
+        "the save reached the engine"
+    );
+}
+
 fn settings(output_mode: OutputMode, paste_method: PasteMethod) -> DictationSettings {
     DictationSettings {
         output_mode,

@@ -35,12 +35,15 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
-// Always (with --only-history too), the Dictation page in each state its
-// native look pictures (dictation_page-scenes.mjs): <out>/dictation_page/.
+// With --dictation-page (and not --only-history), also the Dictation page in
+// each state its native look pictures (dictation_page-scenes.mjs):
+// <out>/dictation_page/. A failure there is reported and written to
+// <out>/dictation_page/failed.txt, and the other captures go on; that page's
+// look then finds no pictures and fails on its own.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]]
+//          [--history <file> [--only-history]] [--dictation-page]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +62,7 @@ const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+const DICTATION_PAGE = args.includes("--dictation-page") && !ONLY_HISTORY;
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -257,27 +261,38 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-// The Dictation page in its pictured states (dictation_page-scenes.mjs), at
-// every scale the look compares, 125 percent (--only-history) included.
-await captureDictationPage({
-  page,
-  out: OUT,
-  width: WIDTH,
-  height: HEIGHT,
-  scale: SCALE,
-  load: async (theme) => {
-    if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-    const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-    const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-    script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-    await page.reload();
-    await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
-  },
-  check: async () => {
-    const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-    if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-      throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-    }
-  },
-});
+// The Dictation page in its pictured states (dictation_page-scenes.mjs).
+if (DICTATION_PAGE) {
+  try {
+    await captureDictationPageNow();
+  } catch (error) {
+    console.error(`::error::Capturing today's Dictation page failed: ${error.stack ?? error}`);
+    mkdirSync(path.join(OUT, "dictation_page"), { recursive: true });
+    writeFileSync(path.join(OUT, "dictation_page", "failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureDictationPageNow() {
+  await captureDictationPage({
+    page,
+    out: OUT,
+    width: WIDTH,
+    height: HEIGHT,
+    scale: SCALE,
+    load: async (theme) => {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+    },
+    check: async () => {
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+    },
+  });
+}
 await browser.close().catch(() => {});
