@@ -12,7 +12,7 @@ import {
     Toggle, Checkbox, Radio, Segmented, Slider,
     TextField, Editor, SearchField, SettingsSearch, DropDown, DateFilter, ColorField,
     Badge, BadgeKind, StatusDot, DotKind, Kbd, ProgressBar, Meter, InlineNotice, NoticeKind,
-    Card, SettingRow, Disclosure, Label, WrapLabel,
+    Card, SettingRow, Disclosure, Label, WrapLabel, FlowText,
     SidebarItem, SidebarGroupLabel, Tabs, ThemeCard, Dialog, ScrollArea,
 } from "../../ui/kit/kit.slint";
 
@@ -103,6 +103,15 @@ export component Cell inherits Window {
                 text: "Stop";
                 enabled: !root.disabled;
             }
+            // The Hotkeys toolbar's smaller button with its 13 px icon.
+            if control == "button-dense": Button {
+                kind: ButtonKind.secondary;
+                dense: true;
+                icon: IconName.rotate-ccw;
+                icon-size: 13px;
+                text: "Reset to defaults";
+                enabled: !root.disabled;
+            }
             if control == "icon-button": IconButton {
                 icon: IconName.copy;
                 label: "Copy to clipboard";
@@ -173,6 +182,18 @@ export component Cell inherits Window {
                 current: 0;
                 enabled: !root.disabled;
             }
+            // Hotkeys' Press and Release: 150 px wide, two equal options.
+            if control == "segmented-dense": Segmented {
+                dense: true;
+                width: 150px;
+                label: "Act on key press or release";
+                options: [
+                    { label: "Press", value: "press" },
+                    { label: "Release", value: "release" },
+                ];
+                current: 1;
+                enabled: !root.disabled;
+            }
             if control == "slider": Slider {
                 width: 200px;
                 label: "Cue volume";
@@ -187,6 +208,24 @@ export component Cell inherits Window {
                     label: "Keep history";
                     checked: true;
                 }
+            }
+            // A description that wraps with its link on the last line, and
+            // one that starts in bold (Words' note on Parakeet).
+            if control == "flow-text" && root.state == "wrapped": FlowText {
+                width: 220px;
+                text: "Save each dictation so you can search it in History.";
+                words: ["Save", "each", "dictation", "so", "you", "can", "search", "it", "in", "History."];
+                link: "More";
+                link-label: "More about Keep history";
+                line-height: 1.35;
+            }
+            if control == "flow-text" && root.state == "strong": FlowText {
+                width: 300px;
+                text: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+                words: ["Not", "used", "by", "Parakeet.", "Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
+                strong-words: 4;
+                link: "Change model";
+                color: Theme.p.text-secondary;
             }
             if control == "card": Card {
                 width: 365px;
@@ -357,6 +396,14 @@ export component Cell inherits Window {
                     text: "Ctrl + Win";
                 }
             }
+            // Home's hotkey that did not register.
+            if control == "kbd-failed": HorizontalLayout {
+                alignment: start;
+                Kbd {
+                    text: "~ (tilde)";
+                    failed: true;
+                }
+            }
             if control == "inline-error": InlineNotice {
                 width: 716px;
                 kind: NoticeKind.error;
@@ -396,6 +443,107 @@ export component Cell inherits Window {
         }
     }
     TooltipLayer { }
+}
+
+// What the kit's behavior tests drive (tests/kit.rs), on Slint's testing
+// backend: a `FlowText` at a width, and a `Tabs` bar between two buttons,
+// the Tab stops before and after it.
+export component KitProbe inherits Window {
+    in property <length> flow-width: 220px;
+    in property <string> flow-text;
+    in property <[string]> flow-words;
+    in property <string> flow-link;
+    in property <string> flow-link-label;
+    in property <int> flow-strong;
+    out property <length> flow-height: flow.height;
+    // `FlowText`'s default line box.
+    out property <length> flow-line: Theme.text-small * Theme.line-height;
+    in-out property <int> tab-current;
+    out property <int> before-clicks;
+    out property <int> after-clicks;
+    out property <int> link-clicks;
+    // Two notices that appear, as a refused save's does.
+    in property <bool> notice-shown;
+    in property <bool> row-shown;
+    out property <int> row-more-clicks;
+    width: 640px;
+    height: 400px;
+    background: Theme.p.bg-elevated;
+
+    // A setting row with the same description and link, as a page puts
+    // it; the bare paragraph then has no link.
+    if root.row-shown: SettingRow {
+        x: 10px;
+        y: 100px;
+        width: root.flow-width;
+        label: "Keep history";
+        description: root.flow-text;
+        description-words: root.flow-words;
+        more: root.flow-link;
+        more-label: root.flow-link-label;
+        more-clicked => {
+            root.row-more-clicks += 1;
+        }
+    }
+    flow := FlowText {
+        x: 10px;
+        y: 10px;
+        width: root.flow-width;
+        height: self.preferred-height;
+        text: root.flow-text;
+        words: root.flow-words;
+        link: root.row-shown ? "" : root.flow-link;
+        link-label: root.flow-link-label;
+        strong-words: root.flow-strong;
+        link-clicked => {
+            root.link-clicks += 1;
+        }
+    }
+    VerticalLayout {
+        x: 10px;
+        y: 200px;
+        width: 400px;
+        height: 90px;
+        spacing: 4px;
+        InlineNotice {
+            visible: root.notice-shown;
+            text: "Could not save the setting.";
+        }
+        InlineNotice {
+            visible: root.notice-shown;
+            kind: NoticeKind.pending;
+            text: "Loading models";
+        }
+    }
+    HorizontalLayout {
+        x: 10px;
+        y: 300px;
+        height: 40px;
+        spacing: 8px;
+        alignment: start;
+        Button {
+            kind: ButtonKind.secondary;
+            text: "Before";
+            clicked => {
+                root.before-clicks += 1;
+            }
+        }
+        Tabs {
+            tabs: [
+                { id: "one", title: "One", icon: IconName.repeat },
+                { id: "two", title: "Two", icon: IconName.notebook-pen },
+                { id: "three", title: "Three", icon: IconName.repeat },
+            ];
+            current <=> root.tab-current;
+        }
+        Button {
+            kind: ButtonKind.secondary;
+            text: "After";
+            clicked => {
+                root.after-clicks += 1;
+            }
+        }
+    }
 }
 
 // One line of text in a font family, for asking whether Slint finds that

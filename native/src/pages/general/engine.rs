@@ -127,6 +127,12 @@ impl GeneralEngine for CoreGeneral {
     }
 
     fn set(&self, switch: Switch, on: bool) -> Result<GeneralSettings, CommandError> {
+        // The tray's "Launch at startup" calls the same function, so the two
+        // write the setting and the sign-in entry one way.
+        if switch == Switch::LaunchAtStartup {
+            let stored = scribe_core::settings_store::set_launch_at_startup(&self.0, on)?;
+            return Ok(GeneralSettings::from_settings(&stored));
+        }
         let mut patch = serde_json::Map::new();
         patch.insert(switch.key().to_string(), on.into());
         let stored = scribe_core::settings_store::patch_settings_now(&self.0, &patch)?;

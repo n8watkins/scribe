@@ -17,15 +17,28 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement,
-    GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY,
-    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessagePos, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
+
+/// Takes one lasting use of COM's multithreaded apartment, so COM stays
+/// loaded in the process however its threads come and go (the engine's
+/// `keep_com_loaded` says why). Never given back. The failing HRESULT when
+/// Windows refuses.
+pub fn hold_mta() -> Result<(), i32> {
+    let mut cookie: windows_sys::Win32::System::Com::CO_MTA_USAGE_COOKIE = std::ptr::null_mut();
+    // SAFETY: the out pointer is a valid local; the cookie is kept (never
+    // decremented) on purpose.
+    let result = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+    if result < 0 { Err(result) } else { Ok(()) }
+}
 
 /// Says `text` in a message box and waits for the user to close it. A
 /// release build has no console, so this is the only way a refusal to start
@@ -484,6 +497,21 @@ pub fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// Where the mouse was when the message being handled was posted, in
+/// physical screen pixels. A press or a move is handled a little after it
+/// happened, and the live cursor may have moved on by then; this is where
+/// the event itself took place.
+pub fn message_pos() -> (i32, i32) {
+    // SAFETY: no arguments; reads the calling thread's last message.
+    let packed = unsafe { GetMessagePos() };
+    // The low and high words are signed 16-bit coordinates (a monitor left
+    // of or above the primary one is negative).
+    (
+        i32::from(packed as u16 as i16),
+        i32::from((packed >> 16) as u16 as i16),
+    )
+}
+
 fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
     // SAFETY: MONITORINFO is plain data, valid when zeroed.
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
@@ -643,4 +671,37 @@ pub fn primary_monitor() -> Option<Rect> {
     // SAFETY: takes a point by value.
     let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     monitor_rect(monitor)
+}
+
+/// A window, by its handle, as the owner of a system dialog (Words' file
+/// picker), so the dialog sits over it and the window waits under it.
+pub struct DialogParent(pub Hwnd);
+
+impl slint::winit_030::winit::raw_window_handle::HasWindowHandle for DialogParent {
+    fn window_handle(
+        &self,
+    ) -> Result<
+        slint::winit_030::winit::raw_window_handle::WindowHandle<'_>,
+        slint::winit_030::winit::raw_window_handle::HandleError,
+    > {
+        use slint::winit_030::winit::raw_window_handle::{
+            HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle,
+        };
+        let hwnd = std::num::NonZeroIsize::new(self.0.0).ok_or(HandleError::Unavailable)?;
+        let raw = RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
+        // SAFETY: the handle is the main window's, which outlives the
+        // dialog's call (a closing window ends the dialog it owns first).
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl slint::winit_030::winit::raw_window_handle::HasDisplayHandle for DialogParent {
+    fn display_handle(
+        &self,
+    ) -> Result<
+        slint::winit_030::winit::raw_window_handle::DisplayHandle<'_>,
+        slint::winit_030::winit::raw_window_handle::HandleError,
+    > {
+        Ok(slint::winit_030::winit::raw_window_handle::DisplayHandle::windows())
+    }
 }

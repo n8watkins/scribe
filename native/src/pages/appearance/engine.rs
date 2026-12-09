@@ -48,6 +48,17 @@ impl CustomColor {
         }
     }
 
+    /// The color's camelCase name inside `customTheme`.
+    pub fn key(self) -> &'static str {
+        match self {
+            CustomColor::Background => "background",
+            CustomColor::Surface => "surface",
+            CustomColor::Accent => "accent",
+            CustomColor::Text => "text",
+            CustomColor::TextMuted => "textMuted",
+        }
+    }
+
     pub fn set(self, custom: &mut CustomTheme, value: String) {
         let field = match self {
             CustomColor::Background => &mut custom.background,
@@ -126,7 +137,7 @@ impl AppearanceSettings {
         let mut next = self.clone();
         match change {
             Change::Theme(theme) => next.theme = theme.clone(),
-            Change::Custom(custom) => next.custom = custom.clone(),
+            Change::Custom(color, value) => color.set(&mut next.custom, value.clone()),
             Change::Pill(color, value) => next.set_pill(*color, value.clone()),
         }
         next
@@ -144,21 +155,26 @@ impl Default for AppearanceSettings {
 pub enum Change {
     /// `{ theme }`.
     Theme(String),
-    /// `{ customTheme }`: all five colors, one of them new.
-    Custom(CustomTheme),
+    /// `{ customTheme }`: one of the five colors new. The patch sends all
+    /// five (`customTheme` is stored whole), the other four as stored when
+    /// the save is made, under the engine's write lock, so a color saved
+    /// here never puts back the colors another window saved a moment before.
+    Custom(CustomColor, String),
     /// `{ pillColorNormal }` and the other two.
     Pill(PillColor, String),
 }
 
 impl Change {
-    /// The patch `patch_settings` is sent.
-    pub fn patch(&self) -> serde_json::Map<String, serde_json::Value> {
+    /// The patch `patch_settings` is sent, over the settings `stored` now.
+    pub fn patch(&self, stored: &AppSettings) -> serde_json::Map<String, serde_json::Value> {
         let mut patch = serde_json::Map::new();
         match self {
             Change::Theme(theme) => {
                 patch.insert("theme".into(), theme.clone().into());
             }
-            Change::Custom(custom) => {
+            Change::Custom(color, value) => {
+                let mut custom = stored.custom_theme.clone();
+                color.set(&mut custom, value.clone());
                 patch.insert(
                     "customTheme".into(),
                     serde_json::to_value(custom).unwrap_or_default(),
@@ -175,10 +191,7 @@ impl Change {
     pub fn describe(&self) -> String {
         match self {
             Change::Theme(theme) => format!("theme={theme}"),
-            Change::Custom(custom) => format!(
-                "customTheme={} {} {} {} {}",
-                custom.background, custom.surface, custom.accent, custom.text, custom.text_muted
-            ),
+            Change::Custom(color, value) => format!("customTheme.{}={value}", color.key()),
             Change::Pill(color, value) => format!("{}={value}", color.key()),
         }
     }
@@ -186,6 +199,10 @@ impl Change {
 
 /// The engine's commands behind the page. Every call blocks; the page runs
 /// them on a thread of its own (`AppearanceController`).
+///
+/// Every save, this page's and every other window's, is announced as
+/// `SettingsChanged` before the save returns, in the order the saves are
+/// stored; the page relies on it (`pages::settings_sync`).
 pub trait AppearanceEngine: Send + Sync + 'static {
     /// `get_settings`.
     fn settings(&self) -> Result<AppearanceSettings, CommandError>;
@@ -211,7 +228,9 @@ impl AppearanceEngine for CoreAppearance {
     }
 
     fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
-        let stored = settings_store::patch_settings_now(&self.0, &change.patch())?;
+        // The patch is made from the stored settings under the write lock.
+        let stored =
+            settings_store::patch_settings_now_with(&self.0, |stored| Ok(change.patch(stored)))?;
         Ok(AppearanceSettings::from_settings(&stored))
     }
 

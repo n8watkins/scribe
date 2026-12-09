@@ -110,14 +110,20 @@ impl GeneralController {
     }
 
     /// Runs `job` on the page's engine thread, after what was asked before.
+    /// It is skipped when the page has gone by then.
     fn run(&self, job: impl FnOnce(&GeneralController) + Send + 'static) {
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+        self.send(Box::new(move || {
             if let Some(inner) = weak.upgrade() {
                 job(&GeneralController { inner });
             }
         }));
-        if sent.is_err() {
+    }
+
+    /// Queues `job` on the page's engine thread. The thread runs every job
+    /// queued before the page went, then ends.
+    fn send(&self, job: Job) {
+        if lock(&self.inner.jobs).send(job).is_err() {
             log::warn!("The General page's thread is gone; an action was dropped");
         }
     }
@@ -133,11 +139,14 @@ impl GeneralController {
 
     /// The page opened, or Refresh: the stored settings.
     pub fn start(&self) {
-        self.run(|this| match this.inner.engine.settings() {
-            Ok(settings) => this.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!("General could not read the settings: {}", error.message);
-                this.change(|m| m.error = Some(error_text(&error)));
+        self.run(|this| {
+            let heard = this.model().heard();
+            match this.inner.engine.settings() {
+                Ok(settings) => this.change(|m| m.loaded(settings, heard)),
+                Err(error) => {
+                    log::warn!("General could not read the settings: {}", error.message);
+                    this.change(|m| m.error = Some(error_text(&error)));
+                }
             }
         });
     }
@@ -149,8 +158,13 @@ impl GeneralController {
             self.change(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.set(flip.switch, flip.on);
+        // The save holds the engine itself: the page showed the flip as
+        // done, so it is saved even when the page or the window goes before
+        // the job runs. Only showing the answer needs the page.
+        let engine = self.inner.engine.clone();
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        self.send(Box::new(move || {
+            let answer = engine.set(flip.switch, flip.on);
             if let Err(error) = &answer {
                 log::warn!(
                     "Could not change {}. {}",
@@ -158,8 +172,17 @@ impl GeneralController {
                     error.message
                 );
             }
-            this.change(|m| m.saved(flip, answer));
-        });
+            if let Some(inner) = weak.upgrade() {
+                let page = GeneralController { inner };
+                let again = page.change(|m| {
+                    m.saved(flip, answer);
+                    m.read_again()
+                });
+                if again {
+                    page.start();
+                }
+            }
+        }));
     }
 
     /// The engine's events while the page is open: the stored settings

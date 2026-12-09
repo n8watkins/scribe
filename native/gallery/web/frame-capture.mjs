@@ -35,6 +35,37 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --home, also the Home page in Midnight and Daylight, fed the answers
+// the native page's fixture engine gives, in each scene its golden pictures
+// show (home-scenes.mjs):
+//
+//   <out>/home/<scene>-<theme>.png    default, no-model, fallback, warnings,
+//                                     dictating, empty;
+//   <out>/home/geometry.json          per scene, where the page's parts are
+//                                     in CSS pixels (`boxes`) and how many
+//                                     the look compares (`expected`), both
+//                                     from home-scenes.mjs's BOXES;
+//
+// With --words (the native Words page's fixtures, from
+// `scribe-words-fixtures`), also the Words page in Midnight and Daylight, in
+// each scene the native look pictures (native/scripts/words.ps1 -Look), at
+// this capture's size:
+//
+//   <out>/words/<scene>-<theme>.png     default, busy, parakeet, paste, format;
+//   <out>/words/geometry.json           where the page's parts are, in CSS
+//                                       pixels.
+//
+// With --general (and --update-states, whose "available" state its update
+// scene shows), also the General page in Midnight and Daylight, in each
+// state the native proof pictures (native/scripts/general.ps1 -Look):
+//
+//   <out>/general/<scene>-<theme>.png   default, update (the engine's
+//                                       "available" state), error (a refused
+//                                       save of Launch at startup), compact
+//                                       (960 x 660), narrow (860 x 660);
+//   <out>/general/geometry.json         where the page's parts are, in CSS
+//                                       pixels, per scene.
+//
 // With --your-data, also the Your data page in Midnight and Daylight, fed
 // the answers the native page's fixture engine gives, in each state the
 // native proof pictures at this window size (native/scripts/your_data.ps1
@@ -45,21 +76,49 @@
 //                                        clear;
 //   <out>/your_data/geometry.json        where the page's parts are, in CSS
 //                                        pixels, per scene;
-//   <out>/your_data/capture-failed.txt   why, when it failed (the rest of
-//                                        the capture goes on).
 //
-// Not with --only-history.
+// With --microphone, also the Microphone page in Midnight and Daylight, fed
+// the native fixture's devices and settings, in each state the native
+// proof pictures (native/scripts/microphone.ps1 -Look), at this run's size:
+//
+//   <out>/microphone/<scene>-<theme>.png   default, advanced, blocked,
+//                                          fallback, error, testing
+//                                          (microphone-scenes.mjs);
+//   <out>/microphone/geometry.json         where the page's parts are.
+//
+// Each page is captured through `capturePage` behind its own flag (a page
+// captured at 125 percent is given its flag beside --only-history), and a
+// page whose capture fails twice gets <out>/<page>/capture-failed.txt
+// instead of stopping the others; its -Look then fails and says why.
+//
+// With --dictation-page, also the Dictation page in each state its native
+// look pictures (dictation_page-scenes.mjs): <out>/dictation_page/.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance] [--your-data]
+//          [--history <file> [--only-history]] [--general] [--appearance]
+//          [--your-data] [--transcribe] [--dictation-page] [--hotkeys]
+//          [--words <file>] [--microphone] [--developer] [--home]
+//
+// --only-history leaves out the frame and the update screens (the 125
+// percent look, which has no frame pictures); the pages asked for are still
+// pictured (not Your data).
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
+import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
+import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
+import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
+import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
+import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
+import * as microphone from "./microphone-scenes.mjs";
+import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -70,12 +129,29 @@ const HEIGHT = Number(arg("--height") ?? 760);
 const SCALE = Number(arg("--scale") ?? 1);
 const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
+// The Words page's fixtures (native/scripts/words.ps1 -Look).
+const WORDS = arg("--words");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+// The General page's scenes (native/scripts/general.ps1 -Look).
+const GENERAL = args.includes("--general");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Hotkeys page's scenes (hotkeys-scenes.mjs).
+const HOTKEYS = args.includes("--hotkeys");
+// The Home page's scenes (native/tests/home_pictures.rs).
+const HOME = args.includes("--home");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
+// The Transcribe a file page's scenes (native/scripts/transcribe.ps1 -Look).
+const TRANSCRIBE = args.includes("--transcribe");
+// The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
+const DICTATION_PAGE = args.includes("--dictation-page");
+// The Microphone page's scenes (native/scripts/microphone.ps1 -Look).
+const MICROPHONE = args.includes("--microphone");
+// The Developer page's scenes (native/scripts/developer.ps1 -Look).
+const DEVELOPER = args.includes("--developer");
+if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -96,24 +172,33 @@ for (let i = 0; i < 60 && !page; i++) {
 if (!page) throw new Error(`No page is Scribe's main window: ${context.pages().map((p) => p.url()).join(", ")}`);
 const cdp = await context.newCDPSession(page);
 await cdp.send("Page.enable");
-const metrics = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
-await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
-// A reload, with the page's size asked for again: a run once found the
-// page at the window's own 960 x 660 after a reload (run 48166875636).
-const reload = async () => {
+const METRICS = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
+await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+
+let script = null;
+// Loads the window again on the fixture `scenario` (mock-ipc.js reads it,
+// with a page's own `extraMock` after it), asks for the page's size again
+// (a reload can drop the override, and the page is then the window's own
+// size: run 48166875636, native/README.md lesson 21), and waits for the
+// sidebar. Every scene loop reloads through this.
+async function reload(scenario, extraMock = "") {
+  if (scenario) {
+    if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+    const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}${extraMock ? `\n${extraMock}` : ""}`;
+    script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+  }
   await page.reload({ waitUntil: "load" });
-  await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
-};
+  await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+  await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+}
+
+// One page's capture into <out>/<name>/, behind its own flag, tried twice,
+// a second failure written to capture-failed.txt (capture-page.mjs).
+const capturePage = (name, flag, fn) => capturePageIn(OUT, name, flag, fn);
 
 const geometry = {};
-let script = null;
 for (const theme of ONLY_HISTORY ? [] : THEMES) {
-  if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-  const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-  const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-  script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-  await reload();
-  await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+  await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
   await page.evaluate(() => document.fonts.ready);
   // No pointer over the window: nothing hovered.
   await page.mouse.move(WIDTH - 2, HEIGHT - 2);
@@ -207,12 +292,7 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of scenes) {
       if (!states[scene.state]) throw new Error(`No engine state ${scene.state} in ${UPDATE_STATES}`);
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew });
       const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
       await page.locator(ready).first().waitFor({ timeout: 15000 });
       await page.evaluate(() => document.fonts.ready);
@@ -254,31 +334,80 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(updateGeometry, null, 2));
 }
 
-if (HISTORY) {
+// Throws unless the page is drawn at the size and scale asked for, so a
+// picture at the wrong size is never compared.
+async function checkDrawn(width = WIDTH, height = HEIGHT) {
+  const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
+    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
+  }
+}
+
+await capturePage("history", HISTORY, async (dir) => {
   const fixtures = JSON.parse(readFileSync(HISTORY, "utf8"));
-  const dir = path.join(OUT, "history");
-  mkdirSync(dir, { recursive: true });
   const historyGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of HISTORY_SCENES) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
       const historyTranscripts = transcriptsFor(scene, fixtures);
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts });
       await stage(page, scene, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") historyGeometry[scene] = await historyGeometryOf(page);
       console.log(`today's History, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
+});
+
+// With --words (described at the top), at every scale (today-baseline.ps1
+// passes it at 125 percent beside --only-history too).
+await capturePage("words", WORDS, captureWords);
+
+async function captureWords(dir) {
+  const fixtures = JSON.parse(readFileSync(WORDS, "utf8"));
+  const wordsGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of WORDS_SCENES) {
+      const fixture = wordsSceneOf(fixtures, scene);
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }, answerWords(fixture));
+      await stageWords(page, fixture, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") wordsGeometry[scene] = await wordsGeometryOf(page);
+      console.log(`today's Words, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(wordsGeometry, null, 2));
+}
+
+await capturePage("general", GENERAL, captureGeneral);
+
+async function captureGeneral(dir) {
+  const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
+  const generalGeometry = {};
+  try {
+    for (const theme of ["midnight", "daylight"]) {
+      for (const scene of general.SCENES) {
+        await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...general.scenarioFor(scene, states) });
+        // The scene's own size (compact and narrow are smaller), asked for
+        // after the reload, which puts the window's size back.
+        const [width, height] = general.sizeOf(scene, WIDTH, HEIGHT);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { ...METRICS, width, height });
+        await general.stage(page, scene, width, height);
+        await checkDrawn(width, height);
+        await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+        // With the scene's box count and today's boxes no native box pairs
+        // with, so general.ps1 -Look takes them from general-scenes.mjs too.
+        if (theme === "midnight") generalGeometry[scene] = { size: [width, height], expected: general.EXPECTED[scene], unpaired: general.UNPAIRED, ...(await general.geometry(page)) };
+        console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
+      }
+    }
+  } finally {
+    // The window's own size again, for whatever runs after.
+    await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(generalGeometry, null, 2));
 }
 
 // With --appearance, the Appearance page in each scene the native proof
@@ -289,35 +418,15 @@ if (HISTORY) {
 //                                          custom-custom;
 //   <out>/appearance/geometry.json         where the page's parts are, in CSS
 //                                          pixels, by scene.
-// A failure here is written to <out>/appearance/capture-error.txt and does
-// not fail the capture of the frame and the other pages; the Appearance look
-// fails on the missing pictures instead.
-if (APPEARANCE) {
-  const dir = path.join(OUT, "appearance");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureAppearance(dir);
-  } catch (error) {
-    console.error(`today's Appearance page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
-  }
-}
+await capturePage("appearance", APPEARANCE, captureAppearance);
 
 async function captureAppearance(dir) {
   const appearanceGeometry = {};
   for (const { scene, themes } of APPEARANCE_SCENES) {
     for (const theme of themes) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
       await stageAppearance(page, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme !== "daylight") appearanceGeometry[scene] = await appearanceGeometryOf(page);
       console.log(`today's Appearance, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
@@ -326,38 +435,35 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
-// With --your-data (described at the top), gated and contained as
-// Appearance's: a failure here is written to
-// <out>/your_data/capture-failed.txt and does not fail the capture of the
-// frame and the other pages; the Your data look (native/scripts/your_data.ps1
-// -Look) fails on it. Not under --only-history (the 125 percent capture,
-// whose look the page skips).
-if (YOUR_DATA && !ONLY_HISTORY) {
-  const dir = path.join(OUT, "your_data");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureYourData(dir);
-  } catch (error) {
-    console.error(`today's Your data page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+// With --your-data (described at the top). Not passed at 125 percent
+// (today-baseline.ps1), whose look the page skips.
+await capturePage("your_data", YOUR_DATA, captureYourData);
+
+// With --home (described at the top).
+await capturePage("home", HOME, captureHome);
+
+async function captureHome(dir) {
+  const homeGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const [scene, extra] of Object.entries(HOME_SCENES)) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...extra });
+      await stageHome(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") homeGeometry[scene] = await homeGeometryOf(page, scene);
+      console.log(`today's Home, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
   }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(homeGeometry, null, 2));
 }
 
 async function captureYourData(dir) {
   const yourDataGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of YOUR_DATA_SCENES) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${YOUR_DATA_MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }, YOUR_DATA_MOCK);
       await yourDataStage(page, scene, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") yourDataGeometry[scene] = await yourDataGeometryOf(page);
       console.log(`today's Your data, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
@@ -365,4 +471,109 @@ async function captureYourData(dir) {
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
+
+// With --transcribe, the Transcribe a file page in each scene of
+// transcribe-scenes.mjs, in Midnight and Daylight:
+//
+//   <out>/transcribe/<scene>-<theme>.png   default, busy, done, saved, error;
+//   <out>/transcribe/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
+await capturePage("transcribe", TRANSCRIBE, captureTranscribe);
+
+async function captureTranscribe(dir) {
+  const transcribeGeometry = {};
+  for (const { scene, themes } of TRANSCRIBE_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...transcribeScenario(scene) });
+      await stageTranscribe(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") transcribeGeometry[scene] = await transcribeGeometryOf(page);
+      console.log(`today's Transcribe a file, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(transcribeGeometry, null, 2));
+}
+// With --microphone (described at the top). Also passed at 125 percent
+// beside --only-history (today-baseline.ps1), so the page's look compares
+// its boxes at 125 percent too.
+await capturePage("microphone", MICROPHONE, captureMicrophone);
+
+async function captureMicrophone(dir) {
+  const micGeometry = {};
+  // The window sizes of the comparisons' compact and narrow scenes are not
+  // this run's: the 150 percent run is the Compact size already.
+  const scenes = microphone.SCENES.map((s) => s.name).filter((s) => s !== "compact" && s !== "narrow");
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of scenes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...microphone.scenarioFor(scene) });
+      await microphone.stage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") micGeometry[scene] = await microphone.geometry(page);
+      console.log(`today's Microphone, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(micGeometry, null, 2));
+}
+
+// With --developer, the Developer page in each scene of developer-scenes.mjs:
+//
+//   <out>/developer/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                         loaded-midnight, stable-midnight;
+//   <out>/developer/geometry.json         where the page's parts are, in CSS
+//                                         pixels, by scene.
+await capturePage("developer", DEVELOPER, captureDeveloper);
+
+async function captureDeveloper(dir) {
+  const developerGeometry = {};
+  for (const { scene, themes, appName } of DEVELOPER_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: true, appName, status: "Idle", realShell: true });
+      await stageDeveloper(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") developerGeometry[scene] = await developerGeometryOf(page);
+      console.log(`today's Developer, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(developerGeometry, null, 2));
+}
+
+// With --hotkeys, the Hotkeys page as it opens, in Midnight and Daylight:
+//
+//   <out>/hotkeys/<scene>-<theme>.png   default-midnight, default-daylight;
+//   <out>/hotkeys/geometry.json         where the page's parts are, in CSS
+//                                       pixels, by scene.
+// Passed at every scale, 125 percent beside --only-history (today-baseline.ps1).
+await capturePage("hotkeys", HOTKEYS, captureHotkeys);
+
+async function captureHotkeys(dir) {
+  const hotkeysGeometry = {};
+  for (const { scene, themes } of HOTKEYS_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
+      await stageHotkeys(page, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") hotkeysGeometry[scene] = await hotkeysGeometryOf(page);
+      console.log(`today's Hotkeys, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(hotkeysGeometry, null, 2));
+}
+
+// With --dictation-page (described at the top), at 100, 125 and 150 percent.
+await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
+  captureDictationPage({
+    page,
+    dir,
+    width: WIDTH,
+    height: HEIGHT,
+    scale: SCALE,
+    load: (theme) => reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }),
+    check: checkDrawn,
+  }),
+);
 await browser.close().catch(() => {});

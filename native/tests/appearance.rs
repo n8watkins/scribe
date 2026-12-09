@@ -10,14 +10,18 @@
 //! state goes when the page closes. One test, so the testing backend is set
 //! up once.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use scribe_core::{events::CoreEvent, settings::AppSettings};
+use scribe_core::{error::CommandError, settings::AppSettings};
 use scribe_native::{
     nav::Page,
-    pages::appearance::fixtures::FixtureAppearance,
+    pages::appearance::{
+        engine::{AppearanceEngine, AppearanceSettings, Change},
+        fixtures::FixtureAppearance,
+        model::AppearanceModel,
+    },
     state::ShellState,
     ui::{Theme, ThemeName},
     window::MainWindow,
@@ -40,6 +44,64 @@ fn pump(main: &MainWindow) {
         slint::run_event_loop().unwrap();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         slint::platform::update_timers_and_animations();
+    }
+}
+
+/// Pumps until `done` holds and the page has no save running, at most 20
+/// times. A window size save is queued by a resize or by a preset's timer
+/// at the end of a pump, so it can still be running on the engine thread
+/// when `done` first holds (the engine has heard the size, but the card has
+/// not had its answer and its reload); a test waits for the card's answer,
+/// not for a number of pumps.
+fn pump_until(main: &MainWindow, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..20 {
+        pump(main);
+        if done() && main.appearance().is_some_and(|page| idle(&page.model())) {
+            return;
+        }
+    }
+    panic!("gave up waiting for {what}");
+}
+
+/// No save of the page is running: no settings save (`saving`) and no
+/// window size save (`window_job`, which ends when its answer is shown).
+fn idle(model: &AppearanceModel) -> bool {
+    model.saving == 0 && model.window_job.is_none()
+}
+
+/// The fixture engine, stopping once after a read of the settings when
+/// asked to: a read that is older than another window's save.
+struct ReadPaused {
+    inner: Arc<FixtureAppearance>,
+    after_read: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl ReadPaused {
+    /// Stops the next read once it has read: the first channel says it
+    /// stopped, the second lets it go on.
+    fn pause(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (stopped, stop) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        *self.after_read.lock().unwrap() = Some((stopped, wait));
+        (stop, go)
+    }
+}
+
+impl AppearanceEngine for ReadPaused {
+    fn settings(&self) -> Result<AppearanceSettings, CommandError> {
+        let read = self.inner.settings();
+        let held = self.after_read.lock().unwrap().take();
+        if let Some((stopped, go)) = held {
+            let _ = stopped.send(());
+            let _ = go.recv_timeout(Duration::from_secs(10));
+        }
+        read
+    }
+    fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
+        self.inner.change(change)
+    }
+    fn save_window_size(&self, size: (u32, u32)) -> Result<(), CommandError> {
+        self.inner.save_window_size(size)
     }
 }
 
@@ -109,7 +171,11 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     let main = MainWindow::new(true, state.clone(), None);
     let emit = state.clone();
     let engine = Arc::new(FixtureAppearance::new(None).with_emit(move |e| emit.apply(e)));
-    main.use_appearance(engine.clone());
+    let paused = Arc::new(ReadPaused {
+        inner: engine.clone(),
+        after_read: Mutex::new(None),
+    });
+    main.use_appearance(paused.clone());
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0));
@@ -327,8 +393,9 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     );
     // A preset by mouse: the window takes it and it is saved.
     click(&radio(&ui, "Large 1320 x 880"));
-    pump(&main);
-    assert!(engine.calls().contains(&"window-size 1320x880".to_string()));
+    pump_until(&main, "Large to be saved", || {
+        engine.calls().contains(&"window-size 1320x880".to_string())
+    });
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     assert_eq!((size.width, size.height), (1320.0, 880.0));
     assert_eq!(hint(&ui), "The size Scribe opens at. Now 1320 x 880.");
@@ -348,8 +415,9 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     // A preset by keyboard: Shift+Tab from Large is Standard; Space.
     shift_tab(&ui);
     press(&ui, " ");
-    pump(&main);
-    assert!(engine.calls().contains(&"window-size 1120x760".to_string()));
+    pump_until(&main, "Standard to be saved", || {
+        engine.calls().contains(&"window-size 1120x760".to_string())
+    });
     // A size of the user's own: Keep the current size, by keyboard.
     ui.window().set_size(slint::LogicalSize::new(1000.0, 700.0));
     pump(&main);
@@ -360,17 +428,15 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
-    pump(&main);
-    assert!(
-        engine.calls().contains(&"window-size 1000x700".to_string()),
-        "{:?}",
-        engine.calls()
-    );
+    pump_until(&main, "the current size to be saved", || {
+        engine.calls().contains(&"window-size 1000x700".to_string())
+    });
     // A refused one: the card's own error line, with Refresh.
     engine.fail_next("Could not read the window size.");
     click(&button(&ui, "Keep the current size"));
-    pump(&main);
-    assert!(says(&ui, "Could not read the window size."));
+    pump_until(&main, "the refusal to show", || {
+        says(&ui, "Could not read the window size.")
+    });
 
     // A preset the window is already at sends no resize: its size is saved
     // when the wait is over. (A preset Windows cannot give in full is the
@@ -385,19 +451,36 @@ fn the_appearance_page_works_on_the_fixture_engine() {
             .count()
     };
     let before = compact(&engine);
+    // ---- another window's change moves the page, even when it lands
+    // while the preset's save is still out ----
+    // The card reads the settings again once the size is saved (today's
+    // card refreshes). Here that read is made, then another window saves
+    // Emerald before the read's answer reaches the page: the older read
+    // must not undo Emerald, as it did when this test failed now and then
+    // (a real user with two windows would have seen the old theme marked).
+    let (stopped, go) = paused.pause();
     click(&radio(&ui, "Compact 960 x 660"));
-    pump(&main);
-    pump(&main);
+    // The preset's wait runs out (400 ms) and its save starts; no pump, as
+    // the page's thread stops in the read.
+    for _ in 0..10 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        slint::platform::update_timers_and_animations();
+    }
+    stopped
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the size was saved and the settings read");
     assert_eq!(compact(&engine), before + 1);
-
-    // ---- another window's change moves the page ----
-    let settings = AppSettings {
+    engine.save_elsewhere(AppSettings {
         theme: "emerald".into(),
-        ..AppSettings::default()
-    };
-    state.apply(&CoreEvent::SettingsChanged(settings));
-    pump(&main);
+        ..engine.stored()
+    });
+    go.send(()).unwrap();
+    pump_until(&main, "the preset's save to be answered", || true);
+    assert_eq!(compact(&engine), before + 1);
+    assert_eq!(engine.stored().theme, "emerald");
     assert_eq!(radio(&ui, "Emerald").accessible_checked(), Some(true));
+    assert_eq!(radio(&ui, "Midnight").accessible_checked(), Some(false));
+    assert_eq!(ui.global::<Theme>().get_name(), ThemeName::Emerald);
 
     // ---- the page's state goes with the page ----
     main.navigate(Page::Home);

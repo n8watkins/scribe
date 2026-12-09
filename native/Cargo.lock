@@ -4940,6 +4940,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tiny_http",
+ "unicode-segmentation",
  "uuid",
  "windows 0.58.0",
  "windows-registry",
@@ -4969,6 +4970,7 @@ name = "scribe-native"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "chrono",
  "cpal",
  "dirs",
@@ -4979,6 +4981,7 @@ dependencies = [
  "log",
  "png",
  "rfd",
+ "rusqlite",
  "scribe-core",
  "scribe-desktop",
  "scribe-native",
@@ -4996,6 +4999,7 @@ dependencies = [
 name = "scribe-native-gallery"
 version = "0.0.0"
 dependencies = [
+ "i-slint-backend-testing",
  "i-slint-core",
  "png",
  "serde_json",

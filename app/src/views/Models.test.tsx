@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,24 +12,42 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, ModelInfo } from "../backend";
 import type { ViewActions } from "../types";
 
-const { deleteModelMock, getEngineStatusMock, listModelsMock, openLinkMock } =
-  vi.hoisted(() => ({
-    deleteModelMock: vi.fn(),
-    // Never answers unless a test says otherwise: no engine row.
-    getEngineStatusMock: vi.fn(() => new Promise(() => {})),
-    listModelsMock: vi.fn(),
-    openLinkMock: vi.fn(),
-  }));
+const {
+  cancelModelDownloadMock,
+  deleteModelMock,
+  downloadModelMock,
+  getEngineStatusMock,
+  listenMock,
+  listModelsMock,
+  openLinkMock,
+  retryModelDownloadMock,
+} = vi.hoisted(() => ({
+  cancelModelDownloadMock: vi.fn(),
+  deleteModelMock: vi.fn(),
+  downloadModelMock: vi.fn(),
+  // Never answers unless a test says otherwise: no engine row.
+  getEngineStatusMock: vi.fn(() => new Promise(() => {})),
+  listenMock: vi.fn(
+    (...args: [string, (event: unknown) => void]) =>
+      Promise.resolve(() => void args),
+  ),
+  listModelsMock: vi.fn(),
+  openLinkMock: vi.fn(),
+  retryModelDownloadMock: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(() => Promise.resolve(() => {})),
+  listen: listenMock,
 }));
 
 vi.mock("../backend", async (importOriginal) => {
   const original = await importOriginal<typeof import("../backend")>();
   return {
     ...original,
+    cancelModelDownload: cancelModelDownloadMock,
     deleteModel: deleteModelMock,
+    downloadModel: downloadModelMock,
+    retryModelDownload: retryModelDownloadMock,
     getEngineStatus: getEngineStatusMock,
     listModels: listModelsMock,
     openLink: openLinkMock,
@@ -68,6 +87,29 @@ const actions = {
 
 afterEach(cleanup);
 
+/**
+ * Opens "Browse models" once the model list has loaded. With no model
+ * downloaded, the page opens it by itself when the list arrives, so a click
+ * after that closed it again (the download tests failed about one run in
+ * four). Click only while it is shut: the page itself only ever opens it, so
+ * it ends open whichever comes first.
+ */
+async function openCatalog() {
+  const toggle = await screen.findByRole("button", { name: /browse models/i });
+  await waitFor(() => expect(toggle).toHaveTextContent(/of [1-9]\d* downloaded/));
+  // Refresh is enabled only once the load has finished, which is the render
+  // after which the page decides whether to open the catalog. That decision
+  // runs in an effect, so flush effects and their re-render before reading.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+  );
+  await act(async () => {});
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 describe("ModelsView delete", () => {
   beforeEach(() => {
     deleteModelMock.mockReset();
@@ -77,9 +119,7 @@ describe("ModelsView delete", () => {
 
   async function openDeleteDialog() {
     render(<ModelsView actions={actions} settings={settings} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /browse models/i }),
-    );
+    await openCatalog();
     fireEvent.click(await screen.findByRole("button", { name: "Delete model" }));
     return screen.getByRole("dialog", { name: "Delete Tiny English?" });
   }
@@ -142,9 +182,7 @@ describe("ModelsView license link", () => {
 
   it("opens the license through the backend, not in the window", async () => {
     render(<ModelsView actions={actions} settings={settings} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /browse models/i }),
-    );
+    await openCatalog();
     const link = await screen.findByRole("link", { name: "CC BY 4.0" });
     // The click is the app's to handle: the webview never navigates away.
     expect(fireEvent.click(link)).toBe(false);
@@ -232,5 +270,136 @@ describe("ModelsView unload delay", () => {
     expect(
       screen.queryByRole("combobox", { name: "Unload the model after" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("ModelsView downloads", () => {
+  const notDownloaded = {
+    ...tinyEn,
+    status: "not_downloaded",
+    source: null,
+    localPath: null,
+  } as ModelInfo;
+
+  /** Sends a download-progress event the way the backend does. */
+  function sendProgress(status: string, percent: number | null) {
+    const handlers = listenMock.mock.calls
+      .filter(([name]) => name === "model://download-progress")
+      .map(([, fn]) => fn);
+    const handler = handlers[handlers.length - 1];
+    act(() => {
+      handler?.({
+        payload: {
+          modelId: "tiny.en",
+          bytesDownloaded: 1000,
+          totalBytes: 4000,
+          percent,
+          status,
+        },
+      });
+    });
+  }
+
+  async function startDownload() {
+    render(<ModelsView actions={actions} settings={settings} />);
+    await openCatalog();
+    fireEvent.click(await screen.findByRole("button", { name: "Download Tiny English" }));
+  }
+
+  beforeEach(() => {
+    cancelModelDownloadMock.mockReset();
+    downloadModelMock.mockReset();
+    retryModelDownloadMock.mockReset();
+    listenMock.mockClear();
+    listModelsMock.mockReset();
+    listModelsMock.mockResolvedValue([notDownloaded]);
+  });
+
+  it("can be cancelled from the page while it downloads", async () => {
+    let rejectDownload: (error: unknown) => void = () => {};
+    downloadModelMock.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectDownload = reject;
+      }),
+    );
+    cancelModelDownloadMock.mockResolvedValue(undefined);
+
+    await startDownload();
+    expect(downloadModelMock).toHaveBeenCalledWith("tiny.en");
+    sendProgress("downloading", 25);
+
+    const cancel = await screen.findByRole("button", {
+      name: "Cancel download of Tiny English",
+    });
+    expect(cancel).toBeEnabled();
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "25",
+    );
+    fireEvent.click(cancel);
+    expect(cancelModelDownloadMock).toHaveBeenCalledWith("tiny.en");
+
+    // The backend stops the transfer; the download command then rejects.
+    await act(async () => {
+      rejectDownload({
+        code: "model_download_cancelled",
+        message: "Download for Tiny English was cancelled.",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Download Tiny English" })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Downloading")).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    // Cancelling is the user's choice, not an error.
+    expect(screen.queryByText(/was cancelled/)).not.toBeInTheDocument();
+  });
+
+  it("shows a failed download as Failed with Retry, without Refresh", async () => {
+    let rejectDownload: (error: unknown) => void = () => {};
+    downloadModelMock.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectDownload = reject;
+      }),
+    );
+
+    await startDownload();
+    sendProgress("downloading", 40);
+    expect(await screen.findByText("Downloading")).toBeInTheDocument();
+
+    listModelsMock.mockResolvedValue([{ ...notDownloaded, status: "failed" }]);
+    await act(async () => {
+      rejectDownload({
+        code: "model_download_failed",
+        message: "Could not reach the download server.",
+      });
+    });
+    expect(
+      await screen.findByRole("button", { name: "Retry download of Tiny English" }),
+    ).toBeEnabled();
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(screen.queryByText("Downloading")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Model download failed/),
+    ).toBeInTheDocument();
+  });
+
+  it("returns the row to Download when the failure is not recorded as failed", async () => {
+    let rejectDownload: (error: unknown) => void = () => {};
+    downloadModelMock.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectDownload = reject;
+      }),
+    );
+
+    await startDownload();
+    sendProgress("downloading", 40);
+    await act(async () => {
+      rejectDownload({ code: "model_download_failed", message: "Offline." });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("Downloading")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Download Tiny English" })).toBeEnabled();
   });
 });
