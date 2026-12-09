@@ -62,6 +62,11 @@ use crate::pages::{
         engine::{CoreHotkeys, HotkeysEngine},
         fixtures::FixtureHotkeys,
     },
+    words::{
+        WeakWords, WordsController,
+        engine::{CoreWords, WordsEngine},
+        fixtures::FixtureWords,
+    },
     your_data::{
         WeakYourData, YourDataController,
         engine::{CoreYourData, YourDataEngine},
@@ -115,6 +120,9 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Words engine ([`FixtureWords`]) writes each command
+/// it hears. Its requests are `words <…>` (`pages::words::proof_request`).
+pub const WORDS_CALLS_FILE: &str = "words-calls.txt";
 /// Where a proof run's Hotkeys engine ([`FixtureHotkeys`]) writes each
 /// command it hears; it never registers a hotkey.
 pub const HOTKEYS_CALLS_FILE: &str = "hotkeys-calls.txt";
@@ -428,6 +436,19 @@ struct Inner {
     dictation_page_fixture: RefCell<Option<Arc<FixtureDictation>>>,
     /// A proof run's General fixture, for its requests.
     general_fixture: RefCell<Option<Arc<FixtureGeneral>>>,
+    /// The Words page's controller while the page is open (`pages::words`),
+    /// and the same for the engine's events.
+    words: RefCell<Option<WordsController>>,
+    words_events: Arc<Mutex<Option<WeakWords>>>,
+    /// An engine a test gives the Words page instead of the real one.
+    words_source: RefCell<Option<Arc<dyn WordsEngine>>>,
+    /// A proof run's Words engine, which its requests drive; kept while the
+    /// page is closed, so a scene stays chosen.
+    words_fixture: RefCell<Option<Arc<FixtureWords>>>,
+    /// The window's one Words engine thread, which every opening of the page
+    /// shares (so an earlier opening's saves land first), and a save refused
+    /// after its page closed, for the next opening.
+    words_worker: pages::words::WordsWorker,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
@@ -507,6 +528,11 @@ impl MainWindow {
             dictation_page_source: RefCell::new(None),
             dictation_page_fixture: RefCell::new(None),
             general_fixture: RefCell::new(None),
+            words: RefCell::new(None),
+            words_events: Arc::default(),
+            words_source: RefCell::new(None),
+            words_fixture: RefCell::new(None),
+            words_worker: Default::default(),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
@@ -544,6 +570,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakGeneral::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Words.
+        let words = inner.words_events.clone();
+        state.on_event(move |event| {
+            let open = words
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakWords::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -787,6 +825,17 @@ impl MainWindow {
         self.inner.general.borrow().clone()
     }
 
+    /// The Words page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_words(&self, engine: Arc<dyn WordsEngine>) {
+        *self.inner.words_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Words page's controller while the page is open.
+    pub fn words(&self) -> Option<WordsController> {
+        self.inner.words.borrow().clone()
+    }
+
     /// The Appearance page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
@@ -901,6 +950,10 @@ impl Inner {
         if let Some(screens) = self.updates.borrow().as_ref() {
             screens.focus_check();
         }
+        // Words reads replacements.txt again, as today's page does on focus.
+        if let Some(words) = self.words.borrow().as_ref() {
+            words.refresh_replacements();
+        }
     }
 
     /// The window came to the front: "Launch at startup" follows a change
@@ -924,6 +977,7 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
         self.sync_hotkeys(ui);
@@ -1071,10 +1125,45 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
         self.drop_hotkeys();
         self.drop_your_data();
+    }
+
+    /// The same for Words: built when it opens, dropped when it closes,
+    /// with what was typed and not saved saved then.
+    fn sync_words(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Words;
+        let open = self.words.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.words_engine() else {
+                log::warn!("The Words page has no engine yet");
+                return;
+            };
+            let controller = WordsController::keeping(engine, self.words_worker.clone());
+            pages::words::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .words_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.words.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_words();
+        }
+    }
+
+    fn drop_words(&self) {
+        let controller = self.words.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.close();
+        }
+        *self
+            .words_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn drop_appearance(&self) {
@@ -1083,6 +1172,34 @@ impl Inner {
             .appearance_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Words page runs on: a test's engine, a proof run's fixture
+    /// (made once, kept while the page is closed), or the real engine once
+    /// it runs.
+    fn words_engine(&self) -> Option<Arc<dyn WordsEngine>> {
+        if let Some(engine) = self.words_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.words_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreWords(self.core()?)))
+    }
+
+    /// A proof run's Words engine, made on first use.
+    fn words_fixture(&self) -> Option<Arc<FixtureWords>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.words_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureWords::new(Some(
+                        requests.with_file_name(WORDS_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_your_data(&self) {
@@ -2031,6 +2148,26 @@ impl Inner {
                             if let Some(ui) = self.window.borrow().as_ref() {
                                 self.sync_pages(ui);
                             }
+                        }
+                    }
+                }
+                // The Words page's fixture (`pages::words::proof_request`);
+                // a scene opens the page afresh on it.
+                ("words", args) => {
+                    let Some(fixture) = self.words_fixture() else {
+                        continue;
+                    };
+                    let page = self.words.borrow().clone();
+                    if let Some(scene) = pages::words::proof_request(&fixture, page.as_ref(), args)
+                    {
+                        if page.is_some() {
+                            self.drop_words();
+                            if let Some(ui) = self.window.borrow().as_ref() {
+                                self.sync_pages(ui);
+                            }
+                        }
+                        if let Some(page) = self.words.borrow().as_ref() {
+                            page.stage(&scene);
                         }
                     }
                 }
