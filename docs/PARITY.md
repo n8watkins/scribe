@@ -66,7 +66,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
-| Appearance (themes, custom colors) | web UI only | Same | Not started | `views/Themes.tsx`, `lib/customTheme.ts`. |
+| Appearance (themes, custom colors, pill colors, window size) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`AppearancePage`), `views/Themes.tsx`, `lib/customTheme.ts`, `views/Settings.tsx` (`PillColorSettings`), `views/DataPrivacy.tsx` (`WindowSizeSettings`); Slint `native/ui/pages/appearance.slint`, `native/src/pages/appearance*` on the real engine (`CoreAppearance`: today's `patch_settings` and `save_window_size`). A theme picked repaints the whole window through the engine's settings event, as today. Slint differences: the color inputs are the kit's `ColorField` (approved: the swatch in today's box, a palette and the hex code to type in it); the custom colors' code is on one line where today's chip wraps it onto three. Every behavior and how it compares is in "Appearance, behavior by behavior" below. |
 | General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless only (no Windows run, no comparison with today's window); every behavior and how it compares is in "General, behavior by behavior" below. |
 | About, release history | web UI only | Same | Not started | `views/About.tsx`, `ReleaseNotes.tsx`. |
 | Developer page | web UI only | Same | Not started | `views/Developer.tsx`; opt-in. |
@@ -147,6 +147,43 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 | Updates card: status, the new version's notes, Install or Download, Check for updates, View releases, the three switches and their sentences | Done (Stage 5's card, its buttons and switches now wired in the window) | headless (Install, Check, View releases, Automatically check), pictures (`default`, `update`) |
 | Each setting found by the settings search (Ctrl+K) | Opens General and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order, focus scrolled into view | Built (the kit's controls in page order), not proven; a control Tab reaches below the fold in a scrolling window is not scrolled into view | not checked |
+
+## Appearance, behavior by behavior
+
+Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`: `ThemesView` in `views/Themes.tsx` with `lib/customTheme.ts`, `PillColorSettings` in `views/Settings.tsx`, `WindowSizeSettings` in `views/DataPrivacy.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`, `views/dataprivacy.css`), and what the native page does.
+"Proof" names where it is checked: `A`, `K`, `L` are the Windows proof's groups (`native/scripts/appearance.ps1`), "headless" is `native/tests/appearance.rs`, "unit" is `native/src/pages/appearance/tests.rs`, "pictures" is `native/tests/appearance_pictures.rs` (Midnight, Pewter and the custom theme, drawn in Inter on Linux), "Chromium" is `native/gallery/web/appearance-compare.mjs` (today's page in headless Chromium beside the golden pictures, boxes edge by edge).
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| The "Color theme" card over the "Pill colors" and "Window size" cards side by side, 8 px apart (6 px in Compact), the lower two as tall as the taller | Done | pictures, Chromium (every box within 0.11 px in Inter at 1120 x 760, 960 x 660, 860 x 660 and 1320 x 880), L |
+| One column for the lower cards in a window 880 px wide or less | Done | pictures (`narrow`), Chromium |
+| The page scrolls when the cards do not fit | Different: the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
+| The Compact window's tighter cards and rows | Done | pictures (`compact`), Chromium |
+| The Large window's thicker theme cards (`min-width: 1280px` and `min-height: 840px`) | Done (the kit's `ThemeCard` takes `large`) | pictures (`large`), Chromium |
+| "For this window. The floating pill has its own colors below." | Done | headless, A cards |
+| Seven theme cards (Midnight, Ocean, Slate, Emerald, Violet, Pewter, Custom) in a grid of columns at least 165 px wide, each with its five swatches, name and line; Custom's swatches are the user's five colors | Done | unit, pictures, Chromium |
+| The chosen card (the stored theme, Midnight when none is stored) has the accent outline, glow and check; an unknown stored theme marks no card | Done | unit, headless, A cards |
+| A card clicked, or Space or Enter on it, saves the theme (`patch_settings`); each card is a Tab stop | Done | headless (mouse and keys), A theme-mouse, A theme-keys, K tab-order |
+| The whole window repaints in the theme at once | Done: the page saves, the engine sends `SettingsChanged`, and the window follows it, as every window follows it today | headless (the window's `Theme`), A theme-mouse (the window's background read off the screen) |
+| The cards but the chosen one wait while a save runs | Done | unit |
+| Custom chosen: the line about deriving the rest and five color fields (Background, Surface, Accent, Text, Muted text) in a grid of columns at least 160 px wide | Done | headless, A custom, pictures (`custom`) |
+| Each custom color's code beside its input, in capitals | Different: on one line in the `code` chip; today's chip is squeezed by the input and wraps the code onto three lines (`overflow-wrap: anywhere`), a fault of today's page, so the native custom fields are 34.7 px shorter and everything under them moves up by that much | pictures (`custom`), Chromium, L (edges under the fields excused) |
+| A color input (`input type="color"`) opens the system's picker; any color can be chosen | Different (approved, `docs/NATIVE-PHASE3.md`): the kit's `ColorField` in today's box (96 x 28 in a row, the rest of the width beside the code), with the color inside as Chromium draws it; it opens a palette of 18 swatches and a code field, focused with the code selected, where any `#rrggbb` can be typed; Enter or Escape closes it and the field keeps the focus. Each swatch is a button named by its code ("#38bdf8"), reached by Tab from the code field in order, picked by Enter, Space, a click or a screen reader's default action; Escape on a swatch closes the palette. Shift+Tab out of the code field to the last swatch was not seen working on Slint's testing platform, so it is not claimed | headless, A code, A escape, A swatch, A swatch-keys |
+| A color chosen is saved at once (`customTheme` with all five, or `pillColorNormal`, `pillColorNote`, `pillColorBackground`) | Done: a swatch at once, a typed code once it is six hex digits (with or without `#`, saved in lower case); a code half typed is kept in the palette's field, marked, and not saved, and it goes when the palette opens or closes, so the code beside the color is always the stored one | unit, headless, A code, A swatch |
+| A save that fails, then a later save of the same setting: the later one carries the first one's value back (it was put back on the page) | Same as today's | not checked |
+| The color inputs wait while a save runs | Different: they stay usable and their saves run in order, so typing in the palette never loses the focus | unit |
+| "Pill colors": Pill color, Note pill color, Pill background, each with its line and color input | Done | headless, pictures |
+| A refused save puts the old value back and shows the error line with Refresh until the next save | Done | unit, headless, A error |
+| The error line's place | Different: on the page, above the cards, as General's | pictures (`error`) |
+| "The size Scribe opens at. Now W x H." with the window's size as it changes | Done | unit, headless, A presets, A keep |
+| Compact 960 x 660, Standard 1120 x 760, Large 1320 x 880; the one the window is at (within 2 px) has the accent border and ring | Done | unit, headless, pictures |
+| A preset clicked resizes the window and saves the size the window got as the size Scribe opens at (`save_window_size`, logical pixels; Windows makes the window smaller than a preset that does not fit the screen, as at 150 percent on 1920 x 1080); each preset a Tab stop | Done: the size saved is the one the window reports after the resize, or its size 400 ms later when no resize comes (it was already there) | unit (a clamped window), headless (mouse and keys), A presets (the window's client area read back) |
+| Keep the current size (off at a preset and while a save runs) saves the window's size; "Saving..." while it saves | Done: the size saved is the window's own, as the page follows it from the window's resizes (today's command reads it from the host) | unit, headless, A keep |
+| A save asked for just before the page closes | Done: it still reaches the engine (the page's queue holds the engine) | unit |
+| Tab through the page in order, focus scrolled into view | Done for the order (K tab-order); a control Tab reaches below the fold in a scrolling window is not scrolled into view, as on General | K tab-order |
+| The window size card's own error line with Refresh | Done | unit, headless |
+| Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
+| Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
 
 ## Dictation, behavior by behavior
 

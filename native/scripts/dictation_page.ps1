@@ -280,12 +280,12 @@ function Run-Look {
   # Today's app pictures this page at 100 and 150 percent only (the brief's
   # two scales; its 125 percent run is History's, `--only-history`). At 125
   # nothing is compared and no check is reported; at 100 and 150 a missing
-  # capture (or its failed.txt) fails the checks below.
+  # capture (or its capture-error.txt) fails the checks below.
   if ($pct -eq 125 -and -not (Test-Path $todayDir)) {
     Note "today's app is not pictured at 125%: the Dictation page is compared at 100 and 150 percent only"
     return
   }
-  $failedFile = Join-Path $todayDir "failed.txt"
+  $failedFile = Join-Path $todayDir "capture-error.txt"
   if (Test-Path $failedFile) { Note "today's capture of the page failed: $(Get-Content -Raw $failedFile)" }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }

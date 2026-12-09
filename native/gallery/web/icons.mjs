@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Dictation (Stage 4).
   "panel-top",
+  // Appearance (Stage 4).
+  "maximize-2",
 ];
 
 mkdirSync(out, { recursive: true });

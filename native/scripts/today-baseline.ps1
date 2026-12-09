@@ -9,8 +9,9 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens, the History scenes and the
-#                                 Dictation page's states
+#                                 screens, the History scenes, the
+#                                 Appearance scenes and the Dictation
+#                                 page's states
 #                                 (gallery/web/frame-capture.mjs)
 #   <Out>\frame\today-125         the History scenes only
 #
@@ -95,13 +96,13 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--dictation-page")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance", "--dictation-page")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--dictation-page")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance", "--dictation-page")
 
 # 125%, the History page only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"

@@ -239,6 +239,29 @@ function Wait-Relaunched([string] $exe, [string] $version, [int] $seconds = 300)
   return $null
 }
 
+# Waits up to $seconds for the Parakeet engine started by process $parentId
+# and for Windows to report its path: a process that has only just started
+# can show an empty ExecutablePath for a moment, so seeing the process is
+# not enough. Returns the process (its path filled in), or the last one seen
+# with no path, or $null.
+function Wait-Engine([int] $parentId, [int] $seconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  $engine = $null
+  while ((Get-Date) -lt $deadline) {
+    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe' AND ParentProcessId = $parentId" | Select-Object -First 1
+    if ($engine -and $engine.ExecutablePath) { return $engine }
+    Start-Sleep -Milliseconds 500
+  }
+  return $engine
+}
+
+# What Wait-Engine saw, for a failed check's message.
+function Describe-Engine($engine, [int] $parentId, [int] $seconds) {
+  if ($null -eq $engine) { return "no scribe-parakeet.exe under process $parentId within $seconds s" }
+  if (-not $engine.ExecutablePath) { return "scribe-parakeet.exe (process $($engine.ProcessId)) under process $parentId, its path still empty after $seconds s" }
+  return "found: $($engine.ExecutablePath)"
+}
+
 # Checks a copy that must not have installed anything: still running, still
 # at its version, no installer, no download left.
 function Check-Unchanged([string] $name, $process, [string] $exe, [string] $versionBefore) {
@@ -508,13 +531,8 @@ try {
   $offset = Log-Length $stable.Log
   # The feed waits for the flag, so the update arrives with the model loaded.
   $process = Start-App $stable.Exe "$base/wait/busy-go/ok" @{ SCRIBE_MODEL_DIR = $ModelDir; SCRIBE_TEST_UPDATE_STALL_SECS = "600" }
-  $deadline = (Get-Date).AddSeconds(180)
-  $engine = $null
-  while ((Get-Date) -lt $deadline -and -not $engine) {
-    Start-Sleep -Milliseconds 500
-    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $process.Id } | Select-Object -First 1
-  }
-  Check "while busy: Parakeet is loaded by 0.98.0 from its install folder" ($null -ne $engine -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(found: $($engine.ExecutablePath))"
+  $engine = Wait-Engine $process.Id 180
+  Check "while busy: Parakeet is loaded by 0.98.0 from its install folder" ($null -ne $engine -and $engine.ExecutablePath -like "$($stable.Folder)\*") "($(Describe-Engine $engine $process.Id 180))"
   # Loaded, not only started: the model is in memory when the update comes.
   Check "while busy: the model finished loading" ($null -ne (Wait-Line $stable.Log $offset 'Loaded parakeet-tdt-0\.6b-v3 in' 180))
   Set-Content $flag "go" -Encoding ascii
@@ -537,10 +555,12 @@ try {
     else { Start-Sleep -Seconds 1 }
   }
   $engine = $null
+  $engineSeen = "no relaunched copy"
   if ($relaunched) {
-    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -eq $relaunched.ProcessId } | Select-Object -First 1
+    $engine = Wait-Engine $relaunched.ProcessId 30
+    $engineSeen = Describe-Engine $engine $relaunched.ProcessId 30
   }
-  Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $loaded -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(loaded: $loaded; engine: $($engine.ExecutablePath))"
+  Check "while busy: 0.99.0 loads Parakeet from the updated folder" ($null -ne $loaded -and $engine.ExecutablePath -like "$($stable.Folder)\*") "(loaded: $loaded; engine: $engineSeen)"
   Stop-Scribe
   Set-Settings $stable @{ selectedModelId = "base.en" }
 
