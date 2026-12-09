@@ -330,6 +330,7 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
         "Show",
         "Active",
         "Downloads go to Scribe's models folder on this computer and work offline after that.",
+        "Detected: AMD Radeon RX 7800 XT, AMD Radeon(TM) Graphics",
     ]
     .map(str::to_owned)
     .to_vec();

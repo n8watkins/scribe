@@ -100,6 +100,16 @@ export async function geometry(page) {
       rows,
       languageSelect: box(document.querySelector('main .settings-row[data-setting="Language"] select')),
       gpuSelect: box(titled("GPU acceleration")?.querySelector("select") ?? null),
+      // The GPU card's "Detected: ..." words (the text alone, not the icon
+      // beside it in the same paragraph).
+      detected: (() => {
+        const p = titled("GPU acceleration")?.querySelector("p.muted");
+        const text = p ? [...p.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) : null;
+        if (!text) return null;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return box(range);
+      })(),
       // The catalog's first line ("Downloads go to ...").
       hint: box(document.querySelector("main .vocab-hint")),
       // The catalog's "Show" filter (its card has no `data-setting`).

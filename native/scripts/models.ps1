@@ -441,10 +441,26 @@ $BOX_TABLE = @(
   , @("row Use GPU acceleration", "Use GPU acceleration", 0, { param($g) $g.rows.'Use GPU acceleration' })
   , @("select Language", "Language", "Combobox", { param($g) $g.languageSelect })
   , @("select Graphics card", "Graphics card", "Combobox", { param($g) $g.gpuSelect })
+  , @("line Detected", "Detected: AMD Radeon RX 7800 XT, AMD Radeon(TM) Graphics", 0, { param($g) $g.detected })
+)
+# The open catalog's own parts, compared in the catalog scene only (the
+# default scene has the catalog closed). A fifth item names the scrolling
+# box the part must lie inside.
+$CATALOG_TABLE = @(
   , @("line Downloads go to", "Downloads go to Scribe's models folder on this computer and work offline after that.", 0, { param($g) $g.hint })
   , @("select Show", "Show", "Combobox", { param($g) $g.showSelect })
   , @("badge Active", "Active", 0, { param($g) $g.activePill }, "scroll")
 )
+# The Active badge's top and bottom only: its left and right follow its
+# row's right edge (compared with the row), which ends at the scrollbar's
+# gutter, and Chromium rounds that gutter to whole device pixels (a 1 px
+# difference at 125%); at 100% the badge's left edge is within 0.11 px.
+#
+# The GPU card's detected line without its right edge: Chromium's box of the
+# words ends at the last glyph of the longest line, the native text's at the
+# end of its column. Its left, top and bottom say where the words start and
+# how many lines they take.
+$BOX_EDGES = @{ "catalog badge Active" = @(1, 3); "default line Detected" = @(0, 1, 3); "catalog line Detected" = @(0, 1, 3) }
 # The catalog's rows, by the models' names (the fixture's catalog, which is
 # the mock's), compared in the catalog scene.
 $CATALOG_NAMES = @("Tiny English", "Base English", "Small English", "Small English Q5_1", "Medium English", "Tiny (Multilingual)",
@@ -529,8 +545,8 @@ function Run-Look {
     $readScenes++
     $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
     $entries = New-Object System.Collections.ArrayList
-    # A fifth item names the scrolling box the part must lie inside.
-    foreach ($e in $BOX_TABLE) { [void]$entries.Add(@($e[0], $e[1], $e[2], (& ($e[3]) $g), $(if ($e.Count -gt 4) { $g.($e[4]) }))) }
+    $table = if ($scene -eq "catalog") { @($BOX_TABLE) + @($CATALOG_TABLE) } else { @($BOX_TABLE) }
+    foreach ($e in $table) { [void]$entries.Add(@($e[0], $e[1], $e[2], (& ($e[3]) $g), $(if ($e.Count -gt 4) { $g.($e[4]) }))) }
     if ($scene -eq "catalog") {
       foreach ($name in $CATALOG_NAMES) {
         $t = @($g.modelRows | Where-Object { $_.name -eq $name }) | Select-Object -First 1
@@ -547,7 +563,7 @@ function Run-Look {
   }
   $excuse = { param($k, $n, $t) if (-not $script:inView[$k]) { "today's box is not wholly in view (below the window, or outside the catalog's scrolling box)" } }
   if ($readScenes -eq 2) {
-    $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height @{} $excuse
+    $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height $BOX_EDGES $excuse
   }
   $missing = @($pairs | Where-Object { $_.missing })
   $unsettled = @($pairs | Where-Object { -not $_.settled })

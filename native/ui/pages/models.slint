@@ -688,7 +688,9 @@ component CatalogToggle {
 component CatalogCard inherits Card {
     in property <bool> narrow;
     accessible-label: "Browse models";
-    spacing: 0px;
+    // No gap under the toggle, in Compact too (where the card takes 2 px off
+    // its spacing).
+    spacing: root.compact ? 2px : 0px;
     CatalogToggle { }
     if ModelsData.catalog-open: VerticalLayout {
         spacing: 0px;
@@ -852,23 +854,27 @@ component GpuCard inherits Card {
             }
         }
     }
-    HorizontalLayout {
-        // A `<p>` in the card's grid: the browser's 1em (13 px) margin above
-        // and below adds to the grid's gap, and the line wraps (the icon
-        // centered on it, `align-items: center`).
-        padding-top: 13px;
-        padding-bottom: 13px;
-        spacing: 6px;
+    // A `<p>` in the card's grid: the browser's 1em (13 px) margin above and
+    // below adds to the grid's gap, and the line wraps, the icon centered on
+    // it (`align-items: center`, 6 px apart). The words in a column padded
+    // for the icon, not in a row beside it: a layout row takes its height
+    // before it gives out the widths, so the words would stay on one line.
+    Rectangle {
+        VerticalLayout {
+            padding-top: 13px;
+            padding-bottom: 13px;
+            padding-left: 14px + 6px;
+            SpokenLabel {
+                text: ModelsData.gpu-line;
+                color: Theme.p.text-muted;
+            }
+        }
         Icon {
+            x: 0;
             y: (parent.height - self.height) / 2;
             name: IconName.cpu;
             size: 14px;
             colorize: Theme.p.text-muted;
-        }
-        SpokenLabel {
-            horizontal-stretch: 1;
-            text: ModelsData.gpu-line;
-            color: Theme.p.text-muted;
         }
     }
     if ModelsData.gpu-devices.length > 1: VerticalLayout {
