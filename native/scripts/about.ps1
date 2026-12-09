@@ -101,9 +101,39 @@ function Slint-State {
   if (Test-Path $f) { Remove-Item $f }
   Request "focus-report"
   $lines = try { Wait-Until "the focus report" { if (Test-Path $f) { @(Get-Content $f) } } 5 } catch { @() }
-  $s = [ordered]@{ page = ""; focus = "" }
-  foreach ($l in $lines) { if ($l -match '^(page|focus): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
+  $s = [ordered]@{ page = ""; focus = ""; winit = ""; slint = "" }
+  foreach ($l in $lines) { if ($l -match '^(page|focus|winit|slint): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
   $s
+}
+# Windows' own view of the app's input thread: the window with the keyboard
+# focus, the active one, and the thread's flags (GUI_INMENUMODE 0x4 and
+# GUI_SYSTEMMENUMODE 0x8 mean a menu loop takes the keys).
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class AboutGui {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+    public int cbSize; public uint flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
+    public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret;
+  }
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+  public static string Of(IntPtr h) {
+    uint pid; uint thread = GetWindowThreadProcessId(h, out pid);
+    GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+    if (!GetGUIThreadInfo(thread, ref g)) { return "unread (" + Marshal.GetLastWin32Error() + ")"; }
+    return "focus " + g.hwndFocus + ", active " + g.hwndActive + ", capture " + g.hwndCapture + ", menu owner " + g.hwndMenuOwner + ", flags 0x" + g.flags.ToString("x");
+  }
+}
+"@
+# The window's focus and the key presses winit delivered and Slint's root
+# key handler saw, and Windows' view of the input thread, as one line for
+# the evidence.
+function Keys-State {
+  $s = Slint-State
+  $win = if ($script:aboutHwnd) { [AboutGui]::Of($script:aboutHwnd) } else { "unread" }
+  "Slint focus $($s.focus); winit $($s.winit); Slint keys $($s.slint); Windows $win"
 }
 # Waits up to 5 s for the window to say `want` is open; the page it says.
 function Opened-Page([string]$want) {
@@ -232,18 +262,23 @@ function Run-Proofs {
       # UI Automation's answer; the page opened is the window's own.
       $front = [W]::GetForegroundWindow()
       $isFront = $front -eq $h
-      $clicked = "UIA $(Short (Focused)), Slint $((Slint-State).focus)"
+      $script:aboutHwnd = $h
+      # Each step also counts the key presses winit delivered and those
+      # Slint's root key handler saw (run 48225267262: Slint's focus was
+      # on the new page's Setup tab, yet Tab and Enter did nothing).
+      $clicked = "UIA $(Short (Focused)), $(Keys-State)"
       $f = $null; $path = @()
-      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += "UIA $(Short $f), Slint $((Slint-State).focus)" }
+      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += "[UIA $(Short $f), $(Keys-State)]" }
       if ($f.name -ne $pair[0]) {
         Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
         Dump-Tree $h "about-setup-stuck-$i"
       }
       Press "Enter"
       $keys = Opened-Page $pair[1]
+      $afterEnter = Keys-State
       $uiaPage = Page-Title $h
       if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter opened '$keys' (UI Automation's title '$uiaPage', report only)"
+      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
     }
     Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
   }

@@ -292,9 +292,17 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
             xy.len() == 2 && (xy[0] - at.x).abs() < 1.0 && (xy[1] - at.y).abs() < 1.0,
             "{tabs} Tabs from Setup: Slint's focus is {focus}, {name} is at {at:?}"
         );
-        press(&ui, Key::Return);
+        // Enter's press opens the page; its release comes on a later turn
+        // of the event loop, to the page opened, as on Windows.
+        let enter: slint::SharedString = Key::Return.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: enter.clone(),
+        });
         pump(&main);
         assert_eq!(ui.get_page_title(), page, "{tabs} Tabs from Setup");
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: enter });
+        pump(&main);
         assert!(main.focus_report().contains(&format!("page: {page}")));
     }
 

@@ -120,6 +120,12 @@ export component ScribeWindow inherits Window {
         background: @radial-gradient(circle 312px at root.width 0px, Theme.p.glow-2 0%, Theme.p.glow-2.with-alpha(0) 100%);
     }
 
+    // Key presses that reached a focused element (each passes through here
+    // first), and the last one's text: a proof run's `focus-report` says
+    // them beside the keys winit delivered.
+    out property <int> keys-seen;
+    out property <string> last-key;
+
     // Ctrl+K from anywhere sends the focus to the search; nothing else
     // passes through here.
     keys := FocusScope {
@@ -128,6 +134,8 @@ export component ScribeWindow inherits Window {
         // Before the focused control sees it, so Ctrl+K reaches the search
         // from a field too (a field would take the K).
         capture-key-pressed(event) => {
+            root.keys-seen += 1;
+            root.last-key = event.text;
             if root.ctrl-k(event) {
                 root.focus-search();
                 return accept;

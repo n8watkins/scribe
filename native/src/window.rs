@@ -127,12 +127,22 @@ fn focus_report(ui: &ScribeWindow, page: Page) -> String {
         }
         None => "none".to_string(),
     };
+    let winit = WINIT_KEYS.with(|keys| {
+        let keys = keys.borrow();
+        format!(
+            "{} pressed, {} released, last {}, focused {:?}, modifiers {}",
+            keys.pressed, keys.released, keys.last, keys.focused, keys.modifiers
+        )
+    });
     format!(
-        "page: {}\nkind: {:?}\nfocus: {focus}\n",
+        "page: {}\nkind: {:?}\nfocus: {focus}\nwinit: {winit}\nslint: {} pressed, last {:?}\n",
         page.label(),
-        ui.get_page_kind()
+        ui.get_page_kind(),
+        ui.get_keys_seen(),
+        ui.get_last_key().as_str()
     )
 }
+
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
@@ -1926,6 +1936,22 @@ impl PageShell for FramePageShell {
 /// handlers never hear; the window's own handler (`frame.slint`) covers
 /// Slint's test platform. And the window coming to the front asks the
 /// engine for an update check, as today's `focus` event does.
+/// The keyboard events winit gave the main window, for a proof run's
+/// `focus-report`: key presses and releases, the last key pressed, the last
+/// focus change and the modifiers held.
+#[derive(Default)]
+struct WinitKeys {
+    pressed: u64,
+    released: u64,
+    last: String,
+    focused: Option<bool>,
+    modifiers: String,
+}
+
+thread_local! {
+    static WINIT_KEYS: RefCell<WinitKeys> = RefCell::default();
+}
+
 fn watch_window_events(ui: &ScribeWindow) {
     use slint::winit_030::winit::event::{ElementState, WindowEvent};
     use slint::winit_030::winit::keyboard::{Key, ModifiersState};
@@ -1933,6 +1959,21 @@ fn watch_window_events(ui: &ScribeWindow) {
     let weak = ui.as_weak();
     let mut modifiers = ModifiersState::empty();
     ui.window().on_winit_window_event(move |_, event| {
+        WINIT_KEYS.with(|keys| {
+            let mut keys = keys.borrow_mut();
+            match event {
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                    keys.pressed += 1;
+                    keys.last = format!("{:?}", event.logical_key);
+                }
+                WindowEvent::KeyboardInput { .. } => keys.released += 1,
+                WindowEvent::Focused(focused) => keys.focused = Some(*focused),
+                WindowEvent::ModifiersChanged(changed) => {
+                    keys.modifiers = format!("{:?}", changed.state());
+                }
+                _ => {}
+            }
+        });
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| inner.focus_check()),
