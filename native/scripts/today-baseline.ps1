@@ -11,11 +11,12 @@
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
 #                                 screens, the History scenes, the
 #                                 General, Appearance, About, Your data,
-#                                 Words and Microphone scenes and the
-#                                 Dictation page's states
+#                                 Words, Microphone and Transcribe a file
+#                                 scenes and the Dictation page's states
 #                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History, General, Words and Microphone
-#                                 scenes, About's tabs and the Dictation
+#   <Out>\frame\today-125         the History, General, Words, Microphone and
+#                                 Transcribe a file scenes, About's tabs and
+#                                 the Dictation
 #                                 page's states only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
@@ -103,15 +104,16 @@ $wordsFixtures = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")
 
-# 125%, the History, General, Dictation, Hotkeys, Words, Developer and
-# Microphone pages and About's tabs only, at Standard's 1120 x 760.
+# 125%, the History, General, Transcribe a file, Dictation, Hotkeys, Words,
+# Developer and Microphone pages and About's tabs only, at Standard's
+# 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--about", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--about", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone")

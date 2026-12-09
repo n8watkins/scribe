@@ -75,6 +75,7 @@ env:
     appearance
     dictation_page
     your_data
+    transcribe
     microphone
     hotkeys
     developer

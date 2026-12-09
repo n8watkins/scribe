@@ -159,7 +159,7 @@ Toasts and the page-level error lines.
 
 | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- |
-| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | not in native |
+| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | yes, `native/src/pages/transcribe/model.rs:98`, `117`, `147` (through `friendly_message`) and the notice at `native/ui/pages/transcribe.slint:140`; a refused copy's words differ: "Could not write the clipboard." and the system's reason, where today's shows the web view's own clipboard error |
 
 ## Words (`components/CustomWords.tsx`, `components/Replacements.tsx`)
 

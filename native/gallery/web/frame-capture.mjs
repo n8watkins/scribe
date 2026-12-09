@@ -94,8 +94,8 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--about] [--your-data] [--dictation-page] [--hotkeys] [--words <file>]
-//          [--microphone] [--developer]
+//          [--about] [--your-data] [--transcribe] [--dictation-page]
+//          [--hotkeys] [--words <file>] [--microphone] [--developer]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -112,6 +112,7 @@ import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
+import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
 import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
@@ -139,6 +140,8 @@ const ABOUT = args.includes("--about");
 const HOTKEYS = args.includes("--hotkeys");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
+// The Transcribe a file page's scenes (native/scripts/transcribe.ps1 -Look).
+const TRANSCRIBE = args.includes("--transcribe");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
 const DICTATION_PAGE = args.includes("--dictation-page");
 // The Microphone page's scenes (native/scripts/microphone.ps1 -Look).
@@ -468,6 +471,29 @@ async function captureYourData(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 
+// With --transcribe, the Transcribe a file page in each scene of
+// transcribe-scenes.mjs, in Midnight and Daylight:
+//
+//   <out>/transcribe/<scene>-<theme>.png   default, busy, done, saved, error;
+//   <out>/transcribe/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
+await capturePage("transcribe", TRANSCRIBE, captureTranscribe);
+
+async function captureTranscribe(dir) {
+  const transcribeGeometry = {};
+  for (const { scene, themes } of TRANSCRIBE_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...transcribeScenario(scene) });
+      await stageTranscribe(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") transcribeGeometry[scene] = await transcribeGeometryOf(page);
+      console.log(`today's Transcribe a file, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(transcribeGeometry, null, 2));
+}
 // With --microphone (described at the top). Also passed at 125 percent
 // beside --only-history (today-baseline.ps1), so the page's look compares
 // its boxes at 125 percent too.
