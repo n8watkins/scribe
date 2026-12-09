@@ -10,9 +10,9 @@
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
 #                                 screens, the History scenes, the
-#                                 General, Appearance and Your data scenes
-#                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History and General scenes only
+#                                 General, Appearance, Your data and Home
+#                                 scenes (gallery/web/frame-capture.mjs)
+#   <Out>\frame\today-125         the History, General and Home scenes only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -95,14 +95,14 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--home")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--home")
 
-# 125%, the History and General pages only, at Standard's 1120 x 760.
+# 125%, the History, General and Home pages only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--home")

@@ -41,8 +41,10 @@
 //
 //   <out>/home/<scene>-<theme>.png    default, no-model, fallback, warnings,
 //                                     dictating, empty;
-//   <out>/home/geometry.json          where the page's parts are, in CSS
-//                                     pixels, per scene;
+//   <out>/home/geometry.json          per scene, where the page's parts are
+//                                     in CSS pixels (`boxes`) and how many
+//                                     the look compares (`expected`), both
+//                                     from home-scenes.mjs's BOXES;
 //
 // With --general (and --update-states, whose "available" state its update
 // scene shows), also the General page in Midnight and Daylight, in each
@@ -387,7 +389,7 @@ async function captureHome(dir) {
       await stageHome(page, scene, WIDTH, HEIGHT);
       await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
-      if (theme === "midnight") homeGeometry[scene] = await homeGeometryOf(page);
+      if (theme === "midnight") homeGeometry[scene] = await homeGeometryOf(page, scene);
       console.log(`today's Home, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
     }
   }

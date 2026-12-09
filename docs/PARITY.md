@@ -236,18 +236,18 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 ## Home, behavior by behavior
 
 Every behavior of today's Home page (`DashboardView` in `views/Dashboard.tsx` with `StatusCard`, `StatsRow` and `HotkeyList` in `components/layout.tsx`, `LastTranscriptCard` and `LiveTranscriptCard` in `components/transcript.tsx`, `SetupStrip.tsx`, the data and actions in `App.tsx`, `App.css`), and what the native page does.
-Built in one pass (2026-12-08); the Windows proof and the measured comparison with today's window come in a second stage.
-"Proof" names where it is checked: "headless" is `native/tests/home.rs`, "unit" is `native/src/pages/home/tests.rs`, "pictures" is `native/tests/home_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "capture" is today's page in the same scenes (`native/gallery/web/frame-capture.mjs --home`, `home-scenes.mjs`), not yet run on Windows.
+Built in one pass (2026-12-08); the Windows proof and the measured comparison with today's window came in a second stage (2026-12-09).
+"Proof" names where it is checked: "headless" is `native/tests/home.rs`, "unit" is `native/src/pages/home/tests.rs`, "pictures" is `native/tests/home_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "capture" is today's page in the same scenes (`native/gallery/web/frame-capture.mjs --home`, `home-scenes.mjs`), "windows" is `native/scripts/home.ps1` (the release exe with real keys and mouse, read through UI Automation, on the fixture engine and once on the real one), and "look" is `home.ps1 -Look`: the default, no-model, fallback, warnings, dictating and empty scenes beside today's at 100, 125 and 150 percent, every box named in `home-scenes.mjs` (`BOXES`) within one device pixel and as many as that table counts.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
 | "Download a model to start dictating" banner with "Get a model" when no downloaded model is selected (not while the models load) | Done; the button opens Models & language | headless, pictures (`no-model`) |
-| The banner is announced (`role="alert"`) | Done: a named group and an assertive live region | headless |
+| The banner is announced (`role="alert"`) | Done: a named group and an assertive live region | headless, windows (UI Automation's LiveSetting), and on the real engine in a fresh data folder |
 | Four status cards (Status, Microphone, Model, After dictation), four a row, two a row in a window 880 px wide or less, as tall as the tallest | Done | pictures (`narrow`) |
-| The whole card is a button that opens its page (Dictation, Microphone, Models & language, Dictation); the arrow in its corner; the card's own icon hidden at every size | Done, through the window's navigation after the click | headless (mouse and keys) |
+| The whole card is a button that opens its page (Dictation, Microphone, Models & language, Dictation); the arrow in its corner; the card's own icon hidden at every size | Done, through the window's navigation after the click | headless (mouse and keys), windows (a click, Enter) |
 | A card's `title` says what it opens ("Open Microphone") | Different: the card's accessible description, with its detail; no hover tooltip drawn | headless |
 | The four cards are a section named "Current setup" (`aria-label`) | Different: no group around them; each card is a button named by its own label and value | not checked |
-| A card's detail is a status (`role="status"`): read out when it changes | Done: a polite live region | headless |
+| A card's detail is a status (`role="status"`): read out when it changes | Done: a polite live region | headless, windows |
 | Status words follow the engine ("Ready for dictation", "Capturing audio", "Transcribing locally"...) | Done, from the engine's `AppState` events | headless, unit |
 | Microphone: the saved one, else the default (or the first), cleaned of "Microphone (...)"; a green dot, amber when there is none; "-" while the list loads | Done; the list is read on a thread of its own | unit, pictures |
 | The saved microphone is gone: "Saved mic not connected" and the quiet "Make this my microphone", which saves the one in use | Done | headless, unit, pictures (`fallback`) |
@@ -258,18 +258,18 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | The GPU is probed only while GPU acceleration is off | Done, on a thread of its own (it can start a process) | unit |
 | The probe is asked again each time GPU acceleration is turned off (the engine answers from its cache after the first) | Different: once per page opening; a probe that failed is not tried again until the page opens again | unit |
 | "Turn on" fixes (GPU when a card is available, Live transcription) save that one setting; they wait while a save runs | Done; each is named "Turn on GPU" or "Turn on Live transcription" where today's are both "Turn on" | headless, unit |
-| A refused save puts the setting back and shows the error line with Refresh; the next action clears it | Done | headless, unit, pictures (`error`) |
+| A refused save puts the setting back and shows the error line with Refresh; the next action clears it | Done | headless, unit, pictures (`error`), windows (the fix by Space, Refresh by Enter) |
 | A settings change from elsewhere (another window, the tray) while a fix saves replaces the page's copy | Different: ignored while the fix saves; a saved fix brings the stored settings, so nothing is lost | unit |
 | The same change when the fix is then refused | Different: the page keeps its settings from before the change, with the fix's setting put back, until the next read (Refresh, an event, opening the page) | not checked |
 | The error line's place | Different: on the page, above the cards, as General's; today's sits under the top bar for every page | pictures (`error`) |
-| The error line is announced when it appears | Done: the kit's `InlineNotice`, an assertive live region for an error | headless |
+| The error line is announced when it appears | Done: the kit's `InlineNotice`, an assertive live region for an error | headless, windows |
 | Refresh reads the dashboard, the microphones and the models again | Done | headless |
 | Stats row: words today, dictations today, speaking speed, transcribe time, recording time, total words; six a row, three in a narrow window; a unit after a number drawn small | Done | headless, pictures |
 | Last transcript card: "Paste it again with <hotkey>", the clipboard badge (what happened to this transcript when known, else what the settings will do), the text in a scrolling box, words, length, model and date chips | Done | headless, pictures |
 | "Nothing yet" and the placeholder when there is no transcript | Done | headless, pictures (`empty`) |
-| Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up; as today's, each still says it runs until the read after it is in | headless (mouse, keys, a held Insert), unit |
+| Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up; as today's, each still says it runs until the read after it is in | headless (mouse, keys, a held Insert), unit, windows (Insert by mouse, Copy by Space, Clear by Enter, the clipboard untouched; no transcript's words in any file of the run) |
 | A page that was left and still answers (a held Insert, a queued save) | Done: only the page the window shows draws; a closed one's answer reaches the engine and is not drawn | headless |
-| The page's every call on the real engine | Done: each answers (`tests/home_engine.rs`, the engine started headless as `main` starts it); the dashboard read once took the database lock twice and hung | integration |
+| The page's every call on the real engine | Done: each answers (`tests/home_engine.rs`, the engine started headless as `main` starts it); the dashboard read once took the database lock twice and hung | integration, windows (the release exe on the engine it starts: the cards come and the window answers Windows throughout) |
 | A clipboard that could not be restored after Insert says why in the error line | Done | unit |
 | While a dictation records, stops or transcribes, the live card takes the transcript card's place: "Hearing you", the pulsing dot, the words as they come, kept scrolled to the end | Done, from the engine's `PartialTranscript` and `AppState` events; the dot fades as today's but does not grow | headless, pictures (`dictating`) |
 | The live words are announced (`aria-live="polite"`) | Done: a polite live region | headless |
@@ -283,9 +283,11 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | The page scrolls when it does not fit (below 220 px for the lower cards, 170 px in Compact) | Different: the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
 | One column below 880 px: the transcript card over the Hotkeys card | Approximate: the transcript card keeps at least three lines of text and the Hotkeys card its own height | pictures (`narrow`) |
 | The Compact window's tighter cards, cells and stats | Done | pictures (`compact`) |
-| Every control a Tab stop in page order, Space and Enter on each | Done (cards, cells, fixes, the transcript's buttons, All hotkeys) | headless (Tab, Shift+Tab, Space, Enter) |
-| The keyboard's place stays when the page changes (an event, a read) | Done: the lists are updated in place, so a focused card, cell or link keeps its element | headless (a focused fix link, an event, Enter) |
-| Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the Last transcript and Hotkeys cards are named groups | headless |
+| Every control a Tab stop in page order, Space and Enter on each | Done (cards, cells, fixes, the transcript's buttons, All hotkeys) | headless (Tab, Shift+Tab, Space, Enter), windows (the order both ways, each stop in view) |
+| The keyboard's place stays when the page changes (an event, a read) | Done: the lists are updated in place, so a focused card, cell or link keeps its element | headless (a focused fix link, an event, Enter), windows (the same with real keys) |
+| Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the Last transcript and Hotkeys cards are named groups | headless, windows |
+| The page's place and size beside today's | Measured: every box `home-scenes.mjs` names, in six scenes, at 100, 125 and 150 percent | look |
+| The page's memory | Measured with the page open, reopened five times, left and with the window closed, and once on the real engine | windows |
 | On the real engine, the hotkeys are registered by the shell | The native shell registers them only with `--hotkeys` until the switch to the native build; without it Home lists them as not working | not checked on the real engine |
 | A list of recent dictations | Not in today's Home (History has it) | |
 

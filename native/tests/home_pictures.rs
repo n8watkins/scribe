@@ -20,6 +20,14 @@
 //! Refresh with `SCRIBE_HOME_GOLDENS=1 cargo test --test home_pictures`,
 //! then look at the pictures before committing them. A failure writes the
 //! picture and a difference image to `target/home-golden-diffs`.
+//!
+//! With `SCRIBE_HOME_PICTURES=<folder>` it also writes there, for every
+//! scene today's page is pictured in, the page's boxes
+//! (`<scene>-geometry-<percent>.json`, logical px) at 100, 125 and 150
+//! percent at the window sizes of the Windows look (`scripts/home.ps1
+//! -Look`), named as `gallery/web/home-scenes.mjs` names today's: in the
+//! bundled Inter, or with `SCRIBE_HOME_FONT=system` in the shell's own font
+//! (Segoe UI on Windows, beside today's real window).
 
 use std::cell::{Cell as StdCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -128,8 +136,95 @@ fn render(window: &MinimalSoftwareWindow, (width, height): (u32, u32)) -> Pictur
     }
 }
 
+type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
+
+/// The main window open on Home in `scene` (from the fixture scene
+/// `fixture_scene`), at `size` (logical px) and `scale`, in Inter unless
+/// `system_font`.
+#[allow(clippy::too_many_arguments)]
+fn open_scene(
+    windows: &Windows,
+    advance: &dyn Fn(Duration),
+    scene: &str,
+    fixture_scene: &str,
+    theme: ThemeName,
+    scale: f32,
+    size: (u32, u32),
+    system_font: bool,
+) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
+    let state = Arc::new(ShellState::new());
+    let main = MainWindow::new(false, state.clone(), None);
+    let engine = Arc::new(FixtureHome::new(None));
+    assert!(engine.set_scene(fixture_scene), "{fixture_scene}");
+    main.use_home(engine.clone());
+    main.set_home_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
+    if scene == "dictating" {
+        // The engine records (the shell's state, which the top bar shows as
+        // Stop and Discard when the window opens).
+        state.apply(&CoreEvent::AppState(AppStateSnapshot {
+            status: AppStatus::Recording,
+            error: None,
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+        }));
+    }
+    main.open_without_focus().unwrap();
+    let window = windows.borrow_mut().pop().expect("the window's adapter");
+    let ui = main.window().unwrap();
+    let t = ui.global::<Theme>();
+    t.set_name(theme);
+    if !system_font {
+        t.set_font_family("Inter".into());
+        t.set_ascent(1984.0 / 2048.0);
+        t.set_descent(494.0 / 2048.0);
+        t.set_static_weights(false);
+        t.set_mono_family("DejaVu Sans Mono".into());
+        t.set_mono_ascent(1901.0 / 2048.0);
+        t.set_mono_descent(483.0 / 2048.0);
+    }
+    window.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    window.set_size(PhysicalSize::new(
+        (size.0 as f32 * scale).round() as u32,
+        (size.1 as f32 * scale).round() as u32,
+    ));
+    let page = main.home().expect("Home is the first page");
+    let settle = || {
+        page.wait_idle();
+        show::show(&ui, &page.model());
+        advance(Duration::from_secs(1));
+    };
+    settle();
+    match scene {
+        "dictating" => {
+            // The dictation's words, through the shell's state as the
+            // engine's events arrive.
+            state.apply(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
+                session_id: "s1".into(),
+                text: LIVE_TEXT.into(),
+                segments: 1,
+                finalized: false,
+            }));
+            settle();
+        }
+        "error" => {
+            engine.fail_next("set", "The settings could not be saved.");
+            page.fix_cell("live");
+            settle();
+        }
+        _ => {}
+    }
+    // After the window took its size (which sets the scale itself): the
+    // borders as whole device pixels, as the shell draws them.
+    if scale != 1.0 {
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+    }
+    (main, window)
+}
+
 fn draw_all() -> Vec<(String, Picture)> {
-    let windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>> = Rc::default();
+    let windows: Windows = Rc::default();
     let clock: Rc<StdCell<Duration>> = Rc::default();
     slint::platform::set_platform(Box::new(Headless {
         windows: windows.clone(),
@@ -150,61 +245,16 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("daylight", ThemeName::Daylight),
     ] {
         for (scene, fixture_scene, size) in SCENES {
-            let state = Arc::new(ShellState::new());
-            let main = MainWindow::new(false, state.clone(), None);
-            let engine = Arc::new(FixtureHome::new(None));
-            assert!(engine.set_scene(fixture_scene), "{fixture_scene}");
-            main.use_home(engine.clone());
-            main.set_home_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
-            if scene == "dictating" {
-                // The engine records (the shell's state, which the top bar
-                // shows as Stop and Discard when the window opens).
-                state.apply(&CoreEvent::AppState(AppStateSnapshot {
-                    status: AppStatus::Recording,
-                    error: None,
-                    updated_at: chrono::DateTime::UNIX_EPOCH,
-                }));
-            }
-            main.open_without_focus().unwrap();
-            let window = windows.borrow_mut().pop().expect("the window's adapter");
-            let ui = main.window().unwrap();
-            let t = ui.global::<Theme>();
-            t.set_name(theme);
-            t.set_font_family("Inter".into());
-            t.set_ascent(1984.0 / 2048.0);
-            t.set_descent(494.0 / 2048.0);
-            t.set_static_weights(false);
-            t.set_mono_family("DejaVu Sans Mono".into());
-            t.set_mono_ascent(1901.0 / 2048.0);
-            t.set_mono_descent(483.0 / 2048.0);
-            window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
-            window.set_size(PhysicalSize::new(size.0, size.1));
-            let page = main.home().expect("Home is the first page");
-            let settle = || {
-                page.wait_idle();
-                show::show(&ui, &page.model());
-                advance(Duration::from_secs(1));
-            };
-            settle();
-            match scene {
-                "dictating" => {
-                    // The dictation's words, through the shell's state as
-                    // the engine's events arrive.
-                    state.apply(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
-                        session_id: "s1".into(),
-                        text: LIVE_TEXT.into(),
-                        segments: 1,
-                        finalized: false,
-                    }));
-                    settle();
-                }
-                "error" => {
-                    engine.fail_next("set", "The settings could not be saved.");
-                    page.fix_cell("live");
-                    settle();
-                }
-                _ => {}
-            }
+            let (main, window) = open_scene(
+                &windows,
+                &advance,
+                scene,
+                fixture_scene,
+                theme,
+                1.0,
+                size,
+                false,
+            );
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
@@ -212,7 +262,167 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
+    // The boxes of every scene today's page is pictured in, at each scale of
+    // the Windows look, at the window size the look uses there.
+    if let Some(folder) = std::env::var_os("SCRIBE_HOME_PICTURES") {
+        let system_font = std::env::var("SCRIBE_HOME_FONT").is_ok_and(|f| f == "system");
+        for (scale, size) in LOOK_SCALES {
+            for scene in LOOK_SCENES {
+                let (main, _window) = open_scene(
+                    &windows,
+                    &advance,
+                    scene,
+                    scene,
+                    ThemeName::Midnight,
+                    scale,
+                    size,
+                    system_font,
+                );
+                write_geometry(
+                    &main.window().unwrap(),
+                    &Path::new(&folder).join(format!(
+                        "{scene}-geometry-{}.json",
+                        (scale * 100.0).round() as u32
+                    )),
+                );
+                main.close();
+                advance(Duration::from_millis(50));
+            }
+        }
+    }
     pictures
+}
+
+/// The scenes today's page is pictured in (`gallery/web/home-scenes.mjs`).
+const LOOK_SCENES: [&str; 6] = [
+    "default",
+    "no-model",
+    "fallback",
+    "warnings",
+    "dictating",
+    "empty",
+];
+
+/// The scales of the Windows look and the window size at each, as
+/// `native-proofs.yml` runs `scripts/home.ps1 -Look` (and
+/// `scripts/today-baseline.ps1` pictures today's page).
+const LOOK_SCALES: [(f32, (u32, u32)); 3] =
+    [(1.0, (1120, 760)), (1.25, (1120, 760)), (1.5, (960, 660))];
+
+/// Where the page's parts are (logical px from the window's corner), under
+/// the names `gallery/web/home-scenes.mjs` (`BOXES`) gives today's side of
+/// each: the look compares them by name and counts them from that table.
+fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use scribe_native::ui::HomeData;
+    use slint::Model;
+
+    let boxed = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        [p.x, p.y, s.width, s.height]
+    };
+    // Every element of a type, top to bottom and left to right.
+    let all = |kind: &str| {
+        let mut found: Vec<[f32; 4]> = ElementHandle::find_by_element_type_name(ui, kind)
+            .map(|e| boxed(&e))
+            .filter(|b| b[2] > 0.0 && b[3] > 0.0)
+            .collect();
+        found.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+        found
+    };
+    let named = |label: &str, role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .find(|e| e.accessible_role() == Some(role))
+            .map(|e| boxed(&e))
+    };
+    let inside = |b: &[f32; 4], outer: &[f32; 4]| {
+        b[0] >= outer[0]
+            && b[1] >= outer[1]
+            && b[0] + b[2] <= outer[0] + outer[2] + 0.01
+            && b[1] + b[3] <= outer[1] + outer[3] + 0.01
+    };
+    let data = ui.global::<HomeData>();
+    let mut found = serde_json::Map::new();
+    let mut put = |key: String, b: [f32; 4]| {
+        found.insert(key, serde_json::json!(b));
+    };
+
+    if data.get_banner()
+        && let Some(b) = named(
+            "Download a model to start dictating",
+            AccessibleRole::Groupbox,
+        )
+    {
+        put("banner".into(), b);
+    }
+    for (i, b) in all("StatusTile").into_iter().enumerate() {
+        put(format!("card {i}"), b);
+    }
+    for (i, card) in data.get_cards().iter().enumerate() {
+        if !card.quiet.is_empty()
+            && let Some(b) = named(&card.quiet, AccessibleRole::Button)
+        {
+            put(format!("quiet {i}"), b);
+        }
+    }
+    if let Some(b) = named("Dictation setup", AccessibleRole::Groupbox) {
+        put("strip".into(), b);
+    }
+    let cells = all("SetupCell");
+    for (i, b) in cells.iter().enumerate() {
+        put(format!("cell {i}"), *b);
+    }
+    for (i, cell) in data.get_cells().iter().enumerate() {
+        if !cell.fix.is_empty()
+            && let Some(b) = named(
+                &format!("{} {}", cell.fix, cell.label),
+                AccessibleRole::Button,
+            )
+        {
+            put(format!("fix {i}"), b);
+        }
+    }
+    if let Some(b) = named("Your stats", AccessibleRole::Groupbox) {
+        put("stats".into(), b);
+    }
+    for (i, b) in all("StatItem").into_iter().enumerate() {
+        put(format!("stat {i}"), b);
+    }
+    let buffer = all("LastCard").into_iter().chain(all("LiveCard")).next();
+    if let Some(buffer) = buffer {
+        put("buffer".into(), buffer);
+        if let Some(text) = all("TextBox").into_iter().next() {
+            put("text".into(), text);
+        }
+        if data.get_has_last() && !data.get_live() {
+            for (i, b) in all("Chip").into_iter().enumerate() {
+                put(format!("chip {i}"), b);
+            }
+        }
+        if !data.get_live() {
+            let buttons: Vec<[f32; 4]> = all("IconButton")
+                .into_iter()
+                .filter(|b| inside(b, &buffer))
+                .collect();
+            for (i, b) in buttons.into_iter().enumerate() {
+                put(format!("button {i}"), b);
+            }
+        }
+    }
+    if let Some(b) = all("HotkeysCard").into_iter().next() {
+        put("hotkeys".into(), b);
+    }
+    for (i, hotkey) in data.get_hotkeys().iter().enumerate() {
+        let mut label = format!("{}: {}", hotkey.label, hotkey.keys);
+        if hotkey.failed {
+            label = format!("{label}. {}", hotkey.tip);
+        }
+        if let Some(b) = named(&label, AccessibleRole::Text) {
+            put(format!("hotkey {i}"), b);
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

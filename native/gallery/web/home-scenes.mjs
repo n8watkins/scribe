@@ -83,28 +83,63 @@ export async function stage(page, scene, width, height) {
   );
 }
 
-// Where the page's parts are, in CSS pixels.
-export async function geometry(page) {
-  return page.evaluate(() => {
-    const box = (el) => {
-      if (!el) return null;
+// Every box the Windows look compares (scripts/home.ps1 -Look), in one
+// table: its name, which the native side's boxes also carry
+// (native/tests/home_pictures.rs, `write_geometry`), today's element (the
+// nth match of `selector`, then `inner` inside it), and the scenes that show
+// it (`only`), or those that do not (`not`). How many boxes a scene
+// compares is counted from here alone, and written beside its boxes.
+const box = (name, selector, { nth = 0, inner = null, only = null, not = [] } = {}) => ({
+  name,
+  selector,
+  nth,
+  inner,
+  only,
+  not,
+});
+const many = (prefix, selector, count, options = {}) =>
+  Array.from({ length: count }, (_, i) => box(`${prefix} ${i}`, selector, { ...options, nth: i }));
+
+export const BOXES = [
+  box("banner", "main .setup-banner", { only: ["no-model"] }),
+  ...many("card", "main .status-card", 4),
+  // The Microphone card's "Make this my microphone".
+  box("quiet 1", "main .status-card-quiet", { only: ["fallback"] }),
+  box("strip", "main .setup-strip"),
+  ...many("cell", "main .setup-strip .setup-cell", 5),
+  // "Turn on" under GPU and under Live transcription.
+  box("fix 0", "main .setup-strip .setup-cell", { nth: 0, inner: ".setup-cell-quiet", only: ["warnings"] }),
+  box("fix 4", "main .setup-strip .setup-cell", { nth: 4, inner: ".setup-cell-quiet", only: ["warnings"] }),
+  box("stats", "main .stats-row"),
+  ...many("stat", "main .stats-row > *", 6),
+  box("buffer", "main .buffer-card"),
+  box("text", "main .buffer-preview"),
+  ...many("chip", "main .metadata-row span", 4, { not: ["empty", "dictating"] }),
+  ...many("button", "main .buffer-card .button-row button", 3, { not: ["dictating"] }),
+  box("hotkeys", "main .main-grid > .panel-card"),
+  ...many("hotkey", "main .main-grid > .panel-card .hotkey-row", 6),
+];
+
+// Whether `scene` shows the box `b`.
+export function shows(b, scene) {
+  return (b.only ? b.only.includes(scene) : true) && !b.not.includes(scene);
+}
+
+// The boxes of `scene` that today's page has, in CSS pixels, by name, and
+// how many the table says the scene shows (`expected`): a box the page does
+// not draw is left out here and counted missing by the look.
+export async function geometry(page, scene) {
+  const wanted = BOXES.filter((b) => shows(b, scene));
+  const boxes = await page.evaluate((wanted) => {
+    const found = {};
+    for (const b of wanted) {
+      let el = document.querySelectorAll(b.selector)[b.nth] ?? null;
+      if (el && b.inner) el = el.querySelector(b.inner);
+      if (!el) continue;
       const r = el.getBoundingClientRect();
-      return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
-    };
-    const all = (sel) => [...document.querySelectorAll(sel)].map(box);
-    return {
-      banner: box(document.querySelector("main .setup-banner")),
-      cards: all("main .status-card"),
-      strip: box(document.querySelector("main .setup-strip")),
-      cells: all("main .setup-strip .setup-cell"),
-      stats: box(document.querySelector("main .stats-row")),
-      statItems: all("main .stats-row > *"),
-      buffer: box(document.querySelector("main .buffer-card")),
-      text: box(document.querySelector("main .buffer-preview")),
-      chips: all("main .metadata-row span"),
-      buttons: all("main .buffer-card .button-row button"),
-      hotkeys: box(document.querySelector("main .main-grid > .panel-card")),
-      hotkeyRows: all("main .main-grid > .panel-card .hotkey-row"),
-    };
-  });
+      found[b.name] = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
+    }
+    return found;
+  }, wanted);
+  return { expected: wanted.length, boxes };
 }

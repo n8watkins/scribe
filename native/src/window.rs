@@ -21,11 +21,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
     core::CoreCell,
     dictation_worker::{self, Intent},
     error::CommandError,
     events::CoreEvent,
     host::no_main_window,
+    incremental::PartialTranscriptEvent,
     settings::{AppSettings, CustomTheme},
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -88,8 +90,11 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `general-flip <setting key> on|off`; for the Appearance page
 /// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
-/// Home page `home <scene>` (a scene [`FixtureHome`] knows) and `home-fail
-/// <command> <message>` (its next such command fails); for the
+/// Home page `home <scene>` (a scene [`FixtureHome`] knows), `home-fail
+/// <command> <message>` (its next such command fails), `home-words <n>`
+/// (the custom words become "Scribe" n times, and the open page hears an
+/// engine event, so it reads again) and `home-live` (the open page hears
+/// the fixture's dictation words); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
@@ -1885,6 +1890,38 @@ impl Inner {
                 ("home-fail", [call, words @ ..]) => match self.home_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(call, &words.join(" ")),
                     None => log::warn!("Proof run: the Home page has not opened yet"),
+                },
+                ("home-words", [count]) => {
+                    // A change the page did not make, and the event after
+                    // it: the read it brings changes the Custom words cell
+                    // while the keyboard is elsewhere on the page.
+                    let count = count.parse::<usize>().unwrap_or(0);
+                    match self.home_fixture.borrow().as_ref() {
+                        Some(fixture) => fixture.edit(|state| {
+                            state.settings.vocabulary_prompt = "Scribe ".repeat(count)
+                        }),
+                        None => log::warn!("Proof run: the Home page has not opened yet"),
+                    }
+                    if let Some(page) = self.home.borrow().clone() {
+                        page.on_event(&CoreEvent::AppState(AppStateSnapshot {
+                            status: AppStatus::Idle,
+                            error: None,
+                            updated_at: chrono::Utc::now(),
+                        }));
+                    }
+                }
+                ("home-live", []) => match self.home.borrow().clone() {
+                    // The words of a dictation in progress, as the engine's
+                    // events bring them (the fixture's invented words).
+                    Some(page) => {
+                        page.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
+                            session_id: "proof".into(),
+                            text: pages::home::fixtures::LIVE_TEXT.into(),
+                            segments: 1,
+                            finalized: false,
+                        }))
+                    }
+                    None => log::warn!("Proof run: the Home page is not open"),
                 },
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),

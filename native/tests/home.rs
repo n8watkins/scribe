@@ -440,4 +440,35 @@ fn the_home_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(!main.is_open());
     assert!(main.home().is_none());
+
+    // ---- a proof run's requests (`--frame-proof`, scripts/home.ps1) ----
+    let dir = tempfile::tempdir().unwrap();
+    let proof = MainWindow::new(true, Arc::new(ShellState::new()), Some(dir.path().into()));
+    proof.open_without_focus().unwrap();
+    let ui = proof.window().unwrap();
+    pump(&proof);
+    let request = |line: &str| {
+        std::fs::write(dir.path().join(scribe_native::window::REQUEST_FILE), line).unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(250));
+        slint::platform::update_timers_and_animations();
+        pump(&proof);
+    };
+    request("home warnings");
+    button(&ui, "Custom words: 489 / 450");
+    // Another window changes the custom words, and an event follows: the
+    // page reads again, and the cell says so.
+    request("home-words 10");
+    button(&ui, "Custom words: 69 / 450");
+    request("home dictating");
+    request("home-live");
+    assert!(says(&ui, scribe_native::pages::home::fixtures::LIVE_TEXT));
+    let journal =
+        std::fs::read_to_string(dir.path().join(scribe_native::window::HOME_CALLS_FILE)).unwrap();
+    assert!(journal.lines().any(|l| l == "dashboard"), "{journal}");
+    assert!(
+        !journal.contains(LAST_TEXT) && !journal.contains("ferns"),
+        "the journal holds no transcript's words: {journal}"
+    );
+    proof.close();
+    pump(&proof);
 }
