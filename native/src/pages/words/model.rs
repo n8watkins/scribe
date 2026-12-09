@@ -23,14 +23,11 @@ use super::engine::{PAUSE_MAX_MS, PAUSE_MIN_MS, Patch, WordsSettings};
 const PREVIEW_ROWS: usize = 50;
 const PREVIEW_ERRORS: usize = 5;
 
-/// Today's `commandErrorMessage` for the page's commands: the message, or
-/// the code when there is none.
+/// Today's `commandErrorMessage` for the page's commands (`Replacements.tsx`
+/// and the settings saves in `App.tsx`): a mapped code's friendly sentence,
+/// else the message, else the code.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// The filler list as the field shows it (`settings.fillerWords.join(", ")`).

@@ -104,13 +104,44 @@ impl WordsWorker {
     }
 }
 
+/// What an engine call answers, and what it answers instead when it panics.
+trait Answer {
+    fn panicked() -> Self;
+}
+
+/// The refusal a panicked engine call becomes.
+fn panicked_error() -> scribe_core::error::CommandError {
+    scribe_core::error::CommandError::new("engine_panicked", "Something went wrong.")
+}
+
+impl<X> Answer for Result<X, scribe_core::error::CommandError> {
+    fn panicked() -> Self {
+        Err(panicked_error())
+    }
+}
+
+/// A save's answer and the settings read again after a refusal.
+impl<X, Y> Answer for (Result<X, scribe_core::error::CommandError>, Option<Y>) {
+    fn panicked() -> Self {
+        (Err(panicked_error()), None)
+    }
+}
+
+impl Answer for () {
+    fn panicked() -> Self {}
+}
+
 fn start_worker() -> Option<mpsc::Sender<Job>> {
     let (send, receive) = mpsc::channel::<Job>();
     let spawned = std::thread::Builder::new()
         .name("words".into())
         .spawn(move || {
+            // A job that panics ends only itself: the jobs queued behind it
+            // (an earlier opening's close-save among them) still run here.
             for job in receive {
-                job();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                    log::error!("A job on the Words page's thread panicked");
+                }
             }
         });
     match spawned {
@@ -211,7 +242,9 @@ impl WordsController {
     /// even when the page has closed by then: a save or an edit the page
     /// showed as done is never dropped. `then` hands the answer to the page
     /// while it is open.
-    fn act<T: 'static>(
+    /// A `call` that panics answers [`Answer::panicked`], a refusal, so the
+    /// page ends what it started (a save is no longer "saving").
+    fn act<T: Answer + 'static>(
         &self,
         call: impl FnOnce(&dyn WordsEngine) -> T + Send + 'static,
         then: impl FnOnce(&WordsController, T) + Send + 'static,
@@ -219,7 +252,12 @@ impl WordsController {
         let engine = self.inner.engine.clone();
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         self.send(Box::new(move || {
-            let answer = call(engine.as_ref());
+            let answer =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(engine.as_ref())))
+                    .unwrap_or_else(|_| {
+                        log::error!("An engine call on the Words page panicked");
+                        T::panicked()
+                    });
             if let Some(inner) = weak.upgrade() {
                 then(&WordsController { inner }, answer);
             }

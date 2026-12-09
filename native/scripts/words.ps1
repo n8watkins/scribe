@@ -142,6 +142,15 @@ function Fresh-Words($h, [string]$scene = "default") {
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 
 # ---- the proofs ------------------------------------------------------------------
+# What Keep what fits saves from the busy scene's words: the same text as
+# `fixtures::LONG_HINT_KEPT`, which a unit test holds to the engine's trim
+# and to this line.
+$LONG_HINT_KEPT = "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini"
+# The Tab order's first stops, as today's page has them; the names check
+# also requires each of them among the controls it read.
+$WANT_STOPS = @("Edit 'Custom words'", "Button 'Write it as a sentence'", "Button 'More about Remove filler words'", "Button 'Remove filler words'", "Button 'More about Filler words'",
+  "Edit 'Filler words, comma-separated'", "Button 'Advanced'", "Button 'Open file'", "Button 'Copy all'", "Button 'Format'",
+  "Edit 'Heard'", "Edit 'Written'", "Edit 'Find a replacement'", "Button 'Remove nate builds'")
 function Run-Proofs {
   Start-Shell "words"
   $h = Wait-Window; Start-Sleep -Seconds 3
@@ -158,8 +167,15 @@ function Run-Proofs {
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
-    $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ListItem", "List") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($nameless.Count -eq 0)) "$(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
+    # None nameless proves nothing unless the controls were read at all:
+    # every control the Tab order names must be among them, so a tree UI
+    # Automation could not read fails instead of passing empty.
+    $controls = New-Object System.Collections.ArrayList
+    $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ListItem", "List")) { [void]$controls.Add($e.Current.Name); if (-not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } } catch {} })
+    $wantNames = @($WANT_STOPS | ForEach-Object { ($_ -split " ", 2)[1].Trim("'") })
+    $missing = @($wantNames | Where-Object { $controls -notcontains $_ })
+    $read = $controls.Count -ge $WANT_STOPS.Count -and $missing.Count -eq 0
+    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($read -and $nameless.Count -eq 0)) "controls read: $($controls.Count) (at least $($WANT_STOPS.Count)); of the Tab order's $($wantNames.Count) not read: $(if ($missing.Count) { $missing -join ', ' } else { 'none' }); $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" {
@@ -174,9 +190,7 @@ function Run-Proofs {
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
       if (-not (Inside $r $page)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
-    $want = @("Edit 'Custom words'", "Button 'Write it as a sentence'", "Button 'More about Remove filler words'", "Button 'Remove filler words'", "Button 'More about Filler words'",
-      "Edit 'Filler words, comma-separated'", "Button 'Advanced'", "Button 'Open file'", "Button 'Copy all'", "Button 'Format'",
-      "Edit 'Heard'", "Edit 'Written'", "Edit 'Find a replacement'", "Button 'Remove nate builds'")
+    $want = $WANT_STOPS
     $head = @($stops | Select-Object -First $want.Count)
     $removes = @($stops | Where-Object { $_ -like "Button 'Remove *'" -and $_ -ne "Button 'Remove filler words'" }).Count
     # The switch may be a check box to UI Automation: compare by name.
@@ -207,7 +221,8 @@ function Run-Proofs {
     $keep = Btn $h "Keep what fits"
     # From the words, two Tabs: Write it as a sentence, then Keep what fits.
     Click-El (Edit-Of $h "Custom words"); Press "Tab"; Press "Tab"; $f = Focused; $m = Mark; Press "Enter"
-    $kept = Heard-Like "set vocabularyPrompt=*" $m
+    # Exactly the trimmed words (fixtures::LONG_HINT_KEPT), not any save.
+    $kept = Heard ('set vocabularyPrompt="' + $LONG_HINT_KEPT + '"') $m
     Check "W" "sentence" "Write it as a sentence by mouse, Keep what fits by keyboard" (Verdict ($sentence -and [bool]$keep -and $warned -and $kept -and $f.name -eq "Keep what fits")) "the sentence saved: $sentence; over the limit the warning shows: $warned and Keep what fits: $([bool]$keep); keyboard reached $(Short $f) and Enter saved: $kept"
   }
 

@@ -841,3 +841,195 @@ fn every_scene_exists_and_is_written_for_today() {
         scribe_core::models::PARAKEET_V3_ID
     );
 }
+
+/// The busy scene's Keep what fits saves `LONG_HINT_KEPT`, the engine's own
+/// trim; the Windows proof requires exactly that save, so its copy of the
+/// text must be the same.
+#[test]
+fn keep_what_fits_on_the_busy_scene_saves_the_proofs_text() {
+    use scribe_core::prompt_budget::{HINT_CHAR_LIMIT, trim_hint_to_chars};
+    assert_eq!(
+        trim_hint_to_chars(fixtures::LONG_HINT, HINT_CHAR_LIMIT),
+        fixtures::LONG_HINT_KEPT
+    );
+    let proof = include_str!("../../../scripts/words.ps1");
+    assert!(
+        proof.contains(&format!(
+            "$LONG_HINT_KEPT = \"{}\"",
+            fixtures::LONG_HINT_KEPT
+        )),
+        "words.ps1's $LONG_HINT_KEPT differs from fixtures::LONG_HINT_KEPT"
+    );
+    let engine = Arc::new(FixtureWords::new(None));
+    engine.set_scene(&fixtures::scene("busy").unwrap());
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    page.keep_what_fits();
+    page.wait_idle();
+    assert_eq!(engine.stored().vocabulary, fixtures::LONG_HINT_KEPT);
+}
+
+/// The page's error texts are today's `commandErrorMessage`: a mapped code
+/// shows its friendly sentence, anything else its message.
+#[test]
+fn errors_show_todays_friendly_texts() {
+    let mapped = CommandError::new("recording_failed", "raw engine text");
+    assert_eq!(
+        super::model::error_text(&mapped),
+        crate::friendly_error::friendly_message(&mapped)
+    );
+    assert_ne!(super::model::error_text(&mapped), "raw engine text");
+    let plain = CommandError::new("fixture_failure", "The settings could not be saved.");
+    assert_eq!(
+        super::model::error_text(&plain),
+        "The settings could not be saved."
+    );
+}
+
+/// The fixture engine as the proofs use it, with one call that panics.
+struct PanicsOnce {
+    inner: FixtureWords,
+    next: std::sync::atomic::AtomicBool,
+}
+
+impl PanicsOnce {
+    fn check(&self) {
+        if self.next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            panic!("a test engine's call panicked");
+        }
+    }
+}
+
+impl super::engine::WordsEngine for PanicsOnce {
+    fn settings(&self) -> Result<WordsSettings, CommandError> {
+        self.inner.settings()
+    }
+    fn patch(&self, patch: &Patch) -> Result<WordsSettings, CommandError> {
+        self.check();
+        self.inner.patch(patch)
+    }
+    fn replacements(&self) -> Result<ReplacementsInfo, CommandError> {
+        self.inner.replacements()
+    }
+    fn add(
+        &self,
+        rows: &[TextReplacement],
+    ) -> Result<scribe_core::replacements_file::AddReport, CommandError> {
+        self.inner.add(rows)
+    }
+    fn remove(&self, row: &TextReplacement) -> Result<ReplacementsInfo, CommandError> {
+        self.inner.remove(row)
+    }
+    fn open_file(&self) -> Result<(), CommandError> {
+        self.inner.open_file()
+    }
+    fn open_guide(&self) -> Result<(), CommandError> {
+        self.inner.open_guide()
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.inner.copy_text(text)
+    }
+    fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError> {
+        self.inner.pick_list_file(parent)
+    }
+}
+
+/// A save whose engine call panics ends as a refused save (the page is not
+/// left "saving"), the calls queued behind it still run, and the page saves
+/// again afterwards.
+#[test]
+fn a_panicking_engine_call_leaves_the_page_usable() {
+    let engine = Arc::new(PanicsOnce {
+        inner: FixtureWords::new(None),
+        next: std::sync::atomic::AtomicBool::new(false),
+    });
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    engine.next.store(true, std::sync::atomic::Ordering::SeqCst);
+    page.flip_filler(true);
+    page.remove(row("clawed", "Claude"));
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.saving, "the page is not left saving");
+    assert!(!model.settings.filler_on, "the panicked save goes back");
+    assert!(model.error.is_some(), "and says it was not saved");
+    assert!(
+        engine
+            .inner
+            .calls()
+            .contains(&"remove clawed -> Claude".to_string()),
+        "the call queued behind it ran"
+    );
+    page.flip_filler(true);
+    page.wait_idle();
+    assert!(engine.inner.stored().filler_on, "the page saves again");
+    assert!(!page.model().saving);
+}
+
+/// A job that panics on the window's Words thread does not end it: the
+/// jobs queued behind it, an earlier opening's close-save among them, run on
+/// the same thread.
+#[test]
+fn a_panicking_job_does_not_end_the_words_thread() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let worker = super::WordsWorker::default();
+    let first = WordsController::keeping(engine.clone(), worker.clone());
+    first.start();
+    first.wait_idle();
+    let (send, receive) = std::sync::mpsc::channel();
+    let before = send.clone();
+    first.send(Box::new(move || {
+        let _ = before.send(std::thread::current().id());
+    }));
+    first.send(Box::new(|| panic!("a job panicked")));
+    first.edit_vocabulary("saved after the panic");
+    first.close();
+    drop(first);
+    let second = WordsController::keeping(engine.clone(), worker);
+    second.send(Box::new(move || {
+        let _ = send.send(std::thread::current().id());
+    }));
+    second.wait_idle();
+    let wait = std::time::Duration::from_secs(10);
+    let (a, b) = (
+        receive.recv_timeout(wait).unwrap(),
+        receive.recv_timeout(wait).unwrap(),
+    );
+    assert_eq!(a, b, "the same thread runs on");
+    assert_eq!(engine.stored().vocabulary, "saved after the panic");
+}
+
+/// The journal is written whole line by whole line, though several threads
+/// (the page's, the picker's, Copy all's) record at once.
+#[test]
+fn the_journal_keeps_every_call_on_a_line_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("words-calls.txt");
+    let engine = Arc::new(FixtureWords::new(Some(journal.clone())));
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    super::engine::WordsEngine::copy_text(engine.as_ref(), &format!("t{t} n{i}"))
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let text = std::fs::read_to_string(&journal).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1600);
+    for line in lines {
+        let ok = line
+            .strip_prefix("copy t")
+            .and_then(|rest| rest.split_once(" n"))
+            .is_some_and(|(t, i)| t.parse::<u8>().is_ok() && i.parse::<u16>().is_ok());
+        assert!(ok, "a broken journal line: {line:?}");
+    }
+}
