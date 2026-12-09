@@ -18,9 +18,11 @@ import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
 import { AppearancePage, AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField } from "appearance.slint";
 export { AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField }
+import { GitHubBackupPage, GitHubBackupData } from "github_backup.slint";
+export { GitHubBackupData }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance }
+export enum PageKind { none, history, general, appearance, github-backup }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -51,6 +53,12 @@ export component PageHost {
         narrow: root.narrow;
         window-width: root.window-width;
         window-height: root.window-height;
+    }
+    if root.kind == PageKind.github-backup: GitHubBackupPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
     }
 }
 

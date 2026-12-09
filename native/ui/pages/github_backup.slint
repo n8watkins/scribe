@@ -1,0 +1,591 @@
+// The GitHub backup page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `GitHubBackupPage` (app/src/views/pages.tsx), `SyncView part="github"`
+// (views/Sync.tsx, sync.css) in a two-column `.view-grid.align-start`,
+// built from the kit.
+//
+// Until an account is connected, the "Connection" card is alone and takes
+// the whole row (`span-2`). Once connected, "What to back up" sits beside it
+// (each card its own height, `align-start`) and "Backup status" takes the
+// next row. The result and error lines of the GitHub actions take the next
+// cells, 2 px up (`.sync-status-line`). A window 880 px wide or less puts
+// everything in one column. When it does not fit, the page scrolls with
+// today's bar in the frame's 10 px gutter.
+//
+// The page draws what `GitHubBackupData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/github_backup/show.rs`, `window.rs`) fills it. No token is
+// ever in it.
+import {
+    Theme, IconName, Card, SettingRow, SettingBlock, Toggle, InlineNotice, NoticeKind, Button,
+    ButtonKind, Label, WrapLabel, ScrollArea, Icon, Badge, BadgeKind, StatusDot, DotKind, TextField,
+} from "../kit/kit.slint";
+
+export global GitHubBackupData {
+    // `github_status` has answered: connected (a token is stored), or this
+    // build cannot connect at all (`configured === false`).
+    in property <bool> connected;
+    in property <bool> unconfigured;
+    // A sign-in, a disconnect or a backup is running (`busy`).
+    in property <bool> busy;
+    // A sign-in waits for the user: the code to enter and where.
+    in property <bool> signing-in;
+    in property <string> user-code;
+    in property <string> verification-uri;
+    // The connected account's name.
+    in property <string> account;
+    // The stored repository; the field shows it again whenever it changes.
+    in property <string> repo;
+    // The backup switches. A switch sets its own value when used (at once,
+    // as today's); a refused save sets it back from Rust.
+    in-out property <bool> notes;
+    in-out property <bool> all-transcripts;
+    in property <bool> repo-valid;
+    in property <bool> backup-selected;
+    // "Sync now" can be pressed.
+    in property <bool> can-sync;
+    // The field and the switches wait (`savingSettings || busy`).
+    in property <bool> controls-wait;
+    // "Backup status": its three lines, the last attempt's error.
+    in property <string> readiness;
+    in property <bool> ready;
+    in property <string> coverage;
+    in property <string> activity;
+    in property <bool> activity-failed;
+    in property <string> activity-error;
+    // The last GitHub action's result and error (`notice`, `error`).
+    in property <string> notice;
+    in property <string> error;
+    // The window's error line (today's `saveError`), with Refresh.
+    in property <string> save-error;
+
+    callback connect();
+    callback cancel-sign-in();
+    callback disconnect();
+    // The repository field lost the focus with this in it.
+    callback repo-left(string);
+    callback notes-changed(bool);
+    callback all-transcripts-changed(bool);
+    callback sync-now();
+    callback retry();
+}
+
+// A card's line of help (`p.muted.vocab-hint`: 13 px, muted).
+component Hint inherits WrapLabel {
+    font-size: 13px;
+    color: Theme.p.text-muted;
+}
+
+// `.sync-destination-head`: the GitHub chip, the destination's name and
+// line, and the connection's state at the right; the state goes under them,
+// 10 px down, when the three do not fit (`flex-wrap`, the words' basis
+// 200 px). Placed by hand: a layout measures a text's height at its
+// preferred width, not at the width it is given.
+component DestinationHead {
+    property <length> state-width: state.preferred-width;
+    property <bool> one-row: root.width >= 34px + 12px + 200px + 12px + root.state-width;
+    property <length> meta-width: root.one-row ? root.width - 34px - 24px - root.state-width : root.width - 34px - 12px;
+    property <length> meta-height: name.height + 2px + line.height;
+    property <length> band: max(34px, root.meta-height);
+    min-height: root.one-row ? root.band : root.band + 10px + state.preferred-height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    Rectangle {
+        x: 0;
+        y: (root.band -self.height) / 2;
+        width: 34px;
+        height: 34px;
+        border-radius: 8px;
+        border-width: Theme.hairline;
+        border-color: Theme.p.accent-soft;
+        background: Theme.p.accent-glow;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: IconName.git-branch;
+            size: 18px;
+            colorize: Theme.p.accent-bright;
+        }
+    }
+    name := Label {
+        x: 34px + 12px;
+        y: (root.band -root.meta-height) / 2;
+        width: root.meta-width;
+        text: "GitHub";
+        font-size: 13px;
+        font-weight: Theme.weight-button;
+        color: Theme.p.text;
+    }
+    line := WrapLabel {
+        x: 34px + 12px;
+        y: name.y + name.height + 2px;
+        width: root.meta-width;
+        height: self.preferred-height;
+        text: "Back up your notes as dated Markdown to a private GitHub repo.";
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: Theme.p.text-faint;
+    }
+    state := HorizontalLayout {
+        x: root.one-row ? root.width - self.width : 0px;
+        y: root.one-row ? (root.band -self.height) / 2 : root.band + 10px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: 6px;
+        if GitHubBackupData.unconfigured: Badge {
+            text: "Unavailable";
+            kind: BadgeKind.error;
+            icon: IconName.cloud-off;
+        }
+        if !GitHubBackupData.unconfigured && GitHubBackupData.connected: VerticalLayout {
+            alignment: center;
+            StatusDot {
+                kind: DotKind.success;
+            }
+        }
+        if !GitHubBackupData.unconfigured && GitHubBackupData.connected: Badge {
+            text: "Connected";
+            kind: BadgeKind.ready;
+        }
+        if !GitHubBackupData.unconfigured && !GitHubBackupData.connected: Badge {
+            text: "Not connected";
+            kind: BadgeKind.idle;
+        }
+    }
+}
+
+// The sign-in waiting for the user (`.sync-device-flow`): where to go and
+// the code, one under the other, and Cancel.
+component DeviceFlow {
+    VerticalLayout {
+        alignment: start;
+        HorizontalLayout {
+            alignment: start;
+            Label {
+                text: "Go to ";
+                font-size: 13px;
+                color: Theme.p.text-muted;
+            }
+            Label {
+                text: GitHubBackupData.verification-uri;
+                font-size: 13px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text-muted;
+            }
+            Label {
+                text: " and enter this code:";
+                font-size: 13px;
+                color: Theme.p.text-muted;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Badge {
+                text: GitHubBackupData.user-code;
+                kind: BadgeKind.preserve;
+            }
+        }
+        Hint {
+            text: "Waiting for authorization…";
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Cancel";
+                kind: ButtonKind.secondary;
+                clicked => {
+                    GitHubBackupData.cancel-sign-in();
+                }
+            }
+        }
+    }
+}
+
+// "Connect GitHub" at the card's right (`.setting-control`).
+component ConnectRow {
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: GitHubBackupData.busy ? "Connecting…" : "Connect GitHub";
+            icon: IconName.git-branch;
+            icon-size: 15px;
+            kind: ButtonKind.primary;
+            enabled: !GitHubBackupData.busy;
+            clicked => {
+                GitHubBackupData.connect();
+            }
+        }
+    }
+}
+
+component ConnectionCard inherits Card {
+    title: "Connection";
+    icon: IconName.cloud;
+    DestinationHead { }
+    if GitHubBackupData.unconfigured: Hint {
+        text: "This build isn't configured for GitHub sync.";
+    }
+    if !GitHubBackupData.unconfigured && GitHubBackupData.signing-in: DeviceFlow { }
+    if !GitHubBackupData.unconfigured && !GitHubBackupData.signing-in && !GitHubBackupData.connected: Hint {
+        text: "Connect a GitHub account to back up your notes. We'll open GitHub in your browser to enter a one-time code. GitHub will ask for access to the private repositories where you install Scribe. The app only writes to the private backup repository you select.";
+    }
+    if !GitHubBackupData.unconfigured && !GitHubBackupData.signing-in && !GitHubBackupData.connected: ConnectRow { }
+    if !GitHubBackupData.unconfigured && !GitHubBackupData.signing-in && GitHubBackupData.connected: SettingRow {
+        compact: root.compact;
+        label: "Connected account";
+        description: "The connected GitHub account that your backups are written with.";
+        HorizontalLayout {
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: GitHubBackupData.account;
+                    kind: BadgeKind.preserve;
+                }
+            }
+            Button {
+                text: GitHubBackupData.busy ? "Working…" : "Disconnect";
+                kind: ButtonKind.secondary;
+                enabled: !GitHubBackupData.busy;
+                clicked => {
+                    GitHubBackupData.disconnect();
+                }
+            }
+        }
+    }
+}
+
+// The repository field (`RepoInput`): what is typed stays in the field and
+// is saved when the field loses the focus; the stored value comes back into
+// it whenever it changes.
+component RepoField {
+    property <string> saved: GitHubBackupData.repo;
+    changed saved => {
+        field.text = root.saved;
+    }
+    field := TextField {
+        text: root.saved;
+        label: "GitHub repository";
+        placeholder: "owner/scribe-notes";
+        enabled: !GitHubBackupData.controls-wait;
+        changed has-focus => {
+            if !self.has-focus {
+                GitHubBackupData.repo-left(self.text);
+            }
+        }
+    }
+}
+
+// "Sync now" at the card's right (`.setting-control`).
+component SyncRow {
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: GitHubBackupData.busy ? "Syncing…" : "Sync now";
+            icon: IconName.refresh;
+            icon-size: 15px;
+            kind: ButtonKind.secondary;
+            enabled: GitHubBackupData.can-sync;
+            clicked => {
+                GitHubBackupData.sync-now();
+            }
+        }
+    }
+}
+
+component WhatCard inherits Card {
+    title: "What to back up";
+    icon: IconName.git-branch;
+    // "More" after the repository's line was clicked.
+    property <bool> more-open;
+    property <string> invalid: "Set a valid owner/name repository above first.";
+    Hint {
+        text: "Choose what Scribe writes to GitHub. Backups are written automatically as you go, and you can force one any time.";
+    }
+    SettingBlock {
+        label: "Repository";
+        description: root.more-open ? "Your private backup repo, as owner/name. It needs the Scribe Local Backup app installed. For example alice/scribe-notes." : "Your private backup repo, as owner/name.";
+        description-words: root.more-open ? [] : ["Your", "private", "backup", "repo,", "as", "owner/name."];
+        more: root.more-open ? "" : "More";
+        more-clicked => {
+            root.more-open = true;
+        }
+        RepoField { }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Back up notes";
+        description: GitHubBackupData.repo-valid ? "Notes, and your replacements.txt, whenever they change." : root.invalid;
+        Toggle {
+            label: "Back up notes";
+            checked <=> GitHubBackupData.notes;
+            enabled: !GitHubBackupData.controls-wait && GitHubBackupData.repo-valid;
+            toggled(on) => {
+                GitHubBackupData.notes-changed(on);
+            }
+        }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Back up all transcripts";
+        description: GitHubBackupData.repo-valid ? "Also back up every dictation, not just notes, to a separate transcripts folder in the repository." : root.invalid;
+        Toggle {
+            label: "Back up all transcripts";
+            checked <=> GitHubBackupData.all-transcripts;
+            enabled: !GitHubBackupData.controls-wait && GitHubBackupData.repo-valid;
+            toggled(on) => {
+                GitHubBackupData.all-transcripts-changed(on);
+            }
+        }
+    }
+    SyncRow { }
+    if !GitHubBackupData.backup-selected: Hint {
+        text: "Choose at least one backup type to run a manual backup.";
+    }
+}
+
+// One line of "Backup status" (`.sync-health-item`): its name in small
+// capitals and what it says, in the row's height. Placed by hand, so the
+// words wrap in the cell's width.
+component HealthItem {
+    // Its name as a person says it, and as shown (`text-transform:
+    // uppercase`).
+    in property <string> label;
+    in property <string> caps;
+    in property <string> value;
+    in property <color> tone: Theme.p.text-secondary;
+    // The row's height (the tallest item's), 0 for its own.
+    in property <length> stretch-to;
+    property <length> pad-x: 12px + Theme.hairline;
+    property <length> pad-y: 11px + Theme.hairline;
+    out property <length> natural: 2 * root.pad-y + name.height + 4px + words.height;
+    min-height: max(root.natural, root.stretch-to);
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + ": " + root.value;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 8px;
+        border-color: Theme.p.border;
+        background: Theme.inset(0.34);
+    }
+    name := Label {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.width - 2 * root.pad-x;
+        text: root.caps;
+        font-size: 10.5px;
+        font-weight: Theme.weight-bold;
+        letter-spacing: 0.315px;
+        color: Theme.p.text-faint;
+    }
+    words := WrapLabel {
+        x: root.pad-x;
+        y: name.y + name.height + 4px;
+        width: root.width - 2 * root.pad-x;
+        height: self.preferred-height;
+        text: root.value;
+        font-size: 11.5px;
+        font-weight: Theme.weight-bold;
+        line-height: 1.4;
+        color: root.tone;
+    }
+}
+
+// The three lines, in equal columns 8 px apart, as tall as the tallest.
+component HealthGrid {
+    property <length> cell: (root.width - 16px) / 3;
+    property <length> band: max(readiness.natural, max(coverage.natural, attempt.natural));
+    min-height: root.band;
+    preferred-height: root.band;
+    max-height: root.band;
+    readiness := HealthItem {
+        x: 0;
+        y: 0;
+        width: root.cell;
+        stretch-to: root.band;
+        label: "Readiness";
+        caps: "READINESS";
+        value: GitHubBackupData.readiness;
+        tone: GitHubBackupData.ready ? Theme.p.success : Theme.p.warning;
+    }
+    coverage := HealthItem {
+        x: root.cell + 8px;
+        y: 0;
+        width: root.cell;
+        stretch-to: root.band;
+        label: "Coverage";
+        caps: "COVERAGE";
+        value: GitHubBackupData.coverage;
+    }
+    attempt := HealthItem {
+        x: 2 * (root.cell + 8px);
+        y: 0;
+        width: root.cell;
+        stretch-to: root.band;
+        label: "Last backup attempt";
+        caps: "LAST BACKUP ATTEMPT";
+        value: GitHubBackupData.activity;
+        tone: GitHubBackupData.activity-failed ? Theme.p.danger : Theme.p.text-secondary;
+    }
+}
+
+// The last attempt's error (`.sync-persisted-error`): red words on a faint
+// red, after a 2 px red rule, rounded at the right.
+component PersistedError {
+    property <length> pad-x: 10px;
+    property <length> pad-y: 9px;
+    min-height: words.height + 2 * root.pad-y;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: GitHubBackupData.activity-error;
+    Rectangle {
+        border-top-right-radius: 6px;
+        border-bottom-right-radius: 6px;
+        background: Theme.red(0.07);
+    }
+    Rectangle {
+        x: 0;
+        width: 2px;
+        background: Theme.red(0.44);
+    }
+    words := WrapLabel {
+        x: 2px + root.pad-x;
+        y: root.pad-y;
+        width: root.width - 2px - 2 * root.pad-x;
+        height: self.preferred-height;
+        text: GitHubBackupData.activity-error;
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: Theme.p.danger;
+    }
+}
+
+component StatusCard inherits Card {
+    title: "Backup status";
+    icon: GitHubBackupData.activity-failed ? IconName.alert : IconName.circle-check;
+    HealthGrid { }
+    if GitHubBackupData.activity-error != "": PersistedError { }
+    Hint {
+        text: "Includes both automatic backups and Sync now attempts.";
+    }
+}
+
+// `.sync-status-line`: an action's result (or error), 13 px muted after a
+// 2 px accent line (red for an error), 10 px in.
+component StatusLine {
+    in property <string> text;
+    in property <bool> alert;
+    min-height: words.preferred-height;
+    preferred-height: words.preferred-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    Rectangle {
+        x: 0;
+        width: 2px;
+        background: root.alert ? Theme.red(0.4) : Theme.p.accent-soft;
+    }
+    words := WrapLabel {
+        x: 12px;
+        y: 0;
+        width: root.width - 12px;
+        text: root.text;
+        font-size: 13px;
+        color: Theme.p.text-muted;
+    }
+}
+
+export component GitHubBackupPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    property <length> gap: root.compact ? 6px : 8px;
+    property <bool> both: GitHubBackupData.connected && !GitHubBackupData.unconfigured;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: GitHubBackupData.save-error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> half: root.narrow ? root.width : (root.width - root.gap) / 2;
+    // The Connection card: the whole row alone, half of it beside "What to
+    // back up".
+    property <length> connection-width: root.both ? root.half : root.width;
+    property <length> what-x: root.narrow ? 0px : root.half + root.gap;
+    property <length> what-y: root.narrow ? root.top + connection.preferred-height + root.gap : root.top;
+    property <length> row1: root.narrow ? root.what-y + what.preferred-height - root.top : max(connection.preferred-height, what.preferred-height);
+    property <length> status-y: root.top + root.row1 + root.gap;
+    property <length> cards-end: root.both ? root.status-y + status-card.preferred-height : root.top + connection.preferred-height;
+    // The result and error lines take the next cells: the result first,
+    // the error beside it (under it in one column).
+    property <bool> has-notice: GitHubBackupData.notice != "";
+    property <bool> has-error: GitHubBackupData.error != "";
+    property <length> lines-y: root.cards-end + root.gap - 2px;
+    property <bool> error-beside: root.has-notice && !root.narrow;
+    property <length> error-y: root.has-notice && root.narrow ? root.lines-y + notice-line.preferred-height + root.gap : root.lines-y;
+    property <length> content: root.has-error ? root.error-y + max(error-line.preferred-height, root.has-notice && root.error-beside ? notice-line.preferred-height : 0px) : root.has-notice ? root.lines-y + notice-line.preferred-height : root.cards-end;
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding, so the cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: GitHubBackupData.save-error != "";
+            kind: NoticeKind.error;
+            text: GitHubBackupData.save-error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    GitHubBackupData.retry();
+                }
+            }
+        }
+        connection := ConnectionCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.connection-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        what := WhatCard {
+            x: root.left + root.what-x;
+            y: root.above + root.what-y;
+            width: root.half;
+            height: self.preferred-height;
+            visible: root.both;
+            compact: root.compact;
+        }
+        status-card := StatusCard {
+            x: root.left;
+            y: root.above + root.status-y;
+            width: root.width;
+            height: self.preferred-height;
+            visible: root.both;
+            compact: root.compact;
+        }
+        notice-line := StatusLine {
+            x: root.left;
+            y: root.above + root.lines-y;
+            width: root.half;
+            visible: root.has-notice;
+            text: GitHubBackupData.notice;
+        }
+        error-line := StatusLine {
+            x: root.left + (root.error-beside ? root.half + root.gap : 0px);
+            y: root.above + root.error-y;
+            width: root.half;
+            visible: root.has-error;
+            text: GitHubBackupData.error;
+            alert: true;
+        }
+    }
+}

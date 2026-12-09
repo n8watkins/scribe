@@ -1,0 +1,441 @@
+//! The GitHub backup page's rules and controller, on the fixture engine:
+//! today's words for readiness, coverage and the last attempt; what a
+//! repository change saves; a refused save put back; the sign-in, Cancel,
+//! disconnect and "Sync now"; GitHub work that goes on while the page is
+//! closed; saves that outlive the page; and a backup that is held up not
+//! holding up the page's other work.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use scribe_core::error::CommandError;
+use scribe_core::sync_history::{GitHubSyncActivity, SyncSource};
+
+use super::engine::{BackupSettings, Connection};
+use super::fixtures::{self, Account, FixtureGitHubBackup};
+use super::model::{GitHubBackupModel, activity_error, activity_text, coverage, repo_valid};
+use super::{GitHubBackupController, Network};
+
+/// Waits for `done` to hold, for 10 seconds at most.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::yield_now();
+    }
+}
+
+fn connected() -> GitHubBackupModel {
+    GitHubBackupModel {
+        settings: fixtures::settings_of(Account::Connected),
+        connection: Some(Connection {
+            configured: true,
+            connected: true,
+            username: fixtures::LOGIN.into(),
+        }),
+        activity: Some(fixtures::last_backup()),
+        ..GitHubBackupModel::default()
+    }
+}
+
+fn opened(engine: &Arc<FixtureGitHubBackup>) -> GitHubBackupController {
+    let page = GitHubBackupController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    page
+}
+
+#[test]
+fn the_repository_rule_is_todays() {
+    for good in ["alice/scribe-notes", " a.b/c_d-1 ", "A/B"] {
+        assert!(repo_valid(good), "{good}");
+    }
+    for bad in [
+        "",
+        "notes",
+        "alice/",
+        "/notes",
+        "a/b/c",
+        "alice/scribe notes",
+        "ålice/x",
+    ] {
+        assert!(!repo_valid(bad), "{bad}");
+    }
+}
+
+#[test]
+fn readiness_and_coverage_say_what_todays_say() {
+    let mut m = connected();
+    assert_eq!(m.readiness(), "Ready to back up");
+    assert!(m.sync_ready() && m.can_sync());
+    assert_eq!(m.coverage(), "Notes only");
+    m.settings.all_transcripts = true;
+    assert_eq!(m.coverage(), "Notes and dictations");
+    m.settings.notes = false;
+    assert_eq!(m.coverage(), "Dictations only");
+    m.settings.all_transcripts = false;
+    assert_eq!(coverage(&m.settings), "Nothing selected");
+    assert_eq!(m.readiness(), "Choose what to back up");
+    assert!(!m.can_sync());
+    // A bad repository is said first.
+    m.settings.repo = "notes".into();
+    assert_eq!(m.readiness(), "Set a valid repository");
+    // Busy: "Sync now" waits even when ready.
+    let mut busy = connected();
+    busy.busy = true;
+    assert!(busy.sync_ready() && !busy.can_sync());
+}
+
+#[test]
+fn the_last_attempt_reads_as_todays_for_this_repository_only() {
+    let done = fixtures::last_backup();
+    assert_eq!(
+        activity_text(Some(&done), fixtures::REPO, &Utc),
+        "Automatic: 5 items, 6 files on Dec 8, 2026, 2:38 PM"
+    );
+    let one = GitHubSyncActivity {
+        synced_items: 1,
+        files_written: 1,
+        source: SyncSource::Manual,
+        ..fixtures::last_backup()
+    };
+    assert_eq!(
+        activity_text(Some(&one), fixtures::REPO, &Utc),
+        "Manual: 1 item, 1 file on Dec 8, 2026, 2:38 PM"
+    );
+    let failed = fixtures::failed_backup();
+    assert_eq!(
+        activity_text(Some(&failed), fixtures::REPO, &Utc),
+        "Automatic backup failed Dec 8, 2026, 2:38 PM"
+    );
+    assert_eq!(
+        activity_error(Some(&failed), fixtures::REPO).as_deref(),
+        Some(fixtures::BACKUP_FAILED)
+    );
+    let quiet = GitHubSyncActivity {
+        error_message: None,
+        ..fixtures::failed_backup()
+    };
+    assert_eq!(
+        activity_error(Some(&quiet), fixtures::REPO).as_deref(),
+        Some("The last GitHub backup did not complete.")
+    );
+    // Another repository's attempt is not this one's.
+    assert_eq!(
+        activity_text(Some(&failed), "alice/other", &Utc),
+        "Not run for this repository"
+    );
+    assert_eq!(activity_error(Some(&failed), "alice/other"), None);
+    assert_eq!(activity_error(Some(&done), fixtures::REPO), None);
+    assert_eq!(
+        activity_text(None, fixtures::REPO, &Utc),
+        "Not run for this repository"
+    );
+    let mut m = connected();
+    m.activity = Some(fixtures::failed_backup());
+    assert!(m.activity_failed());
+    m.settings.repo = "alice/other".into();
+    assert!(!m.activity_failed());
+}
+
+#[test]
+fn the_account_name_is_the_login_then_the_status_then_connected() {
+    let mut m = connected();
+    assert_eq!(m.account(), fixtures::LOGIN);
+    m.settings.login.clear();
+    assert_eq!(m.account(), fixtures::LOGIN, "the status's username");
+    m.connection.as_mut().unwrap().username.clear();
+    assert_eq!(m.account(), "Connected");
+}
+
+#[test]
+fn a_repository_change_saves_only_what_changes() {
+    let mut m = connected();
+    // The same value, or the same with spaces around it: nothing.
+    assert_eq!(m.repo_left(fixtures::REPO), None);
+    assert_eq!(m.repo_left("  n8watkins/scribe-notes  "), None);
+    assert!(m.activity.is_some());
+    // A new one: saved trimmed, shown at once, the last attempt forgotten.
+    let save = m.repo_left(" alice/notes ").expect("a save");
+    assert_eq!(save.patch.describe(), "githubRepo=\"alice/notes\"");
+    assert_eq!(m.settings.repo, "alice/notes");
+    assert!(m.saving && m.activity.is_none());
+    m.saved(save, Ok(m.settings.clone()));
+    // Emptied: both backups go off with it (only the one that was on is
+    // sent).
+    let save = m.repo_left("   ").expect("a save");
+    assert_eq!(
+        save.patch.describe(),
+        "githubRepo=\"\" githubSyncEnabled=false"
+    );
+    assert!(!m.settings.notes && !m.settings.all_transcripts);
+}
+
+#[test]
+fn a_refused_save_puts_the_control_back_and_says_why() {
+    let mut m = connected();
+    let save = m.flip("githubSyncAllTranscripts", true).expect("a save");
+    assert!(m.settings.all_transcripts && m.controls_wait());
+    assert_eq!(
+        m.flip("githubSyncEnabled", false),
+        None,
+        "one save at a time"
+    );
+    m.saved(
+        save,
+        Err(CommandError::new(
+            "settings_invalid",
+            "The repository is invalid.",
+        )),
+    );
+    assert!(!m.settings.all_transcripts && !m.saving);
+    assert_eq!(m.save_error.as_deref(), Some("The repository is invalid."));
+    // The next save clears it.
+    let save = m.flip("githubSyncEnabled", false).expect("a save");
+    assert_eq!(m.save_error, None);
+    m.saved(save, Err(CommandError::new("bare_code", "")));
+    assert_eq!(m.save_error.as_deref(), Some("bare_code"));
+    // Another window's change waits while a save runs.
+    let save = m.flip("githubSyncEnabled", false).expect("a save");
+    m.follow(BackupSettings::default());
+    assert_eq!(m.settings.repo, fixtures::REPO);
+    m.saved(save, Ok(BackupSettings::default()));
+    m.follow(fixtures::settings_of(Account::Connected));
+    assert_eq!(m.settings.repo, fixtures::REPO);
+}
+
+#[test]
+fn the_page_reads_the_settings_the_connection_and_the_last_attempt() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    assert_eq!(engine.calls(), ["settings", "status", "activity"]);
+    let m = page.model();
+    assert!(m.shows_backup() && m.sync_ready());
+    assert_eq!(m.settings.repo, fixtures::REPO);
+
+    engine.set_account(Account::Unconfigured);
+    let page = opened(&engine);
+    let m = page.model();
+    assert!(m.unconfigured() && !m.shows_backup());
+}
+
+#[test]
+fn signing_in_shows_the_code_then_connects() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    assert!(!page.model().connected());
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    let m = page.model();
+    assert!(m.busy);
+    let shown = m.sign_in.unwrap();
+    assert_eq!(shown.user_code, fixtures::USER_CODE);
+    assert_eq!(shown.verification_uri, fixtures::VERIFICATION_URI);
+    // A second press while it waits starts nothing.
+    page.connect();
+    engine.authorize();
+    wait_for("the connection", || page.model().connected());
+    page.wait_idle();
+    let m = page.model();
+    assert!(!m.busy && m.sign_in.is_none() && m.error.is_none());
+    assert_eq!(m.settings.login, fixtures::LOGIN);
+    assert_eq!(
+        engine
+            .calls()
+            .iter()
+            .filter(|c| *c == "start-sign-in")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cancel_lets_go_at_once_and_stores_nothing() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    page.cancel_sign_in();
+    let m = page.model();
+    assert!(!m.busy && m.sign_in.is_none());
+    assert_eq!(m.notice.as_deref(), Some("GitHub sign-in cancelled."));
+    page.wait_idle();
+    wait_for("the poll to end", || {
+        engine.calls().iter().any(|c| c == "cancel-sign-in")
+    });
+    page.wait_idle();
+    let m = page.model();
+    assert!(!m.connected(), "nothing was stored");
+    assert_eq!(m.error, None, "the cancelled poll's answer is not shown");
+    assert_eq!(engine.account(), Account::Disconnected);
+}
+
+#[test]
+fn a_denied_sign_in_says_why() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    engine.deny("GitHub sign-in was denied.");
+    wait_for("the answer", || !page.model().busy);
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.error.as_deref(), Some("GitHub sign-in was denied."));
+    assert!(m.sign_in.is_none() && !m.connected());
+}
+
+#[test]
+fn a_sign_in_goes_on_while_the_page_is_closed() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let network = Network::new();
+    let page = GitHubBackupController::with_network(engine.clone(), network.clone());
+    page.start();
+    page.connect();
+    wait_for("the code", || network.signing_in());
+    drop(page);
+    // Back on the page: the code is still there to enter.
+    let page = GitHubBackupController::with_network(engine.clone(), network.clone());
+    page.start();
+    page.wait_idle();
+    assert_eq!(
+        page.model().sign_in.map(|s| s.user_code).as_deref(),
+        Some(fixtures::USER_CODE)
+    );
+    // Closed again, the user authorizes: the token is stored all the same.
+    drop(page);
+    engine.authorize();
+    wait_for("the sign-in to end", || !network.busy());
+    network.wait_settled();
+    assert_eq!(engine.account(), Account::Connected);
+    let page = GitHubBackupController::with_network(engine.clone(), network);
+    page.start();
+    page.wait_idle();
+    assert!(page.model().connected() && page.model().sign_in.is_none());
+}
+
+#[test]
+fn sync_now_reports_and_reads_the_last_attempt_again() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    page.sync_now();
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.notice.as_deref(), Some("Backed up 5 items into 6 files."));
+    let last = m.current_activity().expect("the attempt");
+    assert_eq!(last.source, SyncSource::Manual);
+    assert_eq!(last.completed_at.to_rfc3339(), "2026-12-08T14:40:00+00:00");
+
+    engine.fail_next("GitHub returned 403 for n8watkins/scribe-notes.");
+    page.sync_now();
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.notice, None);
+    assert_eq!(
+        m.error.as_deref(),
+        Some("GitHub returned 403 for n8watkins/scribe-notes.")
+    );
+    assert!(m.activity_failed());
+    assert!(
+        engine.calls().iter().filter(|c| *c == "status").count() >= 2,
+        "a failed backup reads the connection again: {:?}",
+        engine.calls()
+    );
+    // Not ready: the press does nothing.
+    let mut stored = engine.stored();
+    stored.notes = false;
+    engine.set_settings(stored);
+    let page = opened(&engine);
+    let before = engine.calls().len();
+    page.sync_now();
+    page.wait_idle();
+    assert_eq!(engine.calls().len(), before);
+}
+
+#[test]
+fn disconnect_clears_the_account_and_its_backups() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    page.disconnect();
+    page.wait_idle();
+    let m = page.model();
+    assert!(!m.connected() && !m.busy);
+    assert_eq!(m.settings, BackupSettings::default());
+    assert_eq!(m.activity, None);
+}
+
+#[test]
+fn a_held_backup_does_not_hold_up_a_save() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    engine.hold_sync(true);
+    page.sync_now();
+    wait_for("the backup to start", || {
+        engine.calls().iter().any(|c| c == "sync-now")
+    });
+    assert!(page.model().busy);
+    // The switches wait while busy (today's `busy`), but a save asked for
+    // through the page's job thread still runs while the backup is held.
+    page.refresh();
+    page.wait_jobs();
+    assert_eq!(
+        engine.calls().last().map(String::as_str),
+        Some("settings"),
+        "the page's jobs ran while the backup was held"
+    );
+    assert!(page.model().busy, "the backup is still held");
+    engine.hold_sync(false);
+    page.wait_idle();
+    assert!(!page.model().busy);
+}
+
+#[test]
+fn saves_asked_for_before_the_page_closed_still_reach_the_engine() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    page.set_all_transcripts(true);
+    drop(page);
+    wait_for("the save", || {
+        engine
+            .calls()
+            .iter()
+            .any(|c| c == "set githubSyncAllTranscripts=true")
+    });
+    assert!(engine.stored().all_transcripts);
+    // And a backup asked for: the engine runs it.
+    let page = opened(&engine);
+    page.sync_now();
+    drop(page);
+    wait_for("the backup", || {
+        engine.calls().iter().any(|c| c == "sync-now")
+    });
+}
+
+#[test]
+fn no_device_code_in_what_the_page_shows_or_logs() {
+    let sign_in = super::engine::SignIn {
+        user_code: "ABCD-1234".into(),
+        verification_uri: fixtures::VERIFICATION_URI.into(),
+        device_code: "invented-secret-device-code".into(),
+        interval: 5,
+    };
+    assert!(!format!("{sign_in:?}").contains("invented-secret-device-code"));
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    engine.set_account(Account::Disconnected);
+    let page = opened(&engine);
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    assert!(!format!("{:?}", page.model()).contains("invented-device-code"));
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .all(|c| !c.contains("invented-device-code"))
+    );
+    page.cancel_sign_in();
+    page.wait_idle();
+}

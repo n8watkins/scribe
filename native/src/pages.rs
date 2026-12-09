@@ -8,6 +8,7 @@
 
 pub mod appearance;
 pub mod general;
+pub mod github_backup;
 pub mod history;
 
 use crate::nav::Page;
@@ -19,6 +20,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Appearance => PageKind::Appearance,
+        Page::GitHubBackup => PageKind::GithubBackup,
         _ => PageKind::None,
     }
 }

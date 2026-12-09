@@ -1,0 +1,560 @@
+//! The GitHub backup page (Stage 4 of `docs/NATIVE-PHASE3.md`): today's
+//! `GitHubBackupPage` (`app/src/views/pages.tsx`), `SyncView part="github"`
+//! (`views/Sync.tsx`): the "Connection" card (sign in with GitHub's device
+//! flow, or disconnect), "What to back up" (the repository, the two backup
+//! switches and "Sync now") and "Backup status", on the real engine.
+//!
+//! - `engine`: what the page asks of the engine, the trait and the real one,
+//!   which calls the same `scribe_core` functions today's commands call.
+//! - `model`: what the page shows, in today's words and rules.
+//! - `fixtures`: a fixture engine for the proofs and tests; it never reaches
+//!   GitHub or the system's credential store.
+//! - `show`: the model handed to Slint (`ui/pages/github_backup.slint`) and
+//!   its controls wired back.
+//!
+//! [`GitHubBackupController`] holds the model and runs the settings and the
+//! reads on one job thread of its own, in order. The GitHub work (a sign-in,
+//! which waits minutes for the user; a disconnect; a backup) runs on a thread
+//! of its own each, so it never holds up a save, and is tracked by
+//! [`Network`], which the window keeps while the page is closed: leaving the
+//! page does not stop a sign-in or a backup, and coming back shows it still
+//! running (the code to enter, "Syncing…"). A queued job holds the engine;
+//! only the page's model is held weakly. The window builds a controller when
+//! the page opens and drops it when the page or the window closes.
+//!
+//! No token is ever in the page: the engine stores it in the system's
+//! credential store. The sign-in's device code lives in [`Network`] only
+//! while the sign-in runs, and is never shown or logged.
+
+pub mod engine;
+pub mod fixtures;
+pub mod model;
+pub mod show;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+use scribe_core::events::CoreEvent;
+
+use engine::{BackupSettings, GitHubBackupEngine, SignIn};
+use model::{CANCELLED, GitHubBackupModel, Save, ShownSignIn, error_text, synced_text};
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
+type Job = Box<dyn FnOnce() + Send>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct NetState {
+    /// A sign-in, a disconnect or a backup is running.
+    busy: bool,
+    /// The sign-in waiting for the user.
+    sign_in: Option<SignIn>,
+    /// Bumped by every new action and by Cancel: an answer for an older
+    /// one is ignored (today's `connectEpoch`).
+    epoch: u64,
+    /// GitHub threads still running.
+    running: usize,
+    /// One of them is waiting for the user to authorize.
+    waiting_user: bool,
+}
+
+/// The page's GitHub work, kept by the window while the page is closed.
+#[derive(Default)]
+pub struct Network {
+    state: Mutex<NetState>,
+    settled: Condvar,
+    /// The open page, told of each change and of each answer.
+    page: Mutex<Weak<Inner>>,
+}
+
+impl Network {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    /// A sign-in is waiting for the user.
+    pub fn signing_in(&self) -> bool {
+        lock(&self.state).sign_in.is_some()
+    }
+
+    /// Something is running.
+    pub fn busy(&self) -> bool {
+        lock(&self.state).busy
+    }
+
+    fn page(&self) -> Option<GitHubBackupController> {
+        lock(&self.page)
+            .upgrade()
+            .map(|inner| GitHubBackupController { inner })
+    }
+
+    /// Tells the open page, if any, that what it shows changed.
+    fn redraw(&self) {
+        if let Some(page) = self.page() {
+            page.change(|_| ());
+        }
+    }
+
+    /// Changes the open page's model, if a page is open.
+    fn to_page(&self, edit: impl FnOnce(&mut GitHubBackupModel)) {
+        if let Some(page) = self.page() {
+            page.change(edit);
+        }
+    }
+
+    /// Starts an action, unless one is running: its epoch.
+    fn begin(&self) -> Option<u64> {
+        let mut state = lock(&self.state);
+        if state.busy {
+            return None;
+        }
+        state.busy = true;
+        state.epoch += 1;
+        Some(state.epoch)
+    }
+
+    fn current(&self, epoch: u64) -> bool {
+        lock(&self.state).epoch == epoch
+    }
+
+    /// Ends the action of `epoch`, if it is still the current one.
+    fn end(&self, epoch: u64) -> bool {
+        let mut state = lock(&self.state);
+        if state.epoch != epoch {
+            return false;
+        }
+        state.busy = false;
+        state.sign_in = None;
+        true
+    }
+
+    /// Runs `work` on a thread of its own.
+    fn spawn(self: &Arc<Self>, name: &str, work: impl FnOnce() + Send + 'static) {
+        lock(&self.state).running += 1;
+        let network = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                work();
+                lock(&network.state).running -= 1;
+                network.settled.notify_all();
+            });
+        if let Err(error) = spawned {
+            log::warn!("The GitHub backup page's {name} thread could not start: {error}");
+            lock(&self.state).running -= 1;
+            self.settled.notify_all();
+        }
+    }
+
+    fn set_waiting_user(&self, on: bool) {
+        lock(&self.state).waiting_user = on;
+        self.settled.notify_all();
+    }
+
+    /// Waits until no GitHub thread is working (one waiting for the user to
+    /// authorize counts as settled), for 20 seconds at most (tests, proofs).
+    pub fn wait_settled(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut state = lock(&self.state);
+        while state.running > usize::from(state.waiting_user) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                log::warn!("The GitHub backup page's work did not settle");
+                return;
+            }
+            state = self
+                .settled
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+struct Inner {
+    engine: Arc<dyn GitHubBackupEngine>,
+    network: Arc<Network>,
+    model: Mutex<GitHubBackupModel>,
+    changed: Mutex<Option<Hook>>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+}
+
+/// The page's state and the engine behind it. Clones share one state.
+#[derive(Clone)]
+pub struct GitHubBackupController {
+    inner: Arc<Inner>,
+}
+
+/// See [`GitHubBackupController::downgrade`].
+#[derive(Clone)]
+pub struct WeakGitHubBackup(Weak<Inner>);
+
+impl WeakGitHubBackup {
+    pub fn upgrade(&self) -> Option<GitHubBackupController> {
+        self.0
+            .upgrade()
+            .map(|inner| GitHubBackupController { inner })
+    }
+}
+
+/// What a job reaches: the engine and the network, held, so that a job
+/// asked for before the page closed still runs; and the page, if it is
+/// still open, to show the answer.
+struct Task {
+    engine: Arc<dyn GitHubBackupEngine>,
+    page: Weak<Inner>,
+}
+
+impl Task {
+    fn change(&self, edit: impl FnOnce(&mut GitHubBackupModel)) {
+        if let Some(inner) = self.page.upgrade() {
+            GitHubBackupController { inner }.change(edit);
+        }
+    }
+}
+
+impl GitHubBackupController {
+    /// A page with a network of its own (tests).
+    pub fn new(engine: Arc<dyn GitHubBackupEngine>) -> Self {
+        Self::with_network(engine, Network::new())
+    }
+
+    /// A page on `network`, which the window keeps between openings.
+    pub fn with_network(engine: Arc<dyn GitHubBackupEngine>, network: Arc<Network>) -> Self {
+        let (send, receive) = mpsc::channel::<Job>();
+        // The page's job thread. It runs what is queued, also after the
+        // page closed, and ends when nothing more can be asked.
+        let spawned = std::thread::Builder::new()
+            .name("github-backup".into())
+            .spawn(move || {
+                for job in receive {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("The GitHub backup page's thread could not start: {error}");
+        }
+        let controller = Self {
+            inner: Arc::new(Inner {
+                engine,
+                network: network.clone(),
+                model: Mutex::new(GitHubBackupModel::default()),
+                changed: Mutex::new(None),
+                jobs: Mutex::new(send),
+            }),
+        };
+        *lock(&network.page) = Arc::downgrade(&controller.inner);
+        controller
+    }
+
+    /// A handle that does not keep the page alive.
+    pub fn downgrade(&self) -> WeakGitHubBackup {
+        WeakGitHubBackup(Arc::downgrade(&self.inner))
+    }
+
+    /// Called (on any thread) each time what the page shows changed.
+    pub fn on_change(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.inner.changed) = Some(Arc::new(hook));
+    }
+
+    /// What the page shows, with the GitHub work in progress laid over it.
+    pub fn model(&self) -> GitHubBackupModel {
+        let mut model = lock(&self.inner.model).clone();
+        let state = lock(&self.inner.network.state);
+        model.busy = state.busy;
+        model.sign_in = state.sign_in.as_ref().map(|s| ShownSignIn {
+            user_code: s.user_code.clone(),
+            verification_uri: s.verification_uri.clone(),
+        });
+        model
+    }
+
+    fn change<R>(&self, edit: impl FnOnce(&mut GitHubBackupModel) -> R) -> R {
+        let result = edit(&mut lock(&self.inner.model));
+        let hook = lock(&self.inner.changed).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        result
+    }
+
+    fn task(&self) -> Task {
+        Task {
+            engine: self.inner.engine.clone(),
+            page: Arc::downgrade(&self.inner),
+        }
+    }
+
+    /// Runs `job` on the page's job thread, after what was asked before.
+    fn run(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let task = self.task();
+        let sent = lock(&self.inner.jobs).send(Box::new(move || job(&task)));
+        if sent.is_err() {
+            log::warn!("The GitHub backup page's thread is gone; an action was dropped");
+        }
+    }
+
+    /// Waits until every job queued so far has run (tests and proofs).
+    pub fn wait_jobs(&self) {
+        let (done, wait) = mpsc::channel::<()>();
+        self.run(move |_| {
+            let _ = done.send(());
+        });
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    }
+
+    /// Waits until the job thread and the GitHub work are idle; a sign-in
+    /// waiting for the user counts as idle (tests and proofs).
+    pub fn wait_idle(&self) {
+        self.wait_jobs();
+        self.inner.network.wait_settled();
+        self.wait_jobs();
+    }
+
+    /// The page opened, or Refresh: the stored settings, the connection and
+    /// the last backup attempt, as today's view reads them when it mounts.
+    pub fn start(&self) {
+        self.refresh();
+        self.run(|task| {
+            let connection = task.engine.connection();
+            let activity = task.engine.activity();
+            task.change(|m| {
+                match connection {
+                    Ok(c) => m.connection = Some(c),
+                    Err(error) => {
+                        log::warn!(
+                            "GitHub backup could not read the connection: {}",
+                            error.message
+                        );
+                        m.error = Some(error_text(&error));
+                    }
+                }
+                match activity {
+                    Ok(a) => m.activity = a,
+                    Err(error) => {
+                        log::warn!(
+                            "GitHub backup could not read the last attempt: {}",
+                            error.message
+                        );
+                        m.error = Some(error_text(&error));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Refresh (the save error line's): the stored settings again. The
+    /// error line stays, as today's does.
+    pub fn refresh(&self) {
+        self.run(|task| match task.engine.settings() {
+            Ok(settings) => task.change(|m| m.follow(settings)),
+            Err(error) => {
+                log::warn!(
+                    "GitHub backup could not read the settings: {}",
+                    error.message
+                );
+                task.change(|m| m.save_error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    fn save(&self, save: Option<Save>) {
+        let Some(save) = save else {
+            // Nothing to save; the control shows the model again.
+            self.change(|_| ());
+            return;
+        };
+        self.run(move |task| {
+            let answer = task.engine.set(&save.patch);
+            if let Err(error) = &answer {
+                let keys: Vec<&str> = save.patch.0.iter().map(|(key, _)| *key).collect();
+                log::warn!("Could not change {}. {}", keys.join(", "), error.message);
+            }
+            task.change(|m| m.saved(save, answer));
+        });
+    }
+
+    /// The repository field lost the focus with `draft` in it.
+    pub fn repo_left(&self, draft: &str) {
+        let save = self.change(|m| m.repo_left(draft));
+        self.save(save);
+    }
+
+    /// "Back up notes" flipped.
+    pub fn set_notes(&self, on: bool) {
+        let save = self.change(|m| m.flip("githubSyncEnabled", on));
+        self.save(save);
+    }
+
+    /// "Back up all transcripts" flipped.
+    pub fn set_all_transcripts(&self, on: bool) {
+        let save = self.change(|m| m.flip("githubSyncAllTranscripts", on));
+        self.save(save);
+    }
+
+    /// "Connect GitHub": the code to enter, then the wait for the user,
+    /// then the stored settings and the connection again.
+    pub fn connect(&self) {
+        let network = self.inner.network.clone();
+        let Some(epoch) = network.begin() else {
+            return;
+        };
+        self.change(|m| m.action_started());
+        let engine = self.inner.engine.clone();
+        let net = network.clone();
+        network.spawn("github-sign-in", move || {
+            let finished = match engine.start_sign_in() {
+                Ok(sign_in) => {
+                    {
+                        let mut state = lock(&net.state);
+                        if state.epoch != epoch {
+                            // Cancelled while the code was asked for.
+                            drop(state);
+                            engine.cancel_sign_in(&sign_in);
+                            return;
+                        }
+                        state.sign_in = Some(sign_in.clone());
+                    }
+                    net.redraw();
+                    net.set_waiting_user(true);
+                    let finished = engine.finish_sign_in(&sign_in);
+                    net.set_waiting_user(false);
+                    finished
+                }
+                Err(error) => Err(error),
+            };
+            if !net.current(epoch) {
+                // Cancel, or a newer attempt, already answered.
+                return;
+            }
+            let connection = match &finished {
+                Ok(_) => Some(engine.connection()),
+                Err(_) => None,
+            };
+            if !net.end(epoch) {
+                return;
+            }
+            net.to_page(|m| {
+                match finished {
+                    Ok(settings) => m.follow(settings),
+                    Err(error) => {
+                        log::warn!("GitHub sign-in did not finish: {}", error.code);
+                        m.error = Some(error_text(&error));
+                    }
+                }
+                match connection {
+                    Some(Ok(c)) => m.connection = Some(c),
+                    Some(Err(error)) => m.error = Some(error_text(&error)),
+                    None => {}
+                }
+            });
+        });
+    }
+
+    /// Cancel, while a sign-in waits for the user: the page lets go at once
+    /// and the engine stops polling and stores nothing.
+    pub fn cancel_sign_in(&self) {
+        let network = &self.inner.network;
+        let sign_in = {
+            let mut state = lock(&network.state);
+            let Some(sign_in) = state.sign_in.take() else {
+                return;
+            };
+            state.epoch += 1;
+            state.busy = false;
+            sign_in
+        };
+        self.change(|m| m.notice = Some(CANCELLED.into()));
+        self.run(move |task| task.engine.cancel_sign_in(&sign_in));
+    }
+
+    /// "Disconnect": the token cleared and the backup settings reset.
+    pub fn disconnect(&self) {
+        let network = self.inner.network.clone();
+        let Some(epoch) = network.begin() else {
+            return;
+        };
+        self.change(|m| m.action_started());
+        let engine = self.inner.engine.clone();
+        let net = network.clone();
+        network.spawn("github-disconnect", move || {
+            let result = engine.disconnect();
+            let connection = result.is_ok().then(|| engine.connection());
+            if !net.end(epoch) {
+                return;
+            }
+            net.to_page(|m| {
+                match result {
+                    Ok(settings) => {
+                        m.follow(settings);
+                        m.activity = None;
+                    }
+                    Err(error) => {
+                        log::warn!("GitHub disconnect failed: {}", error.code);
+                        m.error = Some(error_text(&error));
+                    }
+                }
+                match connection {
+                    Some(Ok(c)) => m.connection = Some(c),
+                    Some(Err(error)) => m.error = Some(error_text(&error)),
+                    None => {}
+                }
+            });
+        });
+    }
+
+    /// "Sync now": the report, or the error and the connection again (a
+    /// revoked token was cleared); the last attempt is read again either way.
+    pub fn sync_now(&self) {
+        if !self.model().can_sync() {
+            return;
+        }
+        let network = self.inner.network.clone();
+        let Some(epoch) = network.begin() else {
+            return;
+        };
+        self.change(|m| m.action_started());
+        let engine = self.inner.engine.clone();
+        let net = network.clone();
+        network.spawn("github-sync", move || {
+            let result = engine.sync_now();
+            let connection = result.is_err().then(|| engine.connection());
+            let activity = engine.activity();
+            if !net.end(epoch) {
+                return;
+            }
+            net.to_page(|m| {
+                match result {
+                    Ok(report) => {
+                        m.notice = Some(synced_text(report.synced_notes, report.files_written))
+                    }
+                    Err(error) => {
+                        log::warn!("GitHub backup failed: {}", error.code);
+                        m.error = Some(error_text(&error));
+                    }
+                }
+                if let Some(Ok(c)) = connection {
+                    m.connection = Some(c);
+                }
+                match activity {
+                    Ok(a) => m.activity = a,
+                    Err(error) => m.error = Some(error_text(&error)),
+                }
+            });
+        });
+    }
+
+    /// The engine's events while the page is open: the stored settings
+    /// changed (a sign-in finished, another window, a save elsewhere).
+    pub fn on_event(&self, event: &CoreEvent) {
+        if let CoreEvent::SettingsChanged(settings) = event {
+            let settings = BackupSettings::from_settings(settings);
+            self.change(|m| m.follow(settings));
+        }
+    }
+}
