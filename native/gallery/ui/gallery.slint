@@ -435,10 +435,27 @@ export component KitProbe inherits Window {
     out property <int> link-clicks;
     // Two notices that appear, as a refused save's does.
     in property <bool> notice-shown;
+    in property <bool> row-shown;
+    out property <int> row-more-clicks;
     width: 640px;
     height: 400px;
     background: Theme.p.bg-elevated;
 
+    // A setting row with the same description and link, as a page puts
+    // it; the bare paragraph then has no link.
+    if root.row-shown: SettingRow {
+        x: 10px;
+        y: 100px;
+        width: root.flow-width;
+        label: "Keep history";
+        description: root.flow-text;
+        description-words: root.flow-words;
+        more: root.flow-link;
+        more-label: root.flow-link-label;
+        more-clicked => {
+            root.row-more-clicks += 1;
+        }
+    }
     flow := FlowText {
         x: 10px;
         y: 10px;
@@ -446,7 +463,7 @@ export component KitProbe inherits Window {
         height: self.preferred-height;
         text: root.flow-text;
         words: root.flow-words;
-        link: root.flow-link;
+        link: root.row-shown ? "" : root.flow-link;
         link-label: root.flow-link-label;
         strong-words: root.flow-strong;
         link-clicked => {
