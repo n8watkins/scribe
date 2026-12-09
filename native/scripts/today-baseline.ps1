@@ -105,6 +105,6 @@ $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
 Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page", "--developer")
 
-# 125%, the History, General and Dictation pages only, at Standard's 1120 x 760.
+# 125%, the History, General, Dictation and Developer pages only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page", "--developer")

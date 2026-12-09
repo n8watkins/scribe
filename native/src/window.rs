@@ -39,17 +39,15 @@ use crate::pages::{
         engine::{AppearanceEngine, CoreAppearance},
         fixtures::FixtureAppearance,
     },
-<<<<<<< HEAD
     developer::{
         DeveloperController,
         engine::{CoreDeveloper, DeveloperEngine},
         fixtures::FixtureDeveloper,
-=======
+    },
     dictation_page::{
         DictationController, WeakDictation,
         engine::{CoreDictation, DictationEngine},
         fixtures::FixtureDictation,
->>>>>>> origin/main
     },
     general::{
         GeneralController, WeakGeneral,
@@ -96,7 +94,10 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
 /// Your data page `your-data <request>`
-/// (`pages::your_data::show::proof_request` lists them). Read and
+/// (`pages::your_data::show::proof_request` lists them); for the Developer
+/// page `developer-fail <message>`, `developer-unregistered <count>`,
+/// `developer-hotkeys on|off`, `developer-flavor dev|stable` and
+/// `developer-load`. Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, its
 /// History engine [`FixtureHistory`], never a real history, and its General
@@ -443,6 +444,7 @@ struct Inner {
     /// It follows no engine event.
     developer: RefCell<Option<DeveloperController>>,
     developer_source: RefCell<Option<Arc<dyn DeveloperEngine>>>,
+    developer_fixture: RefCell<Option<Arc<FixtureDeveloper>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -513,6 +515,7 @@ impl MainWindow {
             your_data_fixture: RefCell::new(None),
             developer: RefCell::new(None),
             developer_source: RefCell::new(None),
+            developer_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -986,14 +989,32 @@ impl Inner {
         if let Some(engine) = self.developer_source.borrow().clone() {
             return Some(engine);
         }
-        if let Some(requests) = &self.requests {
-            let fixture: Arc<dyn DeveloperEngine> = Arc::new(FixtureDeveloper::new(Some(
-                requests.with_file_name(DEVELOPER_CALLS_FILE),
-            )));
-            *self.developer_source.borrow_mut() = Some(fixture.clone());
+        if let Some(fixture) = self.developer_fixture() {
             return Some(fixture);
         }
         Some(Arc::new(CoreDeveloper(self.core()?)))
+    }
+
+    /// A proof run's Developer fixture, made once (by the page's first
+    /// opening or the first `developer-*` request) and kept. It takes
+    /// global hotkeys as this copy does (`--hotkeys`), until a
+    /// `developer-hotkeys` request says otherwise.
+    fn developer_fixture(&self) -> Option<Arc<FixtureDeveloper>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.developer_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let made =
+                        FixtureDeveloper::new(Some(requests.with_file_name(DEVELOPER_CALLS_FILE)));
+                    made.set_hotkeys(
+                        self.core()
+                            .is_some_and(|core| core.host().hotkeys_enabled()),
+                    );
+                    Arc::new(made)
+                })
+                .clone(),
+        )
     }
 
     /// The same for Your data.
@@ -2022,6 +2043,34 @@ impl Inner {
                         pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
                     }
                     None => log::warn!("Proof run: no Your data fixture"),
+                },
+                // The Developer page's fixture: its next load refused or
+                // leaving binds unregistered, and, from the page's next
+                // opening, the build's flavor and whether the copy takes
+                // hotkeys; `developer-load` presses the open page's button.
+                ("developer-fail", words) if !words.is_empty() => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.fail_next(&words.join(" "));
+                    }
+                }
+                ("developer-unregistered", [count]) => {
+                    if let (Some(fixture), Ok(count)) = (self.developer_fixture(), count.parse()) {
+                        fixture.set_unregistered(count);
+                    }
+                }
+                ("developer-hotkeys", [on]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_hotkeys(*on == "on");
+                    }
+                }
+                ("developer-flavor", [flavor]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_dev(*flavor == "dev");
+                    }
+                }
+                ("developer-load", []) => match self.developer.borrow().clone() {
+                    Some(page) => page.load_production_defaults(),
+                    None => log::warn!("Proof run: the Developer page is not open"),
                 },
                 ("dialog", [kind]) => {
                     let dialog = match *kind {

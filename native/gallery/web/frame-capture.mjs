@@ -68,11 +68,7 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-<<<<<<< HEAD
-//          [--your-data] [--developer]
-=======
-//          [--your-data] [--dictation-page]
->>>>>>> origin/main
+//          [--your-data] [--dictation-page] [--developer]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -86,11 +82,8 @@ import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeo
 import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
-<<<<<<< HEAD
-import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
-=======
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
->>>>>>> origin/main
+import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -109,13 +102,10 @@ const GENERAL = args.includes("--general");
 const APPEARANCE = args.includes("--appearance");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
-<<<<<<< HEAD
-// The Developer page's scenes (developer-scenes.mjs).
-const DEVELOPER = args.includes("--developer");
-=======
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
 const DICTATION_PAGE = args.includes("--dictation-page");
->>>>>>> origin/main
+// The Developer page's scenes (native/scripts/developer.ps1 -Look).
+const DEVELOPER = args.includes("--developer");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
@@ -398,7 +388,6 @@ async function captureYourData(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 
-<<<<<<< HEAD
 // With --developer, the Developer page in each scene of developer-scenes.mjs:
 //
 //   <out>/developer/<scene>-<theme>.png   default-midnight, default-daylight,
@@ -421,7 +410,7 @@ async function captureDeveloper(dir) {
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(developerGeometry, null, 2));
 }
-=======
+
 // With --dictation-page (described at the top), at 100, 125 and 150 percent.
 await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
   captureDictationPage({
@@ -434,5 +423,4 @@ await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
     check: checkDrawn,
   }),
 );
->>>>>>> origin/main
 await browser.close().catch(() => {});

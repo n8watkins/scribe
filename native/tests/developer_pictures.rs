@@ -197,7 +197,117 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
+    // With `SCRIBE_DEVELOPER_PICTURES=<folder>`: the default page's boxes
+    // at 100, 125 and 150 percent, at the window sizes the Windows look
+    // compares (`scripts/developer.ps1 -Look`), in the bundled Inter or,
+    // with `SCRIBE_DEVELOPER_FONT=system`, the shell's own font (Segoe UI on
+    // Windows), for the boxes beside today's real app.
+    if let Some(folder) = std::env::var_os("SCRIBE_DEVELOPER_PICTURES").map(PathBuf::from) {
+        let system_font = std::env::var("SCRIBE_DEVELOPER_FONT").is_ok_and(|f| f == "system");
+        for (scale, w, h) in [
+            (1.0f32, 1120u32, 760u32),
+            (1.25, 1120, 760),
+            (1.5, 960, 660),
+        ] {
+            let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+            main.use_developer(Arc::new(FixtureDeveloper::new(None)));
+            main.apply_settings(&AppSettings {
+                developer_settings_enabled: true,
+                ..AppSettings::default()
+            });
+            main.open_without_focus().unwrap();
+            let window = windows.borrow_mut().pop().expect("the window's adapter");
+            let ui = main.window().unwrap();
+            let t = ui.global::<Theme>();
+            t.set_name(ThemeName::Midnight);
+            if !system_font {
+                t.set_font_family("Inter".into());
+                t.set_ascent(1984.0 / 2048.0);
+                t.set_descent(494.0 / 2048.0);
+                t.set_static_weights(false);
+            }
+            window.dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            window.set_size(PhysicalSize::new(
+                (w as f32 * scale).round() as u32,
+                (h as f32 * scale).round() as u32,
+            ));
+            main.navigate(Page::Developer);
+            let page = main.developer().expect("the page opened");
+            page.wait_idle();
+            show::show(&ui, &page.model());
+            advance(Duration::from_secs(1));
+            // After the window took its size (which sets the scale itself).
+            t.set_device_scale(scale);
+            advance(Duration::from_secs(1));
+            std::fs::create_dir_all(&folder).unwrap();
+            write_geometry(
+                &ui,
+                &folder.join(format!("default-geometry-{}.json", (scale * 100.0) as u32)),
+            );
+            main.close();
+            advance(Duration::from_millis(50));
+        }
+    }
     pictures
+}
+
+/// Where the page's parts are (logical px), in the shape of today's
+/// geometry (`gallery/web/developer-scenes.mjs`, `geometry`): the two cards,
+/// the three rows, the two sizes, the three "More" links, the hint, the
+/// button and the line under it.
+fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
+    use serde_json::{Value, json};
+    let b = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        json!([p.x, p.y, s.width, s.height])
+    };
+    // Where the second card starts: what lies at or right of it is the
+    // second card's.
+    let second = ElementHandle::find_by_element_type_name(ui, "HotkeysCard")
+        .next()
+        .map_or(f32::INFINITY, |e| e.absolute_position().x);
+    let sorted = |kind: &str| {
+        let mut all: Vec<ElementHandle> =
+            ElementHandle::find_by_element_type_name(ui, kind).collect();
+        // Today's order (the document's): the first card's, top to bottom,
+        // then the second's.
+        let key = |e: &ElementHandle| {
+            let p = e.absolute_position();
+            (p.x >= second, p.y, p.x)
+        };
+        all.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+        all
+    };
+    let first = |kind: &str| sorted(kind).first().map(b).unwrap_or(Value::Null);
+    let boxes = |kind: &str| Value::Array(sorted(kind).iter().map(b).collect());
+    let button = |label: &str| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .map(|e| b(&e))
+            .unwrap_or(Value::Null)
+    };
+    let geometry = json!({
+        "resolutionCard": first("ResolutionCard"),
+        "hotkeysCard": first("HotkeysCard"),
+        "rows": boxes("MoreSetting"),
+        "values": boxes("Value"),
+        "mores": Value::Array(
+            [
+                "Content size (CSS px)",
+                "Outer window (physical px)",
+                "Load my production defaults",
+            ]
+            .iter()
+            .map(|row| button(&format!("More about {row}")))
+            .collect(),
+        ),
+        "hint": first("Hint"),
+        "load": button("Load production defaults"),
+        "notice": Value::Null,
+    });
+    std::fs::write(path, serde_json::to_string_pretty(&geometry).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
