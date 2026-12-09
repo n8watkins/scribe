@@ -967,6 +967,7 @@ impl Inner {
     }
 
     fn drop_home(&self) {
+        pages::home::show::unbind();
         self.home.borrow_mut().take();
         *self
             .home_events

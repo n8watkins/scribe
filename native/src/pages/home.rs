@@ -160,6 +160,11 @@ impl WeakHome {
         self.0.upgrade().map(|inner| HomeController { inner })
     }
 
+    /// Whether this is a handle to `page`.
+    pub fn is(&self, page: &HomeController) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&page.inner))
+    }
+
     /// Changes the page's model if the page is still open.
     fn change(&self, edit: impl FnOnce(&mut HomeModel)) {
         if let Some(page) = self.upgrade() {
@@ -362,7 +367,14 @@ impl HomeController {
     }
 
     fn read_dashboard(&self) {
-        self.queue(|engine, page| {
+        self.refresh_then(|_| ());
+    }
+
+    /// [`Self::refresh`], then `then` on the model once the dashboard and
+    /// the models are read: an action's answer, which ends its busy state
+    /// after the read as today's `finally` does.
+    fn refresh_then(&self, then: impl FnOnce(&mut HomeModel) + Send + 'static) {
+        self.queue(move |engine, page| {
             match engine.dashboard() {
                 Ok(dashboard) => page.change(|m| m.follow(dashboard)),
                 Err(error) => {
@@ -375,6 +387,7 @@ impl HomeController {
                 Ok(models) => page.change(|m| m.models = Some(models)),
                 Err(error) => log::warn!("Home could not list the models: {}", error.code),
             }
+            page.change(then);
         });
         self.aside("microphones", |engine, page| match engine.microphones() {
             Ok(mics) => page.change(|m| m.microphones = Some(mics)),
@@ -427,9 +440,8 @@ impl HomeController {
             if let Err(error) = &answer {
                 log::warn!("Home could not insert the last transcript: {}", error.code);
             }
-            page.change(|m| m.output(answer));
             if let Some(page) = page.upgrade() {
-                page.refresh();
+                page.refresh_then(move |m| m.output(answer));
             }
         });
     }
@@ -444,9 +456,8 @@ impl HomeController {
             if let Err(error) = &answer {
                 log::warn!("Home could not copy the last transcript: {}", error.code);
             }
-            page.change(|m| m.output(answer));
             if let Some(page) = page.upgrade() {
-                page.refresh();
+                page.refresh_then(move |m| m.output(answer));
             }
         });
     }
@@ -461,9 +472,8 @@ impl HomeController {
             if let Err(error) = &answer {
                 log::warn!("Home could not clear the last transcript: {}", error.code);
             }
-            page.change(|m| m.cleared(answer));
             if let Some(page) = page.upgrade() {
-                page.refresh();
+                page.refresh_then(move |m| m.cleared(answer));
             }
         });
     }

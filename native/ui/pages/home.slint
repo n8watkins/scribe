@@ -182,6 +182,11 @@ component StatusTile {
             text: root.card.detail;
             font-size: 11px;
             color: Theme.p.text-muted;
+            // `.status-card-detail`, `role="status"`: read out when it
+            // changes ("Saved mic not connected", the engine's state).
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: AccessibleLiveness.polite;
         }
         // `.status-card-go`: 8 px in from the top right.
         Icon {

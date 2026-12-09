@@ -9,7 +9,7 @@ use super::HomeController;
 use super::engine::{Fix, HomeEngine, Microphone};
 use super::fixtures::{FixtureHome, LAST_TEXT};
 use super::model::{
-    HINT_CHAR_LIMIT, HomeModel, Resolved, clean_mic_name, format_hotkey, resolve_microphone,
+    Busy, HINT_CHAR_LIMIT, HomeModel, Resolved, clean_mic_name, format_hotkey, resolve_microphone,
     split_unit,
 };
 use crate::pages::history::model::Zone;
@@ -336,6 +336,29 @@ fn a_burst_of_events_reads_the_dashboard_once_without_a_thread_each() {
     // Waits out the debounce (no fixed time).
     page.wait_idle();
     assert_eq!(reads(), before + 1, "{:?}", fixture.calls());
+}
+
+#[test]
+fn an_action_stays_busy_until_the_read_after_it() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let reads = || fixture.calls().iter().filter(|c| *c == "dashboard").count();
+    for (busy, act) in [
+        (Busy::Paste, HomeController::paste as fn(&HomeController)),
+        (Busy::Copy, HomeController::copy),
+        (Busy::Clear, HomeController::clear),
+    ] {
+        let before = reads();
+        // The read after the action is held: the action has answered, and
+        // the page still says it runs (today's `finally`, after `refresh`).
+        fixture.hold("dashboard");
+        act(&page);
+        wait_for("the read after the action", || reads() == before + 1);
+        assert_eq!(page.model().busy, Some(busy));
+        fixture.release();
+        page.wait_idle();
+        assert!(page.model().busy.is_none(), "{busy:?}");
+    }
 }
 
 #[test]

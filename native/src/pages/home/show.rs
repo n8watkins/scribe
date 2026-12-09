@@ -5,13 +5,14 @@
 //! goes through the shell's navigation, after the click is handled (the
 //! page that is left is dropped, its elements with it).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::HomeController;
 use super::model::{Busy, Dot, HomeModel, Tone};
+use super::{HomeController, WeakHome};
 use crate::nav::Page;
 use crate::ui::{
     HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHotkey, HomeStat, HomeTarget, HomeTone,
@@ -226,10 +227,34 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
     data.set_error(model.error.as_deref().unwrap_or_default().into());
 }
 
-/// Wires the open page to `controller`: what it shows follows the model,
-/// its controls reach the controller, and its cards open pages through
-/// `navigate` once the click is over.
+thread_local! {
+    /// The controller the window shows now (interface thread only). A page
+    /// that was closed can still answer (a held Insert, a queued save); it
+    /// must not draw over the one that replaced it.
+    static SHOWN: RefCell<Option<WeakHome>> = const { RefCell::new(None) };
+}
+
+fn shown(controller: &HomeController) -> bool {
+    SHOWN.with(|shown| {
+        shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| current.is(controller))
+    })
+}
+
+/// The window stopped showing the page: no controller draws until the next
+/// [`bind`].
+pub fn unbind() {
+    SHOWN.with(|shown| shown.borrow_mut().take());
+}
+
+/// Wires the open page to `controller`: what it shows follows the model
+/// while it is the page the window shows, its controls reach the
+/// controller, and its cards open pages through `navigate` once the click
+/// is over.
 pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(Page)>) {
+    SHOWN.with(|shown| *shown.borrow_mut() = Some(controller.downgrade()));
     // The page's own lists, which every change updates in place.
     let data = ui.global::<HomeData>();
     data.set_cards(ModelRc::new(VecModel::<HomeCard>::default()));
@@ -243,7 +268,9 @@ pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(
     controller.on_change(move || {
         let weak = weak.clone();
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
-            if let Some(controller) = weak.upgrade() {
+            if let Some(controller) = weak.upgrade()
+                && shown(&controller)
+            {
                 show(&ui, &controller.model());
             }
         });

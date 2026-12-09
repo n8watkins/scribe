@@ -195,14 +195,20 @@ pub struct CoreHome(pub Core);
 
 impl HomeEngine for CoreHome {
     fn dashboard(&self) -> Result<Dashboard, CommandError> {
+        // Today's `getDashboardData`: four commands, each taking the
+        // database on its own. `last_transcript` takes it itself, so no
+        // read may hold it then (a second lock of the same mutex never
+        // answers).
         let state = self.0.backend();
         let status = state.app_state()?.snapshot().status;
-        let db = state.db()?;
+        let settings = state.db()?.get_settings()?;
+        let last = state.last_transcript()?;
+        let stats = state.db()?.get_basic_stats()?;
         Ok(Dashboard {
             status,
-            settings: db.get_settings()?,
-            last: state.last_transcript()?,
-            stats: db.get_basic_stats()?,
+            settings,
+            last,
+            stats,
         })
     }
 

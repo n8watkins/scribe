@@ -246,6 +246,8 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | Four status cards (Status, Microphone, Model, After dictation), four a row, two a row in a window 880 px wide or less, as tall as the tallest | Done | pictures (`narrow`) |
 | The whole card is a button that opens its page (Dictation, Microphone, Models & language, Dictation); the arrow in its corner; the card's own icon hidden at every size | Done, through the window's navigation after the click | headless (mouse and keys) |
 | A card's `title` says what it opens ("Open Microphone") | Different: the card's accessible description, with its detail; no hover tooltip drawn | headless |
+| The four cards are a section named "Current setup" (`aria-label`) | Different: no group around them; each card is a button named by its own label and value | not checked |
+| A card's detail is a status (`role="status"`): read out when it changes | Done: a polite live region | headless |
 | Status words follow the engine ("Ready for dictation", "Capturing audio", "Transcribing locally"...) | Done, from the engine's `AppState` events | headless, unit |
 | Microphone: the saved one, else the default (or the first), cleaned of "Microphone (...)"; a green dot, amber when there is none; "-" while the list loads | Done; the list is read on a thread of its own | unit, pictures |
 | The saved microphone is gone: "Saved mic not connected" and the quiet "Make this my microphone", which saves the one in use | Done | headless, unit, pictures (`fallback`) |
@@ -265,7 +267,9 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | Stats row: words today, dictations today, speaking speed, transcribe time, recording time, total words; six a row, three in a narrow window; a unit after a number drawn small | Done | headless, pictures |
 | Last transcript card: "Paste it again with <hotkey>", the clipboard badge (what happened to this transcript when known, else what the settings will do), the text in a scrolling box, words, length, model and date chips | Done | headless, pictures |
 | "Nothing yet" and the placeholder when there is no transcript | Done | headless, pictures (`empty`) |
-| Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up | headless (mouse, keys, a held Insert), unit |
+| Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up; as today's, each still says it runs until the read after it is in | headless (mouse, keys, a held Insert), unit |
+| A page that was left and still answers (a held Insert, a queued save) | Done: only the page the window shows draws; a closed one's answer reaches the engine and is not drawn | headless |
+| The page's every call on the real engine | Done: each answers (`tests/home_engine.rs`, the engine started headless as `main` starts it); the dashboard read once took the database lock twice and hung | integration |
 | A clipboard that could not be restored after Insert says why in the error line | Done | unit |
 | While a dictation records, stops or transcribes, the live card takes the transcript card's place: "Hearing you", the pulsing dot, the words as they come, kept scrolled to the end | Done, from the engine's `PartialTranscript` and `AppState` events; the dot fades as today's but does not grow | headless, pictures (`dictating`) |
 | The live words are announced (`aria-live="polite"`) | Done: a polite live region | headless |
@@ -281,7 +285,7 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | The Compact window's tighter cards, cells and stats | Done | pictures (`compact`) |
 | Every control a Tab stop in page order, Space and Enter on each | Done (cards, cells, fixes, the transcript's buttons, All hotkeys) | headless (Tab, Shift+Tab, Space, Enter) |
 | The keyboard's place stays when the page changes (an event, a read) | Done: the lists are updated in place, so a focused card, cell or link keeps its element | headless (a focused fix link, an event, Enter) |
-| Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the cards are named groups | headless |
+| Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the Last transcript and Hotkeys cards are named groups | headless |
 | On the real engine, the hotkeys are registered by the shell | The native shell registers them only with `--hotkeys` until the switch to the native build; without it Home lists them as not working | not checked on the real engine |
 | A list of recent dictations | Not in today's Home (History has it) | |
 

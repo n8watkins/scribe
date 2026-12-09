@@ -17,7 +17,9 @@ use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
     incremental::PartialTranscriptEvent,
+    replacements_file::ReplacementsInfo,
     settings::GpuAcceleration,
+    text_replace::TextReplacement,
 };
 use scribe_native::{
     nav::Page,
@@ -162,6 +164,11 @@ fn the_home_page_works_on_the_fixture_engine() {
         model.accessible_description().as_deref(),
         Some("Open Models and language. Whisper")
     );
+    assert_eq!(
+        live(&ui, "Whisper", AccessibleRole::Text),
+        Some(AccessibleLiveness::Polite),
+        "a card's detail is a status"
+    );
     button(&ui, "After dictation: Insert at cursor");
     button(&ui, "GPU: On");
     button(&ui, "Custom words: 56 / 450");
@@ -193,6 +200,26 @@ fn the_home_page_works_on_the_fixture_engine() {
     }
     assert!(with_role(&ui, "Get a model", AccessibleRole::Button).is_none());
     assert!(with_role(&ui, "Refresh", AccessibleRole::Button).is_none());
+
+    // ---- a page that was closed never draws over the one that replaced
+    // it (kept alive here, as a held Insert or a queued save keeps it) ----
+    let closed = main.home().unwrap();
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    closed.on_event(&CoreEvent::ReplacementsChanged(ReplacementsInfo {
+        path: "replacements.txt".into(),
+        rows: vec![TextReplacement {
+            from: "invented".into(),
+            to: "Invented".into(),
+        }],
+        skipped_lines: vec![],
+    }));
+    pump(&main);
+    assert_eq!(closed.model().replacements.map(|r| r.rows), Some(1));
+    button(&ui, "Replacements: 0");
+    assert!(with_role(&ui, "Replacements: 1", AccessibleRole::Button).is_none());
+    drop(closed);
 
     // ---- a card opens its page, after the click; Home's state goes ----
     click(&button(&ui, "Microphone: Realtek(R) Audio"));
