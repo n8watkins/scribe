@@ -45,6 +45,10 @@ Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itse
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
+A kit pull request of its own (2026-12-08) fixed two faults pages had each patched: `FlowText`'s paragraph whose link follows its last word on a later line drew that line out of view (the flexbox gave a word the height of `Label`'s hidden measuring text), so each word and the link are now one line box tall and the lines keep to the top; and `Tabs` left the keyboard focus on the old tab when an arrow key opened another, so the opened tab now takes it, as `Segmented` does.
+It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `SettingBlock` (the link's name for a screen reader, its text by default), `strong-words` to `FlowText` (the first words in bold; the paragraph is then laid out word by word and is as tall as its lines), and `live` to `InlineNotice`, a live region (assertive for an error, polite otherwise) so a notice that appears is read out.
+`tests/kit.rs` in the gallery checks these on the headless platform; the only new golden pictures are `flow-text`'s.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
