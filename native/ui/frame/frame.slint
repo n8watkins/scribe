@@ -122,7 +122,8 @@ export component ScribeWindow inherits Window {
 
     // Key presses that reached a focused element (each passes through here
     // first), and the last one's text: a proof run's `focus-report` says
-    // them beside the keys winit delivered.
+    // them beside the keys winit delivered, with the modifiers Slint
+    // thought held.
     out property <int> keys-seen;
     out property <string> last-key;
 
@@ -135,7 +136,9 @@ export component ScribeWindow inherits Window {
         // from a field too (a field would take the K).
         capture-key-pressed(event) => {
             root.keys-seen += 1;
-            root.last-key = event.text;
+            // The modifiers Slint thinks are held: with Ctrl, Alt or the
+            // Windows key it does not move the focus on Tab.
+            root.last-key = event.text + (event.modifiers.control ? " +ctrl" : "") + (event.modifiers.alt ? " +alt" : "") + (event.modifiers.shift ? " +shift" : "") + (event.modifiers.meta ? " +meta" : "") + (event.repeat ? " repeat" : "");
             if root.ctrl-k(event) {
                 root.focus-search();
                 return accept;
