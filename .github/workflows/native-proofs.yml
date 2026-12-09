@@ -605,7 +605,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/whisper-cpu
-          key: whisper-windows-cpu-${{ env.WHISPER_CPP_COMMIT }}-${{ hashFiles('app/sidecar/**') }}
+          key: whisper-windows-cpu-vad-${{ env.WHISPER_CPP_COMMIT }}-${{ hashFiles('app/sidecar/**') }}
 
       # As e2e-windows.yml builds it: CPU only and statically linked.
       - name: Build reviewed whisper.cpp source (CPU)
@@ -628,11 +628,11 @@ jobs:
             -DWHISPER_BUILD_TESTS=OFF `
             -DWHISPER_BUILD_SERVER=ON
           if ($LASTEXITCODE -ne 0) { throw "Configuring whisper.cpp failed" }
-          cmake --build "$src\build" --config Release -j --target whisper-cli whisper-server scribe-parakeet
+          cmake --build "$src\build" --config Release -j --target whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments
           if ($LASTEXITCODE -ne 0) { throw "Building whisper.cpp failed" }
           $out = "$env:RUNNER_TEMP\whisper-cpu"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          foreach ($name in @("whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe")) {
+          foreach ($name in @("whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe", "whisper-vad-speech-segments.exe")) {
             $file = Get-ChildItem "$src\build" -Recurse -Filter $name | Select-Object -First 1
             if (-not $file) { throw "$name was not built" }
             Copy-Item $file.FullName $out
@@ -690,12 +690,25 @@ jobs:
           $bin = "native/target/release/bin/windows"
           New-Item -ItemType Directory -Force -Path $bin | Out-Null
           Copy-Item "$env:RUNNER_TEMP\whisper-cpu\*.exe" $bin
+          # The voice detector's model, under the resources an installed copy has.
+          $models = "native/target/release/models"
+          New-Item -ItemType Directory -Force -Path $models | Out-Null
+          Copy-Item "app/src-tauri/resources/models/ggml-silero-v5.1.2.bin" $models
 
       # Windows PowerShell: its UI Automation and clipboard assemblies are
       # the ones the script loads.
       - name: Dictate through the pill and the tray
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\dictation.ps1 -Exe native\target\release\scribe-native.exe -Clip app\src-tauri\tests\fixtures\jfk.wav -ModelDir "$env:RUNNER_TEMP\speech-model" -Out dictation-out
+
+      # The packaged native build found the bundled voice detector and its
+      # model, and it heard the JFK speech (crates/scribe-core/src/voice.rs).
+      - name: The voice detector ran on the dictation
+        shell: pwsh
+        run: |
+          $hits = Get-ChildItem dictation-out/logs -Recurse -Filter *.log | Select-String -SimpleMatch "Speech check: detector Some(true)"
+          if (-not $hits) { throw "No dictation was checked by the bundled voice detector" }
+          Write-Host $hits[0].Line
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
