@@ -1,0 +1,850 @@
+// The Home page (Stage 4 of docs/NATIVE-PHASE3.md): today's `DashboardView`
+// (app/src/views/Dashboard.tsx) with `StatusCard`, `StatsRow` and
+// `HotkeyList` (components/layout.tsx), `LastTranscriptCard` and
+// `LiveTranscriptCard` (components/transcript.tsx) and `SetupStrip`
+// (components/SetupStrip.tsx), laid out as App.css lays them out, built from
+// the kit.
+//
+// The page draws what `HomeData` holds and says what the user did through
+// its callbacks; the shell's Rust code (`src/pages/home/show.rs`) fills it.
+// Words the engine decides (statuses, values, labels, the dictated text)
+// come from Rust; the page's own fixed words live here.
+//
+// Today's Home is exactly the window's height (`.view-home`): the cards
+// above keep their size, and the transcript and Hotkeys cards share the
+// rest, never less than 220 px (170 px in Compact); below that the page
+// scrolls, with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Icon, Label, WrapLabel, Pressable, FocusRing, Card, SectionHeading,
+    Button, ButtonKind, IconButton, LinkButton, Badge, BadgeKind, StatusDot, DotKind, Kbd,
+    InlineNotice, NoticeKind, ScrollArea,
+} from "../kit/kit.slint";
+
+// Where a card or a cell leads (the shell's navigation).
+export enum HomeTarget { dictation, microphone, models, words, hotkeys }
+export enum HomeDot { none, neutral, success, warning }
+export enum HomeTone { plain, warn, muted }
+
+// A status card (`StatusCard`).
+export struct HomeCard {
+    label: string,
+    // The label as drawn (`text-transform: uppercase`).
+    caps: string,
+    value: string,
+    detail: string,
+    dot: HomeDot,
+    // The quiet fix under the card, or empty.
+    quiet: string,
+    // The card's `title`: what clicking it does.
+    action: string,
+    target: HomeTarget,
+}
+
+// A cell of the setup strip.
+export struct HomeCell {
+    key: string,
+    label: string,
+    value: string,
+    tone: HomeTone,
+    title: string,
+    // The fix's words ("Turn on"), or empty.
+    fix: string,
+    target: HomeTarget,
+}
+
+// A number of the stats row: "148 wpm" is a big 148 and a small unit.
+export struct HomeStat {
+    label: string,
+    number: string,
+    unit: string,
+}
+
+// A row of the Hotkeys card.
+export struct HomeHotkey {
+    label: string,
+    keys: string,
+    failed: bool,
+    // The row's `title` when it failed.
+    tip: string,
+}
+
+export global HomeData {
+    // The dashboard arrived once (today's window waits for it).
+    in property <bool> ready;
+    // No downloaded model is selected: the "Get a model" banner.
+    in property <bool> banner;
+    in property <[HomeCard]> cards;
+    in property <[HomeCell]> cells;
+    in property <[HomeStat]> stats;
+    // A dictation runs: its words take the last transcript's place.
+    in property <bool> live;
+    in property <string> live-text;
+    in property <bool> has-last;
+    in property <string> last-heading;
+    in property <string> badge;
+    in property <string> last-text;
+    // words, duration, model, date.
+    in property <[string]> meta;
+    in property <string> paste-label: "Insert into focused app";
+    in property <string> copy-label: "Copy to clipboard";
+    in property <string> clear-label: "Clear";
+    // Insert, Copy or Clear runs.
+    in property <bool> busy;
+    // A settings fix is being saved.
+    in property <bool> saving;
+    in property <[HomeHotkey]> hotkeys;
+    in property <string> hotkey-note;
+    // Today's `saveError`, with Refresh.
+    in property <string> error;
+    callback open(HomeTarget);
+    callback paste();
+    callback copy();
+    callback clear();
+    callback keep-microphone();
+    callback fix(string);
+    callback retry();
+}
+
+// The face every Home card shares (`.metric-card`, `.buffer-card`,
+// `.panel-card`): the gradient over the elevated base, 7 px corners, the
+// soft shadow, a hairline border.
+component Face inherits Rectangle {
+    in property <brush> edge: Theme.p.border;
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: rgba(0, 0, 0, 0.2);
+    }
+    Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: Theme.hairline;
+        border-color: root.edge;
+        background: Theme.card-gradient;
+        animate border-color { duration: Theme.quick; easing: ease; }
+    }
+}
+
+// A status card: the whole card is the button; the quiet fix sits under
+// its text, a Tab stop of its own.
+component StatusTile {
+    in property <HomeCard> card;
+    in property <bool> compact;
+    // The card's own height, the row's being the tallest card's.
+    out property <length> own-height: root.pad-top + root.pad-bottom + 2 * Theme.hairline + root.main;
+    property <length> pad-top: root.compact ? 8px : 13px;
+    property <length> pad-bottom: root.card.quiet != "" ? 28px : root.pad-top;
+    property <length> pad-x: root.compact ? 10px : 12px;
+    property <length> main: 14.5px + 1px + 23.2px + (root.card.detail != "" ? 1px + 15.95px : 0px);
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        accessible-role: button;
+        accessible-label: root.card.label + ": " + root.card.value;
+        accessible-description: root.card.action + (root.card.detail != "" ? ". " + root.card.detail : "");
+        accessible-action-default => { HomeData.open(root.card.target); }
+        clicked => {
+            HomeData.open(root.card.target);
+        }
+        Face {
+            edge: press.hovered ? Theme.p.accent-soft : Theme.p.border;
+        }
+        // `.status-card-label`: 10 px at 800, uppercase, 0.02em apart, with
+        // the status dot 6 px after it; 16 px kept clear for the arrow.
+        caps := Label {
+            x: Theme.hairline + root.pad-x;
+            y: Theme.hairline + root.pad-top;
+            width: min(self.preferred-width, root.width - 2 * Theme.hairline - 2 * root.pad-x - 16px - (root.card.dot != HomeDot.none ? 14px : 0px));
+            text: root.card.caps;
+            font-size: 10px;
+            font-weight: Theme.weight-heavy;
+            letter-spacing: 0.2px;
+            color: Theme.p.text-muted;
+        }
+        if root.card.dot != HomeDot.none: StatusDot {
+            x: caps.x + caps.width + 6px;
+            y: caps.y + (14.5px - 8px) / 2;
+            kind: root.card.dot == HomeDot.success ? DotKind.success : root.card.dot == HomeDot.warning ? DotKind.warning : DotKind.neutral;
+        }
+        Label {
+            x: caps.x;
+            y: caps.y + 14.5px + 1px;
+            width: root.width - 2 * Theme.hairline - 2 * root.pad-x;
+            text: root.card.value;
+            font-size: 16px;
+            font-weight: Theme.weight-strong;
+            color: Theme.p.text;
+        }
+        if root.card.detail != "": Label {
+            x: caps.x;
+            y: caps.y + 14.5px + 1px + 23.2px + 1px;
+            width: root.width - 2 * Theme.hairline - 2 * root.pad-x;
+            text: root.card.detail;
+            font-size: 11px;
+            color: Theme.p.text-muted;
+        }
+        // `.status-card-go`: 8 px in from the top right.
+        Icon {
+            x: root.width - Theme.hairline - 8px - self.width;
+            y: Theme.hairline + 8px;
+            name: IconName.arrow-up-right;
+            size: 14px;
+            colorize: press.hovered ? Theme.p.accent-bright : Theme.p.text-muted;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            radius: Theme.radius-card;
+            shown: press.focus-visible;
+        }
+    }
+    // `.status-card-quiet`: 13 px in, 10 px up from the card's bottom.
+    if root.card.quiet != "": LinkButton {
+        x: 13px;
+        y: root.height - 10px - self.height;
+        text: root.card.quiet;
+        font-size: 11.5px;
+        clicked => {
+            HomeData.keep-microphone();
+        }
+    }
+}
+
+// A cell of the setup strip: the open button with the label over the
+// value, and a quiet fix at its right.
+component SetupCell inherits Rectangle {
+    in property <HomeCell> cell;
+    in property <bool> compact;
+    // The window is narrower than 960 px.
+    in property <bool> small;
+    property <length> fix-size: root.small ? 11.5px : 12px;
+    property <length> pad-right: root.small ? 6px : 8px;
+    property <length> fix-width: root.cell.fix != "" ? fix.preferred-width + 8px : 0px;
+    background: Theme.p.bg-elevated;
+
+    open := Pressable {
+        x: 0;
+        width: root.width - root.pad-right - (root.cell.fix != "" ? root.fix-width + 6px : 0px);
+        height: 100%;
+        accessible-role: button;
+        accessible-label: root.cell.label + ": " + root.cell.value;
+        accessible-description: root.cell.title;
+        accessible-action-default => { HomeData.open(root.cell.target); }
+        clicked => {
+            HomeData.open(root.cell.target);
+        }
+        label := Label {
+            x: root.compact ? 10px : 12px;
+            y: root.compact ? 6px : 12px;
+            width: parent.width - self.x;
+            text: root.cell.label;
+            font-size: 11.5px;
+            color: Theme.p.text-muted;
+        }
+        Label {
+            x: label.x;
+            y: label.y + 16.675px + 2px;
+            width: parent.width - self.x;
+            text: root.cell.value;
+            font-size: root.compact ? 17px : 20px;
+            font-weight: 760;
+            color: open.hovered ? Theme.p.accent-bright
+                : root.cell.tone == HomeTone.warn ? Theme.p.warning
+                : root.cell.tone == HomeTone.muted ? Theme.p.text-muted
+                : Theme.p.text;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            radius: 2px;
+            shown: open.focus-visible;
+        }
+    }
+    fix := LinkButton {
+        x: root.width - root.pad-right - root.fix-width + 4px;
+        y: (root.height - self.height) / 2;
+        visible: root.cell.fix != "";
+        text: root.cell.fix;
+        font-size: root.fix-size;
+        enabled: !HomeData.saving;
+        accessible-label: root.cell.fix + " " + root.cell.label;
+        clicked => {
+            HomeData.fix(root.cell.key);
+        }
+    }
+}
+
+// A number of the stats row.
+component StatItem inherits Rectangle {
+    in property <HomeStat> stat;
+    in property <bool> compact;
+    property <length> pad-x: root.compact ? 10px : 12px;
+    property <length> size: root.compact ? 18px : 21px;
+    property <length> line: root.size * 1.3;
+    background: Theme.p.bg-elevated;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.stat.label + ": " + root.stat.number + (root.stat.unit != "" ? " " + root.stat.unit : "");
+    label := Label {
+        x: root.pad-x;
+        y: root.compact ? 6px : 10px;
+        width: root.width - 2 * root.pad-x;
+        text: root.stat.label;
+        font-size: 11.5px;
+        color: Theme.p.text-secondary;
+    }
+    number := Label {
+        x: root.pad-x;
+        y: label.y + 16.675px + 3px;
+        width: min(self.preferred-width, root.width - 2 * root.pad-x);
+        text: root.stat.number;
+        font-size: root.size;
+        font-weight: 760;
+        line-height: 1.3;
+        letter-spacing: -0.01 * root.size;
+        color: Theme.p.text;
+    }
+    // `.stats-row-unit`: 12 px at 650, 3 px after the number, on its
+    // baseline.
+    if root.stat.unit != "": Label {
+        x: number.x + number.width + 3px;
+        y: number.y + Theme.css-baseline(root.size, root.line) - Theme.css-baseline(12px, 12px * 1.3);
+        width: max(0px, min(self.preferred-width, root.width - root.pad-x - self.x));
+        text: root.stat.unit;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.3;
+        color: Theme.p.text-muted;
+    }
+}
+
+// A chip of the metadata row (`.metadata-row span`).
+component Chip inherits Rectangle {
+    in property <string> text;
+    height: 11px * 1.45 + 6px + 2 * Theme.hairline;
+    preferred-width: label.preferred-width + 12px + 2 * Theme.hairline;
+    border-width: Theme.hairline;
+    border-radius: 5px;
+    border-color: Theme.p.border;
+    background: Theme.inset(0.56);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    label := Label {
+        x: 6px + Theme.hairline;
+        y: 3px + Theme.hairline;
+        width: parent.width - 12px - 2 * Theme.hairline;
+        text: root.text;
+        font-size: 11px;
+        color: Theme.p.text-muted;
+    }
+}
+
+// The eyebrow and heading at the top of the transcript cards, with the
+// badge at the right.
+component BufferHeading {
+    in property <string> eyebrow;
+    in property <string> heading;
+    in property <string> badge;
+    in property <bool> dot;
+    height: 15.225px + 2px + 16.875px;
+    property <float> pulse: (Math.sin(animation-tick() / 1.2s * 360deg) + 1) / 2;
+    if root.dot: Rectangle {
+        x: 0;
+        y: (15.225px - 7px) / 2 + 2.5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.p.accent;
+        opacity: 0.55 + 0.45 * root.pulse;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: rgba(34, 211, 238, 0.55);
+    }
+    Label {
+        x: root.dot ? 13px : 0px;
+        y: 0;
+        width: root.width - self.x - (root.badge != "" ? badge.width + 10px : 0px);
+        text: root.eyebrow;
+        font-size: 10.5px;
+        font-weight: Theme.weight-heavy;
+        letter-spacing: 0.84px;
+        color: Theme.p.accent-bright;
+    }
+    Label {
+        y: 15.225px + 2px;
+        width: root.width - (root.badge != "" ? badge.width + 10px : 0px);
+        text: root.heading;
+        font-size: 13.5px;
+        font-weight: Theme.weight-strong;
+        line-height: 1.25;
+        color: Theme.p.text;
+    }
+    badge := Badge {
+        x: root.width - self.width;
+        y: (root.height - self.height) / 2;
+        visible: root.badge != "";
+        width: self.preferred-width;
+        text: root.badge;
+        kind: BadgeKind.preserve;
+    }
+}
+
+// The text box of a transcript card: 13 px on 1.6 lines in a bordered,
+// scrolling box.
+component TextBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> placeholder;
+    in property <bool> live;
+    // Keep the newest words in view (the live card).
+    in property <bool> follow;
+    border-width: Theme.hairline;
+    border-radius: 6px;
+    border-color: root.live ? Theme.p.accent-soft : Theme.line(0.14);
+    background: Theme.inset(0.48);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    scroll := ScrollArea {
+        x: Theme.hairline;
+        y: Theme.hairline;
+        width: parent.width - 2 * Theme.hairline;
+        height: parent.height - 2 * Theme.hairline;
+        content-height: words.height + 20px;
+        changed content-height => {
+            if root.follow {
+                self.scroll-y = min(0px, self.visible-height - self.content-height);
+            }
+        }
+        words := WrapLabel {
+            x: 10px;
+            y: 10px;
+            width: scroll.width - Theme.scrollbar - 20px;
+            height: self.preferred-height;
+            text: root.text;
+            font-size: 13px;
+            line-height: 1.6;
+            italic: root.placeholder;
+            color: root.placeholder ? Theme.p.text-muted : root.live ? Theme.p.text-secondary : Theme.p.text;
+        }
+    }
+}
+
+// The Last transcript card (`LastTranscriptCard`).
+component LastCard inherits Rectangle {
+    in property <bool> narrow;
+    out property <length> min-content: 2 * (12px + Theme.hairline) + heading.height + 8px + 82.4px + root.footer;
+    property <length> inner-width: root.width - 2 * (12px + Theme.hairline);
+    // The chips wrap in the room the buttons leave (`.buffer-footer`).
+    property <length> room: root.inner-width - buttons.width - 8px;
+    property <length> gap: 10px;
+    property <length> chip: 11px * 1.45 + 6px + 2 * Theme.hairline;
+    property <bool> wrap1: c0.preferred-width + root.gap + c1.preferred-width > root.room;
+    property <length> x1: root.wrap1 ? 0px : c0.preferred-width + root.gap;
+    property <int> r1: root.wrap1 ? 1 : 0;
+    property <bool> wrap2: root.x1 + c1.preferred-width + root.gap + c2.preferred-width > root.room;
+    property <length> x2: root.wrap2 ? 0px : root.x1 + c1.preferred-width + root.gap;
+    property <int> r2: root.r1 + (root.wrap2 ? 1 : 0);
+    property <bool> wrap3: root.x2 + c2.preferred-width + root.gap + c3.preferred-width > root.room;
+    property <length> x3: root.wrap3 ? 0px : root.x2 + c2.preferred-width + root.gap;
+    property <int> r3: root.r2 + (root.wrap3 ? 1 : 0);
+    property <length> chips: HomeData.has-last ? (root.r3 + 1) * root.chip + root.r3 * root.gap : 0px;
+    property <length> footer: 8px + max(28px, root.chips);
+    accessible-role: groupbox;
+    accessible-label: "Last transcript";
+
+    Face { }
+    heading := BufferHeading {
+        x: 12px + Theme.hairline;
+        y: 12px + Theme.hairline;
+        width: root.inner-width;
+        eyebrow: "LAST TRANSCRIPT";
+        heading: HomeData.last-heading;
+        badge: HomeData.badge;
+    }
+    TextBox {
+        x: heading.x;
+        y: heading.y + heading.height + 8px;
+        width: root.inner-width;
+        height: max(82.4px, root.height - 2 * (12px + Theme.hairline) - heading.height - 8px - root.footer);
+        text: HomeData.has-last ? HomeData.last-text : "Your last dictation shows up here, ready to paste again.";
+        placeholder: !HomeData.has-last;
+    }
+    property <length> footer-y: root.height - 12px - Theme.hairline - root.footer + 8px;
+    property <length> chips-y: root.footer-y + (root.footer - 8px - root.chips) / 2;
+    c0 := Chip {
+        x: heading.x;
+        y: root.chips-y;
+        width: self.preferred-width;
+        visible: HomeData.has-last;
+        text: HomeData.meta[0];
+    }
+    c1 := Chip {
+        x: heading.x + root.x1;
+        y: root.chips-y + root.r1 * (root.chip + root.gap);
+        width: self.preferred-width;
+        visible: HomeData.has-last;
+        text: HomeData.meta[1];
+    }
+    c2 := Chip {
+        x: heading.x + root.x2;
+        y: root.chips-y + root.r2 * (root.chip + root.gap);
+        width: self.preferred-width;
+        visible: HomeData.has-last;
+        text: HomeData.meta[2];
+    }
+    c3 := Chip {
+        x: heading.x + root.x3;
+        y: root.chips-y + root.r3 * (root.chip + root.gap);
+        width: self.preferred-width;
+        visible: HomeData.has-last;
+        text: HomeData.meta[3];
+    }
+    buttons := HorizontalLayout {
+        x: root.width - 12px - Theme.hairline - self.width;
+        y: root.footer-y + (root.footer - 8px - 28px) / 2;
+        width: 3 * 28px + 2 * 7px;
+        height: 28px;
+        spacing: 7px;
+        IconButton {
+            icon: IconName.clipboard-paste;
+            label: HomeData.paste-label;
+            enabled: HomeData.has-last && !HomeData.busy;
+            clicked => {
+                HomeData.paste();
+            }
+        }
+        IconButton {
+            icon: IconName.copy;
+            label: HomeData.copy-label;
+            enabled: HomeData.has-last && !HomeData.busy;
+            clicked => {
+                HomeData.copy();
+            }
+        }
+        IconButton {
+            icon: IconName.eraser;
+            label: HomeData.clear-label;
+            danger: true;
+            tip-leftward: true;
+            enabled: HomeData.has-last && !HomeData.busy;
+            clicked => {
+                HomeData.clear();
+            }
+        }
+    }
+}
+
+// The live card while a dictation runs (`LiveTranscriptCard`): the Last
+// transcript card's shape, so nothing on Home moves.
+component LiveCard inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: "Last transcript";
+    Face { }
+    heading := BufferHeading {
+        x: 12px + Theme.hairline;
+        y: 12px + Theme.hairline;
+        width: root.width - 2 * (12px + Theme.hairline);
+        dot: true;
+        eyebrow: "HEARING YOU";
+        heading: "Your words appear as you talk";
+    }
+    TextBox {
+        x: heading.x;
+        y: heading.y + heading.height + 8px;
+        width: heading.width;
+        height: max(82.4px, root.height - 12px - Theme.hairline - self.y);
+        text: HomeData.live-text != "" ? HomeData.live-text : "Listening... The finished text lands here when you stop.";
+        placeholder: HomeData.live-text == "";
+        live: true;
+        follow: true;
+    }
+}
+
+// The Hotkeys card: its rows spread over the card's height.
+component HotkeysCard inherits Rectangle {
+    in property <bool> compact;
+    property <int> count: HomeData.hotkeys.length;
+    property <length> row-min: root.compact ? 28px : 38px;
+    property <length> note: HomeData.hotkey-note != "" ? 8px + 12px * 1.45 : 0px;
+    property <length> inner-width: root.width - 2 * (12px + Theme.hairline);
+    property <length> list-top: 12px + Theme.hairline + 28px + 8px;
+    property <length> list: root.height - root.list-top - 12px - Theme.hairline - root.note;
+    property <length> pitch: max(root.row-min, root.list / max(1, root.count));
+    out property <length> natural: 2 * (12px + Theme.hairline) + 28px + 8px + root.count * root.row-min + root.note;
+    accessible-role: groupbox;
+    accessible-label: "Hotkeys";
+
+    Face { }
+    SectionHeading {
+        x: 12px + Theme.hairline;
+        y: 12px + Theme.hairline + (28px - self.height) / 2;
+        title: "Hotkeys";
+    }
+    Button {
+        x: root.width - 12px - Theme.hairline - self.width;
+        y: 12px + Theme.hairline;
+        width: self.preferred-width;
+        text: "All hotkeys";
+        icon: IconName.keyboard;
+        icon-size: 15px;
+        kind: ButtonKind.ghost;
+        clicked => {
+            HomeData.open(HomeTarget.hotkeys);
+        }
+    }
+    for hotkey[i] in HomeData.hotkeys: Rectangle {
+        x: 12px + Theme.hairline;
+        y: root.list-top + i * root.pitch;
+        width: root.inner-width;
+        height: root.pitch;
+        accessible-role: AccessibleRole.text;
+        accessible-label: hotkey.label + ": " + hotkey.keys + (hotkey.failed ? ". " + hotkey.tip : "");
+        if hotkey.failed: Icon {
+            y: (parent.height - self.height) / 2;
+            name: IconName.alert;
+            size: 13px;
+            colorize: Theme.p.danger;
+        }
+        Label {
+            x: hotkey.failed ? 18px : 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - self.x - keys.width - 10px;
+            text: hotkey.label;
+            font-size: 12px;
+            color: hotkey.failed ? Theme.p.danger : Theme.p.text-secondary;
+        }
+        keys := Kbd {
+            x: parent.width - self.width;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            text: hotkey.keys;
+            failed: hotkey.failed;
+        }
+        if i < root.count - 1: Rectangle {
+            y: parent.height - Theme.hairline;
+            height: Theme.hairline;
+            background: Theme.line(0.1);
+        }
+    }
+    if HomeData.hotkey-note != "": Label {
+        x: 12px + Theme.hairline;
+        y: root.height - 12px - Theme.hairline - 12px * 1.45;
+        width: root.inner-width;
+        text: HomeData.hotkey-note;
+        font-size: 12px;
+        color: Theme.p.danger;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+    }
+}
+
+export component HomePage {
+    // The Compact window (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: two status cards a row, three stats a
+    // row, one column below.
+    in property <bool> narrow;
+    // The window's width (`@media (max-width: 959px)`: tighter cells).
+    in property <length> window-width;
+    property <bool> small: root.window-width < 960px;
+
+    property <length> gap: 8px;
+    property <length> notice-h: HomeData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> banner-h: HomeData.banner ? 16px + 2 * Theme.hairline + 35.075px + 10px : 0px;
+    property <int> columns: root.narrow ? 2 : 4;
+    property <length> tile-width: (root.width - (root.columns - 1) * root.gap) / root.columns;
+    property <length> tile-height: max(max(t0.own-height, t1.own-height), max(t2.own-height, t3.own-height));
+    property <length> tiles-h: (root.narrow ? 2 * root.tile-height + root.gap : root.tile-height) + root.gap;
+    property <length> cell-height: (root.compact ? 6px + 7px : 12px + 13px) + 16.675px + 2px + (root.compact ? 17px : 20px) * 1.45;
+    property <length> strip-h: root.cell-height + 2 * Theme.hairline + root.gap;
+    property <int> stat-columns: root.narrow ? 3 : 6;
+    property <length> stat-height: (root.compact ? 6px + 7px : 10px + 11px) + 16.675px + 3px + (root.compact ? 18px : 21px) * 1.3;
+    property <length> stats-h: (root.narrow ? 2 * root.stat-height + 1px : root.stat-height) + 2 * Theme.hairline + root.gap;
+    property <length> fixed: root.notice-h + root.banner-h + root.tiles-h + root.strip-h + root.stats-h;
+    property <length> main-min: root.compact ? 170px : 220px;
+    property <length> main-h: max(root.main-min, root.height - root.fixed);
+    // `minmax(0, 1.25fr) minmax(250px, 0.75fr)`.
+    property <length> right-width: max(250px, 0.75 * (root.width - root.gap) / 2);
+    property <length> left-width: root.width - root.gap - root.right-width;
+    // One column: the transcript over the Hotkeys card at its own height.
+    property <length> left-h: root.narrow ? max(root.main-min, root.main-h - root.gap - keys.natural) : root.main-h;
+    property <length> tiles-y: root.top + root.notice-h + root.banner-h;
+    property <length> strip-y: root.tiles-y + root.tiles-h;
+    property <length> stats-y: root.strip-y + root.strip-h;
+    property <length> main-y: root.stats-y + root.stats-h;
+    property <length> content: root.fixed + (root.narrow ? root.left-h + root.gap + keys.natural : root.main-h);
+
+    // Scrolls as General's page does: the box reaches the window's edges past
+    // the frame's padding, the bar in the right padding's 10 px gutter.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    property <length> top: root.above;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        visible: HomeData.ready;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.top;
+            width: root.width;
+            visible: HomeData.error != "";
+            kind: NoticeKind.error;
+            text: HomeData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    HomeData.retry();
+                }
+            }
+        }
+        // `.setup-banner`: no downloaded model is chosen.
+        if HomeData.banner: Rectangle {
+            x: root.left;
+            y: root.top + root.notice-h;
+            width: root.width;
+            height: root.banner-h - 10px;
+            border-width: Theme.hairline;
+            border-radius: 8px;
+            border-color: Theme.p.accent-soft;
+            background: @linear-gradient(90deg, Theme.p.accent-ring 0%, rgba(139, 92, 246, 0.09) 100%);
+            accessible-role: groupbox;
+            accessible-label: "Download a model to start dictating";
+            accessible-description: "Transcription needs a local speech model on this device.";
+            Icon {
+                x: 11px + Theme.hairline;
+                y: (parent.height - self.height) / 2;
+                name: IconName.download;
+                size: 16px;
+                colorize: Theme.p.accent;
+            }
+            Label {
+                x: 11px + Theme.hairline + 16px + 10px;
+                y: 8px + Theme.hairline;
+                width: get.x - self.x - 10px;
+                text: "Download a model to start dictating";
+                font-size: 12.5px;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.text;
+            }
+            Label {
+                x: 11px + Theme.hairline + 16px + 10px;
+                y: 8px + Theme.hairline + 12.5px * 1.45 + 1px;
+                width: get.x - self.x - 10px;
+                text: "Transcription needs a local speech model on this device.";
+                font-size: 11px;
+                color: Theme.p.text-muted;
+            }
+            get := Button {
+                x: parent.width - 11px - Theme.hairline - self.width;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: "Get a model";
+                kind: ButtonKind.primary;
+                clicked => {
+                    HomeData.open(HomeTarget.models);
+                }
+            }
+        }
+        t0 := StatusTile {
+            x: root.left;
+            y: root.tiles-y;
+            width: root.tile-width;
+            height: root.tile-height;
+            compact: root.compact;
+            card: HomeData.cards[0];
+        }
+        t1 := StatusTile {
+            x: root.left + root.tile-width + root.gap;
+            y: root.tiles-y;
+            width: root.tile-width;
+            height: root.tile-height;
+            compact: root.compact;
+            card: HomeData.cards[1];
+        }
+        t2 := StatusTile {
+            x: root.left + (root.narrow ? 0px : 2 * (root.tile-width + root.gap));
+            y: root.tiles-y + (root.narrow ? root.tile-height + root.gap : 0px);
+            width: root.tile-width;
+            height: root.tile-height;
+            compact: root.compact;
+            card: HomeData.cards[2];
+        }
+        t3 := StatusTile {
+            x: root.left + (root.narrow ? root.tile-width + root.gap : 3 * (root.tile-width + root.gap));
+            y: root.tiles-y + (root.narrow ? root.tile-height + root.gap : 0px);
+            width: root.tile-width;
+            height: root.tile-height;
+            compact: root.compact;
+            card: HomeData.cards[3];
+        }
+        // `.setup-strip`: five cells 1 px apart on the border's color, in a
+        // rounded frame.
+        Rectangle {
+            x: root.left;
+            y: root.strip-y;
+            width: root.width;
+            height: root.strip-h - root.gap;
+            border-radius: 8px;
+            background: Theme.p.border;
+            clip: true;
+            accessible-role: groupbox;
+            accessible-label: "Dictation setup";
+            property <length> cell-width: (self.width - 2 * Theme.hairline - 4px) / 5;
+            for cell[i] in HomeData.cells: SetupCell {
+                x: Theme.hairline + i * (parent.cell-width + 1px);
+                y: Theme.hairline;
+                width: parent.cell-width;
+                height: root.cell-height;
+                cell: cell;
+                compact: root.compact;
+                small: root.small;
+            }
+        }
+        // `.stats-row`: six numbers, three a row in a narrow window.
+        Rectangle {
+            x: root.left;
+            y: root.stats-y;
+            width: root.width;
+            height: root.stats-h - root.gap;
+            border-radius: 8px;
+            background: Theme.p.border;
+            clip: true;
+            accessible-role: groupbox;
+            accessible-label: "Your stats";
+            accessible-description: "Averages and totals from the history on this device";
+            property <length> stat-width: (self.width - 2 * Theme.hairline - (root.stat-columns - 1) * 1px) / root.stat-columns;
+            for stat[i] in HomeData.stats: StatItem {
+                x: Theme.hairline + mod(i, root.stat-columns) * (parent.stat-width + 1px);
+                y: Theme.hairline + floor(i / root.stat-columns) * (root.stat-height + 1px);
+                width: parent.stat-width;
+                height: root.stat-height;
+                stat: stat;
+                compact: root.compact;
+            }
+        }
+        if !HomeData.live: last := LastCard {
+            x: root.left;
+            y: root.main-y;
+            width: root.narrow ? root.width : root.left-width;
+            height: root.left-h;
+            narrow: root.narrow;
+        }
+        if HomeData.live: LiveCard {
+            x: root.left;
+            y: root.main-y;
+            width: root.narrow ? root.width : root.left-width;
+            height: root.left-h;
+        }
+        keys := HotkeysCard {
+            x: root.left + (root.narrow ? 0px : root.left-width + root.gap);
+            y: root.main-y + (root.narrow ? root.left-h + root.gap : 0px);
+            width: root.narrow ? root.width : root.right-width;
+            height: root.narrow ? self.natural : root.main-h;
+            compact: root.compact;
+        }
+    }
+}

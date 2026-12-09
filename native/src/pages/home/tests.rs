@@ -1,0 +1,315 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use scribe_core::{
+    app_state::AppStatus, hotkeys::HotkeyAction, settings::AppSettings, settings::GpuAcceleration,
+};
+
+use super::HomeController;
+use super::engine::{Fix, HomeEngine, Microphone};
+use super::fixtures::{FixtureHome, LAST_TEXT};
+use super::model::{
+    HINT_CHAR_LIMIT, HomeModel, Resolved, clean_mic_name, format_hotkey, resolve_microphone,
+    split_unit,
+};
+use crate::pages::history::model::Zone;
+
+/// Waits for `done` with a deadline, never a fixed time.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::yield_now();
+    }
+}
+
+fn utc() -> Zone {
+    Zone::Fixed(chrono::FixedOffset::east_opt(0).expect("UTC"))
+}
+
+fn page(fixture: &Arc<FixtureHome>) -> HomeController {
+    let engine: Arc<dyn HomeEngine> = fixture.clone();
+    let page = HomeController::with(engine, utc(), Duration::ZERO);
+    page.start();
+    page.wait_idle();
+    page
+}
+
+#[test]
+fn the_hint_limit_is_todays() {
+    let source = include_str!("../../../../app/src/lib/promptBudget.ts");
+    assert!(
+        source.contains(&format!(
+            "export const HINT_CHAR_LIMIT = {HINT_CHAR_LIMIT};"
+        )),
+        "promptBudget.ts changed its limit"
+    );
+}
+
+#[test]
+fn every_fix_names_a_stored_setting() {
+    for fix in [Fix::Microphone("usb".into()), Fix::GpuOn, Fix::LiveOn] {
+        let mut settings = AppSettings {
+            gpu_acceleration: GpuAcceleration::Off,
+            incremental_transcription_enabled: false,
+            ..AppSettings::default()
+        };
+        let (key, value) = fix.patch();
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.to_string(), value);
+        let merged = scribe_core::settings_store::merge_patch(&settings, &patch)
+            .unwrap_or_else(|e| panic!("{key}: {}", e.message));
+        fix.apply(&mut settings);
+        assert_eq!(merged, settings, "{key}");
+    }
+}
+
+#[test]
+fn todays_words() {
+    assert_eq!(
+        clean_mic_name("Microphone (Realtek(R) Audio)"),
+        "Realtek(R) Audio"
+    );
+    assert_eq!(clean_mic_name("  USB Mic "), "USB Mic");
+    assert_eq!(clean_mic_name("Microphone ()"), "Microphone ()");
+    assert_eq!(format_hotkey("Backquote"), "~ (tilde)");
+    assert_eq!(format_hotkey("Ctrl+Alt+V"), "Ctrl + Alt + V");
+    assert_eq!(split_unit("148 wpm"), ("148".into(), "wpm".into()));
+    assert_eq!(split_unit("11.8s"), ("11.8".into(), "s".into()));
+    assert_eq!(split_unit("48,213"), ("48,213".into(), String::new()));
+    assert_eq!(split_unit("None"), ("None".into(), String::new()));
+}
+
+#[test]
+fn a_missing_saved_microphone_falls_back() {
+    let mics = vec![
+        Microphone {
+            id: "a".into(),
+            name: "A".into(),
+            is_default: false,
+        },
+        Microphone {
+            id: "b".into(),
+            name: "B".into(),
+            is_default: true,
+        },
+    ];
+    assert_eq!(resolve_microphone(None, None), Resolved::Loading);
+    assert_eq!(resolve_microphone(Some(&[]), Some("a")), Resolved::None);
+    let Resolved::Device {
+        microphone,
+        fell_back,
+    } = resolve_microphone(Some(&mics), Some("gone"))
+    else {
+        panic!("no device");
+    };
+    assert_eq!((microphone.id.as_str(), fell_back), ("b", true));
+    let Resolved::Device { fell_back, .. } = resolve_microphone(Some(&mics), Some("a")) else {
+        panic!("no device");
+    };
+    assert!(!fell_back);
+}
+
+#[test]
+fn the_page_reads_everything_it_shows() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let model = page.model();
+    assert!(model.loaded);
+    assert_eq!(
+        model.last.as_ref().map(|t| t.text.as_str()),
+        Some(LAST_TEXT)
+    );
+    assert!(model.microphones.is_some());
+    assert!(model.models.is_some());
+    assert!(model.replacements.is_some());
+    let cards = model.cards();
+    assert_eq!(cards[0].value, "Ready for dictation");
+    assert_eq!(cards[1].value, "Realtek(R) Audio");
+    assert_eq!(cards[2].value, "Small English Q5_1");
+    assert_eq!(cards[3].value, "Insert at cursor");
+    // The GPU is on: no probe.
+    assert!(!fixture.calls().contains(&"gpu".to_string()));
+    for call in [
+        "dashboard",
+        "models",
+        "microphones",
+        "engine-status",
+        "hotkeys",
+        "replacements",
+    ] {
+        assert!(fixture.calls().contains(&call.to_string()), "{call}");
+    }
+}
+
+#[test]
+fn the_gpu_is_probed_only_while_it_is_off() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("warnings");
+    let page = page(&fixture);
+    let gpus = fixture.calls().iter().filter(|c| *c == "gpu").count();
+    assert_eq!(gpus, 1);
+    let cells = page.model().cells();
+    assert_eq!(cells[0].fix.as_ref().map(|f| f.0), Some("Turn on"));
+    assert!(cells[0].title.starts_with("AMD Radeon RX 7800 XT"));
+}
+
+#[test]
+fn a_failed_fix_rolls_back_and_says_why() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("warnings");
+    let page = page(&fixture);
+    fixture.fail_next("set", "The settings could not be saved.");
+    page.fix_cell("live");
+    // Shown at once.
+    assert!(page.model().settings.incremental_transcription_enabled);
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.settings.incremental_transcription_enabled);
+    assert!(!model.saving);
+    assert_eq!(
+        model.error.as_deref(),
+        Some("The settings could not be saved.")
+    );
+    // The next action clears it.
+    page.fix_cell("live");
+    page.wait_idle();
+    assert!(page.model().error.is_none());
+    assert!(fixture.state().settings.incremental_transcription_enabled);
+}
+
+#[test]
+fn a_queued_save_outlives_the_page() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("warnings");
+    let page = page(&fixture);
+    // The page's job thread waits on a slow read; a save and a Clear queue
+    // behind it, and the page closes before they run.
+    fixture.hold("dashboard");
+    page.refresh();
+    wait_for("the read to start", || {
+        fixture.calls().iter().filter(|c| *c == "dashboard").count() == 2
+    });
+    page.fix_cell("live");
+    page.clear();
+    drop(page);
+    assert!(!fixture.state().settings.incremental_transcription_enabled);
+    fixture.release();
+    wait_for("the save and the Clear", || {
+        let s = fixture.state();
+        s.settings.incremental_transcription_enabled && s.last.is_none()
+    });
+}
+
+#[test]
+fn a_held_insert_does_not_hold_up_the_page() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("fallback");
+    let page = page(&fixture);
+    fixture.hold("paste-last");
+    page.paste();
+    wait_for("the insert to start", || {
+        fixture.calls().contains(&"paste-last".to_string())
+    });
+    // While Insert waits, a save and a refresh still run.
+    page.keep_microphone();
+    page.refresh();
+    wait_for("the save", || {
+        fixture.state().settings.selected_mic_id.as_deref() == Some("default")
+    });
+    wait_for("the save's answer", || !page.model().saving);
+    assert_eq!(page.model().busy, Some(super::model::Busy::Paste));
+    fixture.release();
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.busy, None);
+    assert_eq!(model.clipboard_label(), "Clipboard restored");
+}
+
+#[test]
+fn clear_empties_the_card() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    page.clear();
+    page.wait_idle();
+    let model = page.model();
+    assert!(model.last.is_none());
+    assert_eq!(model.last_heading(), "Nothing yet");
+    assert!(model.meta().is_empty());
+}
+
+#[test]
+fn events_move_the_page() {
+    use scribe_core::app_state::AppStateSnapshot;
+    use scribe_core::events::CoreEvent;
+    use scribe_core::incremental::PartialTranscriptEvent;
+    let state = |status| {
+        CoreEvent::AppState(AppStateSnapshot {
+            status,
+            error: None,
+            updated_at: chrono::Utc::now(),
+        })
+    };
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    fixture.edit(|s| s.status = AppStatus::Recording);
+    page.on_event(&state(AppStatus::Recording));
+    page.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
+        session_id: "s1".into(),
+        text: "Invented words".into(),
+        segments: 1,
+        finalized: false,
+    }));
+    page.wait_idle();
+    let model = page.model();
+    assert!(model.dictating());
+    assert_eq!(model.live.as_deref(), Some("Invented words"));
+    // Back to Idle: the live words go.
+    fixture.edit(|s| s.status = AppStatus::Idle);
+    page.on_event(&state(AppStatus::Idle));
+    page.wait_idle();
+    assert!(page.model().live.is_none());
+    assert!(!page.model().dictating());
+}
+
+#[test]
+fn a_changed_binding_reads_the_hotkeys_again() {
+    use scribe_core::events::CoreEvent;
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let before = fixture.calls().iter().filter(|c| *c == "hotkeys").count();
+    let mut settings = fixture.state().settings;
+    // The same settings: no new read.
+    page.on_event(&CoreEvent::SettingsChanged(settings.clone()));
+    page.wait_idle();
+    assert_eq!(
+        fixture.calls().iter().filter(|c| *c == "hotkeys").count(),
+        before
+    );
+    settings.hotkeys.toggle_dictation = "Ctrl+Alt+T".into();
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    page.wait_idle();
+    assert_eq!(
+        fixture.calls().iter().filter(|c| *c == "hotkeys").count(),
+        before + 1
+    );
+}
+
+#[test]
+fn failed_hotkeys_are_listed_and_counted() {
+    let mut model = HomeModel::new(utc());
+    model.settings = super::fixtures::settings();
+    model.hotkeys.failed = vec![HotkeyAction::ToggleDictation];
+    let rows = model.hotkey_rows();
+    assert_eq!(rows.len(), 6);
+    let toggle = rows.iter().find(|r| r.label == "Toggle dictation").unwrap();
+    assert!(toggle.failed);
+    assert_eq!(toggle.keys, "~ (tilde)");
+    assert_eq!(
+        model.hotkey_note(),
+        "One hotkey isn't working. Another app may use it."
+    );
+    // Transform selection goes when Local AI is off.
+    model.settings.notes_analysis_enabled = false;
+    assert_eq!(model.hotkey_rows().len(), 5);
+}

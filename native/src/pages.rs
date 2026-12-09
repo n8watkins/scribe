@@ -9,6 +9,7 @@
 pub mod appearance;
 pub mod general;
 pub mod history;
+pub mod home;
 
 use crate::nav::Page;
 use crate::ui::PageKind;
@@ -16,6 +17,7 @@ use crate::ui::PageKind;
 /// What the frame draws for a page: a built page, or the empty placeholder.
 pub fn kind(page: Page) -> PageKind {
     match page {
+        Page::Home => PageKind::Home,
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Appearance => PageKind::Appearance,

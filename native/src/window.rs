@@ -52,6 +52,11 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    home::{
+        HomeController, WeakHome,
+        engine::{CoreHome, HomeEngine},
+        fixtures::FixtureHome,
+    },
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
@@ -75,7 +80,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the
 /// Appearance page `appearance-fail <message>` (its next command fails) and
-/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
+/// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Home page `home <scene>` (a scene [`FixtureHome`] knows) and `home-fail
+/// <command> <message>` (its next such command fails). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -94,6 +101,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Home engine ([`FixtureHome`]) writes each command it
+/// hears (never a transcript's text).
+pub const HOME_CALLS_FILE: &str = "home-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -392,6 +402,13 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same for the Home page (`pages::home`), and the time zone it
+    /// shows dates in.
+    home: RefCell<Option<HomeController>>,
+    home_events: Arc<Mutex<Option<WeakHome>>>,
+    home_source: RefCell<Option<Arc<dyn HomeEngine>>>,
+    home_fixture: RefCell<Option<Arc<FixtureHome>>>,
+    home_zone: Cell<Zone>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -451,6 +468,11 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            home: RefCell::new(None),
+            home_events: Arc::default(),
+            home_source: RefCell::new(None),
+            home_fixture: RefCell::new(None),
+            home_zone: Cell::new(Zone::Local),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -487,6 +509,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Home.
+        let home = inner.home_events.clone();
+        state.on_event(move |event| {
+            let open = home
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakHome::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -683,6 +717,22 @@ impl MainWindow {
     pub fn appearance(&self) -> Option<AppearanceController> {
         self.inner.appearance.borrow().clone()
     }
+
+    /// The Home page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_home(&self, engine: Arc<dyn HomeEngine>) {
+        *self.inner.home_source.borrow_mut() = Some(engine);
+    }
+
+    /// Home shows its dates in `zone` from its next opening on.
+    pub fn set_home_zone(&self, zone: Zone) {
+        self.inner.home_zone.set(zone);
+    }
+
+    /// The Home page's controller while the page is open.
+    pub fn home(&self) -> Option<HomeController> {
+        self.inner.home.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -770,6 +820,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_home(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -839,10 +890,63 @@ impl Inner {
         }
     }
 
+    /// The same for Home. Its cards open pages through the window's
+    /// navigation, after the click is handled.
+    fn sync_home(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Home;
+        let open = self.home.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.home_engine() else {
+                log::warn!("The Home page has no engine yet");
+                return;
+            };
+            let controller =
+                HomeController::with(engine, self.home_zone.get(), pages::home::DEBOUNCE);
+            let navigate: Rc<dyn Fn(Page)> =
+                Rc::new(|page| with_frame(|inner| inner.navigate(page)));
+            pages::home::show::bind(ui, &controller, navigate);
+            *self
+                .home_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.home.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_home();
+        }
+    }
+
+    fn drop_home(&self) {
+        self.home.borrow_mut().take();
+        *self
+            .home_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Home page runs on: a test's engine, a proof run's fixture
+    /// (made once, kept while the page is closed), or the real engine once
+    /// it runs.
+    fn home_engine(&self) -> Option<Arc<dyn HomeEngine>> {
+        if let Some(engine) = self.home_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = Arc::new(FixtureHome::new(Some(
+                requests.with_file_name(HOME_CALLS_FILE),
+            )));
+            *self.home_fixture.borrow_mut() = Some(fixture.clone());
+            *self.home_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreHome(self.core()?)))
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.drop_home();
     }
 
     fn drop_appearance(&self) {
@@ -1647,6 +1751,29 @@ impl Inner {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
                 }
+                ("home", [scene]) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.home_engine();
+                    let known = self
+                        .home_fixture
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|fixture| fixture.set_scene(scene));
+                    if !known {
+                        log::warn!("Proof run: no Home scene {scene}");
+                    }
+                    // An open page reads the new scene afresh.
+                    if self.page.get() == Page::Home {
+                        self.drop_home();
+                        if let Some(ui) = self.window.borrow().as_ref() {
+                            self.sync_pages(ui);
+                        }
+                    }
+                }
+                ("home-fail", [call, words @ ..]) => match self.home_fixture.borrow().as_ref() {
+                    Some(fixture) => fixture.fail_next(call, &words.join(" ")),
+                    None => log::warn!("Proof run: the Home page has not opened yet"),
+                },
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
