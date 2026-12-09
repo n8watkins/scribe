@@ -32,85 +32,10 @@ pub fn is_microphone_off(error: &CommandError) -> bool {
     MICROPHONE_OFF_CODES.contains(&error.code.as_str())
 }
 
-/// Today's friendly words for an error code (`friendlyCommandErrorMessage`
-/// in `app/src/backend.ts`), in their Windows wording: the native shell runs
-/// on Windows only.
-fn friendly(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "no_microphone_selected" => {
-            "Choose a microphone before recording, or switch back to the default input device."
-        }
-        "microphone_permission_denied" => {
-            "Windows denied microphone access. Enable microphone permission for Scribe in Windows privacy settings."
-        }
-        "microphone_unavailable" => {
-            "The selected microphone is unavailable. Reconnect it or choose another input device."
-        }
-        "recording_failed" => "Recording failed. Check the selected microphone, then try again.",
-        "recording_not_active" => "No recording is currently active. Start a new dictation first.",
-        "recording_not_transcribable" => {
-            "This recording cannot be transcribed. Record again and let the capture finish normally."
-        }
-        "audio_too_short" => {
-            "The recording was too short. Hold the hotkey a little longer and try again."
-        }
-        "whisper_model_missing" => {
-            "The selected speech model is missing. Re-download the model or choose another downloaded model."
-        }
-        "missing_whisper_executable" => {
-            "The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/windows/whisper-cli.exe."
-        }
-        "whisper_transcription_failed" => {
-            "Whisper transcription failed. Try again or choose another model."
-        }
-        "empty_transcript" => {
-            "Whisper returned an empty transcript. The previous Last Transcript Buffer was preserved."
-        }
-        "model_download_failed" => {
-            "Model download failed. Check your connection and retry the download."
-        }
-        "model_checksum_mismatch" => {
-            "The downloaded model failed verification. Delete it and retry the download."
-        }
-        "model_download_in_progress" => {
-            "That model is already downloading. Wait for it to finish or cancel it first."
-        }
-        "autostart_failed" => {
-            "Windows rejected the startup registration, so Launch at startup was not changed. Try again or check Windows startup settings."
-        }
-        "autostart_dev_build" => {
-            "This is a development build, so Launch at startup was not changed. Install Scribe to use it."
-        }
-        "hotkey_registration_failed" => {
-            "Could not register the hotkey. Another app may be using it; choose a different shortcut."
-        }
-        "paste_failed" => {
-            "Paste failed. Focus the target app and try again, or switch paste method in Settings."
-        }
-        "clipboard_restore_failed" => {
-            "The transcript was pasted, but clipboard restore failed. Check your clipboard contents before continuing."
-        }
-        "app_database_error" => {
-            "Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder."
-        }
-        "app_data_dir_unavailable" => {
-            "Scribe could not locate its app data folder. Check Windows profile permissions and restart."
-        }
-        _ => return None,
-    })
-}
-
-/// Today's `commandErrorMessage`: the friendly words for the code, else the
-/// message, else the code.
+/// Today's `commandErrorMessage`, the shell's one table of its texts
+/// (`crate::friendly_error`).
 pub fn error_text(error: &CommandError) -> String {
-    if let Some(words) = friendly(&error.code) {
-        return words.to_string();
-    }
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// `cleanMicName`: Windows wraps capture devices as "Microphone (Realtek(R)

@@ -16,7 +16,9 @@ use scribe_native::{
     data_folder::Folders,
     engine,
     host::{NativeHost, NoWindow},
-    pages::microphone::engine::{Change, CoreMicrophone, Field, MicSettings, MicrophoneEngine, Switch},
+    pages::microphone::engine::{
+        Change, CoreMicrophone, Field, MicSettings, MicrophoneEngine, Switch,
+    },
     shutdown::EngineShutdown,
     state::ShellState,
 };

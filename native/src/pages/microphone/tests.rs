@@ -308,6 +308,10 @@ fn errors_read_as_today_shows_them() {
         "As said."
     );
     assert_eq!(error_text(&CommandError::new("bare_code", "")), "bare_code");
+    // Every code the shell's one table maps reads as there.
+    for (code, text) in crate::friendly_error::FRIENDLY {
+        assert_eq!(error_text(&CommandError::new(code, "raw")), text, "{code}");
+    }
 }
 
 #[test]
@@ -682,9 +686,11 @@ fn a_panic_in_the_engine_leaves_the_page_usable() {
     // A play that panics: Play test comes back.
     page.record();
     page.wait_idle();
+    assert!(page.model().can_play(), "a clip to play");
     engine.arm();
     page.play();
     page.wait_idle();
+    assert!(page.model().clip_error.is_some(), "the line says so");
     assert!(!page.model().playing, "not left playing");
 }
 
@@ -768,6 +774,8 @@ fn a_clip_the_player_refuses_is_logged_by_code_only() {
     engine.set_record_ms(5);
     let page = MicrophoneController::new(engine, Arc::new(Refusing));
     page.start();
+    // Record test waits for the opening device read.
+    page.wait_idle();
     page.record();
     page.wait_idle();
     page.play();

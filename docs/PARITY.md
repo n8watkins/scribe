@@ -204,6 +204,9 @@ Built in one pass (2026-12-08).
 | A test clip recording does not hold up a save | Done (the test records on a thread of its own) | unit |
 | Reading the devices does not hold up a save (`loadMicrophones` is a call of its own) | Done (the list is read on a thread of its own) | unit |
 | A test clip that ends after the page closed changes nothing on the page opened next | Done (the closed page's controller is detached) | headless, unit |
+| A row of the open list saves the device it shows, even when the devices were read again before the click (the `select`'s values are the ids) | Done (each drawn row carries its device's id) | unit |
+| An engine call that fails unexpectedly | Different: today's page would show the rejected promise's error; a native call that panics shows "Something went wrong." on the line, and Record test, Play test and the save queue stay usable | unit |
+| The page's real engine: the settings, each kind of save read back, and the device list and test clip answering on a machine with no device | Done | real-engine test (`tests/microphone_engine.rs`; the device calls on a CI runner only) |
 | A change made elsewhere (another window, the tray) moves the controls | Done (the engine's `SettingsChanged`) | headless, unit |
 | Each setting found by the settings search (Ctrl+K) | Opens Microphone and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order | Built: the drop-down, Record test, Play test, the three switches, Advanced timing, then each row's field, "More" and switch | K tab-order |

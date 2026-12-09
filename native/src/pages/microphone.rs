@@ -55,19 +55,22 @@ enum Queue {
     Devices,
 }
 
-/// The answer a page job gets when the engine call behind it panicked.
-const STOPPED: &str = "Something went wrong. Try again.";
-
 /// Runs the engine call `call`, turning a panic into a refusal the page
 /// shows like any other, so a test clip, a save or a list read never stays
 /// half done. The log names the call only: a panic's own words can name a
 /// device.
-fn contained<R>(what: &str, call: impl FnOnce() -> Result<R, CommandError>) -> Result<R, CommandError> {
+fn contained<R>(
+    what: &str,
+    call: impl FnOnce() -> Result<R, CommandError>,
+) -> Result<R, CommandError> {
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(answer) => answer,
         Err(_) => {
             log::error!("The Microphone page's {what} stopped unexpectedly");
-            Err(CommandError::new("unexpected_panic", STOPPED))
+            Err(CommandError::new(
+                "unexpected_panic",
+                crate::friendly_error::NOTHING_TO_SHOW,
+            ))
         }
     }
 }
@@ -328,16 +331,16 @@ impl MicrophoneController {
 
     /// Refresh on the error line: the stored settings again.
     pub fn refresh(&self) {
-        self.run(Queue::Settings, |this| match contained("settings read", || {
-            this.inner.engine.settings()
-        }) {
-            Ok(settings) => this.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!(
-                    "The Microphone page could not read the settings ({})",
-                    error.code
-                );
-                this.change(|m| m.error = Some(error_text(&error)));
+        self.run(Queue::Settings, |this| {
+            match contained("settings read", || this.inner.engine.settings()) {
+                Ok(settings) => this.change(|m| m.follow(settings)),
+                Err(error) => {
+                    log::warn!(
+                        "The Microphone page could not read the settings ({})",
+                        error.code
+                    );
+                    this.change(|m| m.error = Some(error_text(&error)));
+                }
             }
         });
     }
@@ -439,25 +442,27 @@ impl MicrophoneController {
         self.side(
             "microphone-test",
             |this| {
-            let answer = contained("test clip", || this.inner.engine.record_test(TEST_CLIP_MS));
-            match answer {
-                Ok(()) => {
-                    this.change(|m| m.has_clip = true);
-                    // In order on this thread, as today's awaits them.
-                    this.list_now();
-                    if let Ok(settings) = contained("settings read", || this.inner.engine.settings()) {
-                        this.change(|m| m.follow(settings));
+                let answer = contained("test clip", || this.inner.engine.record_test(TEST_CLIP_MS));
+                match answer {
+                    Ok(()) => {
+                        this.change(|m| m.has_clip = true);
+                        // In order on this thread, as today's awaits them.
+                        this.list_now();
+                        if let Ok(settings) =
+                            contained("settings read", || this.inner.engine.settings())
+                        {
+                            this.change(|m| m.follow(settings));
+                        }
+                    }
+                    Err(error) => {
+                        // The code only: a message can name a device.
+                        log::warn!("The test clip was not recorded ({})", error.code);
+                        if !is_microphone_off(&error) {
+                            this.change(|m| m.mics_error = Some(error_text(&error)));
+                        }
                     }
                 }
-                Err(error) => {
-                    // The code only: a message can name a device.
-                    log::warn!("The test clip was not recorded ({})", error.code);
-                    if !is_microphone_off(&error) {
-                        this.change(|m| m.mics_error = Some(error_text(&error)));
-                    }
-                }
-            }
-            this.change(|m| m.testing = false);
+                this.change(|m| m.testing = false);
             },
             |m| m.testing = false,
         );
