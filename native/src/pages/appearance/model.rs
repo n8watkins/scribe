@@ -143,14 +143,9 @@ pub fn color_of(text: &str) -> Option<String> {
         .then(|| format!("#{}", digits.to_ascii_lowercase()))
 }
 
-/// Today's `commandErrorMessage` for a save: the message, or the code when
-/// there is none.
+/// Today's `commandErrorMessage` for a save.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// A color field of the page: one of the custom theme's five or the pill's
