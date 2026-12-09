@@ -35,9 +35,25 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --your-data, also the Your data page in Midnight and Daylight, fed
+// the answers the native page's fixture engine gives, in each state the
+// native proof pictures at this window size (native/scripts/your_data.ps1
+// -Look; your_data-scenes.mjs):
+//
+//   <out>/your_data/<scene>-<theme>.png  default, history-off, error,
+//                                        exported, restore, restore-replace,
+//                                        clear;
+//   <out>/your_data/geometry.json        where the page's parts are, in CSS
+//                                        pixels, per scene;
+//   <out>/your_data/capture-failed.txt   why, when it failed (the rest of
+//                                        the capture goes on).
+//
+// Not with --only-history.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance] [--hotkeys]
+//          [--history <file> [--only-history]] [--appearance] [--your-data]
+//          [--hotkeys]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +61,7 @@ import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
+import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -61,6 +78,8 @@ const ONLY_HISTORY = args.includes("--only-history");
 const APPEARANCE = args.includes("--appearance");
 // The Hotkeys page's scenes (hotkeys-scenes.mjs).
 const HOTKEYS = args.includes("--hotkeys");
+// The Your data page's scenes (native/scripts/your_data.ps1 -Look).
+const YOUR_DATA = args.includes("--your-data");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -81,7 +100,14 @@ for (let i = 0; i < 60 && !page; i++) {
 if (!page) throw new Error(`No page is Scribe's main window: ${context.pages().map((p) => p.url()).join(", ")}`);
 const cdp = await context.newCDPSession(page);
 await cdp.send("Page.enable");
-await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+const metrics = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
+await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+// A reload, with the page's size asked for again: a run once found the
+// page at the window's own 960 x 660 after a reload (run 48166875636).
+const reload = async () => {
+  await page.reload({ waitUntil: "load" });
+  await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+};
 
 const geometry = {};
 let script = null;
@@ -90,7 +116,7 @@ for (const theme of ONLY_HISTORY ? [] : THEMES) {
   const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
   const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
   script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-  await page.reload();
+  await reload();
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
   await page.evaluate(() => document.fonts.ready);
   // No pointer over the window: nothing hovered.
@@ -189,7 +215,7 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
       await page.locator(ready).first().waitFor({ timeout: 15000 });
@@ -244,7 +270,7 @@ if (HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stage(page, scene, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
@@ -304,14 +330,55 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
+// With --your-data (described at the top), gated and contained as
+// Appearance's: a failure here is written to
+// <out>/your_data/capture-failed.txt and does not fail the capture of the
+// frame and the other pages; the Your data look (native/scripts/your_data.ps1
+// -Look) fails on it. Not under --only-history (the 125 percent capture,
+// whose look the page skips).
+if (YOUR_DATA && !ONLY_HISTORY) {
+  const dir = path.join(OUT, "your_data");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureYourData(dir);
+  } catch (error) {
+    console.error(`today's Your data page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureYourData(dir) {
+  const yourDataGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of YOUR_DATA_SCENES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${YOUR_DATA_MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await yourDataStage(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") yourDataGeometry[scene] = await yourDataGeometryOf(page);
+      console.log(`today's Your data, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
+}
+
 // With --hotkeys, the Hotkeys page as it opens, in Midnight and Daylight:
 //
 //   <out>/hotkeys/<scene>-<theme>.png   default-midnight, default-daylight;
 //   <out>/hotkeys/geometry.json         where the page's parts are, in CSS
 //                                       pixels, by scene.
 // A failure here is written to <out>/hotkeys/capture-failed.txt and does not
-// fail the capture of the frame and the other pages.
-if (HOTKEYS) {
+// fail the capture of the frame and the other pages. Not under
+// --only-history.
+if (HOTKEYS && !ONLY_HISTORY) {
   const dir = path.join(OUT, "hotkeys");
   mkdirSync(dir, { recursive: true });
   try {
@@ -330,7 +397,7 @@ async function captureHotkeys(dir) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stageHotkeys(page, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);

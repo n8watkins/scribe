@@ -2408,6 +2408,52 @@ textarea {
   flex: 0 0 auto;
 }
 
+.toast-notice .toast-action {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding: 3px 8px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.toast-notice .toast-action:hover,
+.toast-notice .toast-action:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.toast-notice .toast-dismiss {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: -2px;
+  padding: 0;
+  color: inherit;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.toast-notice .toast-dismiss:hover,
+.toast-notice .toast-dismiss:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 1;
+}
+
+.toast-notice .toast-action:focus-visible,
+.toast-notice .toast-dismiss:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
 code {
   display: block;
   max-width: 100%;

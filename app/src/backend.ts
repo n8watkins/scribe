@@ -664,6 +664,22 @@ export function pasteLastTranscript(): Promise<OutputResult> {
   return invoke("paste_last_transcript");
 }
 
+/** The last recording that ended "Nothing heard", kept so it can be transcribed anyway. */
+export type NothingHeardRecording = {
+  recordedAt: string;
+  durationMs: number;
+  isNote: boolean;
+};
+
+export function nothingHeardRecording(): Promise<NothingHeardRecording | null> {
+  return invoke("nothing_heard_recording");
+}
+
+/** Transcribes the kept "Nothing heard" recording and saves the text to History. */
+export function transcribeNothingHeard(): Promise<DictationResult | null> {
+  return invoke("transcribe_nothing_heard");
+}
+
 export function copyLastTranscript(): Promise<OutputResult> {
   return invoke("copy_last_transcript");
 }
