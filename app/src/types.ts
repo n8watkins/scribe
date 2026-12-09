@@ -48,4 +48,6 @@ export type ToastNotice = {
   id: number;
   tone: "info" | "success" | "error";
   message: string;
+  /** A button on the notice, such as "Transcribe anyway". */
+  action?: { label: string; run: () => void };
 };

@@ -656,6 +656,10 @@ pub fn run() {
             // that need it directly; only the Core, which holds them all, is
             // managed (below).
             let backend = BackendState::new(db, audio_temp_dir, dirs);
+            // The kept "Nothing heard" recording is swept here, before any
+            // command or dictation can read or keep one: on the clean-up
+            // thread it could remove a recording this run just kept.
+            data_hygiene::sweep_nothing_heard(&backend);
             // Folder cleanup (pre-rename paths, orphaned clips, stale temp
             // files) touches the disk, so it runs off the startup path.
             {
@@ -911,6 +915,8 @@ pub fn run() {
             commands::audio::transcribe_file,
             commands::audio::save_text_file,
             commands::audio::paste_last_transcript,
+            commands::audio::nothing_heard_recording,
+            commands::audio::transcribe_nothing_heard,
             // output
             commands::output::get_paste_permission,
             commands::output::request_paste_permission,
@@ -1150,7 +1156,7 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 84] = [
+    const COMMANDS: [&str; 86] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",
@@ -1195,6 +1201,7 @@ mod command_list_tests {
         "list_recent_transcripts",
         "llm_status",
         "load_production_hotkey_defaults",
+        "nothing_heard_recording",
         "notify",
         "open_dashboard",
         "open_data_folder",
@@ -1229,6 +1236,7 @@ mod command_list_tests {
         "start_recording",
         "stop_dictation",
         "transcribe_file",
+        "transcribe_nothing_heard",
         "transform_selection",
         "update_check",
         "update_install",
@@ -1592,6 +1600,8 @@ mod startup_order_tests {
             "Database::open(",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
+            // Before anything can read or keep a "Nothing heard" recording.
+            "data_hygiene::sweep_nothing_heard(",
             "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
             "WarmTranscriber::new(",
