@@ -130,8 +130,21 @@ impl Core {
     /// In order: the status file says Scribe is idle (so a reader is not
     /// stranded on Recording), the dictation-state server closes its streams
     /// and removes its discovery file, and the speech engine process stops.
-    /// Safe to call more than once.
+    /// A "Nothing heard" recording kept for this run only (History or audio
+    /// saving is off) is removed too. A model download still running is
+    /// cancelled first, and waited for up to 2 s so it removes its `.part`
+    /// file and its "downloading" record. Safe to call more than once.
     pub fn shutdown(&self) {
+        crate::nothing_heard::forget_this_run(self.backend().dirs());
+        // A model download still running stops and cleans up after itself
+        // (its `.part` file, its "downloading" record).
+        let left = self
+            .backend()
+            .model_downloads()
+            .cancel_all(std::time::Duration::from_secs(2));
+        if left > 0 {
+            log::warn!("{left} model download(s) did not stop before quitting");
+        }
         shutdown_in_order(
             self.0.host.as_ref(),
             self.0

@@ -142,26 +142,21 @@ pub async fn delete_transcript(core: State<'_, Core>, id: String) -> Result<(), 
 }
 
 /// Clears dictation history and everything that still holds a copy of it:
-/// the Last Transcript Buffer, failed recordings and editor copies. Notes are
-/// kept.
+/// the Last Transcript Buffer, failed recordings, the kept "Nothing heard"
+/// recording and editor copies. Notes are kept.
 #[tauri::command]
 pub async fn clear_transcript_history(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        state.set_unsaved_last_transcript(None);
-        let db = state.db()?;
-        db.clear_transcript_history()?;
-        crate::data_hygiene::clear_history_leftovers(&db, state.dirs())
+        data_hygiene::clear_history(core.backend())
     })
     .await
 }
 
+/// Clears the notes, and a kept "Nothing heard" recording that was a note.
 #[tauri::command]
 pub async fn clear_notes(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let db = core.backend().db()?;
-        db.clear_notes()?;
-        db.vacuum()
+        data_hygiene::clear_notes(core.backend())
     })
     .await
 }
@@ -190,16 +185,7 @@ pub async fn save_combined_transcript(
     text: String,
 ) -> Result<Transcript, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let transcript = Transcript::new_last_buffer(text, None, None, None).ok_or_else(|| {
-            CommandError::new(
-                "empty_transcript",
-                "Cannot save an empty combined transcript.",
-            )
-        })?;
-        let db = core.backend().db()?;
-        let history_enabled = db.get_settings()?.history_enabled;
-        db.save_last_transcript_with_history(&transcript, history_enabled)?;
-        Ok(transcript)
+        data_hygiene::save_combined_transcript(core.backend(), text)
     })
     .await
 }

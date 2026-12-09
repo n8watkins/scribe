@@ -83,6 +83,27 @@ impl DownloadRegistry {
         Ok(true)
     }
 
+    /// At quit: asks every running download to stop, and waits up to
+    /// `wait` for them to end, so each removes its `.part` file and puts its
+    /// record back to "not downloaded" instead of leaving both behind. A
+    /// download stuck in a read past `wait` is left to the process's end.
+    /// Returns how many were still running then.
+    pub fn cancel_all(&self, wait: std::time::Duration) -> usize {
+        if let Ok(active) = self.active.lock() {
+            for flag in active.values() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let running = self.active.lock().map(|a| a.len()).unwrap_or(0);
+            if running == 0 || std::time::Instant::now() >= deadline {
+                return running;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn is_downloading(&self, model_id: &str) -> bool {
         self.active
             .lock()
@@ -189,12 +210,9 @@ pub fn cancel_model_download(
     Ok(())
 }
 
-/// The `cancel_model_download` command: stops the model's running download
-/// without waiting for the database (the download holds it only for short
-/// writes, but a cancel must never queue behind one); when none runs, a
-/// record left saying "downloading" (an earlier run that ended without
-/// finishing) goes back to not downloaded.
-pub fn cancel_download(state: &BackendState, model_id: &str) -> Result<(), CommandError> {
+/// The body of [`cancel_model_download_now`], over the backend alone (its
+/// tests have no `Core`).
+fn cancel_download(state: &BackendState, model_id: &str) -> Result<(), CommandError> {
     if request_cancel_download(state.model_downloads(), model_id)? {
         return Ok(());
     }
@@ -225,7 +243,11 @@ pub fn retry_model_download_now(core: &Core, model_id: &str) -> Result<ModelInfo
     retry_model_download(core.host().as_ref(), core.backend(), model_id)
 }
 
-/// `cancel_model_download`: see [`cancel_download`].
+/// `cancel_model_download`: stops the model's running download without
+/// waiting for the database (the download holds it only for short writes,
+/// but a cancel must never queue behind one); when none runs, a record left
+/// saying "downloading" (an earlier run that ended without finishing) goes
+/// back to not downloaded.
 pub fn cancel_model_download_now(core: &Core, model_id: &str) -> Result<(), CommandError> {
     cancel_download(core.backend(), model_id)
 }
@@ -1227,6 +1249,31 @@ mod tests {
             selected: false,
             downloaded_at: None,
         }
+    }
+
+    #[test]
+    fn quitting_stops_every_running_download_and_waits_for_it() {
+        let registry = Arc::new(DownloadRegistry::default());
+        let flag = registry.start("tiny.en").unwrap();
+        // The download: stops at its next check of the flag, then ends.
+        let running = registry.clone();
+        let download = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            running.finish("tiny.en");
+        });
+        assert_eq!(registry.cancel_all(std::time::Duration::from_secs(10)), 0);
+        download.join().unwrap();
+        assert!(!registry.is_downloading("tiny.en"));
+    }
+
+    #[test]
+    fn quitting_does_not_wait_forever_for_a_stuck_download() {
+        let registry = DownloadRegistry::default();
+        let flag = registry.start("tiny.en").unwrap();
+        assert_eq!(registry.cancel_all(std::time::Duration::from_millis(50)), 1);
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     #[test]

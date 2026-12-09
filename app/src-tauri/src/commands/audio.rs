@@ -106,6 +106,37 @@ pub async fn save_text_file(
     .await
 }
 
+/// The last recording that ended "Nothing heard", kept for "Transcribe
+/// anyway", if there is one.
+#[tauri::command]
+pub fn nothing_heard_recording(
+    core: tauri::State<'_, Core>,
+) -> Option<scribe_core::nothing_heard::KeptRecording> {
+    scribe_core::nothing_heard::last(core.backend().dirs()).map(|(_, about)| about)
+}
+
+/// Transcribes the kept "Nothing heard" recording anyway and saves the text
+/// as a dictation is saved: to History when it is on, else to the Last
+/// Transcript Buffer only.
+#[tauri::command]
+pub async fn transcribe_nothing_heard(
+    core: tauri::State<'_, Core>,
+) -> Result<Option<scribe_core::dictation::DictationResult>, CommandError> {
+    match dictation_worker::request(
+        core.inner().clone(),
+        DictationCommand::TranscribeNothingHeard,
+    )
+    .await?
+    {
+        Outcome::Transcribed(result) => Ok(Some(*result)),
+        Outcome::Skipped => Err(CommandError::new(
+            "recording_unavailable",
+            "Scribe is busy with a dictation. Try again when it is done.",
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Pastes the Last Transcript Buffer. Runs on the dictation worker so it can
 /// never paste over a dictation that is being output.
 #[tauri::command]
