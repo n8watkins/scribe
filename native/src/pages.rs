@@ -11,6 +11,7 @@ pub mod developer;
 pub mod dictation_page;
 pub mod general;
 pub mod history;
+pub mod home;
 pub mod hotkeys;
 pub mod microphone;
 pub mod settings_sync;
@@ -24,6 +25,7 @@ use crate::ui::PageKind;
 /// What the frame draws for a page: a built page, or the empty placeholder.
 pub fn kind(page: Page) -> PageKind {
     match page {
+        Page::Home => PageKind::Home,
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Words => PageKind::Words,

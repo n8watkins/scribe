@@ -21,11 +21,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
     core::CoreCell,
     dictation_worker::{self, Intent},
     error::CommandError,
     events::CoreEvent,
     host::no_main_window,
+    incremental::PartialTranscriptEvent,
     settings::{AppSettings, CustomTheme},
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -61,6 +63,11 @@ use crate::pages::{
         model::{Confirm, Zone},
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
+    },
+    home::{
+        HomeController, WeakHome,
+        engine::{CoreHome, HomeEngine},
+        fixtures::FixtureHome,
     },
     hotkeys::{
         HotkeysController, WeakHotkeys,
@@ -115,6 +122,11 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Hotkeys page `hotkeys-fail <message>` (its next command fails),
 /// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
 /// `hotkeys-local-ai on|off` (Transform selection registered); for the
+/// Home page `home <scene>` (a scene [`FixtureHome`] knows), `home-fail
+/// <command> <message>` (its next such command fails), `home-words <n>`
+/// (the custom words become "Scribe" n times, and the open page hears an
+/// engine event, so it reads again) and `home-live` (the open page hears
+/// the fixture's dictation words); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe <request>`
@@ -152,6 +164,9 @@ pub const DICTATION_PAGE_CALLS_FILE: &str = "dictation-page-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Home engine ([`FixtureHome`]) writes each command it
+/// hears (never a transcript's text).
+pub const HOME_CALLS_FILE: &str = "home-calls.txt";
 /// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
 /// command it hears.
 pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
@@ -486,6 +501,13 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same for the Home page (`pages::home`), and the time zone it
+    /// shows dates in.
+    home: RefCell<Option<HomeController>>,
+    home_events: Arc<Mutex<Option<WeakHome>>>,
+    home_source: RefCell<Option<Arc<dyn HomeEngine>>>,
+    home_fixture: RefCell<Option<Arc<FixtureHome>>>,
+    home_zone: Cell<Zone>,
     /// The Transcribe a file page's controller, made when the page first
     /// opens and kept while the shell runs (a transcription outlives the
     /// page and the window), whether the page is drawn now, an engine a
@@ -588,6 +610,11 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            home: RefCell::new(None),
+            home_events: Arc::default(),
+            home_source: RefCell::new(None),
+            home_fixture: RefCell::new(None),
+            home_zone: Cell::new(Zone::Local),
             transcribe: RefCell::new(None),
             transcribe_shown: Cell::new(false),
             transcribe_source: RefCell::new(None),
@@ -680,6 +707,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakDictation::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Home.
+        let home = inner.home_events.clone();
+        state.on_event(move |event| {
+            let open = home
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakHome::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -967,6 +1006,22 @@ impl MainWindow {
         self.inner.dictation_page.borrow().clone()
     }
 
+    /// The Home page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_home(&self, engine: Arc<dyn HomeEngine>) {
+        *self.inner.home_source.borrow_mut() = Some(engine);
+    }
+
+    /// Home shows its dates in `zone` from its next opening on.
+    pub fn set_home_zone(&self, zone: Zone) {
+        self.inner.home_zone.set(zone);
+    }
+
+    /// The Home page's controller while the page is open.
+    pub fn home(&self) -> Option<HomeController> {
+        self.inner.home.borrow().clone()
+    }
+
     /// The Your data page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_your_data(&self, engine: Arc<dyn YourDataEngine>) {
@@ -1089,6 +1144,7 @@ impl Inner {
         self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_home(ui);
         self.sync_transcribe(ui);
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
@@ -1161,6 +1217,41 @@ impl Inner {
         } else if !wanted && open {
             self.drop_appearance();
         }
+    }
+
+    /// The same for Home. Its cards open pages through the window's
+    /// navigation, after the click is handled.
+    fn sync_home(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Home;
+        let open = self.home.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.home_engine() else {
+                log::warn!("The Home page has no engine yet");
+                return;
+            };
+            let controller =
+                HomeController::with(engine, self.home_zone.get(), pages::home::DEBOUNCE);
+            let navigate: Rc<dyn Fn(Page)> =
+                Rc::new(|page| with_frame(|inner| inner.navigate(page)));
+            pages::home::show::bind(ui, &controller, navigate);
+            *self
+                .home_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.home.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_home();
+        }
+    }
+
+    fn drop_home(&self) {
+        pages::home::show::unbind();
+        self.home.borrow_mut().take();
+        *self
+            .home_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// The same for Microphone.
@@ -1269,6 +1360,24 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// What the Home page runs on: a test's engine, a proof run's fixture
+    /// (made once, kept while the page is closed), or the real engine once
+    /// it runs.
+    fn home_engine(&self) -> Option<Arc<dyn HomeEngine>> {
+        if let Some(engine) = self.home_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = Arc::new(FixtureHome::new(Some(
+                requests.with_file_name(HOME_CALLS_FILE),
+            )));
+            *self.home_fixture.borrow_mut() = Some(fixture.clone());
+            *self.home_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreHome(self.core()?)))
+    }
+
     /// What the Hotkeys page runs on: a test's engine, a proof run's
     /// fixture (made once, kept while the page is closed), or the real
     /// engine once it runs.
@@ -1315,6 +1424,7 @@ impl Inner {
         self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
+        self.drop_home();
         self.drop_hotkeys();
         self.drop_your_data();
         self.transcribe_shown.set(false);
@@ -2377,6 +2487,61 @@ impl Inner {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
                 }
+                ("home", [scene]) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.home_engine();
+                    let known = self
+                        .home_fixture
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|fixture| fixture.set_scene(scene));
+                    if !known {
+                        log::warn!("Proof run: no Home scene {scene}");
+                    }
+                    // An open page reads the new scene afresh.
+                    if self.page.get() == Page::Home {
+                        self.drop_home();
+                        if let Some(ui) = self.window.borrow().as_ref() {
+                            self.sync_pages(ui);
+                        }
+                    }
+                }
+                ("home-fail", [call, words @ ..]) => match self.home_fixture.borrow().as_ref() {
+                    Some(fixture) => fixture.fail_next(call, &words.join(" ")),
+                    None => log::warn!("Proof run: the Home page has not opened yet"),
+                },
+                ("home-words", [count]) => {
+                    // A change the page did not make, and the event after
+                    // it: the read it brings changes the Custom words cell
+                    // while the keyboard is elsewhere on the page.
+                    let count = count.parse::<usize>().unwrap_or(0);
+                    match self.home_fixture.borrow().as_ref() {
+                        Some(fixture) => fixture.edit(|state| {
+                            state.settings.vocabulary_prompt = "Scribe ".repeat(count)
+                        }),
+                        None => log::warn!("Proof run: the Home page has not opened yet"),
+                    }
+                    if let Some(page) = self.home.borrow().clone() {
+                        page.on_event(&CoreEvent::AppState(AppStateSnapshot {
+                            status: AppStatus::Idle,
+                            error: None,
+                            updated_at: chrono::Utc::now(),
+                        }));
+                    }
+                }
+                ("home-live", []) => match self.home.borrow().clone() {
+                    // The words of a dictation in progress, as the engine's
+                    // events bring them (the fixture's invented words).
+                    Some(page) => {
+                        page.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
+                            session_id: "proof".into(),
+                            text: pages::home::fixtures::LIVE_TEXT.into(),
+                            segments: 1,
+                            finalized: false,
+                        }))
+                    }
+                    None => log::warn!("Proof run: the Home page is not open"),
+                },
                 ("transcribe", words) => {
                     if let Some(requests) = &self.requests {
                         let fixture = self.transcribe_fixture_for(requests);
