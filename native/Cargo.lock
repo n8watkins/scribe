@@ -4956,6 +4956,7 @@ dependencies = [
 name = "scribe-native-gallery"
 version = "0.0.0"
 dependencies = [
+ "i-slint-backend-testing",
  "i-slint-core",
  "png",
  "serde_json",
