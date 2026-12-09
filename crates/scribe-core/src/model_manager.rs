@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     backend::BackendState,
+    core::Core,
     db::Database,
     error::CommandError,
     events::CoreEvent,
@@ -186,6 +187,63 @@ pub fn cancel_model_download(
     }
 
     Ok(())
+}
+
+/// The `cancel_model_download` command: stops the model's running download
+/// without waiting for the database (the download holds it only for short
+/// writes, but a cancel must never queue behind one); when none runs, a
+/// record left saying "downloading" (an earlier run that ended without
+/// finishing) goes back to not downloaded.
+pub fn cancel_download(state: &BackendState, model_id: &str) -> Result<(), CommandError> {
+    if request_cancel_download(state.model_downloads(), model_id)? {
+        return Ok(());
+    }
+    let db = state.db()?;
+    cancel_model_download(&db, state.model_downloads(), model_id)
+}
+
+// The model commands over the running engine, for every shell: the Tauri
+// commands (`app/src-tauri/src/commands/models.rs`) and the native Models
+// and language page call these, so both run the same code. Each blocks
+// (a download for its whole transfer); call them off the interface thread.
+
+/// `list_models`: every catalog model with its status.
+pub fn list_models_now(core: &Core) -> Result<Vec<ModelInfo>, CommandError> {
+    let state = core.backend();
+    let db = state.db()?;
+    list_models(core.host().as_ref(), &db, state.model_downloads())
+}
+
+/// `download_model`: downloads the model, its progress sent as
+/// `model://download-progress` events. Returns when the download ended.
+pub fn download_model_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
+    download_model(core.host().as_ref(), core.backend(), model_id)
+}
+
+/// `retry_model_download`: throws the partial file away and downloads again.
+pub fn retry_model_download_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
+    retry_model_download(core.host().as_ref(), core.backend(), model_id)
+}
+
+/// `cancel_model_download`: see [`cancel_download`].
+pub fn cancel_model_download_now(core: &Core, model_id: &str) -> Result<(), CommandError> {
+    cancel_download(core.backend(), model_id)
+}
+
+/// `delete_model`: deletes the model's files; when it was the selected one,
+/// the cleared selection is announced and the speech engine follows it.
+pub fn delete_model_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
+    delete_model_announced(core.host().as_ref(), core.backend(), model_id, |settings| {
+        core.warm_transcriber().sync_with_settings(settings)
+    })
+}
+
+/// `select_model`: checks the model's file and selects it; the speech
+/// engine unloads the old model before the new one loads.
+pub fn select_model_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
+    select_model_announced(core.host().as_ref(), core.backend(), model_id, |settings| {
+        core.warm_transcriber().sync_with_settings(settings)
+    })
 }
 
 fn delete_model_in(
@@ -1154,6 +1212,77 @@ mod tests {
                 cache_dir: root.join("cache"),
             },
         )
+    }
+
+    fn downloading_record(model_id: &str) -> ModelRecord {
+        let model = models::catalog_model(model_id).unwrap();
+        ModelRecord {
+            id: model.id.to_string(),
+            name: model.name.to_string(),
+            filename: model.filename.to_string(),
+            local_path: None,
+            size_bytes: None,
+            status: ModelStatus::Downloading,
+            checksum: None,
+            selected: false,
+            downloaded_at: None,
+        }
+    }
+
+    #[test]
+    fn a_cancel_stops_the_running_download_without_the_database() {
+        let (_host, root) = temp_host("cancel-running");
+        let state = backend_in(&root);
+        let flag = state.model_downloads().start("tiny.en").unwrap();
+        state
+            .db()
+            .unwrap()
+            .upsert_model_record(&downloading_record("tiny.en"))
+            .unwrap();
+
+        // The database is held (a download's write): the cancel still lands.
+        let held = state.db().unwrap();
+        cancel_download(&state, "tiny.en").unwrap();
+        drop(held);
+
+        assert!(flag.load(Ordering::SeqCst));
+        // The download itself writes the record when it stops.
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_model_record("tiny.en")
+                .unwrap()
+                .unwrap()
+                .status,
+            ModelStatus::Downloading
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_with_no_download_running_clears_a_stale_record() {
+        let (_host, root) = temp_host("cancel-stale");
+        let state = backend_in(&root);
+        state
+            .db()
+            .unwrap()
+            .upsert_model_record(&downloading_record("tiny.en"))
+            .unwrap();
+
+        cancel_download(&state, "tiny.en").unwrap();
+
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_model_record("tiny.en")
+                .unwrap()
+                .unwrap()
+                .status,
+            ModelStatus::NotDownloaded
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! Converted to the engine handle: commands here take the managed [`Core`]
 //! (docs/CORE-SPLIT.md). `open_models_folder`, `delete_model` and
 //! `select_model` announce settings through the host (`emit_changed`)
-//! and open the folder through it (`open_folder`).
+//! and open the folder through it (`open_folder`). Each command's body is
+//! the engine's `*_now` function, which the native Models and language page
+//! calls too.
 
 use super::off_main_core;
 use crate::{error::CommandError, gpu::GpuProbe, model_manager, models::ModelInfo, Core};
@@ -20,9 +22,7 @@ pub async fn open_models_folder(core: tauri::State<'_, Core>) -> Result<(), Comm
 #[tauri::command]
 pub async fn list_models(core: tauri::State<'_, Core>) -> Result<Vec<ModelInfo>, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let db = state.db()?;
-        model_manager::list_models(core.host().as_ref(), &db, state.model_downloads())
+        model_manager::list_models_now(core)
     })
     .await
 }
@@ -33,7 +33,7 @@ pub async fn download_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::download_model(core.host().as_ref(), core.backend(), &model_id)
+        model_manager::download_model_now(core, &model_id)
     })
     .await
 }
@@ -44,13 +44,7 @@ pub async fn cancel_model_download(
     model_id: String,
 ) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        if model_manager::request_cancel_download(state.model_downloads(), &model_id)? {
-            return Ok(());
-        }
-
-        let db = state.db()?;
-        model_manager::cancel_model_download(&db, state.model_downloads(), &model_id)
+        model_manager::cancel_model_download_now(core, &model_id)
     })
     .await
 }
@@ -61,7 +55,7 @@ pub async fn retry_model_download(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::retry_model_download(core.host().as_ref(), core.backend(), &model_id)
+        model_manager::retry_model_download_now(core, &model_id)
     })
     .await
 }
@@ -72,13 +66,7 @@ pub async fn delete_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::delete_model_announced(
-            core.host().as_ref(),
-            core.backend(),
-            &model_id,
-            // Deleting the selected model clears the selection.
-            |settings| core.warm_transcriber().sync_with_settings(settings),
-        )
+        model_manager::delete_model_now(core, &model_id)
     })
     .await
 }
@@ -89,13 +77,7 @@ pub async fn select_model(
     model_id: String,
 ) -> Result<ModelInfo, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        model_manager::select_model_announced(
-            core.host().as_ref(),
-            core.backend(),
-            &model_id,
-            // Switching models unloads the old one before the new one loads.
-            |settings| core.warm_transcriber().sync_with_settings(settings),
-        )
+        model_manager::select_model_now(core, &model_id)
     })
     .await
 }
@@ -119,13 +101,7 @@ pub async fn get_engine_status(
 #[tauri::command]
 pub async fn probe_gpu_devices(core: tauri::State<'_, Core>) -> Result<GpuProbe, CommandError> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        // Only Windows runs a probe (the bundled whisper-cli loads a model).
-        crate::gpu::probe(
-            core.host().as_ref(),
-            cfg!(windows).then_some(core.warm_transcriber()),
-        )
-    })
-    .await
-    .map_err(|error| CommandError::new("gpu_probe_failed", error.to_string()))
+    tauri::async_runtime::spawn_blocking(move || crate::gpu::probe_now(&core))
+        .await
+        .map_err(|error| CommandError::new("gpu_probe_failed", error.to_string()))
 }
