@@ -239,18 +239,23 @@ component HotkeyRowView {
                     line-height: 1.35;
                     color: Theme.p.text-muted;
                 }
-                if root.item.line-error: HorizontalLayout {
-                    spacing: 5px;
+                // The alert icon beside the words, which wrap to the room
+                // the row leaves them, as today's.
+                if root.item.line-error: Rectangle {
                     accessible-role: text;
                     accessible-label: root.item.line;
+                    min-height: why.min-height;
+                    preferred-height: why.preferred-height;
                     Icon {
+                        x: 0;
                         y: (parent.height - self.height) / 2;
                         name: IconName.alert;
                         size: 13px;
                         colorize: Theme.p.danger;
                     }
-                    WrapLabel {
-                        horizontal-stretch: 1;
+                    why := WrapLabel {
+                        x: 18px;
+                        width: parent.width - 18px;
                         text: root.item.line;
                         font-size: 12.5px;
                         line-height: 1.35;
