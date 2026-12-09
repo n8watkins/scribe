@@ -337,6 +337,8 @@ component WhatCard inherits Card {
         description: root.more-open ? "Your private backup repo, as owner/name. It needs the Scribe Local Backup app installed. For example alice/scribe-notes." : "Your private backup repo, as owner/name.";
         description-words: root.more-open ? [] : ["Your", "private", "backup", "repo,", "as", "owner/name."];
         more: root.more-open ? "" : "More";
+        // Today's `aria-label` (`SettingRow` in `layout.tsx`).
+        more-label: "More about Repository";
         more-clicked => {
             root.more-open = true;
         }
@@ -507,7 +509,9 @@ component StatusCard inherits Card {
 }
 
 // `.sync-status-line`: an action's result (or error), 13 px muted after a
-// 2 px accent line (red for an error), 10 px in.
+// 2 px accent line (red for an error), 10 px in. A live region, as today's:
+// the result is read when it appears (`aria-live="polite"`), an error at
+// once (`role="alert"`).
 component StatusLine {
     in property <string> text;
     in property <bool> alert;
@@ -515,6 +519,7 @@ component StatusLine {
     preferred-height: words.preferred-height;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
+    accessible-live-region: root.alert ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
     Rectangle {
         x: 0;
         width: 2px;

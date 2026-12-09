@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
     pages::github_backup::fixtures::{self, Account, FixtureGitHubBackup},
@@ -52,6 +52,16 @@ fn spin(main: &MainWindow) {
     slint::run_event_loop().unwrap();
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
     slint::platform::update_timers_and_animations();
+}
+
+/// How a screen reader is told of the text `label` when it appears: by
+/// the live one, where the words show in more than one place (a failed
+/// backup's message is also in Backup status, which is not live, as
+/// today's `.sync-persisted-error`).
+fn live(ui: &Ui, label: &str) -> Option<AccessibleLiveness> {
+    ElementHandle::find_by_accessible_label(ui, label)
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        .find_map(|e| e.accessible_live_region())
 }
 
 fn says_button(ui: &Ui, label: &str) -> bool {
@@ -248,6 +258,11 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     ));
     assert!(says(&ui, "Readiness: Ready to back up"));
     assert!(says(&ui, "Coverage: Notes only"));
+    // The "More" link is named as today's (`aria-label`).
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "More about Repository").count() == 1,
+        "the More link's name"
+    );
 
     // ---- the repository: saved when the field loses the focus ----
     let repo = field(&ui);
@@ -331,6 +346,12 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
         "the focus stayed on Sync now"
     );
     assert!(says(&ui, "Backed up 5 items into 6 files."));
+    // The result line is read out when it appears, as today's
+    // `aria-live="polite"`.
+    assert_eq!(
+        live(&ui, "Backed up 5 items into 6 files."),
+        Some(AccessibleLiveness::Polite)
+    );
     assert!(says(
         &ui,
         "Last backup attempt: Manual: 5 items, 6 files on Dec 8, 2026, 2:40 PM"
@@ -342,6 +363,11 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(!says(&ui, "Backed up 5 items into 6 files."));
     assert!(says(&ui, "GitHub returned 403 for alice/notes."));
+    // The error line at once, as today's `role="alert"`.
+    assert_eq!(
+        live(&ui, "GitHub returned 403 for alice/notes."),
+        Some(AccessibleLiveness::Assertive)
+    );
 
     // ---- a refused save puts the switch back and says why ----
     engine.fail_next("Could not save the GitHub settings.");
@@ -350,9 +376,16 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(switch(&ui, "Back up notes").accessible_checked(), Some(was));
     assert!(says(&ui, "Could not save the GitHub settings."));
-    // Refresh by keyboard: Shift+Tab from the field, past Disconnect, to the
-    // error line's Refresh; Enter reads the settings again.
+    assert_eq!(
+        live(&ui, "Could not save the GitHub settings."),
+        Some(AccessibleLiveness::Assertive),
+        "the refused save is read out at once"
+    );
+    // Refresh by keyboard: Shift+Tab from the field, past the Repository
+    // line's "More" and Disconnect (today's order), to the error line's
+    // Refresh; Enter reads the settings again.
     click(&field(&ui));
+    shift_tab(&ui);
     shift_tab(&ui);
     shift_tab(&ui);
     let before = count(&engine, "settings");
@@ -393,7 +426,17 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
         "the field shows the stored repository again"
     );
 
-    // ---- Disconnect, by keyboard: Shift+Tab from the field ----
+    // ---- "More" by keyboard: Shift+Tab from the field, then Enter ----
+    click(&field(&ui));
+    shift_tab(&ui);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "More about Repository").count() == 0,
+        "More opened the rest of the line and went"
+    );
+
+    // ---- Disconnect, by keyboard: Shift+Tab from the field (More gone) ----
     click(&field(&ui));
     shift_tab(&ui);
     press(&ui, Key::Return);
