@@ -121,6 +121,10 @@ rfd = { version = "0.15", default-features = false }
 # This crate with the pictures' fonts, for its own tests only (a build
 # nobody runs tests with never has them).
 scribe-native = { path = ".", features = ["update-pictures"] }
+# The engine's test hooks (`autostart::let_debug_builds_reach_the_host`, for
+# tests/tray.rs), for this crate's tests only: the shell built to run has
+# them off.
+scribe-core = { path = "../crates/scribe-core", features = ["test-hooks"] }
 tempfile = "3"
 serde_json = "1"
 # Key names for the host's hotkey tests (the engine's version).
