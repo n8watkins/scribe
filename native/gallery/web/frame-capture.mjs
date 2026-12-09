@@ -66,6 +66,15 @@
 //   <out>/your_data/geometry.json        where the page's parts are, in CSS
 //                                        pixels, per scene;
 //
+// With --microphone, also the Microphone page in Midnight and Daylight, fed
+// the native fixture's devices and settings, in each state the native
+// proof pictures (native/scripts/microphone.ps1 -Look), at this run's size:
+//
+//   <out>/microphone/<scene>-<theme>.png   default, advanced, blocked,
+//                                          fallback, error, testing
+//                                          (microphone-scenes.mjs);
+//   <out>/microphone/geometry.json         where the page's parts are.
+//
 // Each page is captured through `capturePage` behind its own flag (a page
 // captured at 125 percent is given its flag beside --only-history), and a
 // page whose capture fails twice gets <out>/<page>/capture-failed.txt
@@ -78,7 +87,7 @@
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
 //          [--your-data] [--dictation-page] [--hotkeys] [--words <file>]
-//          [--developer]
+//          [--microphone] [--developer]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -95,6 +104,7 @@ import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
+import * as microphone from "./microphone-scenes.mjs";
 import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
@@ -120,6 +130,8 @@ const HOTKEYS = args.includes("--hotkeys");
 const YOUR_DATA = args.includes("--your-data");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
 const DICTATION_PAGE = args.includes("--dictation-page");
+// The Microphone page's scenes (native/scripts/microphone.ps1 -Look).
+const MICROPHONE = args.includes("--microphone");
 // The Developer page's scenes (native/scripts/developer.ps1 -Look).
 const DEVELOPER = args.includes("--developer");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
@@ -423,6 +435,29 @@ async function captureYourData(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
+}
+
+// With --microphone (described at the top). Also passed at 125 percent
+// beside --only-history (today-baseline.ps1), so the page's look compares
+// its boxes at 125 percent too.
+await capturePage("microphone", MICROPHONE, captureMicrophone);
+
+async function captureMicrophone(dir) {
+  const micGeometry = {};
+  // The window sizes of the comparisons' compact and narrow scenes are not
+  // this run's: the 150 percent run is the Compact size already.
+  const scenes = microphone.SCENES.map((s) => s.name).filter((s) => s !== "compact" && s !== "narrow");
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of scenes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...microphone.scenarioFor(scene) });
+      await microphone.stage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") micGeometry[scene] = await microphone.geometry(page);
+      console.log(`today's Microphone, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(micGeometry, null, 2));
 }
 
 // With --developer, the Developer page in each scene of developer-scenes.mjs:

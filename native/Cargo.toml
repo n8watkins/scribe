@@ -71,6 +71,9 @@ chrono = "0.4"
 # and the WAV reader the engine uses, at its versions.
 cpal = "0.15"
 hound = "3.5"
+# The Microphone page's test clip, which the engine hands over in base64
+# (`get_test_clip_audio`); the engine's version.
+base64 = "0.22"
 # History's combine preview Copy, an ordinary clipboard write, as the web
 # view's `navigator.clipboard`; the engine's clipboard library.
 arboard = "3.4"
