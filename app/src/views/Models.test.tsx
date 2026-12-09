@@ -87,6 +87,22 @@ const actions = {
 
 afterEach(cleanup);
 
+/**
+ * Opens "Browse models" once the model list has loaded. With no model
+ * downloaded, the page opens it by itself when the list arrives, so a click
+ * after that closed it again (the download tests failed about one run in
+ * four). Click only while it is shut: the page itself only ever opens it, so
+ * it ends open whichever comes first.
+ */
+async function openCatalog() {
+  const toggle = await screen.findByRole("button", { name: /browse models/i });
+  await waitFor(() => expect(toggle).toHaveTextContent(/of [1-9]\d* downloaded/));
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 describe("ModelsView delete", () => {
   beforeEach(() => {
     deleteModelMock.mockReset();
@@ -96,9 +112,7 @@ describe("ModelsView delete", () => {
 
   async function openDeleteDialog() {
     render(<ModelsView actions={actions} settings={settings} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /browse models/i }),
-    );
+    await openCatalog();
     fireEvent.click(await screen.findByRole("button", { name: "Delete model" }));
     return screen.getByRole("dialog", { name: "Delete Tiny English?" });
   }
@@ -161,9 +175,7 @@ describe("ModelsView license link", () => {
 
   it("opens the license through the backend, not in the window", async () => {
     render(<ModelsView actions={actions} settings={settings} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /browse models/i }),
-    );
+    await openCatalog();
     const link = await screen.findByRole("link", { name: "CC BY 4.0" });
     // The click is the app's to handle: the webview never navigates away.
     expect(fireEvent.click(link)).toBe(false);
@@ -283,9 +295,7 @@ describe("ModelsView downloads", () => {
 
   async function startDownload() {
     render(<ModelsView actions={actions} settings={settings} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /browse models/i }),
-    );
+    await openCatalog();
     fireEvent.click(await screen.findByRole("button", { name: "Download Tiny English" }));
   }
 

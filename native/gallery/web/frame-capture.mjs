@@ -35,6 +35,17 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --general (and --update-states, whose "available" state its update
+// scene shows), also the General page in Midnight and Daylight, in each
+// state the native proof pictures (native/scripts/general.ps1 -Look):
+//
+//   <out>/general/<scene>-<theme>.png   default, update (the engine's
+//                                       "available" state), error (a refused
+//                                       save of Launch at startup), compact
+//                                       (960 x 660), narrow (860 x 660);
+//   <out>/general/geometry.json         where the page's parts are, in CSS
+//                                       pixels, per scene.
+//
 // With --your-data, also the Your data page in Midnight and Daylight, fed
 // the answers the native page's fixture engine gives, in each state the
 // native proof pictures at this window size (native/scripts/your_data.ps1
@@ -53,14 +64,19 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance] [--your-data]
-//          [--transcribe]
+//          [--history <file> [--only-history]] [--general] [--appearance]
+//          [--your-data] [--transcribe]
+//
+// --only-history leaves out the frame and the update screens (the 125
+// percent look, which has no frame pictures); the pages asked for are still
+// pictured (not Your data).
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
@@ -76,12 +92,15 @@ const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+// The General page's scenes (native/scripts/general.ps1 -Look).
+const GENERAL = args.includes("--general");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
-// The Transcribe a file page's scenes (transcribe-scenes.mjs).
+// The Transcribe a file page's scenes (native/scripts/transcribe.ps1 -Look).
 const TRANSCRIBE = args.includes("--transcribe");
+if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -266,10 +285,10 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
 
 // Throws unless the page is drawn at the size and scale asked for, so a
 // picture at the wrong size is never compared.
-async function checkDrawn() {
+async function checkDrawn(width = WIDTH, height = HEIGHT) {
   const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
+    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
   }
 }
 
@@ -289,6 +308,35 @@ await capturePage("history", HISTORY, async (dir) => {
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 });
+
+await capturePage("general", GENERAL, captureGeneral);
+
+async function captureGeneral(dir) {
+  const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
+  const generalGeometry = {};
+  try {
+    for (const theme of ["midnight", "daylight"]) {
+      for (const scene of general.SCENES) {
+        await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...general.scenarioFor(scene, states) });
+        // The scene's own size (compact and narrow are smaller), asked for
+        // after the reload, which puts the window's size back.
+        const [width, height] = general.sizeOf(scene, WIDTH, HEIGHT);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { ...METRICS, width, height });
+        await general.stage(page, scene, width, height);
+        await checkDrawn(width, height);
+        await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+        // With the scene's box count and today's boxes no native box pairs
+        // with, so general.ps1 -Look takes them from general-scenes.mjs too.
+        if (theme === "midnight") generalGeometry[scene] = { size: [width, height], expected: general.EXPECTED[scene], unpaired: general.UNPAIRED, ...(await general.geometry(page)) };
+        console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
+      }
+    }
+  } finally {
+    // The window's own size again, for whatever runs after.
+    await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(generalGeometry, null, 2));
+}
 
 // With --appearance, the Appearance page in each scene the native proof
 // pictures (native/scripts/appearance.ps1 -Look): the page as it opens in
@@ -340,7 +388,7 @@ async function captureYourData(dir) {
 //   <out>/transcribe/<scene>-<theme>.png   default, busy, done, saved, error;
 //   <out>/transcribe/geometry.json         where the page's parts are, in CSS
 //                                          pixels, by scene.
-// Not passed at 125 percent, whose look the page skips.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
 await capturePage("transcribe", TRANSCRIBE, captureTranscribe);
 
 async function captureTranscribe(dir) {
