@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Appearance (Stage 4).
   "maximize-2",
+  // Your data (Stage 4).
+  "hard-drive", "upload", "file-json",
   // Local AI (Stage 4).
   "wand-2",
 ];

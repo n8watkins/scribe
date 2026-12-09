@@ -11,6 +11,7 @@ import {
   useUpdateSnapshot,
 } from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
+import { stackToasts, transcribedAnywayMessage } from "./lib/nothingHeard";
 import { Download, Eraser, Mic, Minus, Square, X } from "lucide-react";
 import {
   cancelRecording,
@@ -25,6 +26,7 @@ import {
   startRecording,
   SETTINGS_CHANGED_EVENT,
   stopDictation,
+  transcribeNothingHeard,
   updateSettings,
   type AppSettings,
   type AppStateSnapshot,
@@ -205,6 +207,9 @@ function App() {
   const autoUpdateCheckRef = useRef(true);
   autoUpdateCheckRef.current =
     dashboardData?.settings.autoUpdateCheckEnabled ?? true;
+  // Whether History is on, for where "Transcribe anyway" says the text went.
+  const historyEnabledRef = useRef(true);
+  historyEnabledRef.current = dashboardData?.settings.historyEnabled ?? true;
   // The version the "update available" toast was shown for, so it shows
   // once per version the engine announced.
   const toastedUpdateRef = useRef<string | null>(null);
@@ -288,9 +293,18 @@ function App() {
   // capped at MAX_TOASTS (oldest drops out), so two notices fired back-to-back
   // both stay readable instead of the second replacing the first. Stable
   // (no deps) so it doesn't re-subscribe the event listeners below.
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((existing) => existing.id !== id));
+  }, []);
+
   const pushToast = useCallback((notice: Omit<ToastNotice, "id">) => {
     const id = (toastIdRef.current += 1);
-    setToasts((prev) => [...prev, { ...notice, id }].slice(-MAX_TOASTS));
+    setToasts((prev) => stackToasts(prev, { ...notice, id }, MAX_TOASTS));
+    // A notice with a button stays until it is used or dismissed: five
+    // seconds is too short to reach it, by mouse or by keyboard.
+    if (notice.action) {
+      return;
+    }
     const duration =
       notice.tone === "error" ? TOAST_ERROR_DURATION_MS : TOAST_DURATION_MS;
     const timer = window.setTimeout(() => {
@@ -496,8 +510,43 @@ function App() {
           pushToast({ tone: "error", message: event.payload.message });
           scheduleRefresh();
         }),
-        listen<{ message: string }>("scribe:dictation-empty", (event) => {
-          if (Date.now() >= suppressRoutineNoticesUntilRef.current) {
+        listen<{ message: string; recoverable?: boolean }>("scribe:dictation-empty", (event) => {
+          if (event.payload.recoverable) {
+            // The audio was kept: always offer to transcribe it anyway, so a
+            // quiet word judged "nothing" is never lost. On purpose this
+            // skips both the in-app notifications setting and the quiet
+            // window after a lost microphone: the notice carries the only
+            // way (besides History) to get those words back, and the
+            // recording a lost microphone salvaged may hold words said
+            // before it went. The stack shows two notices, so it never
+            // buries the microphone notice.
+            pushToast({
+              tone: "info",
+              message: event.payload.message,
+              action: {
+                label: "Transcribe anyway",
+                run: () => {
+                  transcribeNothingHeard()
+                    .then((result) =>
+                      pushToast({
+                        tone: result ? "success" : "info",
+                        message: result
+                          ? transcribedAnywayMessage(
+                              result.transcript.text,
+                              result.transcript.isNote,
+                              historyEnabledRef.current,
+                            )
+                          : "Still nothing heard in that recording.",
+                      }),
+                    )
+                    .catch((error: unknown) =>
+                      pushToast({ tone: "error", message: commandErrorMessage(error) }),
+                    )
+                    .finally(scheduleRefresh);
+                },
+              },
+            });
+          } else if (Date.now() >= suppressRoutineNoticesUntilRef.current) {
             showNotice(event.payload.message, "info");
           }
           scheduleRefresh();
@@ -771,6 +820,20 @@ function App() {
         />
       ) : null}
       <TitleBar isDev={isDevFlavor} />
+      {/* Fixed to the bottom corner, but early in the page so a notice's
+          button ("Transcribe anyway") comes right after the title bar when
+          tabbing, not after every control on the page. */}
+      {toasts.length > 0 ? (
+        <div aria-label="Notices" className="toast-stack" role="region">
+          {toasts.map((notice) => (
+            <Toast
+              key={notice.id}
+              notice={notice}
+              onDismiss={() => dismissToast(notice.id)}
+            />
+          ))}
+        </div>
+      ) : null}
       <div className="app-body">
       <aside className="sidebar">
         <SettingsSearch onNavigate={setActiveView} />
@@ -881,13 +944,6 @@ function App() {
               lastUpdateCheck,
               updateInfo,
             )}
-          </div>
-        ) : null}
-        {toasts.length > 0 ? (
-          <div className="toast-stack">
-            {toasts.map((notice) => (
-              <Toast key={notice.id} notice={notice} />
-            ))}
           </div>
         ) : null}
       </main>
