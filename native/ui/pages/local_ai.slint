@@ -86,6 +86,14 @@ component Blocked {
     out property <string> text: LocalAiData.enabled ? "" : "Not used while Use local AI is off.";
 }
 
+// Muted text a screen reader reads, as it reads today's paragraphs (the
+// kit's labels are left out of the accessibility tree).
+component Said inherits WrapLabel {
+    color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
 // `.llm-status-card code`: a block of its own line, 1 x 5 px of padding,
 // the accent-bright text on a faint slate chip with the accent-soft border.
 component CodeLine {
@@ -102,7 +110,7 @@ component CodeLine {
         padding-bottom: 1px + Theme.hairline;
         padding-left: 5px + Theme.hairline;
         padding-right: 5px + Theme.hairline;
-        WrapLabel {
+        Said {
             text: root.text;
             font-size: root.size;
             color: Theme.p.accent-bright;
@@ -137,6 +145,8 @@ component ConnectionCard {
                     y: (parent.height - self.height) / 2;
                     text: "Local AI server";
                     color: Theme.p.text-muted;
+                    accessible-role: text;
+                    accessible-label: self.text;
                 }
                 if LocalAiData.head != LocalAiHead.idle: StatusDot {
                     y: (parent.height - self.height) / 2;
@@ -159,9 +169,8 @@ component ConnectionCard {
         }
         if LocalAiData.head == LocalAiHead.connected && !LocalAiData.no-models: VerticalLayout {
             spacing: 6px;
-            WrapLabel {
+            Said {
                 text: LocalAiData.models-hint;
-                color: Theme.p.text-muted;
             }
             // `.llm-model-pills`: the badges, wrapped, 6 px apart.
             FlexboxLayout {
@@ -173,30 +182,26 @@ component ConnectionCard {
                 }
             }
         }
-        if LocalAiData.head == LocalAiHead.connected && LocalAiData.no-models: WrapLabel {
+        if LocalAiData.head == LocalAiHead.connected && LocalAiData.no-models: Said {
             text: "The server answered but has no model loaded. Load one, for example in LM Studio, so Scribe has something to run.";
-            color: Theme.p.text-muted;
         }
         // Today's two `code` elements are blocks of their own line (the
         // global `code` rule), so the paragraph is five lines of parts.
         if LocalAiData.head == LocalAiHead.down: VerticalLayout {
-            WrapLabel {
+            Said {
                 text: "No local AI server answered at";
-                color: Theme.p.text-muted;
             }
             CodeLine {
                 text: LocalAiData.down-endpoint;
             }
-            WrapLabel {
+            Said {
                 text: ". Start LM Studio or Ollama, load a model, and make sure its local server is running at the address above (LM Studio uses";
-                color: Theme.p.text-muted;
             }
             CodeLine {
                 text: "http://127.0.0.1:1234/v1";
             }
-            WrapLabel {
+            Said {
                 text: LocalAiData.down-error == "" ? ")." : "). " + LocalAiData.down-error;
-                color: Theme.p.text-muted;
             }
         }
     }
@@ -370,9 +375,8 @@ component TransformCard inherits Card {
                 text: LocalAiData.hotkey;
             }
         }
-        WrapLabel {
+        Said {
             text: LocalAiData.transform-intro;
-            color: Theme.p.text-muted;
         }
         // `.transform-instruction`: two 1.45 lines (52 px at the least),
         // 6 px above and 10 px below.
@@ -416,9 +420,9 @@ component TransformCard inherits Card {
                 }
             }
         }
-        if LocalAiData.transform-error != "": WrapLabel {
+        // Today's `role="alert"` paragraph, 13 px muted.
+        if LocalAiData.transform-error != "": Said {
             text: LocalAiData.transform-error;
-            color: Theme.p.text-muted;
         }
     }
 }
