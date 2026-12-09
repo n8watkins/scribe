@@ -177,6 +177,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs one of the page's jobs so that a panic in it stays in it: the
+/// thread goes on, and the page, still open, ends what the job was running
+/// and shows the error line with Refresh instead of waiting (or showing
+/// nothing) for good. The panic's own words are not logged: they can quote
+/// what the job held.
+fn contained(what: &str, page: &WeakHome, job: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+        log::error!("A Home page job ({what}) stopped unexpectedly; the page offers Refresh");
+        page.change(HomeModel::job_failed);
+    }
+}
+
 /// The settings the hotkey list depends on.
 fn hotkeys_key(settings: &AppSettings) -> String {
     format!(
@@ -196,6 +208,8 @@ impl HomeController {
     pub fn with(engine: Arc<dyn HomeEngine>, zone: Zone, debounce: Duration) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
+        // Each job is contained (`contained`), so a panic in one never ends
+        // the thread and the jobs after it still run.
         let spawned = std::thread::Builder::new()
             .name("home".into())
             .spawn(move || {
@@ -286,7 +300,9 @@ impl HomeController {
     fn queue(&self, job: impl FnOnce(&dyn HomeEngine, &WeakHome) + Send + 'static) {
         let engine = self.inner.engine.clone();
         let page = self.downgrade();
-        let sent = lock(&self.inner.jobs).send(Box::new(move || job(engine.as_ref(), &page)));
+        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+            contained("queued", &page, || job(engine.as_ref(), &page));
+        }));
         if sent.is_err() {
             log::warn!("The Home page's thread is gone; an action was dropped");
         }
@@ -300,10 +316,11 @@ impl HomeController {
         let running = self.inner.running.clone();
         *lock(&running.0) += 1;
         let done = running.clone();
+        let what = name.to_string();
         let spawned = std::thread::Builder::new()
             .name(format!("home-{name}"))
             .spawn(move || {
-                job(engine.as_ref(), &page);
+                contained(&what, &page, || job(engine.as_ref(), &page));
                 *lock(&done.0) -= 1;
                 done.1.notify_all();
             });

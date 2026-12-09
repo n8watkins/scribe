@@ -410,6 +410,33 @@ fn the_home_page_works_on_the_fixture_engine() {
     fixture.set_scene("default");
     home(&main);
 
+    // ---- the first read fails or panics: the error line and Refresh, never
+    // a page that stays blank ----
+    for broken in ["fail", "panic"] {
+        main.navigate(Page::About);
+        pump(&main);
+        if broken == "fail" {
+            fixture.fail_next("dashboard", "The dashboard could not be read.");
+        } else {
+            fixture.panic_next("dashboard");
+        }
+        home(&main);
+        let text = if broken == "fail" {
+            "The dashboard could not be read."
+        } else {
+            "Something went wrong."
+        };
+        assert!(says(&ui, text), "{broken}: the error line");
+        assert!(
+            with_role(&ui, "Status: Ready for dictation", AccessibleRole::Button).is_none(),
+            "{broken}: nothing read yet is shown"
+        );
+        button(&ui, "Refresh").invoke_accessible_default_action();
+        pump(&main);
+        button(&ui, "Status: Ready for dictation");
+        assert!(!says(&ui, text), "{broken}: the read clears it");
+    }
+
     // ---- a dictation's words follow the engine's events ----
     fixture.edit(|s| s.status = AppStatus::Recording);
     state.apply(&status(AppStatus::Recording));

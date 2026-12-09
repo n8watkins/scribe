@@ -211,12 +211,16 @@ pub struct FixtureHome {
     state: Mutex<State>,
     /// The next such command fails with this message.
     fail_next: Mutex<Option<(String, String)>>,
+    /// The next such command panics.
+    panic_next: Mutex<Option<String>>,
     /// This command waits until [`FixtureHome::release`] (a held clipboard,
     /// a slow database).
     hold: Mutex<Option<String>>,
     released: Condvar,
     calls: Mutex<Vec<String>>,
-    journal: Option<PathBuf>,
+    /// The journal file. The lock is held while a line is written, and a
+    /// line is one `write_all`: lines from the page's threads never mix.
+    journal: Mutex<Option<PathBuf>>,
 }
 
 impl FixtureHome {
@@ -224,10 +228,11 @@ impl FixtureHome {
         Self {
             state: Mutex::new(State::scene("default").expect("the default scene")),
             fail_next: Mutex::new(None),
+            panic_next: Mutex::new(None),
             hold: Mutex::new(None),
             released: Condvar::new(),
             calls: Mutex::new(Vec::new()),
-            journal,
+            journal: Mutex::new(journal),
         }
     }
 
@@ -256,6 +261,12 @@ impl FixtureHome {
         *lock(&self.fail_next) = Some((call.to_string(), message.to_string()));
     }
 
+    /// The next command whose journal line starts with `call` panics (a bug
+    /// in the engine), to show the page contains it.
+    pub fn panic_next(&self, call: &str) {
+        *lock(&self.panic_next) = Some(call.to_string());
+    }
+
     /// The command `call` (as the journal names it) waits until released.
     pub fn hold(&self, call: &str) {
         *lock(&self.hold) = Some(call.to_string());
@@ -282,12 +293,14 @@ impl FixtureHome {
 
     fn record(&self, call: &str) -> Result<(), CommandError> {
         log::info!("Fixture home engine: {call}");
-        if let Some(path) = &self.journal {
+        let journal = lock(&self.journal);
+        if let Some(path) = journal.as_ref() {
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!(
                     "The fixture home engine could not write {}: {error}",
@@ -295,8 +308,20 @@ impl FixtureHome {
                 );
             }
         }
+        drop(journal);
         lock(&self.calls).push(call.to_string());
         self.wait_if_held(call);
+        let panics = {
+            let mut next = lock(&self.panic_next);
+            match next.take() {
+                Some(failing) if call.starts_with(failing.as_str()) => true,
+                other => {
+                    *next = other;
+                    false
+                }
+            }
+        };
+        assert!(!panics, "the fixture home engine panics on {call}");
         let mut fail = lock(&self.fail_next);
         match fail.take() {
             Some((failing, message)) if call.starts_with(failing.as_str()) => {

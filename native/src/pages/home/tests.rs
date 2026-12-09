@@ -215,6 +215,89 @@ fn a_failed_fix_rolls_back_and_says_why() {
 }
 
 #[test]
+fn a_panic_in_the_first_read_shows_refresh_not_a_blank_page() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.panic_next("dashboard");
+    let page = page(&fixture);
+    let model = page.model();
+    assert!(!model.loaded);
+    assert_eq!(
+        model.error.as_deref(),
+        Some(crate::friendly_error::NOTHING_TO_SHOW)
+    );
+    // The page's thread survived: Refresh reads everything.
+    page.refresh();
+    page.wait_idle();
+    let model = page.model();
+    assert!(model.loaded);
+    assert!(model.error.is_none());
+}
+
+#[test]
+fn a_panic_in_an_action_ends_it_and_the_page_goes_on() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    // On a thread of its own.
+    fixture.panic_next("copy-last");
+    page.copy();
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.busy, None);
+    assert_eq!(
+        model.error.as_deref(),
+        Some(crate::friendly_error::NOTHING_TO_SHOW)
+    );
+    // On the page's engine thread.
+    fixture.panic_next("clear-last");
+    page.clear();
+    page.wait_idle();
+    assert_eq!(page.model().busy, None);
+    // Both threads still answer.
+    page.copy();
+    page.wait_idle();
+    let model = page.model();
+    assert!(model.error.is_none());
+    assert!(model.last_output.is_some());
+    page.clear();
+    page.wait_idle();
+    assert!(page.model().last.is_none());
+}
+
+#[test]
+fn journal_lines_never_mix() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("home-calls.txt");
+    let fixture = Arc::new(FixtureHome::new(Some(path.clone())));
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let fixture = fixture.clone();
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    let _ = match n % 4 {
+                        0 => fixture.microphones().map(drop),
+                        1 => fixture.engine_status().map(drop),
+                        2 => fixture.replacements().map(drop),
+                        _ => fixture.hotkeys().map(drop),
+                    };
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("a writer");
+    }
+    let journal = std::fs::read_to_string(&path).expect("the journal");
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 800);
+    for line in lines {
+        assert!(
+            ["microphones", "engine-status", "replacements", "hotkeys"].contains(&line),
+            "a mixed journal line: {line:?}"
+        );
+    }
+}
+
+#[test]
 fn a_queued_save_outlives_the_page() {
     let fixture = Arc::new(FixtureHome::new(None));
     fixture.set_scene("warnings");

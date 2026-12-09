@@ -9,12 +9,21 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use scribe_core::{host::Flavor, settings::GpuAcceleration, transcript::Transcript};
+use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
+    events::CoreEvent,
+    host::Flavor,
+    settings::GpuAcceleration,
+    transcript::Transcript,
+};
 use scribe_native::{
     data_folder::Folders,
     engine,
     host::{NativeHost, NoWindow},
-    pages::home::engine::{CoreHome, Fix, HomeEngine},
+    pages::home::{
+        HomeController,
+        engine::{CoreHome, Fix, HomeEngine},
+    },
     shutdown::EngineShutdown,
     state::ShellState,
 };
@@ -139,6 +148,33 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
     assert_eq!(clear, "Ok(())");
     let after = call("the dashboard")(|p| format!("{:?}", p.dashboard().map(|d| d.last.is_some())));
     assert_eq!(after, "Ok(false)");
+
+    // The whole page on it: it opens, reads everything and settles, and an
+    // event and Refresh read again, each by the deadline.
+    let engine: Arc<dyn HomeEngine> = page.clone();
+    let shown = answers("the page", move || {
+        let home = HomeController::new(engine);
+        home.start();
+        home.wait_idle();
+        let opened = home.model();
+        home.on_event(&CoreEvent::AppState(AppStateSnapshot {
+            status: AppStatus::Idle,
+            error: None,
+            updated_at: chrono::Utc::now(),
+        }));
+        home.refresh();
+        home.wait_idle();
+        let after = home.model();
+        format!(
+            "{} {:?} {} {} {:?}",
+            opened.loaded,
+            opened.error,
+            opened.models.is_some(),
+            after.loaded,
+            after.error
+        )
+    });
+    assert_eq!(shown, "true None true true None");
 
     drop(page);
     let shutdown = EngineShutdown::new(move || core.shutdown());

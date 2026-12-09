@@ -704,7 +704,10 @@ export component HomePage {
         width: root.width + 2 * root.left;
         height: root.height + root.above + root.below;
         content-height: root.above + root.content + root.below;
-        visible: HomeData.ready;
+        // Before the first read the page is empty, unless a read failed:
+        // the error line and its Refresh are then all it shows, so the page
+        // never waits for good.
+        visible: HomeData.ready || HomeData.error != "";
         notice := InlineNotice {
             x: root.left;
             y: root.top;
@@ -771,6 +774,7 @@ export component HomePage {
             }
         }
         t0 := StatusTile {
+            visible: HomeData.ready;
             x: root.left;
             y: root.tiles-y;
             width: root.tile-width;
@@ -779,6 +783,7 @@ export component HomePage {
             card: HomeData.cards[0];
         }
         t1 := StatusTile {
+            visible: HomeData.ready;
             x: root.left + root.tile-width + root.gap;
             y: root.tiles-y;
             width: root.tile-width;
@@ -787,6 +792,7 @@ export component HomePage {
             card: HomeData.cards[1];
         }
         t2 := StatusTile {
+            visible: HomeData.ready;
             x: root.left + (root.narrow ? 0px : 2 * (root.tile-width + root.gap));
             y: root.tiles-y + (root.narrow ? root.tile-height + root.gap : 0px);
             width: root.tile-width;
@@ -795,6 +801,7 @@ export component HomePage {
             card: HomeData.cards[2];
         }
         t3 := StatusTile {
+            visible: HomeData.ready;
             x: root.left + (root.narrow ? root.tile-width + root.gap : 3 * (root.tile-width + root.gap));
             y: root.tiles-y + (root.narrow ? root.tile-height + root.gap : 0px);
             width: root.tile-width;
@@ -805,6 +812,7 @@ export component HomePage {
         // `.setup-strip`: five cells 1 px apart on the border's color, in a
         // rounded frame.
         Rectangle {
+            visible: HomeData.ready;
             x: root.left;
             y: root.strip-y;
             width: root.width;
@@ -827,6 +835,7 @@ export component HomePage {
         }
         // `.stats-row`: six numbers, three a row in a narrow window.
         Rectangle {
+            visible: HomeData.ready;
             x: root.left;
             y: root.stats-y;
             width: root.width;
@@ -847,20 +856,21 @@ export component HomePage {
                 compact: root.compact;
             }
         }
-        if !HomeData.live: last := LastCard {
+        if HomeData.ready && !HomeData.live: last := LastCard {
             x: root.left;
             y: root.main-y;
             width: root.narrow ? root.width : root.left-width;
             height: root.left-h;
             narrow: root.narrow;
         }
-        if HomeData.live: LiveCard {
+        if HomeData.ready && HomeData.live: LiveCard {
             x: root.left;
             y: root.main-y;
             width: root.narrow ? root.width : root.left-width;
             height: root.left-h;
         }
         keys := HotkeysCard {
+            visible: HomeData.ready;
             x: root.left + (root.narrow ? 0px : root.left-width + root.gap);
             y: root.main-y + (root.narrow ? root.left-h + root.gap : 0px);
             width: root.narrow ? root.width : root.right-width;

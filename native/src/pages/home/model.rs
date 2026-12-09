@@ -224,14 +224,10 @@ pub fn optional_duration(ms: Option<f64>) -> String {
     }
 }
 
-/// Today's `commandErrorMessage` for these actions: the message, or the
-/// code when there is none.
+/// Today's `commandErrorMessage` for these actions: the friendly text for
+/// the code, else the message, else the code.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// A status dot (`.status-dot`).
@@ -364,6 +360,11 @@ impl HomeModel {
 
     /// The dashboard data arrived (the page opened, Refresh, an event).
     pub fn follow(&mut self, dashboard: Dashboard) {
+        // An error shown before the first read (the read failed) goes
+        // with the page it stood in for.
+        if !self.loaded {
+            self.error = None;
+        }
         self.loaded = true;
         self.status = Some(dashboard.status);
         if !self.saving {
@@ -432,6 +433,15 @@ impl HomeModel {
         self.saving = true;
         fix.apply(&mut self.settings);
         Some(Save { fix, before })
+    }
+
+    /// A job of the page's stopped unexpectedly (a panic, contained): what
+    /// it was running ends, and the error line offers Refresh, which reads
+    /// everything again (the stored settings included).
+    pub fn job_failed(&mut self) {
+        self.busy = None;
+        self.saving = false;
+        self.error = Some(crate::friendly_error::NOTHING_TO_SHOW.to_string());
     }
 
     /// The fix's answer: the stored settings, or the refusal (the setting
