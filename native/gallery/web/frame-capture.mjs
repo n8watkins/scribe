@@ -38,8 +38,8 @@
 // With --dictation-page (and not --only-history), also the Dictation page in
 // each state its native look pictures (dictation_page-scenes.mjs):
 // <out>/dictation_page/. A failure there is reported and written to
-// <out>/dictation_page/capture-error.txt, and the other captures go on; that
-// page's look then finds no pictures and fails on its own.
+// <out>/dictation_page/capture-failed.txt, and the other captures go on; that
+// page's look fails on the file.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
@@ -319,7 +319,7 @@ if (DICTATION_PAGE) {
     await captureDictationPageNow();
   } catch (error) {
     console.error(`today's Dictation page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   }
 }
 

@@ -76,6 +76,11 @@ function Calls { $f = Join-Path $script:dataDir "dictation-page-calls.txt"; if (
 function Heard([string]$call, [int]$count = 1) {
   try { [void](Wait-Until "the Dictation engine to hear '$call'" { @(Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
 }
+# Whether the page comes to show what $test asks within a few seconds: every
+# read after an action waits for it, never a fixed pause and one read.
+function Shows([scriptblock]$test, [int]$seconds = 5) {
+  try { [void](Wait-Until "the page to show it" $test $seconds); $true } catch { $false }
+}
 function Last-Call { $c = @(Calls); if ($c.Count) { $c[-1] } else { "" } }
 function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $e; Click-At $p[0] $p[1] }
 function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
@@ -162,13 +167,11 @@ function Run-Proofs {
   Try-Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" {
     Fresh-Page $h
     Click-El (Option $h "Copy only"); $copy = Heard "set outputMode=copy_clipboard"
-    Start-Sleep -Milliseconds 300
-    $gone = -not (Combo $h "Insert method")
+    $gone = Shows { -not (Combo $h "Insert method") }
     Shot-Client $h "dictation-page-copy" | ForEach-Object { $_.Dispose() }
     Click-El (Option $h "Save only"); $save = Heard "set outputMode=save_only"
     Click-El (Option $h "Insert at cursor"); $insert = Heard "set outputMode=auto_paste"
-    Start-Sleep -Milliseconds 300
-    $back = [bool](Combo $h "Insert method")
+    $back = Shows { [bool](Combo $h "Insert method") }
     $ok = $copy -and $gone -and $save -and $insert -and $back
     Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" (Verdict $ok) "Copy only saved: $copy, the Insert method row went: $gone; Save only saved: $save; Insert at cursor saved: $insert and the row came back: $back"
   }
@@ -176,21 +179,23 @@ function Run-Proofs {
   Try-Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" {
     Fresh-Page $h
     Click-El (Option $h "Insert at cursor")
-    Press "Right"; $copy = Heard "set outputMode=copy_clipboard"; $chosen = Chosen $h "Copy only"
+    Press "Right"; $copy = Heard "set outputMode=copy_clipboard"; $chosen = Shows { Chosen $h "Copy only" }
     Press "Right"; $save = Heard "set outputMode=save_only"
     Press "Left"; Press "Left"; $insert = Heard "set outputMode=auto_paste"
-    Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" (Verdict ($copy -and $chosen -and $save -and $insert -and (Chosen $h "Insert at cursor"))) "Right saved Copy only: $copy (chosen: $chosen); Right again Save only: $save; Left twice back to Insert at cursor: $insert"
+    $back = Shows { Chosen $h "Insert at cursor" }
+    Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" (Verdict ($copy -and $chosen -and $save -and $insert -and $back)) "Right saved Copy only: $copy (chosen: $chosen); Right again Save only: $save; Left twice back to Insert at cursor: $insert (chosen: $back)"
   }
 
   Try-Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" {
     Fresh-Page $h
     $combo = Combo $h "Insert method"
-    Click-El $combo; Start-Sleep -Milliseconds 600
+    Click-El $combo; [void](Shows { Find-Anywhere $h "Type it out" "ListItem" })
     Shot-Client $h "dictation-page-method-open" | ForEach-Object { $_.Dispose() }
     Pick-Row $h $combo 2 "Type it out"
-    $typed = Heard "set pasteMethod=direct_insert"; Start-Sleep -Milliseconds 300
+    $typed = Heard "set pasteMethod=direct_insert"
+    [void](Shows { (Value-Of (Combo $h "Insert method")) -eq "Type it out" })
     $value = Value-Of (Combo $h "Insert method")
-    $closed = -not (Find-Anywhere $h "Type it out" "ListItem")
+    $closed = Shows { -not (Find-Anywhere $h "Type it out" "ListItem") }
     Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" (Verdict ($typed -and $value -eq "Type it out" -and $closed)) "a click on the third row saved it: $typed; the field says '$value'; the list closed: $closed"
   }
 
@@ -201,27 +206,27 @@ function Run-Proofs {
     # Paste and keep differs from the default in the output mode only:
     # today's sends only what changed.
     Press "Down"; $keep = Heard "set outputMode=copy_and_paste"
-    Press "Down" @("Alt"); Start-Sleep -Milliseconds 500
-    $open = [bool](Find-Anywhere $h "Type it out" "ListItem")
+    Press "Down" @("Alt")
+    $open = Shows { [bool](Find-Anywhere $h "Type it out" "ListItem") }
     Press "Down"; Press "Enter"; $typed = Heard "set outputMode=auto_paste pasteMethod=direct_insert"
-    Start-Sleep -Milliseconds 300
+    [void](Shows { (Value-Of (Combo $h "Insert method")) -eq "Type it out" })
     $value = Value-Of (Combo $h "Insert method")
     Check "D" "method-keys" "The insert method by keyboard: the arrow keys on the field, and Alt+Down, the arrows and Enter in its list" (Verdict ($f.name -eq "Insert method" -and $keep -and $open -and $typed -and $value -eq "Type it out")) "Tab from the choice reached $(Short $f); Down saved paste and keep: $keep; Alt+Down opened the list: $open; Down and Enter saved Type it out: $typed; the field says '$value'"
   }
 
   Try-Check "D" "pill" "The pill's switch by mouse and by Space, and its style by the arrow keys and by mouse" {
     Fresh-Page $h
-    Click-El (Switch-El $h); $off = Heard "set showFloatingPill=false"; Start-Sleep -Milliseconds 300
-    $offShown = (Toggled (Switch-El $h)) -eq $false
+    Click-El (Switch-El $h); $off = Heard "set showFloatingPill=false"
+    $offShown = Shows { (Toggled (Switch-El $h)) -eq $false }
     Shot-Client $h "dictation-page-pill-off" | ForEach-Object { $_.Dispose() }
     $styleOn = (Combo $h "Pill style").Current.IsEnabled
     Press "Space"; $on = Heard "set showFloatingPill=true"
     Press "Tab"; $f = Focused
     Press "Up"; $wave = Heard "set pillDisplayMode=visualizer"
     $combo = Combo $h "Pill style"
-    Click-El $combo; Start-Sleep -Milliseconds 600
+    Click-El $combo; [void](Shows { Find-Anywhere $h "Dot" "ListItem" })
     Pick-Row $h $combo 0 "Dot"; $dot = Heard "set pillDisplayMode=dot"
-    Start-Sleep -Milliseconds 300
+    [void](Shows { (Value-Of (Combo $h "Pill style")) -eq "Dot" })
     $value = Value-Of (Combo $h "Pill style")
     Check "D" "pill" "The pill's switch by mouse and by Space, and its style by the arrow keys and by mouse" (Verdict ($off -and $offShown -and $styleOn -and $on -and $f.name -eq "Pill style" -and $wave -and $dot -and $value -eq "Dot")) "a click turned the pill off: $off (the switch says off: $offShown; its style stays usable, as today's: $styleOn); Space turned it on: $on; Tab reached $(Short $f), Up saved Waveform: $wave; a click on the list's first row saved Dot: $dot; the field says '$value'"
   }
@@ -229,15 +234,15 @@ function Run-Proofs {
   Try-Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" {
     Fresh-Page $h
     Request "dictation-page-fail The settings could not be saved."
-    Click-El (Option $h "Save only"); Start-Sleep -Milliseconds 700
-    $said = Has-Text $h "The settings could not be saved."
-    $back = Chosen $h "Insert at cursor"
+    Click-El (Option $h "Save only")
+    $said = Shows { Has-Text $h "The settings could not be saved." }
+    $back = Shows { Chosen $h "Insert at cursor" }
     Shot-Client $h "dictation-page-error" | ForEach-Object { $_.Dispose() }
     $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
     Click-El (Find-El $h "Refresh" "Button"); $read = Heard "settings" ($reads + 1)
     $kept = Has-Text $h "The settings could not be saved."
-    Click-El (Option $h "Copy only"); [void](Heard "set outputMode=copy_clipboard"); Start-Sleep -Milliseconds 300
-    $cleared = -not (Has-Text $h "The settings could not be saved.")
+    Click-El (Option $h "Copy only"); [void](Heard "set outputMode=copy_clipboard")
+    $cleared = Shows { -not (Has-Text $h "The settings could not be saved.") }
     Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" (Verdict ($said -and $back -and $read -and $kept -and $cleared)) "the error line said it: $said; Insert at cursor chosen again: $back; Refresh read the settings: $read and kept the line: $kept; the next save cleared it: $cleared"
   }
   Stop-Shell
@@ -280,13 +285,14 @@ function Run-Look {
   # Today's app pictures this page at 100 and 150 percent only (the brief's
   # two scales; its 125 percent run is History's, `--only-history`). At 125
   # nothing is compared and no check is reported; at 100 and 150 a missing
-  # capture (or its capture-error.txt) fails the checks below.
+  # capture, or its capture-failed.txt, fails the checks below.
   if ($pct -eq 125 -and -not (Test-Path $todayDir)) {
     Note "today's app is not pictured at 125%: the Dictation page is compared at 100 and 150 percent only"
     return
   }
-  $failedFile = Join-Path $todayDir "capture-error.txt"
-  if (Test-Path $failedFile) { Note "today's capture of the page failed: $(Get-Content -Raw $failedFile)" }
+  $failedFile = Join-Path $todayDir "capture-failed.txt"
+  $captureFailed = if (Test-Path $failedFile) { (Get-Content -Raw $failedFile).Trim() } else { "" }
+  if ($captureFailed) { Note "today's capture of the page failed: $captureFailed" }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale
@@ -360,7 +366,7 @@ function Run-Look {
   $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstBox = $worstAt; unmeasured = $unmeasured; scenes = $boxes }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict (-not $captureFailed -and $missing.Count -eq 0 -and $pairs.Count -eq 8)) "$(if ($captureFailed) { "today's capture failed: $captureFailed; " })share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
   $compared = (@($boxes.Keys) | ForEach-Object { $boxes[$_].Count } | Measure-Object -Sum).Sum
   Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $compared -eq $BOX_COUNT -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
