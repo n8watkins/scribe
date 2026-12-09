@@ -33,7 +33,10 @@ param(
   [Parameter(Mandatory)] [string] $OldMsi,
   [Parameter(Mandatory)] [string] $OldTag,
   [Parameter(Mandatory)] [string] $Version,
-  [Parameter(Mandatory)] [string] $ResultsPath
+  [Parameter(Mandatory)] [string] $ResultsPath,
+  # The staged bundle folder (native/installer/stage.ps1): what the native
+  # build ships under resources\.
+  [Parameter(Mandatory)] [string] $Staged
 )
 
 if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and deletes its data" }
@@ -50,10 +53,9 @@ $programDir = Join-Path $env:ProgramFiles "Scribe"
 $nativeHash = (Get-FileHash $NativeExe -Algorithm SHA256).Hash
 # What the native build installs besides Scribe.exe and uninstall.exe
 # (native/installer/stage.ps1).
-$engineFiles = @(
-  "whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe", "whisper-vad-speech-segments.exe",
-  "whisper.dll", "parakeet.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll"
-) | ForEach-Object { "bin\windows\$_" }
+$engineFiles = @(Get-ChildItem (Join-Path $Staged "resources\bin\windows") -File | ForEach-Object { "bin\windows\$($_.Name)" })
+if ($engineFiles.Count -lt 9) { throw "The staged bundle ships only $($engineFiles.Count) engine files" }
+Note "engine files the native build ships: $($engineFiles -join ', ')"
 
 # Folders beside the one that goes, each with a file that must stay.
 $neighbors = @(

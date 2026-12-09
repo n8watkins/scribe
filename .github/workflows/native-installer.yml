@@ -119,10 +119,18 @@ jobs:
             if ($rel -match '(^|\\)bin\\windows\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\bin\windows\$($Matches[2])" }
             elseif ($rel -match '(^|\\)models\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\models\$($Matches[2])" }
           }
+          # v0.20.0 predates the voice detector: its setup has neither
+          # whisper-vad-speech-segments.exe nor the models folder. The model
+          # is in the repository; the tool is built only by release.yml's
+          # whisper.cpp build, so a release this old is staged without it.
+          if (-not (Test-Path "$env:RUNNER_TEMP\engine\models\ggml-silero-v5.1.2.bin")) {
+            Write-Host "The release has no models folder; taking app/src-tauri/resources/models"
+            Copy-Item app/src-tauri/resources/models/* "$env:RUNNER_TEMP\engine\models\"
+          }
 
       - name: Stage the native exe for tauri bundle
         shell: pwsh
-        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle"
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle" -AllowMissing whisper-vad-speech-segments.exe
 
       # Route A: the CLI's packaging-only command. Unsigned, as the spike:
       # Authenticode is not part of today's release either, and the updater
@@ -193,6 +201,7 @@ jobs:
           -OldTag "${{ steps.old.outputs.tag }}"
           -Version $env:TEST_VERSION
           -ResultsPath "$env:RUNNER_TEMP\native-installer-results.md"
+          -Staged "$env:RUNNER_TEMP\native-bundle"
 
       - name: Collect logs
         if: ${{ !cancelled() }}

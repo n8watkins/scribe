@@ -27,7 +27,10 @@ param(
   # A folder with bin\windows\<engine files> and models\<files>.
   [Parameter(Mandatory)] [string] $Resources,
   [Parameter(Mandatory)] [string] $Version,
-  [Parameter(Mandatory)] [string] $Out
+  [Parameter(Mandatory)] [string] $Out,
+  # Engine files the given resources may lack (CI takes them from the newest
+  # release, which may predate a file). A release passes none.
+  [string[]] $AllowMissing = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,7 +58,10 @@ Copy-Item $Exe "$Out/target/release/Scribe.exe"
 $resourceMap = [ordered]@{}
 foreach ($name in $engineFiles) {
   $file = Join-Path $Resources "bin/windows/$name"
-  if (-not (Test-Path $file -PathType Leaf)) { throw "Missing engine file $file" }
+  if (-not (Test-Path $file -PathType Leaf)) {
+    if ($name -in $AllowMissing) { Write-Host "Not in the given resources (allowed): $name"; continue }
+    throw "Missing engine file $file"
+  }
   Copy-Item $file "$Out/resources/bin/windows/$name"
   $resourceMap["resources/bin/windows/$name"] = "bin/windows/$name"
 }
