@@ -1,0 +1,235 @@
+// The window's notices (`.toast-stack` and `Toast` in App.tsx and
+// components/feedback.tsx): at most two pills in the bottom right corner,
+// the newest at the bottom, each in its tone's pastel on a dark face in
+// every theme. The words come from the shell (`native/src/toasts.rs`),
+// which also takes each notice away when its time is up.
+//
+// A notice is said by a screen reader as it appears (a live region:
+// assertive for an error, as today's `role="alert"`, polite otherwise, as
+// `role="status"`), and nothing takes the focus. Only a notice with a
+// button ("Transcribe anyway") has anything to reach by keyboard: its two
+// buttons are the window's last Tab stops, and Escape on either dismisses
+// it.
+import { Theme, Icon, IconName, SpokenLabel, Label, Pressable } from "../kit/kit.slint";
+
+export enum ToastTone { info, success, error }
+
+// One notice: its number, words, tone, and its button's words (empty for
+// none).
+export struct ToastItem {
+    id: int,
+    message: string,
+    tone: ToastTone,
+    action: string,
+}
+
+// How the shell reaches the notices (`toasts.rs` writes `items` and answers
+// the callbacks).
+export global Toasts {
+    in-out property <[ToastItem]> items;
+    // A notice's button was used; the shell runs it and takes the notice
+    // away.
+    callback act(int);
+    // A notice's dismiss button or Escape.
+    callback dismiss(int);
+}
+
+// `.toast-action` and `.toast-dismiss`: the ring today's CSS draws for
+// keyboard focus (`outline: 2px solid currentColor; outline-offset: 1px`).
+component ToastRing {
+    in property <bool> shown;
+    in property <color> ink;
+    if root.shown: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: root.ink;
+        border-radius: 8px;
+    }
+}
+
+component ToastView inherits Rectangle {
+    in property <ToastItem> item;
+    // A button that had the focus is going with the notice: the window
+    // takes the focus back.
+    callback released();
+    property <color> ink: root.item.tone == ToastTone.error ? Theme.toast-error
+        : root.item.tone == ToastTone.success ? Theme.toast-success
+        : Theme.toast-info;
+    // `font-weight: 720`: Bold where the font has fixed weights.
+    property <int> weight: Theme.static-weights ? 700 : 720;
+    property <bool> has-action: root.item.action != "";
+
+    background: Theme.toast-bg;
+    border-width: Theme.hairline;
+    border-radius: 6px;
+    border-color: root.item.tone == ToastTone.error ? Theme.red(0.32)
+        : root.item.tone == ToastTone.success ? Theme.green(0.28)
+        : Theme.blue(0.25);
+    drop-shadow-offset-y: 12px;
+    drop-shadow-blur: 32px;
+    drop-shadow-color: rgba(0, 0, 0, 0.34);
+
+    // The pill takes the pointer (`pointer-events: auto`): a click on it
+    // never reaches the page under it.
+    TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 11px + Theme.hairline;
+        padding-right: 11px + Theme.hairline;
+        padding-top: 8px + Theme.hairline;
+        padding-bottom: 8px + Theme.hairline;
+        spacing: 8px;
+        alignment: start;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.item.tone == ToastTone.error ? IconName.circle-alert : IconName.circle-check;
+            size: 16px;
+            colorize: root.ink;
+        }
+        message := SpokenLabel {
+            y: (parent.height - self.height) / 2;
+            height: self.preferred-height;
+            horizontal-stretch: 1;
+            text: root.item.message;
+            font-size: Theme.text-button;
+            font-weight: root.weight;
+            color: root.ink;
+            accessible-live-region: root.item.tone == ToastTone.error ? assertive : polite;
+        }
+        // `.toast-action`'s `margin-left: 4px`, and `.toast-dismiss`'s
+        // `margin-left: -2px` after the 8 px gap.
+        if root.has-action: HorizontalLayout {
+            padding-left: 4px;
+            spacing: 6px;
+            alignment: start;
+            action := Pressable {
+                y: (parent.height - self.height) / 2;
+                width: 2 * 8px + 2 * Theme.hairline + action-label.preferred-width;
+                height: 2 * 3px + 2 * Theme.hairline + Theme.text-button * Theme.line-height;
+                accessible-role: button;
+                accessible-label: root.item.action;
+                accessible-action-default => {
+                    if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                    Toasts.act(root.item.id);
+                }
+                clicked => {
+                    if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                    Toasts.act(root.item.id);
+                }
+                key(event) => {
+                    if event.text == Key.Escape {
+                        if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                        Toasts.dismiss(root.item.id);
+                        return accept;
+                    }
+                    return reject;
+                }
+                Rectangle {
+                    border-width: Theme.hairline;
+                    border-color: root.ink;
+                    border-radius: 5px;
+                    background: action.hovered || action.focus-visible ? Theme.toast-lift : transparent;
+                }
+                action-label := Label {
+                    x: 8px + Theme.hairline;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    text: root.item.action;
+                    font-size: Theme.text-button;
+                    font-weight: root.weight;
+                    color: root.ink;
+                }
+                ToastRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: action.focus-visible;
+                    ink: root.ink;
+                }
+            }
+            dismiss := Pressable {
+                y: (parent.height - self.height) / 2;
+                width: 22px;
+                height: 22px;
+                accessible-role: button;
+                accessible-label: "Dismiss";
+                accessible-action-default => {
+                    if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                    Toasts.dismiss(root.item.id);
+                }
+                clicked => {
+                    if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                    Toasts.dismiss(root.item.id);
+                }
+                key(event) => {
+                    if event.text == Key.Escape {
+                        if action.has-focus || dismiss.has-focus {
+                        root.released();
+                    }
+                        Toasts.dismiss(root.item.id);
+                        return accept;
+                    }
+                    return reject;
+                }
+                Rectangle {
+                    opacity: dismiss.hovered || dismiss.focus-visible ? 1 : 0.75;
+                    border-radius: 5px;
+                    background: dismiss.hovered || dismiss.focus-visible ? Theme.toast-lift : transparent;
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: IconName.x;
+                        size: 14px;
+                        colorize: root.ink;
+                    }
+                }
+                ToastRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: dismiss.focus-visible;
+                    ink: root.ink;
+                }
+            }
+        }
+    }
+}
+
+// The stack, placed by the window over its whole area: 16 px in from the
+// bottom right corner, 8 px between notices, each as wide as its words up
+// to 380 px (`max-width: min(380px, calc(100vw - 32px))`).
+export component ToastStack {
+    callback released();
+    if Toasts.items.length > 0: Rectangle {
+        x: 16px;
+        width: root.width - 32px;
+        height: column.preferred-height;
+        y: root.height - 16px - self.height;
+        accessible-role: groupbox;
+        accessible-label: "Notices";
+        column := VerticalLayout {
+            spacing: 8px;
+            for toast in Toasts.items: HorizontalLayout {
+                alignment: end;
+                ToastView {
+                    max-width: min(380px, root.width - 32px);
+                    item: toast;
+                    released => {
+                        root.released();
+                    }
+                }
+            }
+        }
+    }
+}

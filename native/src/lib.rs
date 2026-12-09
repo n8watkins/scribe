@@ -20,6 +20,7 @@ pub mod proof;
 pub mod settings_search;
 pub mod shutdown;
 pub mod state;
+pub mod toasts;
 #[cfg(windows)]
 pub mod tray;
 pub mod tray_menu;

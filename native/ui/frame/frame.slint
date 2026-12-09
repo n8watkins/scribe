@@ -15,6 +15,7 @@ import { SearchResults, SearchHit } from "search.slint";
 import { DialogHost, DialogSpec } from "dialogs.slint";
 import { FrameSlots, TopbarBanner, TopbarUpdate, UpdateOverlay } from "slots.slint";
 import { PageHost, PageOverlays, PageKind } from "../pages/host.slint";
+import { ToastStack } from "toasts.slint";
 
 export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind }
 
@@ -306,6 +307,17 @@ export component ScribeWindow inherits Window {
         width: 100%;
         height: 100%;
         kind: root.page-kind;
+    }
+
+    // The notices (`toasts.slint`), over the page and its pop-up as today's
+    // (`z-index: 41`), under the dialogs (60). A notice's button that goes
+    // with it hands the focus back to the window, as after a dialog.
+    ToastStack {
+        width: 100%;
+        height: 100%;
+        released => {
+            keys.focus();
+        }
     }
 
     if root.dialog-open: DialogHost {
