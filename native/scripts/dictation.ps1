@@ -712,6 +712,32 @@ try {
     Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved; the pill handled $moves moves for the 12 sent); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
     $script:draggedTo = $r1
   }
+  # TEMPORARY (flake count, removed before merge): 30 more drags, alternating
+  # direction, the same moves as the check above.
+  Try-Check "P" "drag-loop" "TEMPORARY: 30 drags, how many end exactly where the pointer was released" {
+    $exact = 0; $rows = @()
+    for ($n = 1; $n -le 30; $n++) {
+      $sign = if ($n % 2) { 1 } else { -1 }
+      $r0 = Pill-Rect
+      $sx = $r0.x + [int]($r0.w / 2); $sy = $r0.y + 20
+      [K]::MouseTo($sx, $sy); Start-Sleep -Milliseconds 150
+      [K]::MouseButton($true); Start-Sleep -Milliseconds 80
+      for ($i = 1; $i -le 12; $i++) { [K]::MouseTo($sx + $sign * 10 * $i, $sy + $sign * 5 * $i); Start-Sleep -Milliseconds 40 }
+      Start-Sleep -Milliseconds 150
+      [K]::MouseButton($false); Start-Sleep -Milliseconds 300
+      $r1 = Pill-Rect
+      $ok = ($r1.x -eq $r0.x + $sign * 120) -and ($r1.y -eq $r0.y + $sign * 60)
+      if ($ok) { $exact++ }
+      $dragLines = [regex]::Matches((Shell-Log), "The pill was dragged to [-\d]+,[-\d]+ \((\d+) moves seen")
+      $moves = if ($dragLines.Count) { $dragLines[$dragLines.Count - 1].Groups[1].Value } else { "?" }
+      $rows += "drag $n moved by $($r1.x - $r0.x),$($r1.y - $r0.y) exact $ok moves handled $moves"
+      Start-Sleep -Milliseconds 200
+    }
+    foreach ($row in $rows) { Log "drag-loop: $row" }
+    Start-Sleep -Milliseconds 1500
+    $script:draggedTo = Pill-Rect
+    Check "P" "drag-loop" "TEMPORARY: 30 drags, how many end exactly where the pointer was released" "pass" "DRAG-LOOP $exact of 30 ended exact; status $(Status)"
+  }
   Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
   Second-Launch @("toggle")
   Wait-Until "the dictation to end" { $s = Status; $s -eq "Idle" -or $s -eq "Ready" } 120 | Out-Null
