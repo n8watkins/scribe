@@ -30,7 +30,7 @@ if (!SCENES || !NATIVE || !OUT) throw new Error("usage: node notes-boxes.mjs --s
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MOCK = readFileSync(path.join(here, "mock-ipc.js"), "utf8");
 const INTER = readFileSync(path.join(here, "../fonts/Inter-VariableFont.ttf")).toString("base64");
-const NAMES = ["panel-available", "panel-notes-rich", "panel-notes-paragraph"];
+const NAMES = ["panel-available", "panel-notes-rich", "panel-notes-long", "panel-notes-paragraph"];
 const SCALES = [1, 1.25, 1.5];
 // Inter's and DejaVu Sans Mono's ascent and descent, as the native pictures
 // set them (`tests/update_pictures.rs`).

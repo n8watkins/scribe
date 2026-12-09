@@ -249,6 +249,183 @@ fn a_long_unbroken_word_is_one_word() {
     );
 }
 
+/// A no-break space and its narrow and figure kin keep the words around
+/// them together, as the browser does; only CSS's own white space (space,
+/// tab, line breaks) collapses and breaks.
+#[test]
+fn a_no_break_space_is_not_a_break() {
+    assert_eq!(
+        word_texts("a 10\u{a0}MB file"),
+        vec!["a_", "10\u{a0}MB_", "file"]
+    );
+    assert_eq!(word_texts("5\u{202f}%"), vec!["5\u{202f}%"]);
+    assert_eq!(word_texts("1\u{2007}000"), vec!["1\u{2007}000"]);
+    assert_eq!(word_texts("x\u{2060}y z"), vec!["x\u{2060}y_", "z"]);
+    // Kept inside bold and code too, and in what a screen reader reads.
+    assert_eq!(word_texts("**10\u{a0}MB** ok"), vec!["10\u{a0}MB|_", "ok"]);
+    assert_eq!(word_texts("`10\u{a0}MB`"), vec!["10\u{a0}MB"]);
+    assert_eq!(strip_inline(" 10\u{a0}MB \t file "), "10\u{a0}MB file");
+    // A no-break space at either end of a line is a character, not white
+    // space to trim.
+    assert_eq!(word_texts("\u{a0}a"), vec!["\u{a0}a"]);
+}
+
+#[test]
+fn words_of_non_ascii_text_keep_their_characters() {
+    assert_eq!(
+        word_texts("naïve café über"),
+        vec!["naïve_", "café_", "über"]
+    );
+    // Capitals beyond ASCII in a heading, and a word that grows when
+    // capitalized.
+    let w = words(&parse_inline("größe ändern"), true);
+    assert_eq!(
+        w.iter().map(Word::text).collect::<Vec<_>>(),
+        vec!["GRÖSSE", "ÄNDERN"]
+    );
+    // Emoji and combining marks stay in their word.
+    assert_eq!(
+        word_texts("ok 👍🏽 e\u{301}t\u{e9}"),
+        vec!["ok_", "👍🏽_", "e\u{301}t\u{e9}"]
+    );
+    // CJK text may break between characters, as the browser breaks it.
+    assert_eq!(word_texts("日本語"), vec!["日", "本", "語"]);
+}
+
+/// A word wider than a line is drawn one character at a time, each in its
+/// run's style: a code piece keeps one left edge on its first character
+/// and one right edge on its last, and the space after a run stays on its
+/// last character.
+#[test]
+fn a_long_words_characters_keep_their_style_and_edges() {
+    let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let w = words(&parse_inline(&format!("`{hash}`, ok")), false);
+    let chars = w[0].characters();
+    assert_eq!(chars.len(), 65, "64 code characters and the comma");
+    assert!(chars[..64].iter().all(|r| r.kind == InlineKind::Code));
+    assert!(chars[0].opens && !chars[0].closes);
+    assert!(chars[1..63].iter().all(|r| !r.opens && !r.closes));
+    assert!(!chars[63].opens && chars[63].closes);
+    assert_eq!(chars[64].kind, InlineKind::Text);
+    assert_eq!(chars[64].text, ",");
+    // The space after the whole word hangs: no character carries it, so
+    // the last one cannot be wrapped alone by it.
+    assert!(chars.iter().all(|r| !r.space));
+    // A space inside the word (between two of its runs) stays on the last
+    // character before it.
+    let w = words(&parse_inline("`a b`"), false);
+    assert_eq!(w.len(), 2);
+    let first = w[0].characters();
+    assert!(first.last().is_some_and(|r| r.text == "a" && !r.space));
+    assert_eq!(
+        chars.iter().map(|r| r.text.as_str()).collect::<String>(),
+        format!("{hash},")
+    );
+    // Bold keeps its kind; an accented letter and an emoji with its skin
+    // tone are one character each (a line may break before an emoji, so
+    // it is a word of its own here).
+    let w = words(&parse_inline("**ab\u{301}c👍🏽**"), false);
+    let chars: Vec<Run> = w.iter().flat_map(Word::characters).collect();
+    assert_eq!(
+        chars.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b\u{301}", "c", "👍🏽"]
+    );
+    assert!(chars.iter().all(|r| r.kind == InlineKind::Strong));
+}
+
+/// A long word gets its characters only when it can be wider than a line
+/// and is not past the cap: a 2,000-character token wraps as one plain
+/// text instead of building thousands of elements.
+#[test]
+fn only_words_that_can_be_long_get_their_characters() {
+    let chars_of = |text: &str| {
+        let model = note_words(text, false, &mut 0);
+        let word = slint::Model::row_data(&model, 0).expect("a word");
+        slint::Model::row_count(&word.chars)
+    };
+    assert_eq!(chars_of("short"), 0);
+    assert_eq!(chars_of(&"x".repeat(LONG_FROM - 1)), 0);
+    assert_eq!(chars_of(&"x".repeat(LONG_FROM)), LONG_FROM);
+    assert_eq!(chars_of(&format!("`{}`", "a".repeat(64))), 64);
+    assert_eq!(chars_of(&"x".repeat(LONG_CAP)), LONG_CAP);
+    assert_eq!(chars_of(&"x".repeat(LONG_CAP + 1)), 0);
+    assert_eq!(chars_of(&"x".repeat(2000)), 0);
+}
+
+#[test]
+fn a_link_in_a_heading_is_a_link_in_capitals() {
+    let notes =
+        parse_notes("## See the [release page](https://github.com/n8watkins/scribe/releases)");
+    let Note::Heading(text) = &notes[0] else {
+        panic!("a heading: {notes:?}");
+    };
+    let w = words(&parse_inline(text), true);
+    let link = w
+        .iter()
+        .flat_map(|w| &w.runs)
+        .find(|r| r.kind == InlineKind::Link)
+        .expect("the heading's link");
+    assert_eq!(link.text, "RELEASE PAGE");
+    assert_eq!(link.url, "https://github.com/n8watkins/scribe/releases");
+    assert_eq!(strip_inline(text).to_uppercase(), "SEE THE RELEASE PAGE");
+}
+
+/// Lines with no words: empty marks stay as written, marks around only
+/// spaces make no words, and nothing panics.
+#[test]
+fn empty_and_marks_only_lines() {
+    // `**` around a space is a bold piece of one space: no word at all.
+    assert!(words(&parse_inline("** **"), false).is_empty());
+    assert_eq!(strip_inline("** **"), "");
+    // `****` is not a mark (it needs text inside), so it stays as written.
+    assert_eq!(word_texts("****"), vec!["****"]);
+    assert_eq!(word_texts("``"), vec!["``"]);
+    assert!(words(&parse_inline("` `"), false).is_empty());
+    assert!(words(&parse_inline(""), false).is_empty());
+    assert!(words(&parse_inline("   "), false).is_empty());
+    // A line of only marks between bullets still reads as a bullet.
+    assert_eq!(
+        parse_notes("- ** **\n- `x`"),
+        vec![Note::Bullet("** **".into()), Note::Bullet("`x`".into())]
+    );
+    // A bold-only line is a heading; a bold space alone is not.
+    assert_eq!(
+        parse_notes("**Fixes**"),
+        vec![Note::Heading("Fixes".into())]
+    );
+    assert_eq!(parse_notes("** **"), vec![Note::Heading("".into())]);
+}
+
+/// Every link in the fixtures' notes is one the real engine opens: the
+/// proofs and pictures never show a link that would be refused.
+#[test]
+fn the_fixtures_links_pass_the_real_release_page_rule() {
+    let mut links = 0;
+    for notes in [
+        fixtures::NOTES,
+        fixtures::RICH_NOTES,
+        fixtures::LONG_NOTES,
+        fixtures::PARAGRAPH_NOTES,
+        SHORT_NOTES,
+    ] {
+        for note in parse_notes(notes) {
+            let (Note::Heading(text) | Note::Paragraph(text) | Note::Bullet(text)) = note;
+            for piece in parse_inline(&text) {
+                if piece.kind == InlineKind::Link {
+                    links += 1;
+                    assert_eq!(
+                        scribe_desktop::open::release_link(&piece.url).as_deref(),
+                        Ok(piece.url.as_str()),
+                        "{}",
+                        piece.url
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(links, 4, "the fixtures' links were all checked");
+}
+
 #[test]
 fn versions_are_shortened_and_found_in_the_changelog() {
     assert_eq!(short_version("0.10.2"), "0.10");

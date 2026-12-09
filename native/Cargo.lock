@@ -4919,6 +4919,7 @@ dependencies = [
  "notify-rust",
  "open",
  "scribe-core",
+ "url",
  "windows-registry",
  "windows-result 0.4.1",
  "windows-sys 0.61.2",
@@ -4947,6 +4948,7 @@ dependencies = [
  "tempfile",
  "tray-icon",
  "unicode-linebreak",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
 ]
 
