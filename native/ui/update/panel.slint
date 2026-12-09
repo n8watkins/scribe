@@ -185,6 +185,8 @@ export component UpdatesPanel {
                     padding-top: 10px;
                     NotesBox {
                         lines: root.state.notes;
+                        links: root.state.notes-links;
+                        stop-with-links: false;
                         limit: root.notes-limit;
                         label: "Release notes";
                     }
