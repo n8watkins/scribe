@@ -224,6 +224,93 @@ pub fn style_pill(window: Hwnd) {
 /// The id of the main window's subclass (`SetWindowSubclass`).
 const FRAME_SUBCLASS: usize = 0x5343_5246;
 
+/// Where a key goes on its way in, for a proof run's `focus-report`: the
+/// key messages a keyboard hook on the UI thread sees as the thread takes
+/// them from its input queue (before the input method, which hooks the
+/// thread too, can keep one), and those that reach the main window's
+/// procedure. A key the hook sees but the window does not was kept inside
+/// this thread; one neither sees never reached the thread.
+pub mod keys {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HC_ACTION, HC_NOREMOVE, SetWindowsHookExW, WH_KEYBOARD, WM_CHAR,
+        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    static HOOK_DOWN: AtomicU64 = AtomicU64::new(0);
+    static HOOK_UP: AtomicU64 = AtomicU64::new(0);
+    static HOOK_PEEKED: AtomicU64 = AtomicU64::new(0);
+    static HOOK_LAST: AtomicU64 = AtomicU64::new(0);
+    static WINDOW_DOWN: AtomicU64 = AtomicU64::new(0);
+    static WINDOW_UP: AtomicU64 = AtomicU64::new(0);
+    static WINDOW_CHAR: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn seen_by_window(message: u32) {
+        let counter = match message {
+            WM_KEYDOWN | WM_SYSKEYDOWN => &WINDOW_DOWN,
+            WM_KEYUP | WM_SYSKEYUP => &WINDOW_UP,
+            WM_CHAR => &WINDOW_CHAR,
+            _ => return,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            // Bit 31 of the key's flags: the key is going up.
+            let counter = if (lparam as u32) & 0x8000_0000 != 0 {
+                &HOOK_UP
+            } else {
+                &HOOK_DOWN
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+            HOOK_LAST.store(wparam as u64, Ordering::Relaxed);
+        } else if code == HC_NOREMOVE as i32 {
+            HOOK_PEEKED.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: passes the hook call on, as every hook must.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    /// Hooks the calling thread's keyboard messages, once; a proof run only.
+    pub fn watch_this_thread() {
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            // SAFETY: a thread hook (no module) on the calling UI thread,
+            // whose procedure lives as long as the program.
+            let set = unsafe {
+                SetWindowsHookExW(
+                    WH_KEYBOARD,
+                    Some(hook),
+                    std::ptr::null_mut(),
+                    GetCurrentThreadId(),
+                )
+            };
+            if set.is_null() {
+                log::warn!("Proof run: the keyboard hook could not be set");
+            }
+        });
+    }
+
+    /// One line: the hook's key presses, releases and looks without
+    /// taking, the last key it saw, then the window's.
+    pub fn report() -> String {
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        format!(
+            "hook {} down, {} up, {} peeked, last key 0x{:x}; window {} keydown, {} keyup, {} char",
+            n(&HOOK_DOWN),
+            n(&HOOK_UP),
+            n(&HOOK_PEEKED),
+            n(&HOOK_LAST),
+            n(&WINDOW_DOWN),
+            n(&WINDOW_UP),
+            n(&WINDOW_CHAR)
+        )
+    }
+}
+
 /// Whether this is Windows 11 or later (build 22000), where a frameless
 /// window keeps a one-pixel top border for its shadow and rounded corners.
 fn windows_11() -> bool {
@@ -311,6 +398,7 @@ unsafe extern "system" fn frame_proc(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MINMAXINFO, NCCALCSIZE_PARAMS, WM_GETMINMAXINFO, WM_NCCALCSIZE,
     };
+    keys::seen_by_window(message);
     match message {
         WM_NCCALCSIZE => {
             // SAFETY: for WM_NCCALCSIZE, `lparam` is a RECT when `wparam` is

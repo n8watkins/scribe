@@ -140,8 +140,12 @@ fn focus_report(ui: &ScribeWindow, page: Page) -> String {
             keys.pressed, keys.released, keys.last, keys.focused, keys.modifiers
         )
     });
+    #[cfg(windows)]
+    let win32 = crate::win::keys::report();
+    #[cfg(not(windows))]
+    let win32 = "not Windows";
     format!(
-        "page: {}\nkind: {:?}\nfocus: {focus}\nwinit: {winit}\nslint: {} pressed, last {:?}\n",
+        "page: {}\nkind: {:?}\nfocus: {focus}\nwin32: {win32}\nwinit: {winit}\nslint: {} pressed, last {:?}\n",
         page.label(),
         ui.get_page_kind(),
         ui.get_keys_seen(),
@@ -1290,6 +1294,11 @@ impl Inner {
         let maximize = self.place(&ui, &look);
         if on_winit() {
             watch_window_events(&ui);
+        }
+        // A proof run's `focus-report` says where each key got to.
+        #[cfg(windows)]
+        if self.requests.is_some() {
+            crate::win::keys::watch_this_thread();
         }
         // Made unseen (`select_backend`): it is shown once it has its frame.
         // Slint makes the native window after `show` returns, so the hook

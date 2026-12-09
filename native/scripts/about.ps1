@@ -101,8 +101,8 @@ function Slint-State {
   if (Test-Path $f) { Remove-Item $f }
   Request "focus-report"
   $lines = try { Wait-Until "the focus report" { if (Test-Path $f) { @(Get-Content $f) } } 5 } catch { @() }
-  $s = [ordered]@{ page = ""; focus = ""; winit = ""; slint = "" }
-  foreach ($l in $lines) { if ($l -match '^(page|focus|winit|slint): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
+  $s = [ordered]@{ page = ""; focus = ""; win32 = ""; winit = ""; slint = "" }
+  foreach ($l in $lines) { if ($l -match '^(page|focus|win32|winit|slint): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
   $s
 }
 # Windows' own view of the app's input thread: the window with the keyboard
@@ -198,8 +198,11 @@ function Traced-Press([string]$name) {
   $vk = [uint16]$KEYS[$name]
   $before = "keys down $([AboutGui]::Down()), foreground $([W]::GetForegroundWindow()), foreground thread $([AboutGui]::Thread(0))"
   $d = [AboutGui]::Send($vk, $false); Start-Sleep -Milliseconds 25
+  # Down between the two: Windows took the key in (no low-level hook or
+  # hotkey kept it before the key state).
+  $between = [AboutGui]::Down()
   $u = [AboutGui]::Send($vk, $true); Start-Sleep -Milliseconds 120
-  "$name ($before; $d, $u; keys down after $([AboutGui]::Down()))"
+  "$name ($before; $d, keys down then $between, $u; keys down after $([AboutGui]::Down()))"
 }
 # The winit key-press count in the window's report.
 function Winit-Pressed { $w = (Slint-State).winit; if ($w -match '^(\d+) pressed') { [int]$Matches[1] } else { -1 } }
@@ -209,7 +212,7 @@ function Winit-Pressed { $w = (Slint-State).winit; if ($w -match '^(\d+) pressed
 function Keys-State {
   $s = Slint-State
   $win = if ($script:aboutHwnd) { [AboutGui]::Of($script:aboutHwnd) } else { "unread" }
-  "Slint focus $($s.focus); winit $($s.winit); Slint keys $($s.slint); Windows $win"
+  "Slint focus $($s.focus); app thread $($s.win32); winit $($s.winit); Slint keys $($s.slint); Windows $win"
 }
 # Waits up to 5 s for the window to say `want` is open; the page it says.
 function Opened-Page([string]$want) {
@@ -352,6 +355,13 @@ function Run-Proofs {
       # takes keys and SendInput's delivery is at fault, none means the
       # app's own message handling is. The app thread's windows and
       # whether the main one is enabled are read before and after Enter.
+      # Run 48248740079: SendInput took every key, the app held the
+      # foreground and the focus, and a posted Tab reached winit; the sent
+      # ones did not. The app now also counts each key where its UI thread
+      # takes it from the input queue (a thread keyboard hook) and where it
+      # reaches the window (`app thread` in the report): the hook without
+      # the window means this thread kept it (the input method); neither
+      # means it never reached the thread.
       $clicked = "UIA $(Short (Focused)), $(Keys-State)"
       $windowsBefore = [AboutGui]::Windows($h)
       $f = $null; $path = @()
