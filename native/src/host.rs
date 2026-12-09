@@ -28,6 +28,7 @@ use scribe_desktop::{
     notify::Sender,
 };
 
+use crate::args::Args;
 use crate::state::ShellState;
 
 /// The app's version as this shell was built with it (build.rs): a Dev
@@ -195,6 +196,7 @@ impl NativeHost {
     /// The host with `sign_in` as its sign-in entry, in place of the refused
     /// one every host starts with.
     pub fn with_sign_in(mut self, sign_in: SignInEntry) -> Self {
+        self.state.set_sign_in_allowed(sign_in.is_allowed());
         self.sign_in = sign_in;
         self
     }
@@ -206,37 +208,68 @@ impl NativeHost {
     }
 }
 
-/// Whether this copy may read and write the sign-in entry at all: on
-/// Windows only, and only when this exe is the installed copy of `flavor`.
-/// The one rule behind [`sign_in_for_this_copy`] and the re-reads of
-/// Windows' Startup apps switch (`tray_menu::follow_windows_switch`).
-pub fn may_keep_sign_in(flavor: Flavor) -> bool {
-    cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor)
+/// The rule behind [`sign_in_for_this_copy`], with its two reads of the
+/// system passed in so a test runs it on a fake registry: `installed` says
+/// whether this exe is the installed copy, `make` builds the real entry.
+///
+/// A run on a data folder of its own (`--data-dir`, or
+/// `SCRIBE_NATIVE_DATA_DIR`, which `main` copies into `args.data_dir`) or a
+/// proof run (`--proof-screen`, `--frame-proof`) is a test copy wherever
+/// its exe sits, so it is refused before anything is read. Every run before
+/// the switch is one of these (the shell refuses to start without a data
+/// folder), so before the switch the real entry is unreachable.
+pub fn sign_in_for(
+    args: &Args,
+    installed: impl FnOnce() -> bool,
+    make: impl FnOnce() -> Option<SignInEntry>,
+) -> SignInEntry {
+    let test_copy = args.data_dir.is_some() || args.proof_screen || args.frame_proof;
+    if !test_copy
+        && installed()
+        && let Some(entry) = make()
+    {
+        return entry;
+    }
+    SignInEntry::refused(SIGN_IN_REFUSED)
 }
 
 /// The sign-in entry this copy may keep: on Windows, when this exe is the
 /// installed copy of its flavor (an installer recorded its folder, the rule
-/// `autostart::reconcile_at_launch` writes by), the real `Run` value named
-/// after the product, the one the Tauri app writes, starting this exe with
-/// the sign-in flag. Anywhere else (a build folder, a copied exe, a CI
-/// runner's artifact, every other system) a refused one, so a test copy
-/// never points the installed Scribe's entry at itself.
-pub fn sign_in_for_this_copy(flavor: Flavor) -> SignInEntry {
-    #[cfg(windows)]
-    if may_keep_sign_in(flavor) {
-        let entry = Entry::for_this_app(
-            flavor.product_name(),
-            &[scribe_core::autostart::SIGN_IN_FLAG],
-        );
-        match entry {
-            Ok(entry) => {
-                return SignInEntry::new(entry, scribe_desktop::autostart::UserRunKeys::system());
-            }
-            Err(error) => log::warn!("This copy's path could not be read. {error}"),
+/// `autostart::reconcile_at_launch` writes by) and the run is not a test
+/// copy's ([`sign_in_for`]), the real `Run` value named after the product,
+/// the one the Tauri app writes, starting this exe with the sign-in flag.
+/// Anywhere else (a data folder of its own, a proof, a build folder, a
+/// copied exe, a CI runner's artifact, every other system) a refused one,
+/// so a test copy never points the installed Scribe's entry at itself.
+pub fn sign_in_for_this_copy(flavor: Flavor, args: &Args) -> SignInEntry {
+    sign_in_for(
+        args,
+        || cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor),
+        || real_entry(flavor),
+    )
+}
+
+/// The real `Run` value for this exe (Windows only).
+#[cfg(windows)]
+fn real_entry(flavor: Flavor) -> Option<SignInEntry> {
+    match Entry::for_this_app(
+        flavor.product_name(),
+        &[scribe_core::autostart::SIGN_IN_FLAG],
+    ) {
+        Ok(entry) => Some(SignInEntry::new(
+            entry,
+            scribe_desktop::autostart::UserRunKeys::system(),
+        )),
+        Err(error) => {
+            log::warn!("This copy's path could not be read. {error}");
+            None
         }
     }
-    let _ = flavor;
-    SignInEntry::refused(SIGN_IN_REFUSED)
+}
+
+#[cfg(not(windows))]
+fn real_entry(_flavor: Flavor) -> Option<SignInEntry> {
+    None
 }
 
 impl Host for NativeHost {
@@ -428,7 +461,7 @@ mod tests {
     /// folder, every system but an installed Windows copy) gets a refused one.
     #[test]
     fn a_copy_that_is_not_installed_never_writes_the_sign_in_entry() {
-        let built = sign_in_for_this_copy(Flavor::Stable);
+        let built = sign_in_for_this_copy(Flavor::Stable, &Args::default());
         assert!(!built.is_allowed());
         for host in [host(), host().with_sign_in(built)] {
             assert!(!host.sign_in_allowed());
@@ -442,6 +475,81 @@ mod tests {
                 Err(SIGN_IN_REFUSED.to_string())
             );
             assert_eq!(host.launch_at_login(), Ok(false));
+        }
+    }
+
+    fn args(line: &str) -> Args {
+        crate::args::parse(line.split(' ').map(std::ffi::OsString::from))
+    }
+
+    /// An exe in the install folder that runs on a data folder of its own
+    /// (`--data-dir`, which `main` also fills from `SCRIBE_NATIVE_DATA_DIR`)
+    /// or as a proof (`--proof-screen`, `--frame-proof`) is a test copy,
+    /// not the installed Scribe: it never gets the real entry, so it can
+    /// neither write the owner's `Run\Scribe` value nor read it. Every run
+    /// before the switch is one of these. Only a plain run of the installed
+    /// exe (as at sign-in, `--minimized`) keeps the entry. On a fake
+    /// registry, never the real one.
+    #[test]
+    fn a_data_folder_or_proof_run_never_gets_the_entry_even_in_the_install_folder() {
+        use scribe_desktop::autostart::{Entry, MemoryRunKeys, SignInEntry};
+
+        let exe = r"C:\Users\A User\AppData\Local\Scribe\Scribe.exe";
+        let tauri = format!("\"{exe}\" --minimized");
+        let made = |keys: &MemoryRunKeys| {
+            let keys = keys.clone();
+            move || {
+                Some(SignInEntry::new(
+                    Entry::new("Scribe", exe, &[scribe_core::autostart::SIGN_IN_FLAG]),
+                    keys,
+                ))
+            }
+        };
+
+        for line in [
+            r"scribe-native --data-dir C:\scratch",
+            r"scribe-native --data-dir=C:\scratch --minimized",
+            r"scribe-native --data-dir C:\scratch --proof-screen",
+            "scribe-native --proof-screen",
+            "scribe-native --frame-proof",
+        ] {
+            let keys = MemoryRunKeys::with_startup_list();
+            keys.put_command("Scribe", &tauri);
+            let mut asked = false;
+            let host = host().with_sign_in(sign_in_for(
+                &args(line),
+                || {
+                    asked = true;
+                    true
+                },
+                made(&keys),
+            ));
+            assert!(!host.sign_in_allowed(), "{line}");
+            assert!(!asked, "{line}: the install folders were read");
+            assert_eq!(
+                host.set_launch_at_login(true),
+                Err(SIGN_IN_REFUSED.to_string()),
+                "{line}"
+            );
+            assert_eq!(
+                host.set_launch_at_login(false),
+                Err(SIGN_IN_REFUSED.to_string()),
+                "{line}"
+            );
+            assert_eq!(host.launch_at_login(), Ok(false), "{line}");
+            assert_eq!(keys.commands()["Scribe"], tauri, "{line}");
+        }
+
+        // The installed exe started plainly, or at sign-in, keeps the entry;
+        // one that is not installed does not.
+        for (line, installed, allowed) in [
+            ("scribe-native", true, true),
+            ("scribe-native --minimized", true, true),
+            ("scribe-native --minimized", false, false),
+        ] {
+            let keys = MemoryRunKeys::with_startup_list();
+            let host = host().with_sign_in(sign_in_for(&args(line), || installed, made(&keys)));
+            assert_eq!(host.sign_in_allowed(), allowed, "{line}");
         }
     }
 

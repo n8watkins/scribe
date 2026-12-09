@@ -131,7 +131,7 @@ fn open(host: &NativeHost, route: Option<&str>) {
 /// Sets "Launch at startup" to what the user ticked, through the function
 /// the General page's switch calls (`settings_store::set_launch_at_startup`);
 /// when that fails, the tick goes back to the stored value. Only the
-/// installed copy writes the sign-in entry (`host::sign_in_for_this_copy`);
+/// installed copy, run plainly, writes the sign-in entry (`host::sign_in_for`);
 /// in any other copy `NativeHost::set_launch_at_login` refuses, so ticking
 /// it on goes back.
 fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHandle<()>> {
@@ -159,22 +159,23 @@ fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHa
 /// tray's tick and General's switch), as the Tauri tray does before its menu
 /// opens and its window does when it comes to the front
 /// (`settings_store::sync_launch_at_startup`, which never writes the entry).
-/// Only in the installed copy on Windows (`host::may_keep_sign_in`): any
-/// other copy never reads the entry (outside Windows, or with no engine yet,
-/// it returns `None` without starting anything). The check and the read run
-/// on a thread of their own, returned so a test can wait for it.
-pub fn follow_windows_switch(core: Option<Core>) -> Option<std::thread::JoinHandle<()>> {
-    if !cfg!(windows) {
+/// Only when `allowed`: this copy keeps the sign-in entry
+/// (`NativeHost::sign_in_allowed`, decided once at start, also kept in
+/// `ShellState::sign_in_allowed` for the window). Any other copy never
+/// reads the entry; then, or with no engine yet, it returns `None` without
+/// starting anything. The read runs on a thread of its own, returned so a
+/// test can wait for it.
+pub fn follow_windows_switch(
+    core: Option<Core>,
+    allowed: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    if !allowed {
         return None;
     }
     let core = core?;
     std::thread::Builder::new()
         .name("launch-at-startup".into())
         .spawn(move || {
-            // A registry read of the install folders, so not on the UI thread.
-            if !crate::host::may_keep_sign_in(core.host().flavor()) {
-                return;
-            }
             if let Err(error) = settings_store::sync_launch_at_startup(&core) {
                 log::warn!(
                     "Could not follow Windows' Startup apps switch. {}",

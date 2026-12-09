@@ -66,9 +66,11 @@ Each of these would act on the installed Scribe or the user's system instead of 
 
 - **Global hotkeys** are off unless the shell is started with `--hotkeys`.
   With them on, a test copy would take or answer the keys of the installed Scribe, and on Windows the engine's key watchers would start real dictations.
-- **The sign-in entry** is never read or written, unless this exe is the installed copy of its flavor (an installer recorded its folder: `scribe_core::autostart::is_installed_copy`, `host::sign_in_for_this_copy`), which no copy is before the switch.
+- **The sign-in entry** is never written, unless this exe is the installed copy of its flavor (an installer recorded its folder: `scribe_core::autostart::is_installed_copy`) and the run has no data folder of its own and is no proof (`--data-dir`, `SCRIBE_NATIVE_DATA_DIR`, `--proof-screen`, `--frame-proof`; `host::sign_in_for`, decided once at start).
+  Every run before the switch has a data folder of its own, so none can write it.
+  Such a copy also never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
-  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start, re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
+  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
 - **Updates** are never checked or installed, and the start counter and safe mode are off.
   A test copy must never run a real signed setup over the real install.
 - **The pre-rebrand data migration** is not run: it reads the real data folder.

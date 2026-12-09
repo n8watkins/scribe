@@ -808,7 +808,7 @@ impl Inner {
     /// made in Windows' Startup apps list meanwhile, as today's window does
     /// on focus (the installed copy only; `tray_menu::follow_windows_switch`).
     fn follow_startup_switch(&self) {
-        crate::tray_menu::follow_windows_switch(self.core());
+        crate::tray_menu::follow_windows_switch(self.core(), self.state.sign_in_allowed());
     }
 
     fn show_page(&self, ui: &ScribeWindow) {

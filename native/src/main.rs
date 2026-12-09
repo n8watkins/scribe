@@ -123,9 +123,10 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
     // The sign-in entry is this copy's to keep only when it is the
-    // installed Scribe; any other copy gets a refused one.
+    // installed Scribe run plainly (no data folder of its own, no proof);
+    // any other copy gets a refused one.
     let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
-        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor))),
+        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, args))),
         Err(error) => {
             log::error!("The host could not start: {error}");
             return 1;

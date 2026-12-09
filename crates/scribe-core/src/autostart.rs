@@ -157,11 +157,29 @@ fn dev_build_error() -> CommandError {
     )
 }
 
+/// Off unless a test asks for it ([`let_debug_builds_reach_the_host`]).
+static DEBUG_BUILDS_REACH_THE_HOST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// For tests only, whose hosts keep the entry in a fake registry: lets
+/// [`apply`] in a debug build go on to the host (its rules, then
+/// `Host::set_launch_at_login`) instead of refusing with
+/// `autostart_dev_build`, so a test can prove which path a switch takes.
+/// For the rest of the test process; nothing outside tests calls it.
+#[doc(hidden)]
+pub fn let_debug_builds_reach_the_host() {
+    DEBUG_BUILDS_REACH_THE_HOST.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn refuses_as_dev_build() -> bool {
+    cfg!(debug_assertions) && !DEBUG_BUILDS_REACH_THE_HOST.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Writes or removes the entry for the setting the user just chose in Scribe
 /// (the settings switch or the tray menu). Development builds refuse, so they
 /// never point the entry at a build folder.
 pub fn apply(host: &dyn Host, enabled: bool) -> Result<(), CommandError> {
-    if cfg!(debug_assertions) {
+    if refuses_as_dev_build() {
         return Err(dev_build_error());
     }
     let registration = read_registration(host).ok();

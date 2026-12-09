@@ -127,7 +127,7 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
                     ..
                 }
         ) {
-            follow_windows_switch(click_host.cell().get());
+            follow_windows_switch(click_host.cell().get(), click_host.sign_in_allowed());
         }
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
