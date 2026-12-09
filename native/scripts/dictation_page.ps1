@@ -165,8 +165,9 @@ function Run-Proofs {
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
-    $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox", "TabItem", "ListItem", "List") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($nameless.Count -eq 0)) "$(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
+    $all = @(All-Els $h)
+    $nameless = @(foreach ($e in $all) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox", "TabItem", "ListItem", "List") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
+    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($all.Count -gt 0 -and $nameless.Count -eq 0)) "$($all.Count) elements read; $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control in today's order, then leaves the page" {
@@ -181,7 +182,7 @@ function Run-Proofs {
     # Past the page: wait until the focus has left Pill style.
     Press "Tab"; [void](Shows { (Focused).name -ne "Pill style" } 3); [void]$stops.Add((Focused).name)
     $saved = @(Calls | Select-Object -Skip $m | Where-Object { $_ -like "set *" })
-    $ok = $first.name -eq "Insert at cursor" -and ((@($stops | Select-Object -First 3) -join "|") -eq ($want -join "|")) -and $stops[3] -notin @("Insert at cursor", "Copy only", "Save only", "Insert method", "Show floating pill", "Pill style") -and $saved.Count -eq 0
+    $ok = $first.name -eq "Insert at cursor" -and ((@($stops | Select-Object -First 3) -join "|") -eq ($want -join "|")) -and $stops.Count -eq 4 -and $stops[3] -and $stops[3] -notin @("Insert at cursor", "Copy only", "Save only", "Insert method", "Show floating pill", "Pill style") -and $saved.Count -eq 0
     Check "K" "tab-order" "Tab reaches every control in today's order, then leaves the page" (Verdict $ok) "a click on Insert at cursor focused $(Short $first) and saved $(if ($saved.Count) { $saved -join ', ' } else { 'nothing' }); then Tab reached $($stops -join ', ')"
   }
 
@@ -268,11 +269,15 @@ function Run-Proofs {
     $said = Shows { Has-Text $h "The settings could not be saved." }
     $back = Shows { Chosen $h "Insert at cursor" }; Settled $h
     Shot-Client $h "dictation-page-error" | ForEach-Object { $_.Dispose() }
+    # Stored settings that differ from what the page shows (Type it out), so
+    # the line is read once Refresh's answer is drawn, not before.
+    Request "dictation-page-store type"
     $m = Mark; Click-El (Find-El $h "Refresh" "Button"); $read = Heard "settings" $m; Settled $h
-    $kept = Has-Text $h "The settings could not be saved."
+    $drawn = Shows { (Value-Of (Combo $h "Insert method")) -eq "Type it out" }
+    $kept = $drawn -and (Has-Text $h "The settings could not be saved.")
     $m = Mark; Click-El (Option $h "Copy only"); $next = Heard "set outputMode=copy_clipboard" $m; Settled $h
     $cleared = Shows { -not (Has-Text $h "The settings could not be saved.") }
-    Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" (Verdict ($tried -and $said -and $back -and $read -and $kept -and $next -and $cleared)) "Save only was tried: $tried and refused; the error line said it: $said; Insert at cursor chosen again: $back; Refresh read the settings: $read and kept the line: $kept; the next save ($next) cleared it: $cleared"
+    Check "D" "error" "A refused save puts the choice back and says why; Refresh reads the settings again and keeps the line" (Verdict ($tried -and $said -and $back -and $read -and $kept -and $next -and $cleared)) "Save only was tried: $tried and refused; the error line said it: $said; Insert at cursor chosen again: $back; Refresh read the settings: $read, drew them (Type it out): $drawn, and kept the line: $kept; the next save ($next) cleared it: $cleared"
   }
   Stop-Shell
 
@@ -300,13 +305,17 @@ function Run-Proofs {
 # ---- the look ------------------------------------------------------------------
 # The states today's capture pictures (gallery/web/dictation_page-scenes.mjs).
 $LOOK_SCENES = @("default", "type", "copy", "pill-off")
-# The boxes compared, by the names both sides write: 13 in each scene but
-# Copy only, which has no Insert method row (11), so 50 in all. (Not named
-# $BOXES: PowerShell's names have no case, and Run-Look keeps $boxes.)
-$BOX_COUNT = 50
+# The boxes compared, by the names both sides write, in every scene but those
+# a scene leaves out ($LEFT_OUT); $BOX_COUNT is what that comes to. (Not
+# named $BOXES: PowerShell's names have no case, and Run-Look keeps $boxes.)
 $BOX_NAMES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
   "Show floating pill (Groupbox)", "Pill style (Groupbox)", "Segmented 0", "Insert at cursor (Tab)", "Copy only (Tab)", "Save only (Tab)",
   "Insert method (Combobox)", "Pill style (Combobox)", "Show floating pill (Switch)")
+# The boxes a scene does not draw on either side: Copy only has no Insert
+# method row.
+$LEFT_OUT = @{ copy = @("Insert method (Groupbox)", "Insert method (Combobox)") }
+$LEFT_OUT_COUNT = (@($LEFT_OUT.Values | ForEach-Object { @($_).Count }) | Measure-Object -Sum).Sum
+$BOX_COUNT = $LOOK_SCENES.Count * $BOX_NAMES.Count - $LEFT_OUT_COUNT
 # Whether the page shows the look scene `$scene` (fixtures.rs `scene`): the
 # Dictation page open, its choice, method and switch as the scene sets them.
 function Scene-Shown($h, [string]$scene) {
@@ -384,10 +393,10 @@ function Run-Look {
         $sb = [ordered]@{}
         foreach ($k in $BOX_NAMES) {
           $n0 = if ($ng) { $ng.$k } else { $null }; $t = if ($g) { $g.$k } else { $null }
-          # The Insert method row's two boxes under Copy only, which neither
-          # side has, are not a miss; any other box missing is.
-          if ($scene -eq "copy" -and $k -in @("Insert method (Groupbox)", "Insert method (Combobox)") -and -not $n0 -and -not $t -and $ng -and $g) {
-            $leftOut += "copy $k (neither side draws the Insert method row under Copy only)"; continue
+          # A box the scene leaves out ($LEFT_OUT), which neither side has, is
+          # not a miss; any other box missing is.
+          if ($LEFT_OUT.ContainsKey($scene) -and $k -in $LEFT_OUT[$scene] -and -not $n0 -and -not $t -and $ng -and $g) {
+            $leftOut += "$scene $k (neither side draws it in this scene)"; continue
           }
           if (-not $n0 -or -not $t) { $unmeasured += "$scene $k"; continue }
           $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
@@ -407,10 +416,10 @@ function Run-Look {
   $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstBox = $worstAt; unmeasured = $unmeasured; leftOut = $leftOut; unshown = $unshown; scenes = $boxes }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($unshown.Count -eq 0 -and $missing.Count -eq 0 -and $pairs.Count -eq 8)) "$(if ($unshown.Count) { "scenes that did not show: $($unshown -join ', '); " })all 8 pairs pictured; the shares below are for the eye and not judged, since hinted Segoe UI in WebView2 and Slint's unhinted text differ at every glyph edge (the boxes are the measured check): share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($unshown.Count -eq 0 -and $missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count)) "$(if ($unshown.Count) { "scenes that did not show: $($unshown -join ', '); " })$($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs pictured; the shares below are for the eye and not judged, since hinted Segoe UI in WebView2 and Slint's unhinted text differ at every glyph edge (the boxes are the measured check): share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
   $compared = (@($boxes.Keys) | ForEach-Object { $boxes[$_].Count } | Measure-Object -Sum).Sum
-  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $compared -eq $BOX_COUNT -and $leftOut.Count -eq 2 -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') }); left out: $(if ($leftOut.Count) { $leftOut -join ', ' } else { 'none' })"
+  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq $LOOK_SCENES.Count -and $compared -eq $BOX_COUNT -and $leftOut.Count -eq $LEFT_OUT_COUNT -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') }); left out: $(if ($leftOut.Count) { $leftOut -join ', ' } else { 'none' })"
   Stop-Shell
 }
 

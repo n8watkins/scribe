@@ -13,7 +13,9 @@ pub mod general;
 pub mod history;
 pub mod home;
 pub mod hotkeys;
+pub mod microphone;
 pub mod settings_sync;
+pub mod transcribe;
 pub mod words;
 pub mod your_data;
 
@@ -28,9 +30,11 @@ pub fn kind(page: Page) -> PageKind {
         Page::General => PageKind::General,
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
+        Page::TranscribeFile => PageKind::Transcribe,
         Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
+        Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
         _ => PageKind::None,
     }

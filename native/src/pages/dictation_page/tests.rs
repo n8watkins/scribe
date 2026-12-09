@@ -60,14 +60,14 @@ fn a_save_still_waiting_when_the_page_closes_is_still_made() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(
-        engine.saved.lock().unwrap().first().cloned(),
-        Some(
+        engine.saved.lock().unwrap().clone(),
+        vec![
             serde_json::json!({ "showFloatingPill": false })
                 .as_object()
                 .unwrap()
                 .clone()
-        ),
-        "the save reached the engine"
+        ],
+        "the save reached the engine, once"
     );
 }
 

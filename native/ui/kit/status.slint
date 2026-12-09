@@ -19,13 +19,14 @@ export component Badge {
         : root.kind == BadgeKind.error ? Theme.p.danger
         : Theme.p.text-secondary;
     height: 18px;
-    preferred-width: 16px + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
+    // 7 px of padding inside a 1 px border (`Theme.hairline`) each side.
+    preferred-width: 14px + 2 * Theme.hairline + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
     min-width: self.preferred-width;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: root.height / 2;
         border-color: root.kind == BadgeKind.ready ? Theme.green(0.22)
             : root.kind == BadgeKind.recording ? Theme.amber(0.28)
@@ -43,8 +44,8 @@ export component Badge {
             : rgba(100, 116, 139, 0.12);
     }
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 7px + Theme.hairline;
+        padding-right: 7px + Theme.hairline;
         spacing: 3px;
         if root.icon != IconName.none: Icon {
             y: (parent.height - self.height) / 2;

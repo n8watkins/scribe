@@ -394,10 +394,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the fixture update engine records an install and never moves on, so the button stays busy, disabled and out of the Tab order for the rest of that shell's run.
 - Fix: press the one-way action last in each check, and run the next check in a fresh shell (`general.ps1:238` to `:258`, 529c13c).
 
-**19. Read what a change shows only after waiting for it (Microphone, not solved).**
-- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094).
-- Cause: not found; waiting up to 10 seconds with `Wait-Until` (`microphone.ps1:157`, 87e908c) did not make it pass.
-- Fix: always `Wait-Until` on the shown text after an action, never one read; this case is still open on #233.
+**19. A count of calls without a "before" passes on an earlier check's call (Microphone).**
+- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094), then `saved selectedMicId=usb: False` once the count was fixed (run 48209043104).
+- Cause: the "saved" half counted any `set selectedMicId=usb` in the journal, and the keyboard check before had made one; the click itself saved nothing, because the kit `DropDown`'s open list has an unfocused `FocusScope` over its rows that swallows the press (fixed in #234).
+- Fix: count only the calls made after the action (`$before = Count-Calls ...`, then `Heard $call ($before + 1)`, `microphone.ps1:155`), and when the save is missing, look for the product fault before changing the check.
 
 **20. The native fixture's data must be today's capture's (Appearance).**
 - Symptom: the custom scene differed in about 18% of its pixels (run 48166445718).
@@ -448,6 +448,13 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: Words' look at 125% wrote "no pictures of today's words page at 125%" and "0 checks", and the job passed: the gate in `native-proofs.yml` only failed checks that were there.
 - Cause: a report with no check had nothing to fail, whether the page was not pictured at that scale on purpose or the look ran nothing.
 - Fix: the gate is `scripts/look-gate.ps1` (`Look-Failures`), which fails a report with no check unless the page called `Not-Compared <why>` (proof-kit; `Today-Pictures` calls it at 125% for a page `today-baseline.ps1` does not capture there). A page captured at 125% passes `-pkAllScales` to `Today-Pictures`, so missing pictures fail. `proof-kit.selftest.ps1` proves both. Pages still not pictured at 125%: Appearance and Your data.
+
+### A fixture's journal
+
+**28. Two calls heard at once run together on one line (Microphone).**
+- Symptom: `input` and `choose-keys` failed on calls the shell's log shows the fixture heard (`Heard "microphones"`, `set selectedMicId=default`), and `choose-mouse` on its save (run 48273472925).
+- Cause: the page lists the devices on a thread of their own, so a device read and a save reach the fixture at the same moment; `writeln!` on a `File` writes the text and the line break separately, so the journal got `settingsmicrophones`.
+- Fix: write each line in one `write_all`, one call at a time (`microphone/fixtures.rs` `write_journal`, test `calls_heard_at_once_on_two_threads_keep_a_line_each`); a fixture whose engine is called from more than one thread needs the same.
 
 ### Before asking for review
 
