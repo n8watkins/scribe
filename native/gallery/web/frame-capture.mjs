@@ -37,13 +37,14 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--local-ai]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { SCENES as LOCAL_AI_SCENES, stage as stageLocalAi, geometry as localAiGeometryOf } from "./local_ai-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -58,6 +59,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Local AI page's scenes (native/scripts/local_ai.ps1 -Look).
+const LOCAL_AI = args.includes("--local-ai");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -299,5 +302,51 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --local-ai (not with --only-history), the Local AI page in each scene
+// today's fixture IPC can show (local_ai-scenes.mjs), in Midnight and
+// Daylight:
+//
+//   <out>/local_ai/<scene>-<theme>.png   on, off, connected, down;
+//   <out>/local_ai/geometry.json         where the page's parts are, in CSS
+//                                        pixels, by scene.
+// A failure here is written to <out>/local_ai/capture-failed.txt and does
+// not fail the capture of the frame and the other pages; the Local AI look
+// fails on that file instead.
+if (LOCAL_AI && !ONLY_HISTORY) {
+  const dir = path.join(OUT, "local_ai");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureLocalAi(dir);
+  } catch (error) {
+    console.error(`today's Local AI page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureLocalAi(dir) {
+  const localAiGeometry = {};
+  for (const scene of LOCAL_AI_SCENES) {
+    for (const theme of ["midnight", "daylight"]) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...scene.scenario };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      // A reload can drop the page's size: ask for it again.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageLocalAi(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene.scene}-${theme}.png`) });
+      if (theme === "midnight") localAiGeometry[scene.scene] = await localAiGeometryOf(page);
+      console.log(`today's Local AI, ${scene.scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(localAiGeometry, null, 2));
 }
 await browser.close().catch(() => {});

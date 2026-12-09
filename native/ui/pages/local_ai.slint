@@ -81,11 +81,6 @@ export global LocalAiData {
     callback transform();
 }
 
-// The amber line of the stacked rows while Local AI is off.
-component Blocked {
-    out property <string> text: LocalAiData.enabled ? "" : "Not used while Use local AI is off.";
-}
-
 // Muted text a screen reader reads, as it reads today's paragraphs (the
 // kit's labels are left out of the accessibility tree).
 component Said inherits WrapLabel {
@@ -95,10 +90,15 @@ component Said inherits WrapLabel {
 }
 
 // `.llm-status-card code`: a block of its own line, 1 x 5 px of padding,
-// the accent-bright text on a faint slate chip with the accent-soft border.
+// the accent-bright text in the monospace font, 0.92 em on 1.45 lines,
+// broken anywhere (`overflow-wrap: anywhere`), on a faint slate chip with
+// the accent-soft border.
 component CodeLine {
     in property <string> text;
-    property <length> size: 13px * 0.92;
+    property <length> size: Theme.text-body * 0.92;
+    property <length> line: root.size * Theme.line-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
     Rectangle {
         border-width: Theme.hairline;
         border-radius: 5px;
@@ -110,10 +110,23 @@ component CodeLine {
         padding-bottom: 1px + Theme.hairline;
         padding-left: 5px + Theme.hairline;
         padding-right: 5px + Theme.hairline;
-        Said {
-            text: root.text;
-            font-size: root.size;
-            color: Theme.p.accent-bright;
+        Rectangle {
+            min-height: root.line;
+            preferred-height: max(root.line, floor(code.preferred-height / root.line + 0.01) * root.line);
+            code := Text {
+                x: 0;
+                // CSS's baseline in the monospace font's own metrics.
+                y: floor((root.line - round(root.size * Theme.mono-ascent / 1px) * 1px - round(root.size * Theme.mono-descent / 1px) * 1px) / 2px) * 1px + round(root.size * Theme.mono-ascent / 1px) * 1px - root.size * Theme.mono-ascent;
+                width: parent.width;
+                text: root.text;
+                font-family: Theme.mono-family;
+                font-size: root.size;
+                color: Theme.p.accent-bright;
+                wrap: char-wrap;
+                line-height-factor: Theme.line-height / (Theme.mono-ascent + Theme.mono-descent);
+                vertical-alignment: top;
+                accessible-role: none;
+            }
         }
     }
 }
@@ -174,9 +187,16 @@ component ConnectionCard {
             }
             // `.llm-model-pills`: the badges, wrapped, 6 px apart.
             FlexboxLayout {
+                padding: 0px;
+                alignment: start;
+                cross-axis-alignment: start;
                 spacing-horizontal: 6px;
                 spacing-vertical: 6px;
+                // Its height said again: the flexbox measures a line by the
+                // badges' preferred height (15 px), not their fixed one.
                 for pill in LocalAiData.pills: Badge {
+                    min-height: self.height;
+                    preferred-height: self.height;
                     text: pill.id;
                     kind: pill.selected ? BadgeKind.selected : BadgeKind.preserve;
                 }
@@ -212,7 +232,8 @@ component ConnectionCard {
 component ServerCard inherits Card {
     title: "Local AI server";
     icon: IconName.sparkles;
-    blocked := Blocked { }
+    // The amber line of the stacked rows while Local AI is off.
+    property <string> blocked: LocalAiData.enabled ? "" : "Not used while Use local AI is off.";
     SettingRow {
         compact: root.compact;
         label: "Use local AI";
@@ -236,7 +257,7 @@ component ServerCard inherits Card {
         description: LocalAiData.more-address ? "LM Studio, Ollama or any OpenAI-compatible server. LM Studio uses http://127.0.0.1:1234/v1." : "LM Studio, Ollama or any OpenAI-compatible server.";
         description-words: LocalAiData.more-address ? [] : ["LM", "Studio,", "Ollama", "or", "any", "OpenAI-compatible", "server."];
         more: LocalAiData.more-address ? "" : "More";
-        blocked: blocked.text;
+        blocked: root.blocked;
         more-clicked => {
             LocalAiData.more(LocalAiMore.address);
         }
@@ -257,7 +278,7 @@ component ServerCard inherits Card {
     SettingBlock {
         label: "Model";
         description: "Leave empty to use whichever model the server has loaded.";
-        blocked: blocked.text;
+        blocked: root.blocked;
         TextField {
             label: "Local AI model";
             placeholder: "Loaded model (automatic)";
@@ -275,7 +296,7 @@ component ServerCard inherits Card {
     SettingBlock {
         label: "Analysis prompt";
         description: "Sent with each note you analyze. It decides what you get back.";
-        blocked: blocked.text;
+        blocked: root.blocked;
         // `rows={3}`: three 1.45 lines, 7 px of padding above and below and
         // the border. Longer text wraps and scrolls inside.
         Editor {
@@ -363,26 +384,31 @@ component TransformCard inherits Card {
     accessible-label: "Transform selection";
     VerticalLayout {
         spacing: 0px;
-        HorizontalLayout {
+        VerticalLayout {
             padding-bottom: root.compact ? 6px : 8px;
-            SectionHeading {
-                y: (parent.height - self.height) / 2;
-                horizontal-stretch: 1;
-                title: "Transform selection";
-                icon: IconName.wand;
-            }
-            Kbd {
-                text: LocalAiData.hotkey;
+            HorizontalLayout {
+                SectionHeading {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    title: "Transform selection";
+                    icon: IconName.wand;
+                }
+                Kbd {
+                    horizontal-stretch: 0;
+                    max-width: self.preferred-width;
+                    text: LocalAiData.hotkey;
+                }
             }
         }
         Said {
             text: LocalAiData.transform-intro;
         }
         // `.transform-instruction`: two 1.45 lines (52 px at the least),
-        // 6 px above and 10 px below.
+        // 6 px above and 10 px below; an inline box, so the line it sits
+        // on adds what lies under its baseline (4.85 px).
         VerticalLayout {
             padding-top: 6px;
-            padding-bottom: 10px;
+            padding-bottom: 10px + Theme.text-body * Theme.line-height - Theme.css-baseline(Theme.text-body, Theme.text-body * Theme.line-height);
             FocusScope {
                 focus-on-click: false;
                 focus-on-tab-navigation: false;
