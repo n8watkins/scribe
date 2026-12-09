@@ -25,6 +25,8 @@ const NAMES = [
   "hard-drive", "upload", "file-json",
   // GitHub backup (Stage 4).
   "git-branch", "cloud-off",
+  // Hotkeys (Stage 4).
+  "rotate-ccw",
 ];
 
 mkdirSync(out, { recursive: true });

@@ -57,6 +57,10 @@ tiny_http = "0.12"
 # The app's folders (src/paths.rs). The same major as Tauri's path resolver
 # uses in the desktop shell, so both name the same folders.
 dirs = "7"
+# Whole characters (emoji sequences, flags, letters with accents) when the
+# prompt is trimmed, so a cut never leaves half of one (src/prompt_budget.rs).
+# Already in the tree through the native shell.
+unicode-segmentation = "1.13"
 
 [target.'cfg(windows)'.dependencies]
 # Reads the sign-in entry and Windows' Startup apps switch for it

@@ -56,6 +56,8 @@ It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `Settin
 GitHub backup (Stage 4) added two icons, `git-branch` (the GitHub destination and "Connect GitHub") and `cloud-off` (the "Unavailable" badge), and `focus-visible` on `Button` (a button swapped for another hands the focus on only when it came from the keyboard); no golden picture changed.
 `gallery/tests/icons.rs` checks that every icon file is one `web/icons.mjs` writes and one `Icon` draws.
 
+Hotkeys (Stage 4) added the `rotate-ccw` icon, `dense` on `Button` (the Hotkeys toolbar's 26 px buttons: 9 px a side, 11.5 px text; specimen `button-dense`), and `dense` and `label` on `Segmented` (2 px of padding and 22 px options, 28 px in all, the Press and Release choice; specimen `segmented-dense`; `label` is the group's accessible name); no golden picture changed.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
