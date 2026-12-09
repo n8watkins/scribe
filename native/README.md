@@ -36,7 +36,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
 | `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse, and (`-Look`) its pictures beside today's. It refuses to run anywhere but a GitHub-hosted runner. |
 | `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
-| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`), compared word by word with today's at 100, 125 and 150 percent by `gallery/web/notes-boxes.mjs` (see `docs/NATIVE-PHASE3.md`, "Rich release notes"). In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
+| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`; the full-window screen's Tab walk in the main window: `tests/update_trap.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`), compared word by word with today's at 100, 125 and 150 percent by `gallery/web/notes-boxes.mjs` (see `docs/NATIVE-PHASE3.md`, "Rich release notes"). In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
 | `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures), `scripts/history.ps1` (Windows) and `gallery/web/history-compare.mjs` (beside today's in headless Chromium). |
 | `scripts/proof-kit.ps1` | What the main window's Windows proofs share (`frame.ps1`, `history.ps1`): the Windows calls, the report, keys and mouse, the shell, UI Automation, pictures and memory. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
@@ -234,6 +234,161 @@ To add a page's checks (one page per pull request):
 3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
+6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
+
+## What Windows does differently (read before writing a page's proof)
+
+The first seven page lanes (#232 Appearance, #233 Microphone, #234 Dictation, #235 General, #236 About, #237 Your data, #238 Words) each failed their Windows proof at least once on something the headless tests cannot see.
+Each lesson below says what the CI log showed, why, and the fix to copy.
+A place is given as `file:line` on the lane's branch at the commit named; once a lane merges, the same code is on main a few lines away.
+
+### Windows PowerShell 5
+
+**1. A non-ASCII character in a script (Your data).**
+- Symptom: `FAIL K names: missing: Exportâ€¦, Choose backupâ€¦`, and a Tab-order loop that never meets its last stop and runs on into the frame (run 48186224233).
+- Cause: the runner's `powershell.exe` is Windows PowerShell 5.1, which reads a `.ps1` without a byte order mark in the system code page, so a UTF-8 "…" becomes three other characters.
+- Fix: keep every script ASCII, comments included, and build the character: `$EXPORT = "Export" + [char]0x2026` (`your_data.ps1:76`, c4765c1).
+
+**2. Variable names have no case (Dictation).**
+- Symptom: none; the box check passed while comparing nothing, and only a review found it.
+- Cause: the script's `$BOXES` list and `Run-Look`'s `$boxes` results are one variable in PowerShell, and a function sees its callers' variables (`proof-kit.ps1` warns about this above `$KEYS`).
+- Fix: name script-wide lists so no local can match them (`$BOX_NAMES`), and put the number compared in the verdict: `$compared -eq $BOX_COUNT` (`dictation_page.ps1:270` and `:356`, c5333ae).
+
+### UI Automation
+
+**3. A Slint accessible description is not in HelpText.**
+- Symptom: `the Data row's description: ''` (Your data, run 48186224233), `More showed the rest: False` (Words, run 48166940587), `said as ''` (Dictation, run 48166525546).
+- Cause: Slint's `accessible-description` reaches Windows as UI Automation's FullDescription, per the Dictation lane, and the managed client `proof-kit.ps1` loads (`System.Windows.Automation`) predates that property, so HelpText is empty and FullDescription cannot be read.
+- Fix: prove the description headless (`accessible_description()` in `tests/<page>.rs`), and on Windows prove what a person sees change: the "More" link that was clicked is gone and the other stays (`words.ps1:183`, 9b4c06f), or a picture of the opened text (`microphone.ps1:279`, 02c988b).
+
+**4. A chosen tab is read as selected, not checked (Dictation).**
+- Symptom: `Insert at cursor chosen: False` while the click had saved the choice (run 48166525546).
+- Cause: UI Automation reads a tab item's chosen state through SelectionItem, and `accessible-checked` alone sets the Toggle state.
+- Fix: `accessible-item-selectable: true; accessible-item-selected: self.on;` beside `accessible-checked` (`ui/kit/choices.slint:234`, c5333ae), with `accessible_item_selected()` in the headless test.
+
+**5. A fact in the evidence that is not in the verdict (Appearance).**
+- Symptom: none; "Keep the current size" being off at a preset was written in the evidence and the check passed whatever it said, until review.
+- Cause: `Check` prints whatever string it is given; only the `Verdict` expression decides.
+- Fix: every value named in the evidence is in the `Verdict` expression, or the evidence says why not (`appearance.ps1:226`, 9174414); read a disabled control through `.Current.IsEnabled` (`appearance.ps1:220`).
+
+### Slint on a real display
+
+**6. Elements scrolled out of view are not in the tree.**
+- Symptom: `unmeasured: ... pill row 2` (Appearance, run 48185689263) and `not measured: row Auto-stop pause (ms), row Split on pause, ...` (Microphone, run 48187181093).
+- Cause: Slint leaves what a scroll area hides out of the accessibility tree the native boxes are read from, while Chromium measures every element.
+- Fix: excuse a missing native box only when today's box lies below the window's bottom, `if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { continue }` (`microphone.ps1:461`, 02c988b), and list excused boxes in the report; excusing by name (`appearance.ps1:340`) hides a box that should have been there.
+
+**7. A 1 px border in whole logical pixels (Microphone, Dictation).**
+- Symptom: `Segmented 0 -4.16/-0.50/-0.01/0.51` at 150% (Dictation, run 48187576616); Microphone's badge and disclosure the same way (02c988b).
+- Cause: WebView2 draws a 1 CSS px border as one device pixel at 125% and 150%; `1px` in Slint is 1.25 or 1.5 device pixels, and each option adds its own.
+- Fix: `Theme.hairline` for the border and in every size and padding that counts it: `padding: 3px + Theme.hairline`, `preferred-width: label.preferred-width + 16px + 2 * Theme.hairline` (`ui/kit/choices.slint:202` to `:228`, 16f4fc5).
+
+**8. Baselines at 125% (About).**
+- Symptom: `about-boxes-125: worst edge 1.13 device px (releases release 2)` (run 48166859870).
+- Cause: Chromium rounds the font's ascent and descent in device pixels when two texts share a baseline, so at 125% the date sat 1.2 px lower than `Theme.css-baseline` puts it.
+- Fix: compute the baseline at the device scale, `Baseline.of(size, line)` (`ui/pages/about.slint:124`, 3670ccf).
+
+**9. An edge that is the text's own width (Microphone, Words).**
+- Symptom: `worst edge 3.01 device px (advancedSummary)` at 150% (Words, run 48166940587).
+- Cause: a `width: fit-content` summary ends where its text ends, and today's hinted Segoe UI draws the same words narrower as the scale grows (75.2, 74.1, 73.5 CSS px) while Slint's unhinted text keeps one width.
+- Fix: compare left, top and bottom, report the right, and write which edges were compared: `$edges = if ($k -eq "advancedSummary") { @(0, 1, 3) } else { @(0, 1, 2, 3) }` with `compared = $edges` in the box's report (`words.ps1:405`, 9b4c06f; `microphone.ps1:479`), plus a line in `docs/PARITY.md`.
+
+**10. Rows that wrap in the Compact window (Appearance).**
+- Symptom: `appearance-boxes-custom-150: worst edge 26.02 device px`, every top under the custom fields 52 px apart (run 48166445718).
+- Cause: at 960 x 660 the custom fields wrap onto a second row, and today's code chip wraps its text onto three lines (a fault of today's page), so everything below moves.
+- Fix: compare a wrapped item's top only on the first row, `if ([math]::Abs($t[1] - $g.customFields[0][1]) -lt 0.5) { @(0, 1, 2) } else { @(0, 2) }` (`appearance.ps1:353`, d451a5a), excuse the edges below with the reason, and record today's fault in `docs/PARITY.md`.
+
+**11. Look at the 150% picture yourself (Words, Your data).**
+- Symptom: no check failed; the Compact picture lost the second line of a description ending in "More".
+- Cause: the kit's `FlowText` drew a wrapped line ending in a link through `FlexboxLayout`, about 117 px down and out of sight.
+- Fix: both lanes fixed `ui/kit/layout.slint` separately (Words fc3fa5a, Your data in #237); before a kit fix, search the open pull requests for the same file, and land a kit fix in a pull request of its own.
+
+**12. One element per word in a long list (About).**
+- Symptom: the About page's release notes took about 280 MB on Windows.
+- Cause: the rich notes build one element per word, and the list built every release.
+- Fix: build only the items in view (`ui/pages/about.slint`, e839382), and record the Tab-order difference in `docs/PARITY.md`.
+
+### Keys and focus
+
+**13. Keys sent in a burst (About).**
+- Symptom: `Open Microphone: a click opened 'Microphone', 2 Tabs and Space 'About'` (run 48166859870).
+- Cause: `Press "Tab" @() 3` sends the keys faster than the window moves its focus.
+- Fix: one key at a time with `Focused` between, the path kept for the evidence, and the focused name asserted before the key that activates (`about.ps1:208`, 22be613 and 4ed12ed); `Tab-To` throws with every stop it went through (`general.ps1:119`, 740a341).
+
+**14. A scrolling region that overflows is a Tab stop (General).**
+- Symptom: `with an update on offer, Tab from Developer settings went Release notes, Install v0.20.0, Check for updates` (run 48166531038).
+- Cause: the update's notes are taller than their 180 px box, and a scroll area that can scroll takes a Tab stop, as it does in the browser.
+- Fix: expect the stop in the order (`general.ps1:166`, 740a341).
+
+**15. Space, then Tab stays on the tab strip (About, not solved).**
+- Symptom: `Tab went TabItem 'Setup' > TabItem 'Setup' > ...` eight times (run 48197068257).
+- Cause: not found; after Space had opened a page, Tab on the next About visit stayed on the Setup tab, and it does not happen headless or with Enter.
+- Fix for now: activate with Enter there and prove Space on another button (`about.ps1:208`, 4ed12ed); the kit's `Pressable` owns the real fix, and a page that meets it should say so in its report.
+
+**16. Shift+Tab is never `Key.Backtab` on Windows (found in review of #241).**
+- Symptom: a key handler that steps back on `Key.Backtab` passes headless and does nothing on Windows.
+- Cause: winit on Windows sends Shift+Tab as `Key.Tab` with `modifiers.shift`, while the headless tests send `Key::Backtab`.
+- Fix: accept both, `let back = event.text == Key.Backtab || event.modifiers.shift;` (`ui/pages/history.slint:591` on main), and in a headless test hold Shift (`"\u{10}"`) and then send Tab, as Windows does.
+
+### Fixtures and timing
+
+**17. A fixture scene set after the page opened (Microphone).**
+- Symptom: `FAILED H failing: the check stopped: nothing to click` (run 48187181093).
+- Cause: the page reads the fixture's state when it opens, so a request sent after `page Microphone` changes nothing on screen.
+- Fix: send the scene's request first, then open the page, then wait for what the scene shows (`microphone.ps1:363`, 87e908c).
+
+**18. A fixture that only records leaves the page busy (General).**
+- Symptom: `Tab never reached 'Install v0.20.0'` (runs 48166531038 and 48189548609).
+- Cause: the fixture update engine records an install and never moves on, so the button stays busy, disabled and out of the Tab order for the rest of that shell's run.
+- Fix: press the one-way action last in each check, and run the next check in a fresh shell (`general.ps1:238` to `:258`, 529c13c).
+
+**19. Read what a change shows only after waiting for it (Microphone, not solved).**
+- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094).
+- Cause: not found; waiting up to 10 seconds with `Wait-Until` (`microphone.ps1:157`, 87e908c) did not make it pass.
+- Fix: always `Wait-Until` on the shown text after an action, never one read; this case is still open on #233.
+
+**20. The native fixture's data must be today's capture's (Appearance).**
+- Symptom: the custom scene differed in about 18% of its pixels (run 48166445718).
+- Cause: the native look used the default custom colors, today's capture the ones in `gallery/web/appearance-scenes.mjs`.
+- Fix: a proof request that sets the same data before the page opens: `Request "appearance-custom #1a1410 ..."` (`appearance.ps1:290`, 4f757e4), which brought it to about 8%.
+
+### Today's pictures (`frame-capture.mjs`, `today-baseline.ps1`)
+
+**21. A reload drops the page's size (Your data).**
+- Symptom: the "today's app's pictures" job found today's page at the window's own 960 x 660 after a reload (run 48166875636).
+- Cause: `page.reload()` can drop the CDP `Emulation.setDeviceMetricsOverride`.
+- Fix: one `reload()` that asks for the size again, used by every scene loop (`frame-capture.mjs:93`, c2e31cc).
+
+**22. A page's capture block that can fail every page's baseline (Appearance, Words, About, Your data).**
+- Symptom: the "today's app's pictures" job fails, and with it every page's look, for one page's capture error; each of the four lanes found it in review and fixed it separately.
+- Cause: a page's block in `frame-capture.mjs` ran on every capture, with no flag and no `try`, so its exception ended the whole script.
+- Fix: behind the page's own flag and outside `--only-history`, in a `try` that writes why to a file the page's `-Look` reports as a failure: `if (YOUR_DATA && !ONLY_HISTORY) { try { await captureYourData(dir); } catch (error) { writeFileSync(path.join(dir, "capture-failed.txt"), ...) } }` (`frame-capture.mjs:284`, af91a6e).
+  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About writes none; use `capture-failed.txt`.
+
+**23. No pictures of today's page at 125% (Appearance, Words, Your data).**
+- Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
+- Cause: the 125% capture pictures History only (`--only-history`); General and About add themselves on their branches.
+- Fix: return with a note only when the scale is 125 and there are no pictures; at 100% and 150% missing pictures or a failure file are a failed check (`your_data.ps1:286` to `:296`, af91a6e; `appearance.ps1:268`, 9174414).
+  `words.ps1:342` skips at any scale, which would hide a capture that failed.
+
+**24. Today's closed `details` still has boxes (Microphone).**
+- Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
+- Cause: Chromium keeps zero-size boxes, or boxes under the summary, for a closed `details`' rows; the native page does not build them.
+- Fix: skip today's boxes of zero width or height, and those below the summary in the closed scene (`microphone.ps1:464` to `:466`, 87e908c).
+
+### Before asking for review
+
+Two independent code reviews of the seven pages found these faults more than once; check each before marking the pull request ready.
+
+- Saves and other queued actions outlive the page: a job holding only a `Weak` to the controller drops them when the page closes (Appearance 9174414, About 4ed12ed, Words 724f61d, Your data af91a6e).
+- No file dialog and no clipboard write on the UI thread or on the page's single job thread: a dialog gets a thread of its own, as today's `on_dialog_thread` (Your data af91a6e, Words 724f61d).
+- Labels live once: no Rust label constant repeated as a Slint literal; pass it in, or keep it in one of the two.
+- Every fact in a check's evidence is in its verdict (lesson 5), and a box check counts what it compared (lesson 2).
+- A pop-up that closes leaves no half-typed draft visible behind it (Appearance's palette, 9174414).
+- Every control is reached by keyboard and has a name a person would say; no generated or empty accessible name.
+- `Pressable` acts on a key's first press only: a held Space or Enter repeats, and a repeat reached the danger dialog the first press had opened (Your data af91a6e).
+- A test never waits a fixed number of milliseconds for a background call; it waits for the expected state, with a timeout.
+- A "does not do X" assertion is one the keys or clicks the test sent could actually have triggered; otherwise it proves nothing.
 
 ## Options
 

@@ -59,9 +59,152 @@ pub fn check_link(link: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Where every release page and release notes link must lead: a page of
+/// Scribe's own repository on GitHub.
+pub const RELEASE_PAGES: &str = "https://github.com/n8watkins/scribe/";
+const RELEASE_HOST: &str = "github.com";
+const RELEASE_PATH: &str = "/n8watkins/scribe/";
+
+/// The address a release page or release notes link opens, or why it is
+/// refused: both shells' "open the release page" command (the Updates
+/// card's buttons and every link in the notes) open only a page under
+/// [`RELEASE_PAGES`], and open it as this returns it.
+///
+/// The address is parsed as the browser will parse it (the `url` crate
+/// follows the WHATWG URL standard), so a path that leaves the repository
+/// with dot segments (`/n8watkins/scribe/../../other/repo`) is resolved
+/// before its path is checked, and refused. Anything a browser could read
+/// another way is refused outright, before parsing: a percent-encoded dot,
+/// slash or backslash (`%2e`, `%2f`, `%5c`), a backslash (which the browser
+/// reads as a slash), user information (`user@`) and a port other than
+/// https's own. The bare repository address (no slash after `scribe`) is
+/// refused, as the check this replaces refused it.
+pub fn release_link(link: &str) -> Result<String, String> {
+    const REFUSED: &str = "Scribe opens only its own pages on GitHub from here.";
+    check_link(link)?;
+    let lower = link.to_ascii_lowercase();
+    if link.contains('\\') || ["%2e", "%2f", "%5c"].iter().any(|s| lower.contains(s)) {
+        return Err(REFUSED.to_string());
+    }
+    let parsed = url::Url::parse(link).map_err(|_| REFUSED.to_string())?;
+    let own = parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.host_str() == Some(RELEASE_HOST)
+        && parsed.path().starts_with(RELEASE_PATH);
+    if !own {
+        return Err(REFUSED.to_string());
+    }
+    let normalized = String::from(parsed);
+    // What is opened passes the general rule too (the parser may have
+    // encoded characters, never added a space or a control character).
+    check_link(&normalized)?;
+    Ok(normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_pages_are_opened_as_written() {
+        for link in [
+            "https://github.com/n8watkins/scribe/releases",
+            "https://github.com/n8watkins/scribe/releases/latest",
+            "https://github.com/n8watkins/scribe/releases/tag/beta",
+            "https://github.com/n8watkins/scribe/releases/tag/v0.20.0",
+            "https://github.com/n8watkins/scribe/blob/main/docs/README.md",
+            "https://github.com/n8watkins/scribe/pull/228#issuecomment-1",
+            "https://github.com/n8watkins/scribe/issues?q=is%3Aopen",
+            "https://github.com/n8watkins/scribe/",
+            // Harmless: still a page of the repository on github.com.
+            "https://github.com/n8watkins/scribe/@evil.example/",
+        ] {
+            assert_eq!(release_link(link).as_deref(), Ok(link), "{link}");
+        }
+    }
+
+    /// A dot segment that stays inside the repository, capitals in the
+    /// scheme or host and https's own port written out are resolved as the
+    /// browser resolves them, and the resolved address is what opens.
+    #[test]
+    fn a_link_is_opened_as_the_browser_resolves_it() {
+        for (link, opened) in [
+            (
+                "https://github.com/n8watkins/scribe/releases/../pulls",
+                "https://github.com/n8watkins/scribe/pulls",
+            ),
+            (
+                "HTTPS://GitHub.com/n8watkins/scribe/./releases",
+                "https://github.com/n8watkins/scribe/releases",
+            ),
+            (
+                "https://github.com:443/n8watkins/scribe/releases",
+                "https://github.com/n8watkins/scribe/releases",
+            ),
+        ] {
+            assert_eq!(release_link(link).as_deref(), Ok(opened), "{link}");
+        }
+    }
+
+    #[test]
+    fn anything_outside_the_repository_is_refused() {
+        for link in [
+            // The review's case: dot segments out of the repository.
+            "https://github.com/n8watkins/scribe/../../other/repo",
+            "https://github.com/n8watkins/scribe/../scribe-other/x",
+            "https://github.com/n8watkins/scribe/releases/../../../other",
+            "https://github.com/n8watkins/scribe/./../x",
+            // The same, percent-encoded (the browser decodes `%2e` as a dot
+            // in a path segment), or with encoded slashes and backslashes.
+            "https://github.com/n8watkins/scribe/%2e%2e/%2e%2e/other/repo",
+            "https://github.com/n8watkins/scribe/%2E%2E/%2E%2E/other/repo",
+            "https://github.com/n8watkins/scribe/.%2e/.%2e/other/repo",
+            "https://github.com/n8watkins/scribe/%2e./x",
+            "https://github.com/n8watkins/scribe/..%2f..%2fother%2frepo",
+            "https://github.com/n8watkins/scribe/..%2F..%2Fother",
+            "https://github.com/n8watkins/scribe/..%5c..%5cother",
+            // A backslash, which the browser reads as a slash.
+            r"https://github.com/n8watkins/scribe/..\..\other\repo",
+            r"https://github.com\n8watkins\scribe\releases",
+            // User information, which hides the real host or its owner.
+            "https://user@github.com/n8watkins/scribe/releases",
+            "https://user:pass@github.com/n8watkins/scribe/releases",
+            "https://github.com@evil.example/n8watkins/scribe/",
+            "https://github.com/n8watkins/scribe@evil.example/n8watkins/scribe/",
+            // A port that is not https's own.
+            "https://github.com:8443/n8watkins/scribe/releases",
+            "https://github.com:80/n8watkins/scribe/releases",
+            // Another host, or this one with more to it.
+            "https://evil.example/n8watkins/scribe/releases",
+            "https://github.com.evil.example/n8watkins/scribe/",
+            "https://gist.github.com/n8watkins/scribe/",
+            "https://www.github.com/n8watkins/scribe/releases",
+            "https://github.com./n8watkins/scribe/releases",
+            "https://xn--github-xyz.com/n8watkins/scribe/",
+            // Another repository or owner with the same start.
+            "https://github.com/n8watkins/scribe-other/releases",
+            "https://github.com/n8watkins/scribes/",
+            "https://github.com/N8watkins/scribe/releases",
+            "https://github.com/other/scribe/releases",
+            "https://github.com/n8watkins/",
+            // The bare repository address, refused as before.
+            "https://github.com/n8watkins/scribe",
+            "https://github.com/n8watkins/scribe?tab=readme",
+            "https://github.com/n8watkins/scribe#readme",
+            // Not https, or not a link at all.
+            "http://github.com/n8watkins/scribe/releases",
+            "javascript:alert(1)//https://github.com/n8watkins/scribe/",
+            "file:///n8watkins/scribe/",
+            "https://github.com/n8watkins/scribe/ releases",
+            "https://github.com/n8watkins/scribe/\nreleases",
+            "https://github.com/n8watkins/scribe/\treleases",
+            "",
+        ] {
+            assert!(release_link(link).is_err(), "{link:?} was accepted");
+        }
+    }
 
     #[test]
     fn https_links_are_opened() {
