@@ -1087,15 +1087,13 @@ impl UpdateEngine for CoreUpdates {
     }
 
     fn open_release_page(&self, url: &str) -> Result<(), CommandError> {
-        if !url.starts_with("https://github.com/n8watkins/scribe/") {
-            return Err(CommandError::new(
-                "invalid_url",
-                "Refusing to open a non-release URL.",
-            ));
-        }
+        // A page of Scribe's repository only, as the browser will resolve
+        // it (the Tauri shell's `open_release_page` runs the same rule).
+        let url = scribe_desktop::open::release_link(url)
+            .map_err(|_| CommandError::new("invalid_url", "Refusing to open a non-release URL."))?;
         self.0
             .host()
-            .open_url(url)
+            .open_url(&url)
             .map_err(|error| CommandError::new("open_url_failed", error))
     }
 
