@@ -11,6 +11,7 @@ pub mod dictation_page;
 pub mod general;
 pub mod history;
 pub mod home;
+pub mod hotkeys;
 pub mod your_data;
 
 use crate::nav::Page;
@@ -23,6 +24,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Appearance => PageKind::Appearance,
+        Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
         _ => PageKind::None,
