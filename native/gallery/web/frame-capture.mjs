@@ -46,21 +46,36 @@
 //                                            nothing-selected;
 //   <out>/github_backup/geometry.json        where the page's parts are, in
 //                                            CSS pixels, per scene;
-//   <out>/github_backup/capture-failed.txt   why, when it failed (the rest
-//                                            of the capture goes on).
 //
-// Not with --only-history.
+// With --your-data, also the Your data page in Midnight and Daylight, fed
+// the answers the native page's fixture engine gives, in each state the
+// native proof pictures at this window size (native/scripts/your_data.ps1
+// -Look; your_data-scenes.mjs):
+//
+//   <out>/your_data/<scene>-<theme>.png  default, history-off, error,
+//                                        exported, restore, restore-replace,
+//                                        clear;
+//   <out>/your_data/geometry.json        where the page's parts are, in CSS
+//                                        pixels, per scene;
+//
+// Each page is captured through `capturePage` behind its own flag (a page
+// captured at 125 percent is given its flag beside --only-history), and a
+// page whose capture fails twice gets <out>/<page>/capture-failed.txt
+// instead of stopping the others; its -Look then fails and says why.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--appearance] [--github-backup]
+//          [--your-data]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
+import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { WINDOW_SCENES as GITHUB_BACKUP_SCENES, EXTRA_MOCK as GITHUB_BACKUP_MOCK, stage as githubBackupStage, geometry as githubBackupGeometryOf } from "./github_backup-scenes.mjs";
+import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -77,6 +92,8 @@ const ONLY_HISTORY = args.includes("--only-history");
 const APPEARANCE = args.includes("--appearance");
 // The GitHub backup page's scenes.
 const GITHUB_BACKUP = args.includes("--github-backup");
+// The Your data page's scenes (native/scripts/your_data.ps1 -Look).
+const YOUR_DATA = args.includes("--your-data");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -97,17 +114,33 @@ for (let i = 0; i < 60 && !page; i++) {
 if (!page) throw new Error(`No page is Scribe's main window: ${context.pages().map((p) => p.url()).join(", ")}`);
 const cdp = await context.newCDPSession(page);
 await cdp.send("Page.enable");
-await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+const METRICS = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
+await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+
+let script = null;
+// Loads the window again on the fixture `scenario` (mock-ipc.js reads it,
+// with a page's own `extraMock` after it), asks for the page's size again
+// (a reload can drop the override, and the page is then the window's own
+// size: run 48166875636, native/README.md lesson 21), and waits for the
+// sidebar. Every scene loop reloads through this.
+async function reload(scenario, extraMock = "") {
+  if (scenario) {
+    if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+    const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}${extraMock ? `\n${extraMock}` : ""}`;
+    script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+  }
+  await page.reload({ waitUntil: "load" });
+  await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+  await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+}
+
+// One page's capture into <out>/<name>/, behind its own flag, tried twice,
+// a second failure written to capture-failed.txt (capture-page.mjs).
+const capturePage = (name, flag, fn) => capturePageIn(OUT, name, flag, fn);
 
 const geometry = {};
-let script = null;
 for (const theme of ONLY_HISTORY ? [] : THEMES) {
-  if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-  const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-  const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-  script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-  await page.reload();
-  await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+  await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
   await page.evaluate(() => document.fonts.ready);
   // No pointer over the window: nothing hovered.
   await page.mouse.move(WIDTH - 2, HEIGHT - 2);
@@ -201,12 +234,7 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of scenes) {
       if (!states[scene.state]) throw new Error(`No engine state ${scene.state} in ${UPDATE_STATES}`);
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew });
       const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
       await page.locator(ready).first().waitFor({ timeout: 15000 });
       await page.evaluate(() => document.fonts.ready);
@@ -248,32 +276,31 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(updateGeometry, null, 2));
 }
 
-if (HISTORY) {
+// Throws unless the page is drawn at the size and scale asked for, so a
+// picture at the wrong size is never compared.
+async function checkDrawn() {
+  const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+  }
+}
+
+await capturePage("history", HISTORY, async (dir) => {
   const fixtures = JSON.parse(readFileSync(HISTORY, "utf8"));
-  const dir = path.join(OUT, "history");
-  mkdirSync(dir, { recursive: true });
   const historyGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of HISTORY_SCENES) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
       const historyTranscripts = transcriptsFor(scene, fixtures);
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts });
       await stage(page, scene, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") historyGeometry[scene] = await historyGeometryOf(page);
       console.log(`today's History, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
-}
+});
 
 // With --appearance, the Appearance page in each scene the native proof
 // pictures (native/scripts/appearance.ps1 -Look): the page as it opens in
@@ -283,35 +310,15 @@ if (HISTORY) {
 //                                          custom-custom;
 //   <out>/appearance/geometry.json         where the page's parts are, in CSS
 //                                          pixels, by scene.
-// A failure here is written to <out>/appearance/capture-error.txt and does
-// not fail the capture of the frame and the other pages; the Appearance look
-// fails on the missing pictures instead.
-if (APPEARANCE) {
-  const dir = path.join(OUT, "appearance");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureAppearance(dir);
-  } catch (error) {
-    console.error(`today's Appearance page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
-  }
-}
+await capturePage("appearance", APPEARANCE, captureAppearance);
 
 async function captureAppearance(dir) {
   const appearanceGeometry = {};
   for (const { scene, themes } of APPEARANCE_SCENES) {
     for (const theme of themes) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
       await stageAppearance(page, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme !== "daylight") appearanceGeometry[scene] = await appearanceGeometryOf(page);
       console.log(`today's Appearance, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
@@ -320,40 +327,41 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
-if (GITHUB_BACKUP && !ONLY_HISTORY) {
-  const dir = path.join(OUT, "github_backup");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureGitHubBackup(dir);
-  } catch (error) {
-    console.error(`today's GitHub backup page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  }
-}
+// With --github-backup (described at the top). Not passed at 125 percent,
+// whose look the page skips.
+await capturePage("github_backup", GITHUB_BACKUP, captureGitHubBackup);
 
 async function captureGitHubBackup(dir) {
-  const metrics = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
   const githubGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const { scene, github } of GITHUB_BACKUP_SCENES) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, github, githubScene: scene };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${GITHUB_BACKUP_MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload({ waitUntil: "load" });
-      // The page's size, asked for again after every reload.
-      await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, github, githubScene: scene }, GITHUB_BACKUP_MOCK);
       await githubBackupStage(page, scene, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") githubGeometry[scene] = await githubBackupGeometryOf(page);
       console.log(`today's GitHub backup, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(githubGeometry, null, 2));
+}
+
+// With --your-data (described at the top). Not passed at 125 percent
+// (today-baseline.ps1), whose look the page skips.
+await capturePage("your_data", YOUR_DATA, captureYourData);
+
+async function captureYourData(dir) {
+  const yourDataGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of YOUR_DATA_SCENES) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }, YOUR_DATA_MOCK);
+      await yourDataStage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") yourDataGeometry[scene] = await yourDataGeometryOf(page);
+      console.log(`today's Your data, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 await browser.close().catch(() => {});

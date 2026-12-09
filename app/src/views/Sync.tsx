@@ -168,7 +168,7 @@ export function SyncView({
     }
     setDevice(null);
     setBusy(false);
-    setNotice("GitHub sign-in cancelled.");
+    setNotice("GitHub sign-in canceled.");
   }, [device]);
 
   const handleDisconnect = useCallback(async () => {

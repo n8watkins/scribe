@@ -1,6 +1,6 @@
 //! [`NativeHost`]: the engine's [`Host`] with no Tauri and no web view.
 //!
-//! `native/README.md` lists each of the 19 calls as real, partial or stub.
+//! `native/README.md` lists each of the 20 calls as real, partial or stub.
 //! Events and the tray's two lines go to the [`ShellState`] the window
 //! shows; files, links, notifications and global hotkeys go through
 //! `scribe-desktop`, the same code the Tauri shell runs; the window calls go
@@ -213,6 +213,16 @@ impl Host for NativeHost {
         self.flavor
     }
 
+    /// Until the switch, an entry of this shell's own, as the notification
+    /// sender: the installed Scribe's GitHub sign-in is never read,
+    /// refreshed or deleted by this copy (GitHub's refresh tokens are
+    /// single-use, so sharing one entry would sign the installed app out).
+    /// At the switch it becomes the plain identifier (`native/README.md`,
+    /// "Switching over").
+    fn credential_service(&self) -> String {
+        format!("{}.native", self.flavor.identifier())
+    }
+
     /// Real: the tray tooltip's status word (`tray`), also shown in the
     /// window.
     fn update_tray_status(&self, status: AppStatus) {
@@ -352,6 +362,27 @@ mod tests {
             // And where the identifier is the sender (macOS), not Scribe's.
             for installed in [Flavor::Stable, Flavor::Dev] {
                 assert_ne!(sender.identifier(), installed.identifier());
+            }
+        }
+    }
+
+    /// The GitHub sign-in is this copy's own: never the entry an installed
+    /// Scribe of either flavor keeps its token under.
+    #[test]
+    fn the_github_credential_is_never_the_installed_scribes() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let host = NativeHost::new(
+                Folders::under("/tmp/scribe-native-host-test").paths(),
+                flavor,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap();
+            let service = host.credential_service();
+            assert_eq!(service, format!("{}.native", flavor.identifier()));
+            for installed in [Flavor::Stable, Flavor::Dev] {
+                assert_ne!(service, installed.identifier());
             }
         }
     }

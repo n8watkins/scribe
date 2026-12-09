@@ -100,10 +100,7 @@ pub async fn github_status(core: tauri::State<'_, Core>) -> Result<GithubStatus,
 pub async fn github_device_start(
     core: tauri::State<'_, Core>,
 ) -> Result<GithubDeviceStart, CommandError> {
-    blocking(core.inner().clone(), "github_auth_failed", |core| {
-        crate::github_oauth::start_device_flow(&core)
-    })
-    .await
+    off_main_core(core.inner().clone(), crate::github_oauth::start_device_flow).await
 }
 
 /// Step 2 of the GitHub device flow: polls until the user authorizes (or the
@@ -115,8 +112,8 @@ pub async fn github_device_poll(
     device_code: String,
     interval: u64,
 ) -> Result<AppSettings, CommandError> {
-    blocking(core.inner().clone(), "github_auth_failed", move |core| {
-        crate::github_oauth::finish_device_flow(&core, &device_code, interval)
+    off_main_core(core.inner().clone(), move |core| {
+        crate::github_oauth::finish_device_flow(core, &device_code, interval)
     })
     .await
 }
@@ -138,10 +135,7 @@ pub fn github_device_cancel(
 /// repo. Returns the updated settings.
 #[tauri::command]
 pub async fn github_disconnect(core: tauri::State<'_, Core>) -> Result<AppSettings, CommandError> {
-    blocking(core.inner().clone(), "github_auth_failed", |core| {
-        crate::github_oauth::disconnect(&core)
-    })
-    .await
+    off_main_core(core.inner().clone(), crate::github_oauth::disconnect).await
 }
 
 /// Pushes the current notes (is_note=1 only) to the configured GitHub repo as
@@ -152,22 +146,10 @@ pub async fn github_disconnect(core: tauri::State<'_, Core>) -> Result<AppSettin
 pub async fn github_sync_now(
     core: tauri::State<'_, Core>,
 ) -> Result<crate::github_backup::SyncReport, CommandError> {
-    blocking(core.inner().clone(), "github_sync_failed", |core| {
-        crate::note_sync::sync_now(&core)
-    })
-    .await
-}
-
-/// Runs `work` on a blocking worker; a worker that panics is reported with
-/// `code`, as these commands always did.
-async fn blocking<T, F>(core: Core, code: &'static str, work: F) -> Result<T, CommandError>
-where
-    T: Send + 'static,
-    F: FnOnce(Core) -> Result<T, CommandError> + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(move || work(core))
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::note_sync::sync_now(&core))
         .await
-        .map_err(|error| CommandError::new(code, error.to_string()))?
+        .map_err(|error| CommandError::new("github_sync_failed", error.to_string()))?
 }
 
 #[tauri::command]

@@ -287,7 +287,7 @@ pub fn ensure_attempt_active(cancelled: &AtomicBool) -> Result<(), CommandError>
     if cancelled.load(Ordering::SeqCst) {
         Err(CommandError::new(
             "github_auth_cancelled",
-            "GitHub sign-in was cancelled.",
+            "GitHub sign-in was canceled.",
         ))
     } else {
         Ok(())
@@ -702,7 +702,7 @@ pub fn status(core: &Core) -> Result<GithubStatus, CommandError> {
         configured: is_configured(),
         // A stored access token is the source of truth for "connected"; the
         // login is just for display.
-        connected: has_stored_token(core.flavor().identifier()),
+        connected: has_stored_token(&core.credential_service()),
         username: settings.github_account_login,
         repo: settings.github_repo,
     })
@@ -743,16 +743,16 @@ pub fn finish_device_flow(
             "This GitHub sign-in attempt is no longer active.",
         )
     })?;
-    let service = core.flavor().identifier();
+    let service = core.credential_service();
     let polled = poll_for_token(device_code, interval, cancelled.as_ref()).and_then(|credential| {
         ensure_attempt_active(cancelled.as_ref())?;
-        store_credential(service, &credential)
+        store_credential(&service, &credential)
     });
     flows.finish(device_code);
     polled?;
 
     // The login is for display only: an empty one is fine.
-    let login = fetch_login(service).unwrap_or_default();
+    let login = fetch_login(&service).unwrap_or_default();
     save_connected_login(core.backend(), core.host().as_ref(), login)
 }
 
@@ -766,7 +766,7 @@ pub fn cancel_device_flow(core: &Core, device_code: &str) {
 /// (`github_disconnect`): both backup toggles off, the login and repository
 /// cleared, so a later reconnect starts clean. Returns the settings.
 pub fn disconnect(core: &Core) -> Result<AppSettings, CommandError> {
-    sign_out(core.flavor().identifier())?;
+    sign_out(&core.credential_service())?;
     reset_backup_settings(core.backend(), core.host().as_ref())
 }
 
@@ -1242,6 +1242,9 @@ mod tests {
         let cancelled = core.backend().github_device_flows().start("invented-code");
         cancel_device_flow(core, "invented-code");
         assert!(cancelled.load(Ordering::SeqCst), "the poll is told to stop");
+        // A poll that ends after the cancel says so in American spelling.
+        let late = ensure_attempt_active(cancelled.as_ref()).unwrap_err();
+        assert_eq!(late.message, "GitHub sign-in was canceled.");
         let error = finish_device_flow(core, "invented-code", 1).unwrap_err();
         assert_eq!(error.code, "github_auth_cancelled");
         assert!(core
@@ -1250,6 +1253,45 @@ mod tests {
             .get("invented-code")
             .is_none());
         test.core.shutdown();
+    }
+
+    /// A shell that does not override it keeps the GitHub sign-in where
+    /// the Tauri app always has: under the flavor's identifier.
+    #[test]
+    fn the_credential_service_is_the_identifier_unless_the_host_says_otherwise() {
+        let test = crate::core::test_core::TestCore::new();
+        let core = &test.core;
+        assert_eq!(
+            core.credential_service(),
+            crate::host::Flavor::identifier(core.flavor())
+        );
+        test.core.shutdown();
+    }
+
+    /// Every GitHub credential read, write and delete in the engine goes
+    /// through `Core::credential_service`, so a shell's own entry
+    /// (`Host::credential_service`) is never bypassed. Reading the flavor's
+    /// identifier as a credential service again would share one entry
+    /// between the native shell and the installed app, and GitHub's
+    /// single-use refresh tokens would sign each out.
+    #[test]
+    fn no_credential_is_looked_up_by_the_flavor_identifier() {
+        let needle = concat!("flavor()", ".identifier()");
+        for (file, source) in [
+            ("github_oauth.rs", include_str!("github_oauth.rs")),
+            ("note_sync.rs", include_str!("note_sync.rs")),
+        ] {
+            let hits: Vec<usize> = source
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains(needle))
+                .map(|(n, _)| n + 1)
+                .collect();
+            assert!(
+                hits.is_empty(),
+                "{file} reads the flavor's identifier on lines {hits:?}: use core.credential_service()"
+            );
+        }
     }
 
     #[test]

@@ -71,12 +71,14 @@ Each of these would act on the installed Scribe or the user's system instead of 
 - **Updates** are never checked or installed, and the start counter and safe mode are off.
   A test copy must never run a real signed setup over the real install.
 - **The pre-rebrand data migration** is not run: it reads the real data folder.
+- **The installed Scribe's GitHub sign-in** is never read, refreshed or deleted.
+  The engine keeps the token in the system's credential store under `Host::credential_service`: the flavor's identifier for the Tauri app, and `<identifier>.native` for this shell, an entry of its own.
+  Sharing one entry would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
 
-Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
-Nothing in the shell starts a GitHub action.
+Still shared with an installed Scribe: the microphone.
 A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
 
-## The 19 `Host` calls
+## The 20 `Host` calls
 
 Real means the call does on this shell what it does on the Tauri shell.
 Stub means a clearly named function that does nothing or refuses.
@@ -102,8 +104,15 @@ Stub means a clearly named function that does nothing or refuses.
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
 | 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
 | 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
+| 20 | `credential_service` | Real | `<identifier>.native` before the switch: the GitHub sign-in's own entry in the credential store, never the installed Scribe's. |
 
-Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
+Eighteen are real (three of them only with `--hotkeys`) and two are stubs.
+
+### Switching over: the GitHub sign-in
+
+At the switch, when this shell becomes the installed Scribe, `NativeHost::credential_service` returns the plain identifier, the entry the Tauri app has always used, so the user's existing sign-in is already there.
+Then, once and best-effort, the shell deletes the stale `<identifier>.native` entry its test copies may have left.
+It never copies a `.native` token over the plain one: that token belongs to a test copy, and the plain entry holds the user's real sign-in.
 
 ## Known gaps
 
@@ -111,16 +120,13 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
   Settings can move future data to a custom folder (`settings.data_dir`, `data_hygiene::effective_data_dir`).
   That folder is known only from the installed app's database, and the shell does not open that database, not even to read it: opening a live SQLite file can create files beside it, and the installed app's data is exactly what this copy must not touch.
   So do not pass such a folder as `--data-dir`.
-- **The GitHub credential is shared with the installed app.**
-  The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
-  This must be solved before any stage that lets the user sign in to GitHub or set a repository.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
 - A second launch that arrives while the first copy is still starting is dropped with a log line.
   The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
-- History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
+- History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
   The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
@@ -225,6 +231,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 
 Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.
 The baseline job hashes exactly those into a cache key, captures on a miss (three builds of today's app), and otherwise builds nothing.
+On a miss it hands the pictures to that run's look jobs as an artifact, and caches them only when no page's capture failed twice, so a flaky capture is never kept.
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
 
 To add a page's checks (one page per pull request):
@@ -232,8 +239,10 @@ To add a page's checks (one page per pull request):
 1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow (any other change to it runs everything).
 2. Name the page's files as above, so a change to them runs only this page; wire it in through the registration files only, and land any kit, frame or Cargo change it needs in an earlier pull request of its own.
 3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
+   Write it with the helpers in "Helpers every page proof uses" below (`Today-Pictures`, `Compare-Boxes`, `Box-Check`, `Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
+   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario, extraMock)`, and pass the flag in `today-baseline.ps1`.
 6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
 
 ## What Windows does differently (read before writing a page's proof)
@@ -241,6 +250,32 @@ To add a page's checks (one page per pull request):
 The first seven page lanes (#232 Appearance, #233 Microphone, #234 Dictation, #235 General, #236 About, #237 Your data, #238 Words) each failed their Windows proof at least once on something the headless tests cannot see.
 Each lesson below says what the CI log showed, why, and the fix to copy.
 A place is given as `file:line` on the lane's branch at the commit named; once a lane merges, the same code is on main a few lines away.
+
+### Helpers every page proof uses
+
+The fixes below that every page needs are helpers now; call them instead of copying a lane's code.
+`scripts/proof-kit.ps1` has them, after "helpers every page proof uses", and `scripts/proof-kit.selftest.ps1` proves the ones that need no window in the shell job.
+
+- `Named-Text <text>`: the text with each `\uXXXX` escape (backslash, u, four hex digits) turned into its character, so a script names "Export" and an ellipsis in ASCII (lesson 1).
+- `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).
+- `Wait-Shown $h { param($w) [bool](<test>) } <what> [seconds]`: `$true` once what a change shows is there, within 10 seconds by default, else `$false` (lesson 19).
+  The test must give exactly one bool; an exception counts as not yet and the last one is logged, and when every attempt threw, it is thrown.
+- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared and records the edges compared per box (lessons 9 and 10).
+  A box with a number that is missing or not finite is unmeasured.
+  A missing native box is excused when today's ends below the window or has no size, or when the page's excuse gives a reason (lessons 6 and 24); every excuse is listed with its reason.
+  Both script blocks are given (name, native box, today's box).
+- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one (at least 1), when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
+- `Check-All <id> <title> ([ordered]@{ <fact> = <bool or @(bool, string)> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
+- `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
+  Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
+  A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
+- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
+  A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
+
+Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Today` or `$h` gets the page's.
+Call the helpers by position.
+Do not define a function with one of these names in a page script: it replaces the helper for that page (General's branch has its own `Tab-To`, which first presses Ctrl+K and Escape and gives the focused element, not the path).
 
 ### Windows PowerShell 5
 
@@ -357,13 +392,13 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 **21. A reload drops the page's size (Your data).**
 - Symptom: the "today's app's pictures" job found today's page at the window's own 960 x 660 after a reload (run 48166875636).
 - Cause: `page.reload()` can drop the CDP `Emulation.setDeviceMetricsOverride`.
-- Fix: one `reload()` that asks for the size again, used by every scene loop (`frame-capture.mjs:93`, c2e31cc).
+- Fix: one `reload(scenario, extraMock)` that asks for the size again, used by every scene loop (`frame-capture.mjs`).
 
 **22. A page's capture block that can fail every page's baseline (Appearance, Words, About, Your data).**
 - Symptom: the "today's app's pictures" job fails, and with it every page's look, for one page's capture error; each of the four lanes found it in review and fixed it separately.
 - Cause: a page's block in `frame-capture.mjs` ran on every capture, with no flag and no `try`, so its exception ended the whole script.
-- Fix: behind the page's own flag and outside `--only-history`, in a `try` that writes why to a file the page's `-Look` reports as a failure: `if (YOUR_DATA && !ONLY_HISTORY) { try { await captureYourData(dir); } catch (error) { writeFileSync(path.join(dir, "capture-failed.txt"), ...) } }` (`frame-capture.mjs:284`, af91a6e).
-  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About writes none; use `capture-failed.txt`.
+- Fix: `await capturePage("<page>", <its flag>, fn)` (`gallery/web/capture-page.mjs`): only the page's own flag gates it, so a page captured at 125% passes its flag beside `--only-history`; a failure is tried once more, and a second one is written to `<page>/capture-failed.txt`, which the page's `-Look` reports through `Today-Pictures` and which keeps the baseline job from caching those pictures.
+  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About wrote none; `capture-failed.txt` is the one.
 
 **23. No pictures of today's page at 125% (Appearance, Words, Your data).**
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
@@ -375,6 +410,13 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
 - Cause: Chromium keeps zero-size boxes, or boxes under the summary, for a closed `details`' rows; the native page does not build them.
 - Fix: skip today's boxes of zero width or height, and those below the summary in the closed scene (`microphone.ps1:464` to `:466`, 87e908c).
+
+### The screen around the window
+
+**25. Something passes over the window's edge for a moment (Frame, General).**
+- Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
+- Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
+- Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
 
 ### Before asking for review
 
