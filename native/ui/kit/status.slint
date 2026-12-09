@@ -18,7 +18,12 @@ export component Badge {
         : root.kind == BadgeKind.preserve ? Theme.p.accent-bright
         : root.kind == BadgeKind.error ? Theme.p.danger
         : Theme.p.text-secondary;
-    height: 18px;
+    // 18 px as its least, preferred and most height rather than a fixed
+    // `height`: a `FlexboxLayout` measures a line of badges by their
+    // preferred heights, which a fixed height left at the label's 15 px.
+    min-height: 18px;
+    preferred-height: 18px;
+    max-height: 18px;
     // 7 px of padding inside a 1 px border (`Theme.hairline`) each side.
     preferred-width: 14px + 2 * Theme.hairline + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
     min-width: self.preferred-width;

@@ -33,6 +33,8 @@ const NAMES = [
   "rotate-ccw",
   // Models and language (Stage 4).
   "languages", "cpu",
+  // Local AI (Stage 4).
+  "wand-2",
 ];
 
 mkdirSync(out, { recursive: true });
