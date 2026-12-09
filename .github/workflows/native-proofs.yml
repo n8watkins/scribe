@@ -70,8 +70,15 @@ env:
   NATIVE_PAGES: |
     history
     general
+    words
     appearance
+    dictation_page
     your_data
+    transcribe
+    microphone
+    hotkeys
+    developer
+    home
 
   # Rust caches are saved from main only, one per system for all the native
   # jobs (`shared-key: native`): a pull request restores main's and saves
@@ -544,15 +551,11 @@ jobs:
       - name: The page's look checks
         if: ${{ !cancelled() && steps.script.outputs.has == 'true' }}
         shell: pwsh
+        # native/scripts/look-gate.ps1: every check passes, and a scale with
+        # no check fails unless the page said it is not compared there.
         run: |
-          $failed = @()
-          foreach ($pct in @("100", "125", "150")) {
-            $file = "$env:LOOK\$pct\report.json"
-            if (-not (Test-Path $file)) { $failed += "no $env:PAGE look report at $pct%"; continue }
-            $r = Get-Content -Raw $file | ConvertFrom-Json
-            if ($r.stopped) { $failed += "$pct%: the run stopped: $($r.stopped)" }
-            foreach ($c in $r.checks) { Write-Host "$($c.result.ToUpper()) $($c.id): $($c.evidence)"; if ($c.result -ne "pass") { $failed += "$pct% $($c.id)" } }
-          }
+          . native\scripts\look-gate.ps1
+          $failed = @(Look-Failures $env:PAGE $env:LOOK)
           if ($failed.Count) { throw "$env:PAGE look: $($failed -join '; ')" }
 
       - if: always()

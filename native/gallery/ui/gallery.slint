@@ -103,6 +103,15 @@ export component Cell inherits Window {
                 text: "Stop";
                 enabled: !root.disabled;
             }
+            // The Hotkeys toolbar's smaller button with its 13 px icon.
+            if control == "button-dense": Button {
+                kind: ButtonKind.secondary;
+                dense: true;
+                icon: IconName.rotate-ccw;
+                icon-size: 13px;
+                text: "Reset to defaults";
+                enabled: !root.disabled;
+            }
             if control == "icon-button": IconButton {
                 icon: IconName.copy;
                 label: "Copy to clipboard";
@@ -171,6 +180,18 @@ export component Cell inherits Window {
                     { label: "Save only", value: "save" },
                 ];
                 current: 0;
+                enabled: !root.disabled;
+            }
+            // Hotkeys' Press and Release: 150 px wide, two equal options.
+            if control == "segmented-dense": Segmented {
+                dense: true;
+                width: 150px;
+                label: "Act on key press or release";
+                options: [
+                    { label: "Press", value: "press" },
+                    { label: "Release", value: "release" },
+                ];
+                current: 1;
                 enabled: !root.disabled;
             }
             if control == "slider": Slider {
@@ -395,6 +416,14 @@ export component Cell inherits Window {
                     text: "Ctrl + Win";
                 }
             }
+            // Home's hotkey that did not register.
+            if control == "kbd-failed": HorizontalLayout {
+                alignment: start;
+                Kbd {
+                    text: "~ (tilde)";
+                    failed: true;
+                }
+            }
             if control == "inline-error": InlineNotice {
                 width: 716px;
                 kind: NoticeKind.error;
@@ -455,10 +484,27 @@ export component KitProbe inherits Window {
     out property <int> link-clicks;
     // Two notices that appear, as a refused save's does.
     in property <bool> notice-shown;
+    in property <bool> row-shown;
+    out property <int> row-more-clicks;
     width: 640px;
     height: 400px;
     background: Theme.p.bg-elevated;
 
+    // A setting row with the same description and link, as a page puts
+    // it; the bare paragraph then has no link.
+    if root.row-shown: SettingRow {
+        x: 10px;
+        y: 100px;
+        width: root.flow-width;
+        label: "Keep history";
+        description: root.flow-text;
+        description-words: root.flow-words;
+        more: root.flow-link;
+        more-label: root.flow-link-label;
+        more-clicked => {
+            root.row-more-clicks += 1;
+        }
+    }
     flow := FlowText {
         x: 10px;
         y: 10px;
@@ -466,7 +512,7 @@ export component KitProbe inherits Window {
         height: self.preferred-height;
         text: root.flow-text;
         words: root.flow-words;
-        link: root.flow-link;
+        link: root.row-shown ? "" : root.flow-link;
         link-label: root.flow-link-label;
         strong-words: root.flow-strong;
         link-clicked => {

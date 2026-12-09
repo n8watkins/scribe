@@ -1,0 +1,90 @@
+//! What the Transcribe a file page asks of the engine: today's
+//! `transcribe_file` and `save_text_file` commands
+//! (`app/src-tauri/src/commands/audio.rs`), whose bodies are the engine's
+//! own `scribe_core::file_transcribe`, and the clipboard write today's page
+//! does in the web view (`navigator.clipboard.writeText`). [`CoreTranscribe`]
+//! is the real engine; a proof run gets the fixture engine
+//! (`fixtures::FixtureTranscribe`) and the tests their own.
+//!
+//! Nothing here goes to the history: today's file transcription is not
+//! saved as a transcript, and neither is this one.
+
+use scribe_core::{
+    core::{CoreCell, CoreLookup},
+    error::CommandError,
+    file_transcribe,
+};
+
+/// A finished transcription: its text and how long it took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileText {
+    pub text: String,
+    pub latency_ms: u32,
+}
+
+/// The engine's commands behind the page. Every call blocks; the page runs
+/// each on a thread of its own (`TranscribeController`).
+pub trait TranscribeEngine: Send + Sync + 'static {
+    /// `transcribe_file`: the file at `path` (as typed; the engine trims
+    /// it) to text. Long files take minutes.
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError>;
+    /// `save_text_file`: writes `text` to `<path>.txt`; the path written.
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError>;
+    /// Copy: an ordinary clipboard write.
+    fn copy_text(&self, text: &str) -> Result<(), CommandError>;
+}
+
+/// The real engine's answers. It holds the engine weakly (the shell's
+/// [`CoreCell`]) and looks it up for each transcription, so a page kept for
+/// the shell's life never keeps the engine from shutting down.
+pub struct CoreTranscribe {
+    cell: CoreCell,
+}
+
+impl CoreTranscribe {
+    pub fn new(cell: CoreCell) -> Self {
+        Self { cell }
+    }
+}
+
+impl TranscribeEngine for CoreTranscribe {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        let core = match self.cell.lookup() {
+            CoreLookup::Ready(core) => core,
+            CoreLookup::NotFilled => {
+                return Err(CommandError::new(
+                    "engine_starting",
+                    "Scribe is still starting. Try again in a moment.",
+                ));
+            }
+            CoreLookup::Gone => {
+                return Err(CommandError::new(
+                    "engine_stopped",
+                    "Scribe is closing, so it cannot transcribe the file.",
+                ));
+            }
+        };
+        let result = file_transcribe::transcribe_file(&core, path)?;
+        Ok(FileText {
+            text: result.text,
+            latency_ms: result.latency_ms,
+        })
+    }
+
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        file_transcribe::save_text_file(path, text)
+    }
+
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        let failed = |error: arboard::Error| {
+            CommandError::new(
+                "clipboard_write_failed",
+                format!("Could not write the clipboard. {error}"),
+            )
+        };
+        arboard::Clipboard::new()
+            .map_err(failed)?
+            .set_text(text.to_string())
+            .map_err(failed)
+    }
+}

@@ -1,0 +1,462 @@
+// The Hotkeys page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `HotkeysView` (app/src/views/Hotkeys.tsx, views/hotkeys.css), one card
+// across the page with the toolbar (Reset to defaults, Refresh, "Global
+// shortcuts"), a row per action and the hold-to-talk note, built from the
+// kit.
+//
+// The page draws what `HotkeysData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/hotkeys/show.rs`)
+// fills it. What changes (each row's name, line, shortcut and spoken name,
+// the error and pending lines, the note) comes from Rust (`model.rs`); the
+// fixed words of the toolbar and of the Press and Release choice are here.
+// No word is in both.
+//
+// A row's shortcut is the button that records a new one (`.hotkeys-bind`):
+// pressed (Space, Enter, a click or a screen reader) it takes every key
+// until a combination is complete, Escape, a second press, the focus
+// leaving it (another control, a dialog, the window going to the back) or a
+// press of the pointer anywhere else, and hands each key to Rust, which
+// names it by the key's place, as today's page does.
+import {
+    Theme, IconName, Icon, Card, Label, WrapLabel, SpokenLabel, InlineNotice, NoticeKind, Button,
+    ButtonKind, ScrollArea, Segmented,
+} from "../kit/kit.slint";
+
+export struct HotkeyRow {
+    label: string,
+    // The line under the name, and whether it says why the row failed.
+    line: string,
+    line-error: bool,
+    // Not registered: the row and its button are tinted red.
+    failed: bool,
+    // Press (0) or Release (1), when the action has the choice.
+    has-trigger: bool,
+    trigger: int,
+    triggers-enabled: bool,
+    // The button: what it shows, what a screen reader says, whether it
+    // works, whether it records, and the words under it.
+    bind-text: string,
+    bind-name: string,
+    bind-enabled: bool,
+    capturing: bool,
+    bind-hint: string,
+}
+
+export global HotkeysData {
+    in property <[HotkeyRow]> rows;
+    // "Loading hotkey registration status..." instead of the rows.
+    in property <bool> pending;
+    in property <string> pending-text;
+    // The status error line (`statusError`), with Refresh.
+    in property <string> error;
+    in property <bool> reset-enabled;
+    in property <bool> refresh-enabled;
+    // The hold-to-talk note under the rows (empty: none).
+    in property <string> note;
+    // "Started without --hotkeys..." (empty: none).
+    in property <string> off-note;
+    callback reset();
+    callback refresh();
+    // A row's button was pressed or clicked: it records, or stops.
+    callback press-bind(int);
+    // The focus left the recording button.
+    callback cancel-capture();
+    // The pointer was pressed on the page somewhere other than a control
+    // (blank space, plain text): a recording ends.
+    callback pointer-down-elsewhere();
+    // The pointer was pressed on a row's button (the window's own pointer
+    // watch ends a recording on any other press).
+    callback bind-pointer-down();
+    callback trigger-chosen(int, int);
+    // A key while a row records: its text, pressed or released, repeated,
+    // and the modifiers held.
+    callback capture-key(string, bool, bool, bool, bool, bool, bool);
+}
+
+// `.hotkeys-bind`: the shortcut as a large key cap that records a new one.
+component BindKey {
+    in property <int> index;
+    in property <string> text;
+    in property <string> name;
+    in property <bool> enabled;
+    in property <bool> capturing;
+    in property <bool> failed;
+    out property <bool> has-focus: focus.has-focus;
+    property <bool> keyboard;
+    property <bool> clicking;
+    property <bool> focus-visible: focus.has-focus && root.keyboard;
+    property <bool> live: root.enabled || root.capturing;
+    property <bool> hovered: touch.has-hover && root.live;
+    property <bool> lit: root.capturing || root.focus-visible;
+    // 14 px on a 1.45 line, 5 px above and below, and the border.
+    // At least today's `.hotkeys-bind` `min-height: 32px`.
+    height: max(32px, 14px * Theme.line-height + 10px + 2 * Theme.hairline);
+    min-width: max(148px, label.preferred-width + 28px + 2 * Theme.hairline);
+    preferred-width: self.min-width;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.live;
+    // A screen reader's press: the button takes the focus first, so the
+    // keys reach it and the focus leaving it ends the recording.
+    accessible-action-default => {
+        if root.live {
+            if !focus.has-focus {
+                root.clicking = true;
+                focus.focus();
+            }
+            HotkeysData.press-bind(root.index);
+        }
+    }
+    forward-focus: focus;
+    opacity: root.live ? 1 : 0.55;
+
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.live;
+        focus-gained(reason) => {
+            if reason != FocusReason.window-activation {
+                root.keyboard = reason != FocusReason.pointer-click && !root.clicking;
+            }
+            root.clicking = false;
+        }
+        // Another control, a dialog or another window took the focus: the
+        // recording ends.
+        focus-lost(reason) => {
+            if root.capturing {
+                HotkeysData.cancel-capture();
+            }
+        }
+        key-pressed(event) => {
+            if root.capturing {
+                HotkeysData.capture-key(event.text, true, event.repeat, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta);
+                return accept;
+            }
+            if root.enabled && (event.text == " " || event.text == Key.Return) {
+                if !event.repeat {
+                    HotkeysData.press-bind(root.index);
+                }
+                return accept;
+            }
+            return reject;
+        }
+        key-released(event) => {
+            if root.capturing {
+                HotkeysData.capture-key(event.text, false, false, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    face := Rectangle {
+        y: root.hovered && !root.capturing ? -1px : 0px;
+        width: 100%;
+        height: 100%;
+        animate y { duration: Theme.quick; easing: ease; }
+        // `box-shadow: 0 0 0 3px var(--scribe-accent-soft)` while recording
+        // or focused from the keyboard.
+        if root.lit: Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-radius: 11px;
+            border-width: 3px;
+            border-color: Theme.p.accent-soft;
+        }
+        Rectangle {
+            border-radius: 8px;
+            border-width: Theme.hairline;
+            border-color: root.lit || root.hovered ? Theme.p.accent-soft
+                : root.failed ? Theme.red(0.5) : Theme.line(0.24);
+            background: root.capturing ? Theme.over(Theme.p.accent-glow, Theme.p.bg)
+                : root.failed ? Theme.over(Theme.red(0.08), Theme.p.bg) : Theme.p.bg;
+            // The hover's `0 6px 18px var(--scribe-accent-ring)`.
+            drop-shadow-offset-y: root.hovered && !root.lit ? 6px : 0px;
+            drop-shadow-blur: root.hovered && !root.lit ? 18px : 0px;
+            drop-shadow-color: root.hovered && !root.lit ? Theme.p.accent-ring : transparent;
+            animate border-color { duration: Theme.quick; easing: ease; }
+        }
+        // The heavier bottom edge (`border-bottom-color`).
+        if !root.lit && !root.hovered: Rectangle {
+            x: 8px;
+            y: parent.height - Theme.hairline;
+            width: parent.width - 16px;
+            height: Theme.hairline;
+            background: root.failed ? Theme.red(0.6) : Theme.line(0.4);
+        }
+        label := Label {
+            x: (parent.width - self.preferred-width) / 2;
+            y: 5px + Theme.hairline;
+            width: self.preferred-width;
+            text: root.text;
+            font-size: 14px;
+            font-weight: Theme.weight-heavy;
+            letter-spacing: 0.14px;
+            overflow: clip;
+            color: root.capturing ? Theme.p.accent-bright : root.failed ? Theme.p.danger : Theme.p.text;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.live;
+        mouse-cursor: root.live ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                HotkeysData.bind-pointer-down();
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !focus.has-focus {
+                root.clicking = true;
+                focus.focus();
+            }
+        }
+        clicked => {
+            HotkeysData.press-bind(root.index);
+        }
+    }
+}
+
+// `.hotkeys-row`: the name and its line at the left; Press and Release
+// and the shortcut at the right.
+component HotkeyRowView {
+    in property <HotkeyRow> item;
+    in property <int> index;
+    // Bound both ways to the row's model data, so a click shows at once
+    // and a value Rust puts back (a refused change) shows again.
+    in-out property <int> trigger;
+    accessible-role: groupbox;
+    accessible-label: root.item.label;
+    accessible-description: root.item.line;
+    min-height: body.min-height;
+    preferred-height: body.preferred-height;
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: Theme.hairline;
+        border-color: root.item.failed ? Theme.red(0.28) : Theme.line(0.13);
+        background: root.item.failed ? Theme.red(0.05) : Theme.inset(0.32);
+    }
+    // The whole row is hovered for the words under the button.
+    hover := TouchArea {
+        mouse-cursor: default;
+        // A press on the row's words or blank space ends a recording.
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                HotkeysData.pointer-down-elsewhere();
+            }
+        }
+        body := HorizontalLayout {
+            padding-top: 7px + Theme.hairline;
+            padding-bottom: 7px + Theme.hairline;
+            padding-left: 11px + Theme.hairline;
+            padding-right: 11px + Theme.hairline;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Label {
+                    text: root.item.label;
+                    font-size: 13.5px;
+                    font-weight: Theme.static-weights ? 700 : 720;
+                    line-height: 1.25;
+                    color: Theme.p.text;
+                }
+                if !root.item.line-error: WrapLabel {
+                    text: root.item.line;
+                    font-size: 12.5px;
+                    line-height: 1.35;
+                    color: Theme.p.text-muted;
+                }
+                // The alert icon beside the words, which wrap to the room
+                // the row leaves them, as today's.
+                if root.item.line-error: Rectangle {
+                    accessible-role: text;
+                    accessible-label: root.item.line;
+                    min-height: why.min-height;
+                    preferred-height: why.preferred-height;
+                    Icon {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        name: IconName.alert;
+                        size: 13px;
+                        colorize: Theme.p.danger;
+                    }
+                    why := WrapLabel {
+                        x: 18px;
+                        width: parent.width - 18px;
+                        text: root.item.line;
+                        font-size: 12.5px;
+                        line-height: 1.35;
+                        color: Theme.p.danger;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                horizontal-stretch: 0;
+                if root.item.has-trigger: VerticalLayout {
+                    alignment: center;
+                    Segmented {
+                        dense: true;
+                        width: 150px;
+                        label: "Act on key press or release";
+                        enabled: root.item.triggers-enabled;
+                        options: [
+                            { label: "Press", value: "press" },
+                            { label: "Release", value: "release" },
+                        ];
+                        current <=> root.trigger;
+                        changed-to(i) => {
+                            HotkeysData.trigger-chosen(root.index, i);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    BindKey {
+                        index: root.index;
+                        text: root.item.bind-text;
+                        name: root.item.bind-name;
+                        enabled: root.item.bind-enabled;
+                        capturing: root.item.capturing;
+                        failed: root.item.failed && !root.item.capturing;
+                    }
+                    // `.hotkeys-bind-hint`: there, but seen only while the
+                    // row is hovered.
+                    Label {
+                        text: root.item.bind-hint;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.21px;
+                        horizontal-alignment: center;
+                        color: hover.has-hover ? Theme.p.accent-bright : Theme.p.text-faint;
+                        opacity: hover.has-hover ? 1 : 0;
+                        animate opacity { duration: Theme.quick; easing: ease; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HotkeysPage {
+    // The Compact window's tighter card (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding (see `GeneralPage`).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    scroll := ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + card.preferred-height + root.below;
+        // Behind the card: a press on the page's blank space or plain text
+        // ends a recording.
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: scroll.width;
+            height: max(scroll.height, scroll.content-height);
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    HotkeysData.pointer-down-elsewhere();
+                }
+            }
+        }
+        card := Card {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+            accessible-label: "Hotkeys";
+            VerticalLayout {
+                // `.hotkeys-toolbar`, 12 px above what follows.
+                HorizontalLayout {
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    Button {
+                        text: "Reset to defaults";
+                        kind: ButtonKind.secondary;
+                        dense: true;
+                        icon: IconName.rotate-ccw;
+                        icon-size: 13px;
+                        enabled: HotkeysData.reset-enabled;
+                        clicked => {
+                            HotkeysData.reset();
+                        }
+                    }
+                    Button {
+                        text: "Refresh";
+                        kind: ButtonKind.ghost;
+                        dense: true;
+                        icon: IconName.refresh;
+                        icon-size: 13px;
+                        enabled: HotkeysData.refresh-enabled;
+                        clicked => {
+                            HotkeysData.refresh();
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        text: "Global shortcuts";
+                        font-size: 11px;
+                        color: Theme.p.text-faint;
+                    }
+                }
+                if HotkeysData.error != "": VerticalLayout {
+                    padding-bottom: 8px;
+                    InlineNotice {
+                        kind: NoticeKind.error;
+                        text: HotkeysData.error;
+                        Button {
+                            text: "Refresh";
+                            kind: ButtonKind.compact;
+                            clicked => {
+                                HotkeysData.refresh();
+                            }
+                        }
+                    }
+                }
+                if HotkeysData.off-note != "": VerticalLayout {
+                    padding-bottom: 8px;
+                    InlineNotice {
+                        kind: NoticeKind.empty;
+                        text: HotkeysData.off-note;
+                    }
+                }
+                if HotkeysData.pending: InlineNotice {
+                    kind: NoticeKind.pending;
+                    icon: IconName.refresh;
+                    text: HotkeysData.pending-text;
+                }
+                if !HotkeysData.pending: VerticalLayout {
+                    spacing: 7px;
+                    for row[i] in HotkeysData.rows: HotkeyRowView {
+                        item: row;
+                        index: i;
+                        trigger <=> row.trigger;
+                    }
+                }
+                // `.hotkeys-notes`: 12 px above, there even when empty.
+                VerticalLayout {
+                    padding-top: 12px;
+                    if HotkeysData.note != "": SpokenLabel {
+                        text: HotkeysData.note;
+                        font-size: 12px;
+                        line-height: 1.4;
+                        color: Theme.p.text-muted;
+                    }
+                }
+            }
+        }
+    }
+}
