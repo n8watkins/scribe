@@ -298,12 +298,15 @@ function Stop-Shell {
 # 48217455090): both wait it out instead of ending the run.
 function Request([string]$line) {
   $requestFile = Join-Path $script:dataDir "frame-request.txt"
-  Wait-Until "the request file to take '$line'" {
-    try { [IO.File]::WriteAllText($requestFile, $line); $true } catch [UnauthorizedAccessException] { $false } catch [IO.IOException] { $false }
-  } 10 | Out-Null
-  Wait-Until "the shell to take the request '$line'" {
-    try { -not [IO.File]::Exists($requestFile) } catch { $false }
-  } 10 | Out-Null
+  $script:requestRefused = ""
+  try {
+    Wait-Until "the request file to take '$line'" {
+      try { [IO.File]::WriteAllText($requestFile, $line); $true } catch { $script:requestRefused = $_.Exception.Message; $false }
+    } 10 | Out-Null
+  } catch { throw "$($_.Exception.Message) (last refusal: $script:requestRefused)" }
+  # [IO.File]::Exists answers false, never throws, while the deletion is
+  # pending: the shell has taken the request by then.
+  Wait-Until "the shell to take the request '$line'" { -not [IO.File]::Exists($requestFile) } 10 | Out-Null
   Start-Sleep -Milliseconds 500
 }
 function Answer {

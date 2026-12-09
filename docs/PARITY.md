@@ -240,7 +240,7 @@ Every behavior of today's Dictation page (`DictationPage` in `views/pages.tsx`, 
 | Copy only and Save only leave the paste method alone; copy-and-paste reads as "Paste, leaves it on the clipboard" whatever the stored paste method | Done (`outputSettingsFor`, `insertMethodOf`) | unit |
 | Show floating pill switch | Done | D pill, headless |
 | Pill style: Dot, Waveform, Waveform and text; with the pill off it stays usable and says "Not shown while Show floating pill is off." | Done | D pill, headless, pictures (`pill-off`) |
-| The note under Pill style is read by a screen reader (`role="note"`) | Different: the kit's setting row draws the note but keeps it out of the accessibility tree | headless (from the page's data) |
+| The note under Pill style is read by a screen reader (`role="note"`) | Done (the kit's `SpokenLabel`, from Your data #237): said as a text | headless |
 | A change shows at once and saves only the fields that changed (`changedSettings`, `patch_settings`) | Done | headless (each control reaches the engine with today's patch), unit |
 | Every control waits while a save runs | Done | unit |
 | A refused save puts the control back and shows the error line with Refresh; the line stays until the next save | Done | D error, headless, unit, pictures (`error`) |

@@ -136,13 +136,17 @@ fn last_call(engine: &FixtureDictation) -> String {
     engine.calls().last().cloned().unwrap_or_default()
 }
 
-/// The note under "Pill style". The kit's setting row draws it but keeps it
-/// out of the accessibility tree (its `WrapLabel`), so it is read from the
-/// page's data.
+/// The note under "Pill style", from the page's data, and checked to be
+/// said to a screen reader as a text when shown (the kit's `SpokenLabel`).
 fn pill_note(ui: &Ui) -> String {
-    ui.global::<scribe_native::ui::DictationPageData>()
+    let note = ui
+        .global::<scribe_native::ui::DictationPageData>()
         .get_pill_note()
-        .to_string()
+        .to_string();
+    if !note.is_empty() {
+        assert!(says(ui, &note), "the note is said as a text: {note}");
+    }
+    note
 }
 
 #[test]

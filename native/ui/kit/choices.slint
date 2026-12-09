@@ -210,6 +210,14 @@ export component Segmented {
     // none. Without it the focus stayed on the old option, and Tab then
     // stopped on the new one, a second stop in the same control.
     property <int> focus-next: -1;
+    // The choice moved from outside (a refused save put it back, or the
+    // engine's settings changed it) away from the option still waiting for
+    // the focus: that option no longer takes it.
+    changed current => {
+        if root.focus-next != -1 && root.focus-next != root.current {
+            root.focus-next = -1;
+        }
+    }
 
     function step(by: int) {
         root.current = Math.mod(root.current + by + root.count, root.count);
