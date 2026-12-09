@@ -37,6 +37,10 @@ type Job = Box<dyn FnOnce() + Send>;
 /// How long Copy all says "Copied".
 pub const COPIED_FOR: Duration = Duration::from_millis(1600);
 
+/// What the replacements card says when Import file's picker could not
+/// start (no thread for it).
+const PICKER_FAILED: &str = "The file picker could not be opened.";
+
 struct Inner {
     engine: Arc<dyn WordsEngine>,
     model: Mutex<WordsModel>,
@@ -184,13 +188,15 @@ impl WordsController {
     /// The same on a thread of its own, for a call that can wait on the
     /// user or the system (the file picker, the clipboard), so neither the
     /// interface nor the page's other commands wait on it (today's
-    /// `on_dialog_thread`).
+    /// `on_dialog_thread`). False when the thread could not start: neither
+    /// `call` nor `then` runs.
+    #[must_use]
     fn aside<T: 'static>(
         &self,
         name: &str,
         call: impl FnOnce(&dyn WordsEngine) -> T + Send + 'static,
         then: impl FnOnce(&WordsController, T) + Send + 'static,
-    ) {
+    ) -> bool {
         let engine = self.inner.engine.clone();
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         let running = self.inner.aside.clone();
@@ -205,9 +211,13 @@ impl WordsController {
                 }
                 counted.fetch_sub(1, Ordering::SeqCst);
             });
-        if let Err(error) = spawned {
-            running.fetch_sub(1, Ordering::SeqCst);
-            log::warn!("The Words page could not start {name}: {error}");
+        match spawned {
+            Ok(_) => true,
+            Err(error) => {
+                running.fetch_sub(1, Ordering::SeqCst);
+                log::warn!("The Words page could not start {name}: {error}");
+                false
+            }
         }
     }
 
@@ -308,6 +318,7 @@ impl WordsController {
                 if this.change(|m| m.saved(&save, answer)) {
                     this.save(this.change(|m| m.leave_vocabulary()));
                     this.save(this.change(|m| m.leave_filler_words()));
+                    this.save(this.change(|m| m.waiting_pause()));
                 }
             },
         );
@@ -456,7 +467,9 @@ impl WordsController {
     /// "Copied" for a moment. A refused clipboard does nothing more.
     pub fn copy_all(&self) {
         let text = format_replacement_lines(&self.model().info.map(|i| i.rows).unwrap_or_default());
-        self.aside(
+        // A thread that cannot start is logged in `aside`; Copy all then
+        // shows no "Copied", as today's when the clipboard refuses.
+        let _ = self.aside(
             "words-copy",
             move |engine| engine.copy_text(&text),
             |this, answer| this.copied(answer),
@@ -531,7 +544,7 @@ impl WordsController {
             return;
         }
         let picking = self.inner.picking.clone();
-        self.aside(
+        let started = self.aside(
             "words-picker",
             move |engine| {
                 let answer = engine.pick_list_file(parent);
@@ -547,6 +560,11 @@ impl WordsController {
                 }
             },
         );
+        if !started {
+            // No picker opened, so the next click may try again.
+            self.inner.picking.store(false, Ordering::SeqCst);
+            self.change(|m| m.replacements_error = Some(PICKER_FAILED.to_string()));
+        }
     }
 
     /// A scene's own state, for pictures: the paste box, Advanced, the

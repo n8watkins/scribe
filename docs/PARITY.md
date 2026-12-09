@@ -193,6 +193,12 @@ Built in one pass (2026-12-08).
 | Each setting found by the settings search (Ctrl+K) | Opens Words and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order | Done; a control Tab reaches below the fold in a scrolling window is not scrolled into view (as General) | K tab-order |
 | Typing with Chinese, Japanese and Korean input methods | Accepted limit of the kit's fields | not checked |
+| Two rows whose heard phrases differ only by case: removing one | Same as today, not fixed here: the engine removes the first line whose heard phrase matches with case ignored, which can be the other row's line | not checked |
+| Import file of any size, read again on every change in the paste box | Same as today, not fixed here: no size cap on the imported file, and the paste box's text is parsed again on each key | not checked |
+| A list file saved as UTF-16 | Same as today, not fixed here: only UTF-8 (with or without a byte order mark) reads correctly | not checked |
+| A successful remove | Same as today, not fixed here: the count and the list change, and nothing is announced to a screen reader | not checked |
+| "Keep what fits" on words ending in an emoji at the limit | Not fixed here: the engine's `trim_hint_to_chars` (`crates/scribe-core/src/prompt_budget.rs`) cuts at a UTF-16 unit and can split a surrogate pair, leaving half an emoji; to be fixed in the engine separately | not checked |
+
 ## Appearance, behavior by behavior
 
 Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`: `ThemesView` in `views/Themes.tsx` with `lib/customTheme.ts`, `PillColorSettings` in `views/Settings.tsx`, `WindowSizeSettings` in `views/DataPrivacy.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`, `views/dataprivacy.css`), and what the native page does.

@@ -168,6 +168,35 @@ fn a_field_left_while_a_save_runs_is_saved_after_it() {
 }
 
 #[test]
+fn a_pause_committed_while_a_save_runs_is_saved_after_it() {
+    let mut model = loaded();
+    let flip = model.save(Patch::FillerOn(true)).unwrap();
+    model.type_pause("900");
+    assert!(model.commit_pause().is_none(), "a save is running");
+    assert_eq!(model.pause, "900", "the field keeps what was committed");
+    assert!(
+        model.saved(&flip, Ok(model.settings.clone())),
+        "a save is pending"
+    );
+    assert_eq!(model.leave_vocabulary(), None);
+    assert_eq!(model.leave_filler_words(), None);
+    let save = model.waiting_pause().expect("the pause follows");
+    assert_eq!(save.patch, Patch::Pause(900));
+    // Once: the next save's answer does not save it again.
+    assert!(!model.saved(&save, Ok(model.settings.clone())));
+    assert_eq!(model.waiting_pause(), None);
+}
+
+#[test]
+fn a_pause_typed_and_not_committed_is_saved_when_the_page_closes() {
+    let mut model = loaded();
+    model.type_pause("900");
+    assert_eq!(model.unsaved(), vec![Patch::Pause(900)]);
+    model.type_pause("");
+    assert!(model.unsaved().is_empty(), "an emptied field saves nothing");
+}
+
+#[test]
 fn a_change_made_elsewhere_moves_the_fields_and_drops_what_was_typed() {
     let mut model = loaded();
     model.vocabulary = "typed".into();
@@ -588,6 +617,36 @@ fn closing_advanced_commits_a_half_typed_pause() {
         "100",
         "an emptied field shows the stored value"
     );
+}
+
+/// The pause committed while the switch's save is still running reaches the
+/// engine after it.
+#[test]
+fn a_pause_committed_during_another_save_reaches_the_engine() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    // Hold the page's thread so the switch's save is still running.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    page.send(Box::new(move || {
+        let _ = held.recv();
+    }));
+    page.flip_filler(true);
+    page.set_advanced(true);
+    page.edit_pause("900");
+    page.commit_pause();
+    assert!(page.model().saving);
+    release.send(()).unwrap();
+    // The switch's answer queues the pause's save behind the first wait.
+    page.wait_idle();
+    page.wait_idle();
+    let calls = engine.calls();
+    assert!(
+        calls.contains(&"set fillerPauseThresholdMs=900".to_string()),
+        "{calls:?}"
+    );
+    assert_eq!(engine.stored().pause_ms, 900);
 }
 
 #[test]

@@ -369,7 +369,7 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
 - Cause: the 125% capture pictures History only (`--only-history`); General and About add themselves on their branches.
 - Fix: return with a note only when the scale is 125 and there are no pictures; at 100% and 150% missing pictures or a failure file are a failed check (`your_data.ps1:286` to `:296`, af91a6e; `appearance.ps1:268`, 9174414).
-  `words.ps1:342` skips at any scale, which would hide a capture that failed.
+  `words.ps1` does the same since #238 (`words.ps1:392` to `:401`): it returns with a note only at 125% with no `words` folder, and at 100% and 150% a missing folder or `capture-failed.txt` fails the look check and every box check with the file's text.
 
 **24. Today's closed `details` still has boxes (Microphone).**
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.

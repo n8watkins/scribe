@@ -246,7 +246,7 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
         serde_json::json!([p.x, p.y, s.width, s.height])
     };
     let typed = |kind: &str| ElementHandle::find_by_element_type_name(ui, kind).collect::<Vec<_>>();
-    let labelled = |label: &str, role: AccessibleRole| {
+    let labeled = |label: &str, role: AccessibleRole| {
         ElementHandle::find_by_accessible_label(ui, label)
             .find(|e| e.accessible_role() == Some(role))
     };
@@ -275,7 +275,7 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     put("fillerWords", editors.get(1));
     put("pasteBox", editors.get(2));
     let counter = ui.global::<WordsData>().get_counter();
-    put("counter", labelled(&counter, AccessibleRole::Text).as_ref());
+    put("counter", labeled(&counter, AccessibleRole::Text).as_ref());
     for w in typed("Warning") {
         let label = w.accessible_label().unwrap_or_default();
         put(
@@ -289,22 +289,22 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     }
     put(
         "sentence",
-        labelled("Write it as a sentence", AccessibleRole::Button).as_ref(),
+        labeled("Write it as a sentence", AccessibleRole::Button).as_ref(),
     );
     put(
         "keepFits",
-        labelled("Keep what fits", AccessibleRole::Button).as_ref(),
+        labeled("Keep what fits", AccessibleRole::Button).as_ref(),
     );
     put(
         "changeModel",
-        labelled("Change model", AccessibleRole::Button).as_ref(),
+        labeled("Change model", AccessibleRole::Button).as_ref(),
     );
     let rows = typed("SettingRow");
     put("removeRow", rows.first());
     put("pauseRow", rows.get(1));
     put(
         "removeToggle",
-        labelled("Remove filler words", AccessibleRole::Switch).as_ref(),
+        labeled("Remove filler words", AccessibleRole::Switch).as_ref(),
     );
     put("fillerRow", typed("SettingBlock").first());
     put("advanced", typed("Disclosure").first());
@@ -318,24 +318,21 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     put("written", fields.get(skip + 1));
     put(
         "advancedSummary",
-        labelled("Advanced", AccessibleRole::Button).as_ref(),
+        labeled("Advanced", AccessibleRole::Button).as_ref(),
     );
     put("summary", typed("Summary").first());
     put(
         "openFile",
-        labelled("Open file", AccessibleRole::Button).as_ref(),
+        labeled("Open file", AccessibleRole::Button).as_ref(),
     );
     put(
         "copyAll",
-        labelled("Copy all", AccessibleRole::Button)
-            .or_else(|| labelled("Copied", AccessibleRole::Button))
+        labeled("Copy all", AccessibleRole::Button)
+            .or_else(|| labeled("Copied", AccessibleRole::Button))
             .as_ref(),
     );
-    put(
-        "format",
-        labelled("Format", AccessibleRole::Button).as_ref(),
-    );
-    put("add", labelled("Add", AccessibleRole::Button).as_ref());
+    put("format", labeled("Format", AccessibleRole::Button).as_ref());
+    put("add", labeled("Add", AccessibleRole::Button).as_ref());
     // Find's box (the sidebar's search is a field of the same kind).
     put(
         "search",
@@ -346,11 +343,11 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
     put("list", typed("ReplacementList").first());
     put(
         "pasteList",
-        labelled("Paste a list", AccessibleRole::Button).as_ref(),
+        labeled("Paste a list", AccessibleRole::Button).as_ref(),
     );
     put(
         "importFile",
-        labelled("Import file", AccessibleRole::Button).as_ref(),
+        labeled("Import file", AccessibleRole::Button).as_ref(),
     );
     put("preview", typed("Preview").first());
     put("dialog", typed("Dialog").first());

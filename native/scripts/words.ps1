@@ -84,6 +84,15 @@ function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $
 function Says($h, [string]$text) { [bool](Named $h $text) }
 function Wait-Says($h, [string]$text, [int]$seconds = 10) { try { [void](Wait-Until "'$text'" { Says $h $text } $seconds); $true } catch { $false } }
 function Value-Of($e) { (Describe $e).value }
+# True once `test` holds, false when it does not within `seconds`: what a
+# step waits for instead of a fixed sleep.
+function Waited([string]$what, [scriptblock]$test, [int]$seconds = 5) { try { [void](Wait-Until $what $test $seconds); $true } catch { $false } }
+function Mores($h) { @(All-Els $h | Where-Object { $_.Current.Name -eq "More" }) }
+# The Remove filler words switch (not its row, a Group of the same name),
+# and its state as UI Automation's Toggle pattern says it: On or Off.
+function Filler-Switch($h) { @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0] }
+function Toggle-State($e) { $p = $null; if ($e -and $e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { "$($p.Current.ToggleState)" } else { "(no toggle)" } }
+function Settings-Reads { @(Calls | Where-Object { $_ -eq "settings" }).Count }
 # Clicks into a field, selects what it holds and types `text`.
 function Retype($h, [string]$name, [string]$text) {
   Click-El (Edit-Of $h $name); Press "A" @("Ctrl"); Press "Back"
@@ -93,13 +102,31 @@ function Open-Page($h, [string]$name) {
   Click-El (Entry $h $name)
   [void](Wait-Until "the $name page" { (Page-Title $h) -eq $name } 10)
 }
+# What shows once a fixture scene is on screen (fixtures::scene): its
+# settings and file read, and its own part staged, with nothing of another
+# scene's left.
+$PARAKEET_NOTE = "Not used by Parakeet. Kept for Whisper models. Replacements work with every model."
+function Scene-Shown($h, [string]$scene) {
+  $paste = [bool](Edit-Of $h "Replacements to add, one per line")
+  $format = [bool](Find-El $h "How to write replacements" "Group")
+  $keep = [bool](Btn $h "Keep what fits")
+  $parakeet = Says $h $PARAKEET_NOTE
+  $count = switch ($scene) { "busy" { 9 } "parakeet" { 0 } default { 6 } }
+  $read = Says $h "$count replacements in replacements.txt"
+  switch ($scene) {
+    "default" { $read -and -not ($paste -or $format -or $keep -or $parakeet) -and [bool](Btn $h "Write it as a sentence") }
+    "busy" { $read -and $keep -and -not ($paste -or $format -or $parakeet) -and [bool](Edit-Of $h "Pause length before removing a filler, in milliseconds") }
+    "parakeet" { $read -and $parakeet -and -not ($paste -or $format -or $keep) }
+    "paste" { $read -and $paste -and -not ($format -or $keep -or $parakeet) }
+    "format" { $format -and -not ($paste -or $keep -or $parakeet) }
+    default { throw "no scene $scene" }
+  }
+}
 # Words opened fresh on a fixture scene, its file read.
 function Fresh-Words($h, [string]$scene = "default") {
   Open-Page $h "Words"
   Request "words scene $scene"
-  if (-not (Wait-Says $h "Replacements")) { throw "Words did not open" }
-  [void](Wait-Until "replacements.txt read" { @(Calls | Where-Object { $_ -eq "replacements" }).Count -ge 1 } 10)
-  Start-Sleep -Milliseconds 500
+  if (-not (Waited "the $scene scene" { Scene-Shown $h $scene } 10)) { throw "Words did not show the $scene scene" }
   Mouse-Away
 }
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
@@ -178,11 +205,12 @@ function Run-Proofs {
     if (-not $switch) { $switch = @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0] }
     Click-El $switch; $on = Heard "set fillerSuppressionEnabled=true"
     Press "Space"; $off = Heard "set fillerSuppressionEnabled=false"
-    $mores = @(All-Els $h | Where-Object { $_.Current.Name -eq "More" } | Sort-Object { (Rect-Of $_).y })
-    Click-El $mores[0]; Start-Sleep -Milliseconds 400
+    $mores = @(Mores $h | Sort-Object { (Rect-Of $_).y })
+    Click-El $mores[0]
     # The row's words are its description, which UI Automation does not
     # report: the link that showed the rest is gone, the other one stays.
-    $left = @(All-Els $h | Where-Object { $_.Current.Name -eq "More" })
+    [void](Waited "the clicked More to go" { (Mores $h).Count -lt $mores.Count })
+    $left = @(Mores $h)
     $more = $mores.Count -eq 2 -and $left.Count -eq 1 -and (Rect-Of $left[0]).y -gt (Rect-Of $switch).y
     Shot-Client $h "words-more" | ForEach-Object { $_.Dispose() }
     Retype $h "Filler words, comma-separated" "um uh Like"; Press "Tab"
@@ -194,11 +222,13 @@ function Run-Proofs {
   Try-Check "W" "pause" "Advanced opens the pause; it keeps digits, holds the range and saves on Enter" {
     Fresh-Words $h
     $hidden = -not (Edit-Of $h "Pause length before removing a filler, in milliseconds")
-    Click-El (Btn $h "Advanced"); Start-Sleep -Milliseconds 400
+    Click-El (Btn $h "Advanced")
+    $opened = Waited "the pause field" { Edit-Of $h "Pause length before removing a filler, in milliseconds" }
     # Off (and said so under the row) while removal is off.
-    $blocked = -not (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled
-    $switch = @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0]
+    $blocked = $opened -and -not (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled
+    $switch = Filler-Switch $h
     Click-El $switch; [void](Heard "set fillerSuppressionEnabled=true")
+    [void](Waited "the pause field on" { (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled })
     Retype $h "Pause length before removing a filler, in milliseconds" "2000"; Press "Enter"
     $saved = Heard "set fillerPauseThresholdMs=1500"
     $value = Value-Of (Edit-Of $h "Pause length before removing a filler, in milliseconds")
@@ -208,14 +238,17 @@ function Run-Proofs {
   Try-Check "W" "error" "A refused save puts the value back and says why; Refresh reads again" {
     Fresh-Words $h
     Request "words fail The settings could not be saved."
-    $switch = @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0]
+    $switch = Filler-Switch $h
+    $before = Toggle-State $switch
     Click-El $switch
+    $tried = Heard "set fillerSuppressionEnabled=true"
     $said = Wait-Says $h "The settings could not be saved."
+    $after = Toggle-State (Filler-Switch $h)
     Shot-Client $h "words-error" | ForEach-Object { $_.Dispose() }
-    $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
-    Click-El (Btn $h "Refresh"); Start-Sleep -Milliseconds 600
-    $again = @(Calls | Where-Object { $_ -eq "settings" }).Count -gt $reads
-    Check "W" "error" "A refused save puts the value back and says why; Refresh reads again" (Verdict ($said -and $again)) "the error line said it: $said; Refresh read the settings again: $again"
+    $reads = Settings-Reads
+    Click-El (Btn $h "Refresh")
+    $again = Waited "the settings read again" { (Settings-Reads) -gt $reads }
+    Check "W" "error" "A refused save puts the value back and says why; Refresh reads again" (Verdict ($before -eq "Off" -and $tried -and $said -and $after -eq "Off" -and $again)) "the switch was $before; the click asked to turn it on: $tried; the error line said it: $said; the switch reads $after after the refusal; Refresh read the settings again: $again"
   }
 
   Try-Check "W" "add" "Add by keyboard and by mouse: added, then a duplicate" {
@@ -230,11 +263,12 @@ function Run-Proofs {
 
   Try-Check "W" "find-remove" "Find filters the list, none says so; remove by mouse" {
     Fresh-Words $h
-    Retype $h "Find a replacement" "claude"; Start-Sleep -Milliseconds 400
-    $one = @(Find-All $h "ListItem").Count -eq 1
-    Retype $h "Find a replacement" "nothing like this"; Start-Sleep -Milliseconds 400
-    $none = Says $h "No match."
-    Retype $h "Find a replacement" ""; Start-Sleep -Milliseconds 400
+    Retype $h "Find a replacement" "claude"
+    $one = Waited "one row left" { @(Find-All $h "ListItem").Count -eq 1 }
+    Retype $h "Find a replacement" "nothing like this"
+    $none = Wait-Says $h "No match." 5
+    Retype $h "Find a replacement" ""
+    [void](Waited "the six rows back" { @(Find-All $h "ListItem").Count -eq 6 })
     Click-El (Btn $h "Remove clawed")
     $removed = (Heard "remove clawed -> Claude") -and (Wait-Says $h "5 replacements in replacements.txt")
     Check "W" "find-remove" "Find filters the list, none says so; remove by mouse" (Verdict ($one -and $none -and $removed)) "'claude' left one row: $one; no match said: $none; the remove button removed it: $removed"
@@ -251,21 +285,24 @@ function Run-Proofs {
 
   Try-Check "W" "format" "The format guide: Close has the focus, Tab stays inside, Full guide, Escape closes" {
     Fresh-Words $h
-    Click-El (Btn $h "Format"); Start-Sleep -Milliseconds 600
-    $dialog = Find-El $h "How to write replacements" "Group"; $f = Focused
+    Click-El (Btn $h "Format")
+    $dialog = Waited "the format guide" { Find-El $h "How to write replacements" "Group" }
+    [void](Waited "Close to have the focus" { (Focused).name -eq "Close" })
+    $f = Focused
     Shot-Client $h "words-format" | ForEach-Object { $_.Dispose() }
     $seen = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt 3; $i++) { Press "Tab"; [void]$seen.Add((Short (Focused))) }
     $inside = @($seen | Where-Object { $_ -notin @("Button 'Close'", "Button 'Full guide'") }).Count -eq 0
     Click-El (Btn $h "Full guide"); $guide = Heard "open https://github.com/n8watkins/scribe/blob/main/docs/REPLACEMENTS.md"
-    Press "Escape"; Start-Sleep -Milliseconds 400
-    $closed = -not (Find-El $h "How to write replacements" "Group")
+    Press "Escape"
+    $closed = Waited "the format guide to close" { -not (Find-El $h "How to write replacements" "Group") }
     Check "W" "format" "The format guide: Close has the focus, Tab stays inside, Full guide, Escape closes" (Verdict ([bool]$dialog -and $f.name -eq "Close" -and $inside -and $guide -and $closed)) "the dialog: $([bool]$dialog), focus on $(Short $f); Tabs went $($seen -join ', '); Full guide: $guide; Escape closed it: $closed"
   }
 
   Try-Check "W" "paste" "Paste a list: the preview, Add n, Cancel; Import file fills the box" {
     Fresh-Words $h
-    Click-El (Btn $h "Paste a list"); Start-Sleep -Milliseconds 300
+    Click-El (Btn $h "Paste a list")
+    [void](Waited "the paste box" { Edit-Of $h "Replacements to add, one per line" })
     Click-El (Edit-Of $h "Replacements to add, one per line")
     Type-Keys "get hub -> GitHub"; Press "Enter"; Type-Keys "not a pair"
     $preview = Wait-Says $h "1 new, 1 not understood"
@@ -275,8 +312,8 @@ function Run-Proofs {
     Click-El (Btn $h "Import file")
     $picked = (Heard "pick-file") -and [bool](Wait-Until "the picked file" { Edit-Of $h "Replacements to add, one per line" } 5)
     $value = Value-Of (Edit-Of $h "Replacements to add, one per line")
-    Click-El (Btn $h "Cancel"); Start-Sleep -Milliseconds 300
-    $gone = -not (Edit-Of $h "Replacements to add, one per line")
+    Click-El (Btn $h "Cancel")
+    $gone = Waited "the paste box to close" { -not (Edit-Of $h "Replacements to add, one per line") }
     Check "W" "paste" "Paste a list: the preview, Add n, Cancel; Import file fills the box" (Verdict ($preview -and $added -and $closed -and $picked -and $value -like "# a list from a file*" -and $gone)) "the preview said '1 new, 1 not understood': $preview; Add 1: $added and the box closed: $closed; Import file put the picked text in the box: $picked ('$value'); Cancel closed it: $gone"
   }
 
@@ -294,7 +331,8 @@ function Run-Proofs {
     $note = Wait-Says $h "Not used by Parakeet. Kept for Whisper models. Replacements work with every model."
     $noButtons = -not (Btn $h "Write it as a sentence")
     Shot-Client $h "words-parakeet" | ForEach-Object { $_.Dispose() }
-    Click-El (Btn $h "Change model"); Start-Sleep -Milliseconds 500
+    Click-El (Btn $h "Change model")
+    [void](Waited "Models & language" { (Page-Title $h) -eq "Models & language" })
     $page = Page-Title $h
     Request "words parakeet off"
     Check "W" "parakeet" "With Parakeet the note shows and Change model opens Models & language" (Verdict ($note -and $noButtons -and $page -eq "Models & language")) "the note: $note; no helpers: $noButtons; Change model opened '$page'"
@@ -320,8 +358,10 @@ function Run-Proofs {
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     $m4 = Sample "window closed, 5 s after"
     foreach ($m in @($m1, $m2, $m3, $m4)) { [void]$report.memory.Add($m) }
+    # Judged: the window was open on Words and gone once closed. The
+    # megabytes are reported for the memory budget and not judged here.
     $ok = $m2.windowExists -and -not $m4.windowExists
-    Check "M" "memory" "Memory: Words open, left, and the window closed" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
+    Check "M" "memory" "Memory: Words open, left, and the window closed" (Verdict $ok) ("the window open on Words: $($m2.windowExists); gone 5 s after closing: $(-not $m4.windowExists); report only, not judged: " + (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; "))
     Stop-Shell
   }
 }
@@ -377,10 +417,14 @@ function Run-Look {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES) {
       Request "words scene $scene"
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
+      [void](Bring-Front $h)
+      # Pictured once the scene is on screen (a scene not shown in time is
+      # a failed look), with the pointer away from everything.
+      $shown = Waited "the $scene scene" { Scene-Shown $h $scene } 10
+      Mouse-Away
       $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
       $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
+      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; shown = $shown; native = @($nb.Width, $nb.Height) }
       if (Test-Path $tf) {
         $tb = [Drawing.Bitmap]::FromFile($tf)
         $pair.today = @($tb.Width, $tb.Height)
@@ -437,8 +481,13 @@ function Run-Look {
   }
   $report.look["words$pct"] = $pairs
   $missing = @($pairs | Where-Object { $_.missing })
+  $unshown = @($pairs | Where-Object { -not $_.shown } | ForEach-Object { "$($_.scene) $($_.theme)" })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  # The verdict is that all ten pairs were pictured, each native scene on
+  # screen; the shares of differing pixels are reported for review and not
+  # judged (fonts are hinted differently, so no share is a fault by itself:
+  # the box checks below judge the layout).
+  Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $unshown.Count -eq 0 -and $pairs.Count -eq 10)) "$($pairs.Count) of 10 pairs pictured; scenes not shown in time: $(if ($unshown.Count) { $unshown -join ', ' } else { 'none' }); report only, not judged: share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $report.look["boxes$pct"] = $boxResults
   # One check per measured scene; a scene with no boxes fails.
   foreach ($scene in $MEASURED.Keys) {

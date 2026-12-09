@@ -225,15 +225,38 @@ fn the_words_page_works_on_the_fixture_engine() {
     );
     click(&button(&ui, "Advanced"));
     pump(&main);
-    assert!(
-        says(&ui, "Off because Remove filler words is off.") || {
-            let row =
-                with_role(&ui, "Pause before removing (ms)", AccessibleRole::Groupbox).unwrap();
-            row.accessible_label().is_some()
-        }
-    );
+    // With removal off the pause field is disabled and the row shows the
+    // note on what turns it off. The kit draws that note as plain text (a
+    // `WrapLabel`), not an accessible one, so it is seen as one more drawn
+    // text in the row.
+    let pause_row =
+        || with_role(&ui, "Pause before removing (ms)", AccessibleRole::Groupbox).unwrap();
+    let texts_in_row = || {
+        pause_row()
+            .query_descendants()
+            .match_type_name("WrapLabel")
+            .find_all()
+            .into_iter()
+            .filter(|e| e.size().height > 0.0)
+            .count()
+    };
+    let pause_field = || {
+        field(
+            &ui,
+            "Pause length before removing a filler, in milliseconds",
+        )
+    };
+    assert_eq!(pause_field().accessible_enabled(), Some(false));
+    let with_note = texts_in_row();
     switch.invoke_accessible_default_action();
     pump(&main);
+    assert_eq!(pause_field().accessible_enabled(), Some(true));
+    let without_note = texts_in_row();
+    assert_eq!(
+        with_note,
+        without_note + 1,
+        "the note on what turns the pause off is shown only while removal is off"
+    );
     retype(
         &ui,
         "Pause length before removing a filler, in milliseconds",
@@ -263,6 +286,14 @@ fn the_words_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(switch.accessible_checked(), Some(true), "back on");
     assert!(says(&ui, "The settings could not be saved."));
+    // Said at once: the line's message is in an assertive live region.
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "The settings could not be saved.").any(|e| {
+            e.accessible_live_region()
+                == Some(i_slint_backend_testing::AccessibleLiveness::Assertive)
+        }),
+        "the refused save is announced"
+    );
     let reads = engine.calls().iter().filter(|c| *c == "settings").count();
     button(&ui, "Refresh").invoke_accessible_default_action();
     pump(&main);

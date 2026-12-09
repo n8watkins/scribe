@@ -269,6 +269,8 @@ pub struct WordsModel {
     pub error: Option<String>,
     /// A field was left while a save ran.
     pub pending: bool,
+    /// The pause was committed while a save ran: it is saved after it.
+    pub pause_waiting: bool,
 
     /// Custom words as typed (`draft`), saved when the field loses the
     /// focus or the page closes.
@@ -430,10 +432,21 @@ impl WordsModel {
                 if ms == self.settings.pause_ms {
                     None
                 } else {
-                    self.save(Patch::Pause(ms))
+                    let save = self.save(Patch::Pause(ms));
+                    // Refused only because a save is running: it follows.
+                    self.pause_waiting = save.is_none() && self.saving;
+                    save
                 }
             }
         }
+    }
+
+    /// After a save: the pause committed while it ran, if it still differs.
+    pub fn waiting_pause(&mut self) -> Option<Save> {
+        if !std::mem::take(&mut self.pause_waiting) {
+            return None;
+        }
+        self.commit_pause()
     }
 
     /// Everything typed and not saved yet, for when the page closes (today's
@@ -448,6 +461,11 @@ impl WordsModel {
             if words != self.settings.filler_words {
                 out.push(Patch::FillerWords(words));
             }
+        }
+        if let Some(ms) =
+            pause_of(&self.pause).filter(|ms| self.loaded && *ms != self.settings.pause_ms)
+        {
+            out.push(Patch::Pause(ms));
         }
         out
     }

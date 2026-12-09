@@ -201,9 +201,10 @@ component DashedBox {
 // `.custom-words-unused`: "Not used by Parakeet." in bold, the rest, and
 // the Change model link after the last word, in a dashed box.
 component UnusedNote {
+    property <string> note: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
     // `role="status"`: read out when it appears.
     accessible-role: AccessibleRole.text;
-    accessible-label: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+    accessible-label: root.note;
     accessible-live-region: polite;
     preferred-height: flow.preferred-height + 14px + 2 * Theme.hairline;
     min-height: self.preferred-height;
@@ -222,7 +223,7 @@ component UnusedNote {
         y: 7px + Theme.hairline;
         width: root.width - 18px - 2 * Theme.hairline;
         height: self.preferred-height;
-        text: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+        text: root.note;
         words: ["Not", "used", "by", "Parakeet.", "Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
         strong-words: 4;
         link: "Change model";
@@ -551,48 +552,48 @@ component ReplacementItem {
         x: root.width - 2px - 24px;
         width: 24px;
         Rectangle {
-                x: 0;
-                y: (parent.height - 24px) / 2;
-                width: 24px;
-                height: 24px;
-                accessible-role: button;
-                accessible-label: "Remove " + root.item.from;
-                accessible-action-default => { root.remove(); }
-                // `.replacement-remove`, at 0.55 until the row is hovered or
-                // the button has the keyboard's focus.
-                opacity: hover.has-hover || press.hovered || press.focus-visible ? 1 : 0.55;
-                press := Pressable {
-                    width: 100%;
-                    height: 100%;
-                    clicked => {
-                        root.remove();
-                    }
-                    changed has-focus => {
-                        if self.has-focus {
-                            root.focused(root.y, root.height);
-                        }
-                    }
-                    Rectangle {
-                        border-width: Theme.hairline;
-                        border-radius: Theme.radius-control;
-                        border-color: press.hovered ? Theme.red(0.55) : Theme.line(0.16);
-                        background: press.hovered ? Theme.deep-red(0.22) : transparent;
-                        animate border-color, background { duration: Theme.quick; easing: ease; }
-                    }
-                    Icon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        name: IconName.x;
-                        size: 13px;
-                        colorize: press.hovered ? Theme.p.danger : Theme.p.text-muted;
-                    }
-                    FocusRing {
-                        width: 100%;
-                        height: 100%;
-                        shown: press.focus-visible;
+            x: 0;
+            y: (parent.height - 24px) / 2;
+            width: 24px;
+            height: 24px;
+            accessible-role: button;
+            accessible-label: "Remove " + root.item.from;
+            accessible-action-default => { root.remove(); }
+            // `.replacement-remove`, at 0.55 until the row is hovered or
+            // the button has the keyboard's focus.
+            opacity: hover.has-hover || press.hovered || press.focus-visible ? 1 : 0.55;
+            press := Pressable {
+                width: 100%;
+                height: 100%;
+                clicked => {
+                    root.remove();
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.focused(root.y, root.height);
                     }
                 }
+                Rectangle {
+                    border-width: Theme.hairline;
+                    border-radius: Theme.radius-control;
+                    border-color: press.hovered ? Theme.red(0.55) : Theme.line(0.16);
+                    background: press.hovered ? Theme.deep-red(0.22) : transparent;
+                    animate border-color, background { duration: Theme.quick; easing: ease; }
+                }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: IconName.x;
+                    size: 13px;
+                    colorize: press.hovered ? Theme.p.danger : Theme.p.text-muted;
+                }
+                FocusRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: press.focus-visible;
+                }
             }
+        }
     }
 }
 
@@ -979,6 +980,18 @@ export component WordsPage {
         width: root.width + 2 * root.left;
         height: root.height + root.above + root.below;
         content-height: root.above + root.content + root.below;
+        // A refused save is said at once when it shows (today's error line
+        // is an alert). The kit's notice has no live region, so this node,
+        // always there under it, carries the message and the announcement.
+        Rectangle {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            height: max(0px, root.top - 8px);
+            accessible-role: AccessibleRole.text;
+            accessible-label: WordsData.error;
+            accessible-live-region: assertive;
+        }
         notice := InlineNotice {
             x: root.left;
             y: root.above;
