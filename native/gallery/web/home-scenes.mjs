@@ -60,13 +60,27 @@ export async function stage(page, scene, width, height) {
   }
   await page.evaluate(() => document.fonts.ready);
   await page.mouse.move(width - 2, height - 2);
-  await page.evaluate(() => {
-    document.getAnimations().forEach((a) => {
-      a.pause();
-      a.currentTime = 0;
-    });
-  });
-  await page.waitForTimeout(600);
+  // Settled, with no fixed wait: every transition that ends (a hover going
+  // away) has ended, the looping ones are stopped at the start of their
+  // loop, and two frames are drawn after that.
+  await page.waitForFunction(
+    () =>
+      document
+        .getAnimations()
+        .every((a) => a.effect?.getComputedTiming().endTime === Infinity || a.playState !== "running"),
+    null,
+    { timeout: 15000 },
+  );
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        document.getAnimations().forEach((a) => {
+          a.pause();
+          a.currentTime = 0;
+        });
+        requestAnimationFrame(() => requestAnimationFrame(done));
+      }),
+  );
 }
 
 // Where the page's parts are, in CSS pixels.

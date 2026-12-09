@@ -152,6 +152,38 @@ fn the_gpu_is_probed_only_while_it_is_off() {
     let cells = page.model().cells();
     assert_eq!(cells[0].fix.as_ref().map(|f| f.0), Some("Turn on"));
     assert!(cells[0].title.starts_with("AMD Radeon RX 7800 XT"));
+    // Once per page opening: turned on and off again, it is not asked again.
+    use scribe_core::events::CoreEvent;
+    for gpu in [GpuAcceleration::Auto, GpuAcceleration::Off] {
+        let mut settings = page.model().settings;
+        settings.gpu_acceleration = gpu;
+        page.on_event(&CoreEvent::SettingsChanged(settings));
+        page.wait_idle();
+    }
+    let gpus = fixture.calls().iter().filter(|c| *c == "gpu").count();
+    assert_eq!(gpus, 1);
+}
+
+#[test]
+fn a_settings_change_while_a_fix_saves_waits_for_the_saved_settings() {
+    use scribe_core::events::CoreEvent;
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("warnings");
+    let page = page(&fixture);
+    fixture.hold("set incrementalTranscriptionEnabled");
+    page.fix_cell("live");
+    // Another window's change, before the save answers: not taken.
+    let mut elsewhere = page.model().settings;
+    elsewhere.incremental_transcription_enabled = false;
+    elsewhere.vocabulary_prompt = "Invented".into();
+    page.on_event(&CoreEvent::SettingsChanged(elsewhere));
+    assert!(page.model().settings.incremental_transcription_enabled);
+    assert_ne!(page.model().settings.vocabulary_prompt, "Invented");
+    // The saved settings come with the answer.
+    fixture.release();
+    page.wait_idle();
+    assert_eq!(page.model().settings, fixture.state().settings);
+    assert!(!page.model().saving);
 }
 
 #[test]
@@ -304,6 +336,52 @@ fn a_burst_of_events_reads_the_dashboard_once_without_a_thread_each() {
     // Waits out the debounce (no fixed time).
     page.wait_idle();
     assert_eq!(reads(), before + 1, "{:?}", fixture.calls());
+}
+
+#[test]
+fn a_clipboard_not_restored_after_insert_says_why() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let mut result = fixture.paste_last().expect("the fixture pastes");
+    result.clipboard_restore_error = Some("Invented: the clipboard was busy.".into());
+    let mut model = HomeModel::new(utc());
+    model.output(Ok(result));
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Invented: the clipboard was busy.")
+    );
+    assert!(model.busy.is_none());
+}
+
+#[test]
+fn the_replacements_cell_follows_the_file() {
+    use scribe_core::events::CoreEvent;
+    use scribe_core::replacements_file::ReplacementsInfo;
+    use scribe_core::text_replace::TextReplacement;
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let cell = |page: &HomeController| {
+        page.model()
+            .cells()
+            .into_iter()
+            .find(|c| c.key == "replacements")
+            .map(|c| c.value)
+    };
+    assert_eq!(cell(&page).as_deref(), Some("0"));
+    let row = |from: &str| TextReplacement {
+        from: from.into(),
+        to: "Invented".into(),
+    };
+    page.on_event(&CoreEvent::ReplacementsChanged(ReplacementsInfo {
+        path: "replacements.txt".into(),
+        rows: vec![row("one"), row("two"), row("three")],
+        skipped_lines: vec![4],
+    }));
+    page.wait_idle();
+    assert_eq!(
+        page.model().replacements.map(|r| (r.rows, r.skipped)),
+        Some((3, 1))
+    );
+    assert_eq!(cell(&page).as_deref(), Some("3"));
 }
 
 #[test]

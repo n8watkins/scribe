@@ -245,29 +245,33 @@ Built in one pass (2026-12-08); the Windows proof and the measured comparison wi
 | After dictation: Insert at cursor, Copy only, Save only | Done | headless |
 | Setup strip: GPU, Custom words (count of 450, amber past it; "Not used" with Parakeet), Replacements (amber with skipped lines), Model kept loaded, Live transcription, each opening its page | Done | headless, unit, pictures (`warnings`) |
 | A cell's `title` explains it (the graphics card's name when it is off but available) | Different: the cell's accessible description; no hover tooltip drawn | unit |
-| The GPU is probed only while GPU acceleration is off | Done, once per page, on a thread of its own (it can start a process) | unit |
+| The GPU is probed only while GPU acceleration is off | Done, on a thread of its own (it can start a process) | unit |
+| The probe is asked again each time GPU acceleration is turned off (the engine answers from its cache after the first) | Different: once per page opening; a probe that failed is not tried again until the page opens again | unit |
 | "Turn on" fixes (GPU when a card is available, Live transcription) save that one setting; they wait while a save runs | Done; each is named "Turn on GPU" or "Turn on Live transcription" where today's are both "Turn on" | headless, unit |
 | A refused save puts the setting back and shows the error line with Refresh; the next action clears it | Done | headless, unit, pictures (`error`) |
+| A settings change from elsewhere (another window, the tray) while a fix saves replaces the page's copy | Different: ignored while the fix saves; a saved fix brings the stored settings, so nothing is lost | unit |
+| The same change when the fix is then refused | Different: the page keeps its settings from before the change, with the fix's setting put back, until the next read (Refresh, an event, opening the page) | not checked |
 | The error line's place | Different: on the page, above the cards, as General's; today's sits under the top bar for every page | pictures (`error`) |
 | Refresh reads the dashboard, the microphones and the models again | Done | headless |
 | Stats row: words today, dictations today, speaking speed, transcribe time, recording time, total words; six a row, three in a narrow window; a unit after a number drawn small | Done | headless, pictures |
 | Last transcript card: "Paste it again with <hotkey>", the clipboard badge (what happened to this transcript when known, else what the settings will do), the text in a scrolling box, words, length, model and date chips | Done | headless, pictures |
 | "Nothing yet" and the placeholder when there is no transcript | Done | headless, pictures (`empty`) |
 | Insert into focused app, Copy to clipboard, Clear; "Inserting...", "Copying...", "Clearing..." while one runs, and all three wait | Done; Insert and Copy run on threads of their own (the clipboard, the dictation worker), so a held clipboard holds nothing else up | headless (mouse, keys, a held Insert), unit |
-| A clipboard that could not be restored after Insert says why in the error line | Done | not checked |
+| A clipboard that could not be restored after Insert says why in the error line | Done | unit |
 | While a dictation records, stops or transcribes, the live card takes the transcript card's place: "Hearing you", the pulsing dot, the words as they come, kept scrolled to the end | Done, from the engine's `PartialTranscript` and `AppState` events; the dot fades as today's but does not grow | headless, pictures (`dictating`) |
 | The live words are announced (`aria-live`) | Different: not announced | not checked |
 | Hotkeys card: hold to talk, toggle, paste last, open Scribe, discard, transform (when Local AI is on), any other only when it failed; rows spread over the card; "All hotkeys" opens Hotkeys | Done | headless, unit, pictures |
 | A hotkey that did not register: red with a warning sign and a red key cap, its `title`, and the note under the list | Done; the row's title is in its accessible label | headless, unit, pictures (`warnings`) |
 | The hotkey list is read again when the hotkeys or the Local AI switch change | Done (from the engine's `SettingsChanged`, wherever the change came from) | unit |
-| The dashboard, models and microphones are read again 250 ms after a burst of engine events (a dictation, a download, an output, a mute) | Done, on the page's own threads; nothing polls | unit, headless |
-| Replacements count follows `replacements.txt` changes | Done (`ReplacementsChanged`) | not checked |
+| The dashboard, models and microphones are read again 250 ms after a burst of engine events (a dictation, a download, an output, a mute) | Done: each event moves the page's one debounce thread on, as today's timer; nothing polls | unit (200 events, one read, no thread each), headless |
+| Replacements count follows `replacements.txt` changes | Done (`ReplacementsChanged`) | unit |
 | Dates in the user's locale | Different: always the en-US form, as History's | pictures |
 | While the first answers load, the whole window shows "Loading" | Different: the page is empty until its first read | not checked |
 | The page scrolls when it does not fit (below 220 px for the lower cards, 170 px in Compact) | Different: the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
 | One column below 880 px: the transcript card over the Hotkeys card | Approximate: the transcript card keeps at least three lines of text and the Hotkeys card its own height | pictures (`narrow`) |
 | The Compact window's tighter cards, cells and stats | Done | pictures (`compact`) |
 | Every control a Tab stop in page order, Space and Enter on each | Done (cards, cells, fixes, the transcript's buttons, All hotkeys) | headless (Tab, Shift+Tab, Space, Enter) |
+| The keyboard's place stays when the page changes (an event, a read) | Done: the lists are updated in place, so a focused card, cell or link keeps its element | headless (a focused fix link, an event, Enter) |
 | Every control named for a screen reader | Done: cards and cells are buttons named "<label>: <value>", the stats and hotkey rows are named text, the cards are named groups | headless |
 | On the real engine, the hotkeys are registered by the shell | The native shell registers them only with `--hotkeys` until the switch to the native build; without it Home lists them as not working | not checked on the real engine |
 | A list of recent dictations | Not in today's Home (History has it) | |

@@ -44,6 +44,12 @@ fn pump(main: &MainWindow) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         slint::platform::update_timers_and_animations();
     }
+    // What the last tick's timers started (a deferred navigation's page)
+    // runs and is drawn before the test goes on.
+    if let Some(page) = main.home() {
+        page.wait_idle();
+    }
+    drain();
 }
 
 /// Runs what is queued for the interface thread, without waiting for the
