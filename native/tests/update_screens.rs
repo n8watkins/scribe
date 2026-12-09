@@ -148,6 +148,31 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
             );
             press(&ui, " ");
             assert_eq!(take(&log), [what], "Space on the link");
+            // With the link focused, the keys it leaves scroll the notes,
+            // as the browser scrolls the focused link's scrolling region:
+            // Home to the top (the link goes down by what the notes overflow,
+            // about 9.5 px here), End back.
+            let at = link.absolute_position().y;
+            press(&ui, Key::Home);
+            assert!(
+                link.absolute_position().y > at + 5.0,
+                "Home on the link scrolls the notes up: {at} to {}",
+                link.absolute_position().y
+            );
+            press(&ui, Key::End);
+            assert!(
+                link.absolute_position().y < at,
+                "End scrolls them to the end, past where the focus left the link (the box's bottom padding): {at} to {}",
+                link.absolute_position().y
+            );
+            let at = link.absolute_position().y;
+            press(&ui, Key::UpArrow);
+            assert!(
+                link.absolute_position().y > at + 5.0,
+                "Up on the link scrolls them too: {at} to {}",
+                link.absolute_position().y
+            );
+            assert!(take(&log).is_empty(), "the keys pressed nothing");
         }
     }
     tab(&ui);
@@ -170,6 +195,56 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     );
     press(&ui, Key::Escape);
     assert!(take(&log).is_empty(), "Escape does nothing here");
+    ui.hide().unwrap();
+
+    // ---- notes that scroll and hold no link: the box is a Tab stop ---------------
+    // As a scrolling region with nothing focusable in it is in the browser:
+    // Tab stops on the box before Install, and the keys scroll it.
+    let mut plain = scribe_native::update_view::UpdateModel::new();
+    let lines = (1..=14)
+        .map(|n| format!("- Line {n} of notes with no link."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    plain.set_snapshot(fixtures::offering(fixtures::NEWER, Some(&lines)));
+    let ui = UpdateProofWindow::new().unwrap();
+    let installs: Log = Rc::default();
+    {
+        let installs = installs.clone();
+        ui.on_install(move || installs.borrow_mut().push("install".into()));
+    }
+    show(&ui, &plain);
+    ui.window().set_size(slint::PhysicalSize::new(960, 680));
+    ui.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let first = || {
+        ElementHandle::find_by_element_type_name(&ui, "NoteRunView")
+            .next()
+            .expect("a run of the notes")
+            .absolute_position()
+            .y
+    };
+    let top = first();
+    tab(&ui);
+    press(&ui, Key::DownArrow);
+    assert!(
+        first() < top - 5.0,
+        "Tab stops on the box and Down scrolls it: {top} to {}",
+        first()
+    );
+    press(&ui, Key::End);
+    let bottom = first();
+    assert!(bottom < top - 5.0, "End scrolls to the end");
+    press(&ui, Key::PageUp);
+    assert!(first() > bottom, "Page Up scrolls back");
+    press(&ui, Key::Home);
+    assert!((first() - top).abs() < 0.5, "Home scrolls to the top");
+    tab(&ui);
+    press(&ui, Key::Return);
+    assert_eq!(
+        *installs.borrow(),
+        ["install"],
+        "the stop after the box is Install"
+    );
     ui.hide().unwrap();
 
     // ---- links in the notes: buttons a screen reader names, the mouse and
