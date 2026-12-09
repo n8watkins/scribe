@@ -276,7 +276,9 @@ The fixes below that every page needs are helpers now; call them instead of copy
 - `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
   Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
   A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
+- `Not-Compared <why>`: this scale's look compares nothing, and why; without it, a look report with no check fails the gate (`scripts/look-gate.ps1`, lesson 27). `Today-Pictures` calls it for a page not captured at 125%.
 - In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Request <line>` hands the shell one `--frame-proof` request through `Request-Write` (written beside `frame-request.txt` and moved in) and waits on `Request-Taken` (`File.Exists`, never `Test-Path`) until the shell has taken it (lesson 26).
 - `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
   A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
@@ -411,7 +413,7 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
 - Cause: the 125% capture pictures History only (`--only-history`); General and About add themselves on their branches.
 - Fix: return with a note only when the scale is 125 and there are no pictures; at 100% and 150% missing pictures or a failure file are a failed check (`your_data.ps1:286` to `:296`, af91a6e; `appearance.ps1:268`, 9174414).
-  `words.ps1:342` skips at any scale, which would hide a capture that failed.
+  `words.ps1` does the same since #238, through proof-kit's `Today-Pictures`: a note only at 125% with no `words` folder, and at 100% and 150% a missing folder or geometry, or `capture-failed.txt`, fails the look check and every box check with the reason.
 
 **24. Today's closed `details` still has boxes (Microphone).**
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
@@ -424,6 +426,20 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
 - Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
 - Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
+
+### The request file
+
+**26. "the run stopped: Access is denied" between two scenes (History, Your data).**
+- Symptom: a page's whole run, or one scale of its look, stopped with `Access is denied at proof-kit.ps1:305 char:62`, the `Test-Path` in `Request`'s wait, with no check failed before it (run 48217455090, History at 125%; run 48253344167, Your data at 100%, the scene before `restore-replace`).
+- Cause: the shell deletes `frame-request.txt` as soon as it has read it; for a moment the file is "delete pending", and Windows PowerShell's `Test-Path` throws "Access is denied" on a file in that state instead of answering. A race of a few microseconds per request, so it hits one run in many, on any page.
+- Fix: `Request-Taken` asks `[IO.File]::Exists`, which never throws; `Request-Write` writes the line beside the file and moves it in, so the shell never reads a line half written, and answers `$false` while the old request's deletion is still pending, which `Request` waits out (as main's first fix, from the Dictation lane, did for the write). `proof-kit.selftest.ps1` holds a file in the delete-pending state and proves both answer without throwing.
+
+### The gate
+
+**27. A look that compared nothing passed (Words at 125%).**
+- Symptom: Words' look at 125% wrote "no pictures of today's words page at 125%" and "0 checks", and the job passed: the gate in `native-proofs.yml` only failed checks that were there.
+- Cause: a report with no check had nothing to fail, whether the page was not pictured at that scale on purpose or the look ran nothing.
+- Fix: the gate is `scripts/look-gate.ps1` (`Look-Failures`), which fails a report with no check unless the page called `Not-Compared <why>` (proof-kit; `Today-Pictures` calls it at 125% for a page `today-baseline.ps1` does not capture there). A page captured at 125% passes `-pkAllScales` to `Today-Pictures`, so missing pictures fail. `proof-kit.selftest.ps1` proves both. Pages still not pictured at 125%: Appearance and Your data.
 
 ### Before asking for review
 

@@ -111,9 +111,9 @@ windows-sys = { version = "0.61", features = [
 tray-icon = { version = "=0.27.0", default-features = false }
 # The tray icon's picture, the app's own 32 px icon (the gallery's version).
 png = "0.18.1"
-# Your data's save and open dialogs (export, restore), as the Tauri app's
-# data commands show them: the same library and version, without its
-# portal and GTK pieces.
+# Your data's save and open dialogs (export, restore) and Words' Import file
+# (src/pages/words/engine.rs), as the Tauri app's data commands show them:
+# the same library and version, without its portal and GTK pieces.
 rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]
