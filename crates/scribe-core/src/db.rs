@@ -110,6 +110,20 @@ impl Database {
         }
     }
 
+    /// From now on every settings save fails as a full disk would (tests of
+    /// the callers' rollback). Reads still work.
+    #[cfg(test)]
+    pub(crate) fn fail_settings_saves(&self) {
+        self.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_settings_insert BEFORE INSERT ON settings
+                 BEGIN SELECT RAISE(ABORT, 'settings saves fail in this test'); END;
+                 CREATE TEMP TRIGGER fail_settings_update BEFORE UPDATE ON settings
+                 BEGIN SELECT RAISE(ABORT, 'settings saves fail in this test'); END;",
+            )
+            .unwrap();
+    }
+
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), CommandError> {
         settings
             .validate()

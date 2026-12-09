@@ -10,7 +10,6 @@ use crate::{
     error::CommandError,
     hotkeys::{self, HotkeyStatus},
     settings::AppSettings,
-    settings_store,
 };
 
 /// Shows the desktop's GlobalShortcuts dialog again after it was cancelled
@@ -113,26 +112,8 @@ pub async fn reset_hotkeys_to_defaults(
 pub async fn load_production_hotkey_defaults(
     core: tauri::State<'_, Core>,
 ) -> Result<HotkeyStatus, CommandError> {
-    off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let _writes = settings_store::lock(state.settings_writes());
-        let mut settings = state.db()?.get_settings()?;
-        let previous_hotkeys = settings.hotkeys.clone();
-        let next_hotkeys = AppSettings::default().hotkeys;
-
-        hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-        settings.hotkeys = next_hotkeys.clone();
-        settings.dev_hotkeys_seeded = true;
-        if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(error);
-        }
-
-        settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
-        hotkeys::status(core, &settings.hotkeys)
+    off_main_core(core.inner().clone(), |core| {
+        hotkeys::store_default_set(core, AppSettings::default().hotkeys)
     })
     .await
 }
