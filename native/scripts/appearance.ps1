@@ -264,18 +264,13 @@ function Box-Pairs($n, $g) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "appearance"
-  if (-not (Test-Path (Join-Path $todayDir "geometry.json"))) {
-    if ($pct -eq 125) {
-      # The 125 percent baseline pictures History only (today-baseline.ps1).
-      Note "no pictures of today's Appearance page at $pct% ($todayDir): not compared at this scale"
-      return
-    }
-    # frame-capture.mjs writes why it could not capture the page.
-    $why = Join-Path $todayDir "capture-error.txt"
-    Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
-    return
-  }
+  # Not captured at 125 percent (today-baseline.ps1): a note there. Missing
+  # or failed pictures at 100 and 150 fail the look and the boxes.
+  # The checks a good run records below: the look, and the boxes per scene.
+  # (Run-Look's boxes loop at the end goes through the same two scenes.)
+  $boxChecks = @(foreach ($scene in @("default", "custom")) { , @("appearance-boxes-$scene-$pct", "Every measured box of the $scene scene within one device pixel of today's, at $pct%") })
+  $todayDir = Today-Pictures "appearance" $pct @("appearance-look-$pct", "The Appearance page beside today's, at $pct%") $boxChecks
+  if (-not $todayDir) { return }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale
@@ -367,10 +362,12 @@ function Run-Look {
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
   Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 3)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  foreach ($scene in @("default", "custom")) {
+  $boxScenes = @("default", "custom")
+  for ($i = 0; $i -lt $boxScenes.Count; $i++) {
+    $scene = $boxScenes[$i]; $boxCheck = $boxChecks[$i]
     $boxes = $report.look["boxes-$scene-$pct"]
     $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-    Check "L" "appearance-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { $boxes.worstDevicePx }) device px; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })$(if ($boxes -and $boxes.movedByTheCodeChip.Count) { '; edges under the custom fields not compared (today''s code chip wraps): ' + ($boxes.movedByTheCodeChip -join ', ') })"
+    Check "L" $boxCheck[0] $boxCheck[1] (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { $boxes.worstDevicePx }) device px; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })$(if ($boxes -and $boxes.movedByTheCodeChip.Count) { '; edges under the custom fields not compared (today''s code chip wraps): ' + ($boxes.movedByTheCodeChip -join ', ') })"
   }
   Stop-Shell
 }
