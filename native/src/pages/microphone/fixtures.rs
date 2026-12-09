@@ -124,13 +124,20 @@ impl ClipPlayer for FixtureClipPlayer {
     }
 }
 
-fn write_journal(journal: Option<&PathBuf>, call: &str) {
+/// One line, whole: the device list and a save are heard on two threads at
+/// once, and `writeln!` on a file writes the text and the line break
+/// separately, so two calls ran together on one line ("settingsmicrophones")
+/// and the proof never saw either. The line goes in one write, one at a time.
+pub(crate) fn write_journal(journal: Option<&PathBuf>, call: &str) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     if let Some(path) = journal {
+        let _turn = lock(&ONE_AT_A_TIME);
+        let line = format!("{call}\n");
         let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut file| writeln!(file, "{call}"));
+            .and_then(|mut file| file.write_all(line.as_bytes()));
         if let Err(error) = written {
             log::warn!(
                 "The fixture microphone engine could not write {}: {error}",

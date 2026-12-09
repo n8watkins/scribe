@@ -412,6 +412,13 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
 - Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
 
+### A fixture's journal
+
+**26. Two calls heard at once run together on one line (Microphone).**
+- Symptom: `input` and `choose-keys` failed on calls the shell's log shows the fixture heard (`Heard "microphones"`, `set selectedMicId=default`), and `choose-mouse` on its save (run 48273472925).
+- Cause: the page lists the devices on a thread of their own, so a device read and a save reach the fixture at the same moment; `writeln!` on a `File` writes the text and the line break separately, so the journal got `settingsmicrophones`.
+- Fix: write each line in one `write_all`, one call at a time (`microphone/fixtures.rs` `write_journal`, test `calls_heard_at_once_on_two_threads_keep_a_line_each`); a fixture whose engine is called from more than one thread needs the same.
+
 ### Before asking for review
 
 Two independent code reviews of the seven pages found these faults more than once; check each before marking the pull request ready.

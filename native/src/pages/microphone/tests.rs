@@ -575,3 +575,34 @@ fn the_engine_events_reach_the_page() {
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert!(!page.model().settings.silence_trim);
 }
+
+#[test]
+fn calls_heard_at_once_on_two_threads_keep_a_line_each() {
+    // The device list and a save are heard on two threads; the proof reads
+    // the journal line by line (a run had "settingsmicrophones").
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microphone-calls.txt");
+    let threads: Vec<_> = ["microphones", "set selectedMicId=usb"]
+        .into_iter()
+        .map(|call| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..500 {
+                    fixtures::write_journal(Some(&path), call);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 1000);
+    assert!(
+        lines
+            .iter()
+            .all(|line| *line == "microphones" || *line == "set selectedMicId=usb"),
+        "a line ran into another"
+    );
+}
