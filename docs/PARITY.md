@@ -63,7 +63,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
 | Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
-| Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
+| Local AI page | web UI only | Same | Built (Stage 4, stage 1: headless only) | `views/pages.tsx` (`LocalAiPage`), `views/Settings.tsx` (`LocalAiSettings`, `LlmConnectionCard`), `TransformSelectionPanel.tsx`; Slint `native/ui/pages/local_ai.slint`, `native/src/pages/local_ai*` on the real engine (`CoreLocalAi`: today's `patch_settings`, `llm_status` and `transform_selection`). Proven headless only (no Windows run yet); every behavior and how it compares is in "Local AI, behavior by behavior" below. Slint differences: no toast after a transform (the error stays under the button, as today's inline line); the error line sits on the page; the stacked rows keep their roomy padding in the Compact window until the kit's `SettingBlock` takes `compact`. |
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
 | Appearance (themes, custom colors, pill colors, window size) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`AppearancePage`), `views/Themes.tsx`, `lib/customTheme.ts`, `views/Settings.tsx` (`PillColorSettings`), `views/DataPrivacy.tsx` (`WindowSizeSettings`); Slint `native/ui/pages/appearance.slint`, `native/src/pages/appearance*` on the real engine (`CoreAppearance`: today's `patch_settings` and `save_window_size`). A theme picked repaints the whole window through the engine's settings event, as today. Slint differences: the color inputs are the kit's `ColorField` (approved: the swatch in today's box, a palette and the hex code to type in it); the custom colors' code is on one line where today's chip wraps it onto three. Every behavior and how it compares is in "Appearance, behavior by behavior" below. |
@@ -184,6 +184,49 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 | The window size card's own error line with Refresh | Done | unit, headless |
 | Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
 | Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
+
+## Local AI, behavior by behavior
+
+Every behavior of today's Local AI page (`LocalAiPage` in `views/pages.tsx`, `LocalAiSettings` and `LlmConnectionCard` in `views/Settings.tsx`, `TransformSelectionPanel.tsx`, `BlurSavedInput` and `BlurSavedTextArea` in `components/inputs.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`), and what the native page does.
+Stage 1 (2026-12-08): headless only, no Windows proof yet.
+"Proof" names where it is checked: "headless" is `native/tests/local_ai.rs` (the whole window, by keyboard and mouse, on the fixture engine), "unit" is `native/src/pages/local_ai/tests.rs`, "pictures" is `native/tests/local_ai_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux), "Chromium" is the lane's own look at today's page in headless Chromium beside the pictures (not a gate; `native/gallery/web/local_ai-scenes.mjs`).
+No test reaches a real server: the fixture engine answers as a server with models, with none loaded, with none running, or with nonsense.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| "Local AI server" card beside "What it powers" over "Transform selection", 8 px apart (6 px in Compact) | Done | pictures, Chromium (looked at side by side at 1120 x 760, 960 x 660 and 860 x 660; edges not yet measured) |
+| One column in a window 880 px wide or less; the page scrolls | Done; the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
+| The Compact window's tighter cards and rows | Partly: the cards and the switch row are tighter; the three stacked rows keep their roomy padding (the kit's `SettingBlock` has no `compact` yet; Words' pull request adds it) | pictures (`compact`) |
+| Use local AI switch, with its More; it waits while a save runs | Done | headless (a click, then Space), unit |
+| Server address, Model and Analysis prompt, each with its line (Server address with its More) | Done | headless, pictures |
+| "Not used while Use local AI is off." under the three stacked rows while off (amber, a screen-reader note) | Done (the kit's `SettingBlock` takes `blocked`) | headless, pictures (`off`) |
+| The fields save when they lose the focus, and only when the text changed | Done | headless (Tab out saves once; typing saves nothing), unit |
+| A field's draft when the page closes (`BlurSavedInput` saves on unmount) | Done: saved as the page closes, and the save still reaches the engine after the page is gone (its queue holds the engine) | unit |
+| The prompt wraps in a three-line box that grows no further | Done | pictures |
+| A refused save puts the old value back in the field and the switch, and shows the error line with Refresh until the next save | Done | headless, unit, pictures (`error`) |
+| A save refused after the page closed | Shown on the page when it opens again (today's app-level line shows it on any page) | unit |
+| The error line's place | Different: on the page, above the cards, as General's | pictures (`error`) |
+| Turning Local AI on with an address that is not `http://` or `https://`, or an empty prompt, is refused with today's words ("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled.") | Done (the engine's `validate`) | unit |
+| A change made elsewhere moves the fields, unless one is being edited | Done (the engine's `SettingsChanged`) | unit |
+| Test connection asks the saved address (`GET {address}/models`, 5 s, no redirects); "Checking..." and off while it runs | Done, on a thread of its own: the window and the page's saves never wait on the server | headless (a held server: the button is off, a click asks nothing, a save goes through), unit |
+| "Connected", "Available models (set to \"X\"):" or "(an empty Model field uses the loaded one):", a pill per model with the chosen one marked | Done | headless, pictures (`connected`) |
+| A server with no model loaded: its note | Done | headless, pictures (`empty`) |
+| "Not running" and what to do, the address and LM Studio's in `code`, then the error | Done | headless, pictures (`down`) |
+| An answer that is not a model list | Today's message (the engine's own) | unit |
+| Leaving the page while the server is slow | Done: the answer is dropped; the request itself ends at the engine's 5 s (Test connection) or 30 s (transform) timeout, as today's | unit |
+| What it powers: Notes analysis and Transform selection with their lines and On or Off | Done | headless, pictures |
+| Transform selection card (only while on): the hotkey, the intro, the instruction box (two lines), the button | Done | headless, pictures |
+| The button is off until the instruction has text; Ctrl+Enter runs it; "Transforming..." and the box off while it runs | Done | headless, unit |
+| The instruction sent trimmed | Done | unit |
+| A failed transform: its message under the button | Done | headless (the "No text was selected..." message), unit |
+| A toast after a transform ("Selection transformed." or the error) | Different: no toast (the native window has no toasts yet); the error stays under the button | |
+| The instruction is gone when the page closes | Same (today's is the panel's own state) | not checked by a proof |
+| Text sent only to the address the user typed | Same: any `http://` or `https://` address is accepted while on, anything is kept while off (nothing is sent while off but Test connection's model list request); redirects are never followed. The page logs no prompt, instruction or reply: the prompt by its length, a transform by its length, an error by its code | unit (the fixture's journal) |
+| The code chips in the monospace font | Done (Consolas on Windows; the pictures use the bundled DejaVu Sans Mono Bold, so they look bolder) | pictures (`down`) |
+| Each setting found by the settings search (Ctrl+K: Local AI, Transform selection) | Opens Local AI, as other pages; does not scroll to it or flash it | not checked |
+| Tab through the page in order | Done for the switch, the fields and the buttons | headless |
+| More reached by Tab, Enter opens it | Built (the kit's `FlowText`), not proven: Slint's testing platform does not measure text, so the link is not laid out headless | Windows proof (stage 2) |
+| Every control named for a screen reader; the texts read | Done: the fields by today's `aria-label`s, the cards' texts as text | headless |
 
 ## Known gaps
 
