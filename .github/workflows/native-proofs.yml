@@ -184,6 +184,20 @@ jobs:
       - name: Run clippy
         run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
 
+      # Diagnosis only (test/mic-exit-crash, not for merging): which part of
+      # a refused test clip crashes the process (tests/mic_exit_crash.rs).
+      - name: Diagnosis - the exit crash variants
+        continue-on-error: true
+        env:
+          SCRIBE_EXIT_CRASH: "1"
+          SCRIBE_EXIT_CRASH_RUNS: "10"
+        run: cargo test --manifest-path native/Cargo.toml --locked --test mic_exit_crash -- variants --exact --nocapture
+
+      - name: Diagnosis - the exit crash under the debugger
+        continue-on-error: true
+        shell: pwsh
+        run: native\scripts\mic-exit-crash.ps1 -Variants refused_exit,refused_sounds_off_exit,sound_only_exit,notify_only_exit -Runs 4
+
       - name: Run the native shell's tests
         run: cargo test --manifest-path native/Cargo.toml --locked
 
