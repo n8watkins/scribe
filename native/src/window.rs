@@ -846,6 +846,13 @@ impl Inner {
         }
     }
 
+    /// The window came to the front: "Launch at startup" follows a change
+    /// made in Windows' Startup apps list meanwhile, as today's window does
+    /// on focus (the installed copy only; `tray_menu::follow_windows_switch`).
+    fn follow_startup_switch(&self) {
+        crate::tray_menu::follow_windows_switch(self.core(), self.state.sign_in_allowed());
+    }
+
     fn show_page(&self, ui: &ScribeWindow) {
         let page = self.page.get();
         ui.set_page(page.index() as i32);
@@ -2039,7 +2046,10 @@ fn watch_window_events(ui: &ScribeWindow) {
     ui.window().on_winit_window_event(move |_, event| {
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
-            WindowEvent::Focused(true) => with_frame(|inner| inner.focus_check()),
+            WindowEvent::Focused(true) => with_frame(|inner| {
+                inner.focus_check();
+                inner.follow_startup_switch();
+            }),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && modifiers.control_key()

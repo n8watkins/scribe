@@ -66,8 +66,11 @@ Each of these would act on the installed Scribe or the user's system instead of 
 
 - **Global hotkeys** are off unless the shell is started with `--hotkeys`.
   With them on, a test copy would take or answer the keys of the installed Scribe, and on Windows the engine's key watchers would start real dictations.
-- **The sign-in entry** is never read or written.
+- **The sign-in entry** is never written, unless this exe is the installed copy of its flavor (an installer recorded its folder: `scribe_core::autostart::is_installed_copy`) and the run has no data folder of its own and is no proof (`--data-dir`, `SCRIBE_NATIVE_DATA_DIR`, `--proof-screen`, `--frame-proof`; `host::sign_in_for`, decided once at start).
+  Every run before the switch has a data folder of its own, so none can write it.
+  Such a copy also never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
+  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
 - **Updates** are never checked or installed, and the start counter and safe mode are off.
   A test copy must never run a real signed setup over the real install.
 - **The pre-rebrand data migration** is not run: it reads the real data folder.
@@ -100,10 +103,10 @@ Stub means a clearly named function that does nothing or refuses.
 | 15 | `register_shortcut` | Real with `--hotkeys` | `scribe_desktop::hotkeys`. Without `--hotkeys` it refuses with the reason. |
 | 16 | `unregister_shortcut` | Real with `--hotkeys` | As 15. |
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
-| 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
-| 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
+| 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
+| 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
 
-Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
+All nineteen are real; three only with `--hotkeys`, and two only in the installed copy.
 
 ## Known gaps
 
@@ -122,8 +125,9 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
 - History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
-- Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
-  The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
+- Ticking the tray's "Launch at startup" (or General's switch, the same `settings_store::set_launch_at_startup`) is refused in any copy that is not the installed Scribe, and the tick goes back.
+  The installed copy's writes are tested on a fake registry only; nothing has run them on Windows.
+  The re-read of Windows' Startup apps switch (tray hover, right button down, the window coming to the front) runs only in the installed copy, so in a test copy the tick is never re-read.
 - The pill saves its position after a drag only.
   The Tauri pill also saves it after it moved itself to grow upward (Tauri reports those moves too), so the two can start a later run a few pixels apart.
 - The pill has no hover tooltip ("Click to stop - drag to move"): a Slint window has none of its own. The words are the pill's accessible description instead.
