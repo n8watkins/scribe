@@ -87,13 +87,42 @@ export async function geometry(page) {
   }, SWITCHES);
 }
 
+// How many boxes each scene compares: the two cards, the six rows and their
+// switches, Check for updates, View releases and the two update switches;
+// with an update on offer also Install and the notes box, with the error
+// line also the line and its Refresh.
+export const EXPECTED = { default: 18, update: 20, error: 20, compact: 18, narrow: 18 };
+
+// Today's boxes that are measured but have no native box to compare with.
+export const UNPAIRED = {
+  grid: "today's two-card grid, a layout box with no accessible node natively; its edges are the cards'",
+  block: "today's updates block inside the card, a layout box with no accessible node natively; its edges are its buttons' and the notes'",
+};
+
 // Today's box (from `geometry`) and the native one (by the name
 // `write_geometry` in native/tests/general_pictures.rs gives it) for each
-// part. A part today's scene does not show is left out.
+// part. A part today's scene does not show is left out (`leftOut` says
+// which and why).
 export function pairs(g, n) {
+  const out = allPairs(g, n);
+  for (const k of Object.keys(out)) if (!out[k][0]) delete out[k];
+  return out;
+}
+
+// Every box not compared in a scene, with the reason.
+export function leftOut(g) {
+  const out = Object.entries(allPairs(g, {}))
+    .filter(([, [t]]) => !t)
+    .map(([k]) => `${k}: not shown in this scene`);
+  for (const [k, why] of Object.entries(UNPAIRED)) out.push(`${k}: ${why}`);
+  return out;
+}
+
+function allPairs(g, n) {
   const out = {
     appCard: [g.app, n["App (Groupbox)"]],
     updatesCard: [g.updates, n["Updates (Groupbox)"]],
+    notes: [g.notes, n["Release notes (Groupbox)"]],
     install: [g.install, n["install (Button)"]],
     checkForUpdates: [g.check, n["Check for updates (Button)"]],
     viewReleases: [g.releases, n["View releases (Button)"]],
@@ -106,7 +135,6 @@ export function pairs(g, n) {
     out[`row ${label}`] = [g.rows?.[label], n[`${label} (Groupbox)`]];
     out[`switch ${label}`] = [g.toggles?.[label], n[`${label} (Switch)`]];
   }
-  for (const k of Object.keys(out)) if (!out[k][0]) delete out[k];
   return out;
 }
 

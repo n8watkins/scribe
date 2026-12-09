@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "./frontend.mjs";
-import { SCENES, sizeOf, scenarioFor, stage, geometry, pairs, apart } from "./general-scenes.mjs";
+import { SCENES, EXPECTED, sizeOf, scenarioFor, stage, geometry, pairs, leftOut, apart } from "./general-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -80,9 +80,12 @@ try {
         else worst = Infinity;
         console.log(`${percent}% ${scene.padEnd(8)} ${part.padEnd(36)} today ${JSON.stringify(t)} native ${JSON.stringify(nb ?? null)} apart ${JSON.stringify(d)}`);
       }
-      report[`${scene}-${percent}`] = { worstDevicePx: worst, parts: rows };
+      const compared = Object.keys(rows).length;
+      // Fewer or more boxes than the scene shows: not a measurement to trust.
+      if (compared !== EXPECTED[scene]) worst = Infinity;
+      report[`${scene}-${percent}`] = { worstDevicePx: worst, compared, expected: EXPECTED[scene], leftOut: leftOut(g), parts: rows };
       worstOfAll = Math.max(worstOfAll, worst);
-      console.log(`${percent}% ${scene}: worst edge ${worst} device px`);
+      console.log(`${percent}% ${scene}: ${compared} of ${EXPECTED[scene]} boxes, worst edge ${worst} device px; left out: ${leftOut(g).join("; ")}`);
     }
   }
   writeFileSync(OUT, JSON.stringify(report, null, 2));

@@ -45,7 +45,7 @@
 //                                       (960 x 660), narrow (860 x 660);
 //   <out>/general/geometry.json         where the page's parts are, in CSS
 //                                       pixels, per scene.
-// A failure here is written to <out>/general/capture-error.txt and does not
+// A failure here is written to <out>/general/capture-failed.txt and does not
 // fail the capture of the frame and the other pages; the General look fails
 // on the missing pictures instead.
 //
@@ -285,7 +285,7 @@ if (GENERAL) {
     await captureGeneral(dir);
   } catch (error) {
     console.error(`today's General page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   } finally {
     // Its compact and narrow scenes change the size; the pages after it are
     // pictured at the size asked for.

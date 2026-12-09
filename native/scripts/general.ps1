@@ -122,6 +122,32 @@ function Tab-To($h, [string]$name, [int]$most = 50) {
   for ($i = 0; $i -lt $most; $i++) { Press Tab; $f = Focused; if ($f.name -eq $name) { return $f }; $went += (Short $f) }
   throw "Tab never reached '$name'; it went $($went -join ', ')"
 }
+# An update offered (the fixture engine's "available" state): waits until the
+# card shows its install button.
+function Offer-Update($h) {
+  Request "update available"
+  [void](Wait-Until "the card's Install v0.20.0 button" { Btn $h "Install v0.20.0" } 10)
+}
+# How often the update engine has heard `$call` so far.
+function Update-Count([string]$call) { @(Update-Calls | Where-Object { $_ -eq $call }).Count }
+# Waits until the window's picture stops changing: two grabs of its client
+# area, 150 ms apart, the same to the pixel.
+# A picture that never settles is noted, and the scene is pictured as it is.
+function Wait-Still($h, [string]$what, [int]$seconds = 5) {
+  $c = Client $h
+  $until = (Get-Date).AddSeconds($seconds)
+  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
+  try {
+    while ($true) {
+      Start-Sleep -Milliseconds 150
+      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
+      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
+      $last.Dispose(); $last = $now
+      if ($same) { return }
+      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return }
+    }
+  } finally { $last.Dispose() }
+}
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 
 # ---- the proofs ------------------------------------------------------------------
@@ -138,9 +164,11 @@ function Run-Proofs {
     $cards = @("App", "Updates") | Where-Object { Find-El $h $_ "Group" }
     $seen = @(foreach ($n in $SWITCHES.Keys) { $e = Switch-El $h $n; "${n}: $(if ($e) { Is-On $e } else { 'missing' })" })
     $right = @(foreach ($n in $SWITCHES.Keys) { $e = Switch-El $h $n; if ($e -and (Is-On $e) -eq $SWITCHES[$n][1] -and (Find-El $h $n "Group")) { $n } })
-    $said = Has-Text $h "Start Scribe in the tray when you sign in to Windows. Also in the tray menu and in Windows Settings > Apps > Startup."
     $read = Heard "settings"
-    Check "G" "cards" "The App and Updates cards, the six switches with today's names and values" (Verdict ($cards.Count -eq 2 -and $right.Count -eq 6 -and $read)) "cards: $($cards -join ', '); switches: $($seen -join '; '); the Windows sentence under Launch at startup is read as a text: $said; the engine was asked for the settings: $read"
+    # The rows' descriptions (Launch at startup's Windows sentence among
+    # them) are not exposed as texts to UI Automation, so they are checked
+    # headless (tests/general.rs), not here.
+    Check "G" "cards" "The App and Updates cards, the six switches with today's names and values" (Verdict ($cards.Count -eq 2 -and $right.Count -eq 6 -and $read)) "cards: $($cards -join ', '); switches: $($seen -join '; '); the engine was asked for the settings: $read; the rows' descriptions are checked headless (tests/general.rs), as UI Automation does not read them"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -167,7 +195,7 @@ function Run-Proofs {
     # come first in the card. The notes scroll (taller than the box's
     # 180 px) but hold a link, so the box is no stop of its own, as in
     # today's web view (Chromium 148: the link, Install, Check for updates).
-    Request "update available"; Start-Sleep -Milliseconds 500
+    Offer-Update $h
     [void](Tab-To $h "Developer settings")
     $withUpdate = @(); for ($i = 0; $i -lt 4; $i++) { Press Tab; $withUpdate += (Focused).name }
     Request "update idle"
@@ -239,19 +267,25 @@ function Run-Proofs {
   # Install is pressed last in each Updates check, in a shell of its own: the
   # fixture engine only records it and its state never moves on, so the
   # button stays busy (disabled, out of the Tab order) for the rest of that
-  # shell's run, as today's does while an install runs.
-  Try-Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" {
+  # shell's run, as today's does while an install runs. Each call is counted
+  # from what the engine had heard before the key or the click.
+  Try-Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine; Install then waits" {
     Fresh-General $h
-    Request "update available"; Start-Sleep -Milliseconds 500
+    Offer-Update $h
     Shot-Client $h "general-update" | ForEach-Object { $_.Dispose() }
-    $f1 = Tab-To $h "Check for updates"; Press Enter; $check = Heard-Update "check"
-    $f2 = Tab-To $h "View releases"; Press Space; $open = Heard-Update "open $RELEASES"
+    $c = "check"; $n = Update-Count $c
+    $f1 = Tab-To $h "Check for updates"; Press Enter; $check = Heard-Update $c ($n + 1)
+    $c = "open $RELEASES"; $n = Update-Count $c
+    $f2 = Tab-To $h "View releases"; Press Space; $open = Heard-Update $c ($n + 1)
     $f3 = Tab-To $h "Install updates automatically"; $was = Is-On (Switch-El $h "Install updates automatically")
-    Press Space; $set = Heard-Update "set autoInstallUpdates $((-not $was).ToString().ToLower())"
-    Press Space; $setBack = Heard-Update "set autoInstallUpdates $($was.ToString().ToLower())"
-    $f4 = Tab-To $h "Install v0.20.0"; Press Enter; $install = Heard-Update "install"
+    $c = "set autoInstallUpdates $((-not $was).ToString().ToLower())"; $n = Update-Count $c
+    Press Space; $set = Heard-Update $c ($n + 1)
+    $c = "set autoInstallUpdates $($was.ToString().ToLower())"; $n = Update-Count $c
+    Press Space; $setBack = Heard-Update $c ($n + 1)
+    $c = "install"; $n = Update-Count $c
+    $f4 = Tab-To $h "Install v0.20.0"; Press Enter; $install = Heard-Update $c ($n + 1)
     $busy = Within "the install button to wait" { -not (Btn $h "Install v0.20.0") -or -not (Btn $h "Install v0.20.0").Current.IsEnabled } 5
-    Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Enter on $(Short $f1): $check; Space on $(Short $f2): $open; Space twice on $(Short $f3) (was $was): $set, $setBack; Enter on $(Short $f4): $install, and the button then waits for the install: $busy"
+    Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine; Install then waits" (Verdict ($check -and $open -and $set -and $setBack -and $install -and $busy)) "Enter on $(Short $f1), the engine heard 'check': $check; Space on $(Short $f2), the engine heard 'open $RELEASES': $open; Space twice on $(Short $f3) (was $was), it heard the setting set and set back: $set, $setBack; Enter on $(Short $f4), it heard 'install': $install, and the button then waited (gone or disabled): $busy"
   }
   Stop-Shell
 
@@ -261,15 +295,20 @@ function Run-Proofs {
     Request "size 1120 760"
     [void](Bring-Front $h)
     Fresh-General $h
-    Request "update available"; Start-Sleep -Milliseconds 500
-    Click-El (Btn $h "Check for updates"); $check = Heard-Update "check"
-    Click-El (Btn $h "View releases"); $open = Heard-Update "open $RELEASES"
+    Offer-Update $h
+    $c = "check"; $n = Update-Count $c
+    Click-El (Btn $h "Check for updates"); $check = Heard-Update $c ($n + 1)
+    $c = "open $RELEASES"; $n = Update-Count $c
+    Click-El (Btn $h "View releases"); $open = Heard-Update $c ($n + 1)
     $auto = Switch-El $h "Automatically check for updates"; $was = Is-On $auto
-    Click-El $auto; $set = Heard-Update "set autoUpdateCheckEnabled $((-not $was).ToString().ToLower())"
-    Click-El (Switch-El $h "Automatically check for updates"); $setBack = Heard-Update "set autoUpdateCheckEnabled $($was.ToString().ToLower())"
-    Click-El (Btn $h "Install v0.20.0"); $install = Heard-Update "install"
+    $c = "set autoUpdateCheckEnabled $((-not $was).ToString().ToLower())"; $n = Update-Count $c
+    Click-El $auto; $set = Heard-Update $c ($n + 1)
+    $c = "set autoUpdateCheckEnabled $($was.ToString().ToLower())"; $n = Update-Count $c
+    Click-El (Switch-El $h "Automatically check for updates"); $setBack = Heard-Update $c ($n + 1)
+    $c = "install"; $n = Update-Count $c
+    Click-El (Btn $h "Install v0.20.0"); $install = Heard-Update $c ($n + 1)
     Mouse-Away
-    Check "U" "updates-mouse" "The Updates card's buttons and switch by mouse reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Check for updates: $check; View releases opened the releases page: $open; Automatically check for updates (was $was) set and set back: $set, $setBack; Install v0.20.0: $install"
+    Check "U" "updates-mouse" "The Updates card's buttons and switch by mouse reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "a click on Check for updates, the engine heard 'check': $check; on View releases, it heard 'open $RELEASES' (the fixture engine records the address, it opens no browser): $open; on Automatically check for updates (was $was) twice, it heard the setting set and set back: $set, $setBack; on Install v0.20.0, it heard 'install': $install"
   }
   Stop-Shell
 }
@@ -279,25 +318,39 @@ $LOOK_SCENES = @("default", "update", "error", "compact", "narrow")
 function Look-Size([string]$scene) {
   switch ($scene) { "compact" { @(960, 660) } "narrow" { @(860, 660) } default { @($Width, $Height) } }
 }
-function Look-Scene([string]$scene) {
+$LOOK_ERROR = "Could not change launch at startup."
+# Shows `$scene` and waits until the page shows what the scene is about.
+function Look-Scene($h, [string]$scene) {
   Request "page Home"
   Request "update $(if ($scene -eq 'update') { 'available' } else { 'idle' })"
   $size = Look-Size $scene
   Request "size $($size[0]) $($size[1])"
   Request "page General"
-  Start-Sleep -Milliseconds 500
+  [void](Wait-Until "the General page's switches" { (Page-Title $h) -eq "General" -and (Switch-El $h "Launch at startup") } 10)
+  if ($scene -eq "update") {
+    [void](Wait-Until "the card's Install v0.20.0 button" { Btn $h "Install v0.20.0" } 10)
+  }
   if ($scene -eq "error") {
-    Request "general-fail Could not change launch at startup."
+    Request "general-fail $LOOK_ERROR"
     Request "general-flip launchAtStartup on"
+    [void](Wait-Until "the error line" { Has-Text $h $LOOK_ERROR } 10)
   }
 }
+# How many boxes each scene compares, and today's boxes with no native box
+# to compare with (gallery/web/general-scenes.mjs, `EXPECTED`, `UNPAIRED`).
+$LOOK_EXPECTED = @{ default = 18; update = 20; error = 20; compact = 18; narrow = 18 }
+$LOOK_UNPAIRED = [ordered]@{
+  grid = "today's two-card grid, a layout box with no accessible node natively; its edges are the cards'"
+  block = "today's updates block inside the card, a layout box with no accessible node natively; its edges are its buttons' and the notes'"
+}
 # Today's box and the native one (by the name tests/general_pictures.rs
-# gives it) for each part, as gallery/web/general-scenes.mjs pairs them;
-# a part today's scene does not show is left out.
-function Look-Pairs($g, $n) {
+# gives it) for each part, as gallery/web/general-scenes.mjs pairs them.
+# With -All, also the parts today's scene does not show (no box of today's).
+function Look-Pairs($g, $n, [switch]$All) {
   $p = [ordered]@{
     appCard = @($g.app, $n.'App (Groupbox)')
     updatesCard = @($g.updates, $n.'Updates (Groupbox)')
+    notes = @($g.notes, $n.'Release notes (Groupbox)')
     install = @($g.install, $n.'install (Button)')
     checkForUpdates = @($g.check, $n.'Check for updates (Button)')
     viewReleases = @($g.releases, $n.'View releases (Button)')
@@ -310,9 +363,17 @@ function Look-Pairs($g, $n) {
     $p["row $label"] = @($g.rows.$label, $n."$label (Groupbox)")
     $p["switch $label"] = @($g.toggles.$label, $n."$label (Switch)")
   }
+  if ($All) { return $p }
   $kept = [ordered]@{}
   foreach ($k in $p.Keys) { if ($p[$k][0]) { $kept[$k] = $p[$k] } }
   $kept
+}
+# Every box not compared in a scene, with the reason.
+function Look-LeftOut($g) {
+  $all = Look-Pairs $g ([pscustomobject]@{}) -All
+  $out = @(foreach ($k in $all.Keys) { if (-not $all[$k][0]) { "${k}: not shown in this scene" } })
+  foreach ($k in $LOOK_UNPAIRED.Keys) { $out += "${k}: $($LOOK_UNPAIRED[$k])" }
+  $out
 }
 function Run-Look {
   $fac = [double]$Scale
@@ -321,7 +382,7 @@ function Run-Look {
   $geoFile = Join-Path $todayDir "geometry.json"
   if (-not (Test-Path $geoFile)) {
     # frame-capture.mjs writes why it could not capture the page.
-    $why = Join-Path $todayDir "capture-error.txt"
+    $why = Join-Path $todayDir "capture-failed.txt"
     Check "L" "general-look-$pct" "The General page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
     return
   }
@@ -337,8 +398,8 @@ function Run-Look {
   foreach ($theme in @("midnight", "daylight")) {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $scene
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
+      Look-Scene $h $scene
+      [void](Bring-Front $h); Mouse-Away; Wait-Still $h "the $scene scene in $theme"
       $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
       $tf = Join-Path $todayDir "$scene-$theme.png"
       $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
@@ -381,7 +442,7 @@ function Run-Look {
             foreach ($a in $apart) { $eworst = [math]::Max($eworst, [math]::Abs($a)) }
             $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
           }
-          $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; unmeasured = $emissing; parts = $eb }
+          $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; compared = $eb.Count; expected = $LOOK_EXPECTED[$scene]; unmeasured = $emissing; leftOut = @(Look-LeftOut $g); parts = $eb }
         }
         # UI Automation's boxes of the switches and buttons in the real
         # window (whole pixels, so good to about a pixel), beside them.
@@ -416,10 +477,11 @@ function Run-Look {
     if (-not $b) { $bad += "$scene not measured"; continue }
     $worst = [math]::Max($worst, $b.worstDevicePx)
     if ($b.unmeasured.Count) { $bad += "$scene has no native box for $($b.unmeasured -join ', ')" }
+    if ($b.compared -ne $b.expected) { $bad += "$scene compared $($b.compared) boxes, not $($b.expected)" }
     $far = @($b.parts.Keys | Where-Object { @($b.parts[$_].apart | Where-Object { [math]::Abs($_) -gt 1.05 }).Count })
-    $lines += "${scene}: worst $($b.worstDevicePx)$(if ($far.Count) { ' (' + (($far | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join '; ') + ')' })"
+    $lines += "${scene}: $($b.compared) of $($b.expected) boxes ($(@($b.parts.Keys) -join ', ')), worst $($b.worstDevicePx)$(if ($far.Count) { ' (' + (($far | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join '; ') + ')' }); left out: $($b.leftOut -join '; ')"
   }
-  Check "L" "general-boxes-$pct" "Every box of the page within one device pixel of today's in every scene, at $pct%" (Verdict ($bad.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px; per scene (left/top/right/bottom apart in device px for a box further off): $($lines -join '; ')$(if ($bad.Count) { '; ' + ($bad -join '; ') })"
+  Check "L" "general-boxes-$pct" "Every box of the page within one device pixel of today's in every scene, at $pct%" (Verdict ($bad.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px; per scene (the boxes compared, left/top/right/bottom apart in device px for a box further off, and every box left out with why): $($lines -join ' | ')$(if ($bad.Count) { ' | ' + ($bad -join '; ') })"
   Stop-Shell
 }
 
