@@ -160,9 +160,13 @@ fn a_failed_fix_rolls_back_and_says_why() {
     fixture.set_scene("warnings");
     let page = page(&fixture);
     fixture.fail_next("set", "The settings could not be saved.");
+    // The save is held, so what shows before its answer can be seen.
+    fixture.hold("set incrementalTranscriptionEnabled");
     page.fix_cell("live");
     // Shown at once.
     assert!(page.model().settings.incremental_transcription_enabled);
+    assert!(page.model().saving);
+    fixture.release();
     page.wait_idle();
     let model = page.model();
     assert!(!model.settings.incremental_transcription_enabled);

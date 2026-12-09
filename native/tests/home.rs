@@ -1,0 +1,351 @@
+//! The Home page in the main window on Slint's headless platform, on the
+//! fixture engine: every card, cell, stat and hotkey is named in the
+//! accessibility tree; the cards and cells open their pages through the
+//! window's navigation, by mouse and by keyboard (Tab, Shift+Tab, Space,
+//! Enter); Insert, Copy and Clear reach the engine; a setup fix saves, a
+//! refused one goes back and shows the error line with Refresh; "Make this my
+//! microphone" saves the microphone in use; the engine's events (through the
+//! shell's state) bring in a dictation's live words and take them away; and
+//! the page's state goes when the page closes. One test, so the testing
+//! backend is set up once.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_core::{
+    app_state::{AppStateSnapshot, AppStatus},
+    events::CoreEvent,
+    incremental::PartialTranscriptEvent,
+    settings::GpuAcceleration,
+};
+use scribe_native::{
+    nav::Page,
+    pages::home::fixtures::{FixtureHome, LAST_TEXT},
+    state::ShellState,
+    window::MainWindow,
+};
+use slint::ComponentHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+type Ui = scribe_native::ui::ScribeWindow;
+
+/// Lets the page's threads finish, then runs what they queued for the
+/// interface thread (and a deferred navigation), as the event loop would.
+fn pump(main: &MainWindow) {
+    for _ in 0..4 {
+        if let Some(page) = main.home() {
+            page.wait_idle();
+        }
+        slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        })
+        .unwrap();
+        slint::run_event_loop().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// Runs what is queued for the interface thread, without waiting for the
+/// page's threads (one of them is held).
+fn drain() {
+    slint::invoke_from_event_loop(|| {
+        let _ = slint::quit_event_loop();
+    })
+    .unwrap();
+    slint::run_event_loop().unwrap();
+}
+
+fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(ui, label).find(|e| e.accessible_role() == Some(role))
+}
+
+fn button(ui: &Ui, label: &str) -> ElementHandle {
+    with_role(ui, label, AccessibleRole::Button).unwrap_or_else(|| panic!("the {label} button"))
+}
+
+fn says(ui: &Ui, text: &str) -> bool {
+    ElementHandle::find_by_accessible_label(ui, text)
+        .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+}
+
+fn click(e: &ElementHandle) {
+    e.mock_single_click(PointerEventButton::Left);
+}
+
+fn press(ui: &Ui, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+fn shift_tab(ui: &Ui) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    press(ui, Key::Tab);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+}
+
+fn count(fixture: &FixtureHome, call: &str) -> usize {
+    fixture.calls().iter().filter(|c| *c == call).count()
+}
+
+fn status(status: AppStatus) -> CoreEvent {
+    CoreEvent::AppState(AppStateSnapshot {
+        status,
+        error: None,
+        updated_at: chrono::Utc::now(),
+    })
+}
+
+/// Back to a fresh Home page.
+fn home(main: &MainWindow) {
+    main.navigate(Page::Home);
+    pump(main);
+    assert!(main.home().is_some());
+}
+
+#[test]
+fn the_home_page_works_on_the_fixture_engine() {
+    i_slint_backend_testing::init_integration_test_with_mock_time();
+
+    let state = Arc::new(ShellState::new());
+    let main = MainWindow::new(true, state.clone(), None);
+    let fixture = Arc::new(FixtureHome::new(None));
+    main.use_home(fixture.clone());
+    main.open_without_focus().unwrap();
+    let ui = main.window().unwrap();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Home");
+    assert!(main.home().is_some(), "Home is the first page");
+    for call in [
+        "dashboard",
+        "models",
+        "microphones",
+        "engine-status",
+        "hotkeys",
+        "replacements",
+    ] {
+        assert_eq!(count(&fixture, call), 1, "{call}: {:?}", fixture.calls());
+    }
+    assert_eq!(count(&fixture, "gpu"), 0, "no GPU probe while it is on");
+
+    // ---- what it shows, by name ----
+    let card = button(&ui, "Status: Ready for dictation");
+    assert_eq!(
+        card.accessible_description().as_deref(),
+        Some("Open Dictation settings")
+    );
+    button(&ui, "Microphone: Realtek(R) Audio");
+    let model = button(&ui, "Model: Small English Q5_1");
+    assert_eq!(
+        model.accessible_description().as_deref(),
+        Some("Open Models and language. Whisper")
+    );
+    button(&ui, "After dictation: Insert at cursor");
+    button(&ui, "GPU: On");
+    button(&ui, "Custom words: 56 / 450");
+    button(&ui, "Replacements: 0");
+    button(&ui, "Model kept loaded: Off");
+    button(&ui, "Live transcription: On");
+    for stat in [
+        "Words today: 412",
+        "Dictations today: 9",
+        "Speaking speed: 148 wpm",
+        "Transcribe time: 412 ms",
+        "Recording time: 11.8 s",
+        "Total words: 48,213",
+    ] {
+        assert!(says(&ui, stat), "{stat}");
+    }
+    assert!(with_role(&ui, "Last transcript", AccessibleRole::Groupbox).is_some());
+    assert!(says(&ui, LAST_TEXT));
+    assert!(says(&ui, "38 words"));
+    for row in [
+        "Hold to talk: Ctrl + Win",
+        "Toggle dictation: ~ (tilde)",
+        "Paste last transcript: Ctrl + Alt + V",
+        "Open Scribe: Ctrl + Alt + F",
+        "Discard recording: Ctrl + Alt + X",
+        "Transform selection: Ctrl + Alt + R",
+    ] {
+        assert!(says(&ui, row), "{row}");
+    }
+    assert!(with_role(&ui, "Get a model", AccessibleRole::Button).is_none());
+    assert!(with_role(&ui, "Refresh", AccessibleRole::Button).is_none());
+
+    // ---- a card opens its page, after the click; Home's state goes ----
+    click(&button(&ui, "Microphone: Realtek(R) Audio"));
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Microphone");
+    assert!(main.home().is_none(), "the page's state goes with it");
+    assert!(with_role(&ui, "Status: Ready for dictation", AccessibleRole::Button).is_none());
+    home(&main);
+    button(&ui, "Replacements: 0").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Words");
+    home(&main);
+    button(&ui, "All hotkeys").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Hotkeys");
+    home(&main);
+
+    // ---- the last transcript's buttons, by mouse and by keyboard ----
+    // While Insert runs (held here), it says so and the three wait.
+    fixture.hold("paste-last");
+    click(&button(&ui, "Insert into focused app"));
+    drain();
+    assert_eq!(
+        button(&ui, "Inserting...").accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(
+        button(&ui, "Copy to clipboard").accessible_enabled(),
+        Some(false)
+    );
+    fixture.release();
+    pump(&main);
+    assert_eq!(count(&fixture, "paste-last"), 1);
+    assert_eq!(
+        button(&ui, "Copy to clipboard").accessible_enabled(),
+        Some(true)
+    );
+    click(&button(&ui, "Copy to clipboard"));
+    pump(&main);
+    assert_eq!(count(&fixture, "copy-last"), 1);
+    // Shift+Tab from Copy is Insert; Space.
+    shift_tab(&ui);
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(count(&fixture, "paste-last"), 2, "{:?}", fixture.calls());
+    // Shift+Tab from Insert is the last setup cell; Enter opens its page.
+    shift_tab(&ui);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Microphone");
+    home(&main);
+    // Tab from Copy is Clear; Enter.
+    click(&button(&ui, "Copy to clipboard"));
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(count(&fixture, "clear-last"), 1);
+    assert!(!says(&ui, LAST_TEXT));
+    assert!(says(
+        &ui,
+        "Your last dictation shows up here, ready to paste again."
+    ));
+    assert_eq!(
+        button(&ui, "Insert into focused app").accessible_enabled(),
+        Some(false)
+    );
+
+    // ---- a setup fix; a refused one goes back and says why ----
+    fixture.set_scene("warnings");
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    assert_eq!(
+        count(&fixture, "gpu"),
+        1,
+        "the probe runs while the GPU is off"
+    );
+    button(&ui, "GPU: Off");
+    assert!(says(
+        &ui,
+        "Toggle dictation: ~ (tilde). Not registered. Another app may already use this shortcut."
+    ));
+    assert!(says(
+        &ui,
+        "One hotkey isn't working. Another app may use it."
+    ));
+    fixture.fail_next("set", "The settings could not be saved.");
+    click(&button(&ui, "Turn on GPU"));
+    pump(&main);
+    assert!(fixture.calls().contains(&"set gpuAcceleration".to_string()));
+    assert_eq!(
+        fixture.state().settings.gpu_acceleration,
+        GpuAcceleration::Off
+    );
+    button(&ui, "GPU: Off");
+    assert!(says(&ui, "The settings could not be saved."));
+    let reads = count(&fixture, "dashboard");
+    button(&ui, "Refresh").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(
+        count(&fixture, "dashboard"),
+        reads + 1,
+        "Refresh reads again"
+    );
+    // The cell itself opens its page.
+    click(&button(&ui, "GPU: Off"));
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Models & language");
+    home(&main);
+    button(&ui, "Turn on Live transcription").invoke_accessible_default_action();
+    pump(&main);
+    assert!(fixture.state().settings.incremental_transcription_enabled);
+    button(&ui, "Live transcription: On");
+
+    // ---- the saved microphone is gone: "Make this my microphone" ----
+    fixture.set_scene("fallback");
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    let mic = button(&ui, "Microphone: Realtek(R) Audio");
+    assert_eq!(
+        mic.accessible_description().as_deref(),
+        Some("Open Microphone. Saved mic not connected")
+    );
+    button(&ui, "Make this my microphone").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(
+        fixture.state().settings.selected_mic_id.as_deref(),
+        Some("default")
+    );
+    assert!(with_role(&ui, "Make this my microphone", AccessibleRole::Button).is_none());
+
+    // ---- no model: the banner's button opens Models & language ----
+    fixture.set_scene("no-model");
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    button(&ui, "Get a model").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Models & language");
+    fixture.set_scene("default");
+    home(&main);
+
+    // ---- a dictation's words follow the engine's events ----
+    fixture.edit(|s| s.status = AppStatus::Recording);
+    state.apply(&status(AppStatus::Recording));
+    state.apply(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
+        session_id: "s1".into(),
+        text: "Invented live words".into(),
+        segments: 1,
+        finalized: false,
+    }));
+    pump(&main);
+    button(&ui, "Status: Capturing audio");
+    assert!(says(&ui, "Invented live words"));
+    assert!(!says(&ui, LAST_TEXT), "the live card takes its place");
+    fixture.edit(|s| s.status = AppStatus::Idle);
+    state.apply(&status(AppStatus::Idle));
+    pump(&main);
+    button(&ui, "Status: Ready for dictation");
+    assert!(!says(&ui, "Invented live words"));
+    assert!(says(&ui, LAST_TEXT));
+
+    // ---- the page's state goes when the window closes ----
+    main.close();
+    pump(&main);
+    assert!(!main.is_open());
+    assert!(main.home().is_none());
+}

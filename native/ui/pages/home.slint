@@ -24,6 +24,7 @@ import {
 export enum HomeTarget { dictation, microphone, models, words, hotkeys }
 export enum HomeDot { none, neutral, success, warning }
 export enum HomeTone { plain, warn, muted }
+export enum HomeBusy { none, paste, copy, clear }
 
 // A status card (`StatusCard`).
 export struct HomeCard {
@@ -85,11 +86,8 @@ export global HomeData {
     in property <string> last-text;
     // words, duration, model, date.
     in property <[string]> meta;
-    in property <string> paste-label: "Insert into focused app";
-    in property <string> copy-label: "Copy to clipboard";
-    in property <string> clear-label: "Clear";
-    // Insert, Copy or Clear runs.
-    in property <bool> busy;
+    // Insert, Copy or Clear runs (its button says so).
+    in property <HomeBusy> busy;
     // A settings fix is being saved.
     in property <bool> saving;
     in property <[HomeHotkey]> hotkeys;
@@ -347,11 +345,18 @@ component BufferHeading {
     in property <string> heading;
     in property <string> badge;
     in property <bool> dot;
-    height: 15.225px + 2px + 16.875px;
-    property <float> pulse: (Math.sin(animation-tick() / 1.2s * 360deg) + 1) / 2;
+    // With the dot the eyebrow is an `inline-flex` box (`.live-buffer-card
+    // .eyebrow`), which makes its line 1.63 px taller and sets its text
+    // 0.39 px lower (measured in Chromium).
+    property <length> taller: root.dot ? 1.63px : 0px;
+    height: 15.225px + root.taller + 2px + 16.875px;
+    // `live-transcript-pulse`: full at the start of each 1.2 s loop, 0.55 at
+    // its middle (today's dot also grows by 1.3 there; this one does not).
+    property <float> pulse: (Math.cos(animation-tick() / 1.2s * 360deg) + 1) / 2;
     if root.dot: Rectangle {
         x: 0;
-        y: (15.225px - 7px) / 2 + 2.5px;
+        // `margin-top: 5px` on the dot, centered in the flex line.
+        y: 7px;
         width: 7px;
         height: 7px;
         border-radius: 3.5px;
@@ -362,7 +367,7 @@ component BufferHeading {
     }
     Label {
         x: root.dot ? 13px : 0px;
-        y: 0;
+        y: root.dot ? 0.39px : 0px;
         width: root.width - self.x - (root.badge != "" ? badge.width + 10px : 0px);
         text: root.eyebrow;
         font-size: 10.5px;
@@ -371,7 +376,8 @@ component BufferHeading {
         color: Theme.p.accent-bright;
     }
     Label {
-        y: 15.225px + 2px;
+        x: 0;
+        y: 15.225px + root.taller + 2px;
         width: root.width - (root.badge != "" ? badge.width + 10px : 0px);
         text: root.heading;
         font-size: 13.5px;
@@ -506,26 +512,26 @@ component LastCard inherits Rectangle {
         spacing: 7px;
         IconButton {
             icon: IconName.clipboard-paste;
-            label: HomeData.paste-label;
-            enabled: HomeData.has-last && !HomeData.busy;
+            label: HomeData.busy == HomeBusy.paste ? "Inserting..." : "Insert into focused app";
+            enabled: HomeData.has-last && HomeData.busy == HomeBusy.none;
             clicked => {
                 HomeData.paste();
             }
         }
         IconButton {
             icon: IconName.copy;
-            label: HomeData.copy-label;
-            enabled: HomeData.has-last && !HomeData.busy;
+            label: HomeData.busy == HomeBusy.copy ? "Copying..." : "Copy to clipboard";
+            enabled: HomeData.has-last && HomeData.busy == HomeBusy.none;
             clicked => {
                 HomeData.copy();
             }
         }
         IconButton {
             icon: IconName.eraser;
-            label: HomeData.clear-label;
+            label: HomeData.busy == HomeBusy.clear ? "Clearing..." : "Clear";
             danger: true;
             tip-leftward: true;
-            enabled: HomeData.has-last && !HomeData.busy;
+            enabled: HomeData.has-last && HomeData.busy == HomeBusy.none;
             clicked => {
                 HomeData.clear();
             }
@@ -599,6 +605,7 @@ component HotkeysCard inherits Rectangle {
         accessible-role: AccessibleRole.text;
         accessible-label: hotkey.label + ": " + hotkey.keys + (hotkey.failed ? ". " + hotkey.tip : "");
         if hotkey.failed: Icon {
+            x: 0;
             y: (parent.height - self.height) / 2;
             name: IconName.alert;
             size: 13px;
@@ -666,7 +673,10 @@ export component HomePage {
     property <length> right-width: max(250px, 0.75 * (root.width - root.gap) / 2);
     property <length> left-width: root.width - root.gap - root.right-width;
     // One column: the transcript over the Hotkeys card at its own height.
-    property <length> left-h: root.narrow ? max(root.main-min, root.main-h - root.gap - keys.natural) : root.main-h;
+    // The transcript card's least: its heading, three lines of text and the
+    // footer.
+    property <length> last-min: 2 * (12px + Theme.hairline) + 15.225px + 2px + 16.875px + 8px + 82.4px + 8px + 28px;
+    property <length> left-h: root.narrow ? max(root.last-min, root.main-h - root.gap - keys.natural) : root.main-h;
     property <length> tiles-y: root.top + root.notice-h + root.banner-h;
     property <length> strip-y: root.tiles-y + root.tiles-h;
     property <length> stats-y: root.strip-y + root.strip-h;

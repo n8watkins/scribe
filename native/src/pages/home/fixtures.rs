@@ -47,7 +47,7 @@ pub const LAST_TEXT: &str = "Can you take a look at the pull request when you ge
 /// The invented words of a dictation in progress.
 pub const LIVE_TEXT: &str = "Remember to water the ferns on the balcony and";
 
-/// The invented last transcript: 37 words, 14.1 s of audio, made on
+/// The invented last transcript: 38 words, 14.4 s of audio, made on
 /// 2026-12-08 at 17:39 UTC.
 pub fn last_transcript() -> Transcript {
     let words = LAST_TEXT.split_whitespace().count() as u32;

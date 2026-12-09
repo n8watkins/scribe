@@ -11,10 +11,11 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::HomeController;
-use super::model::{Dot, HomeModel, Tone};
+use super::model::{Busy, Dot, HomeModel, Tone};
 use crate::nav::Page;
 use crate::ui::{
-    HomeCard, HomeCell, HomeData, HomeDot, HomeHotkey, HomeStat, HomeTarget, HomeTone, ScribeWindow,
+    HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHotkey, HomeStat, HomeTarget, HomeTone,
+    ScribeWindow,
 };
 
 pub fn target_of(page: Page) -> HomeTarget {
@@ -121,7 +122,12 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
     let mut meta: Vec<SharedString> = model.meta().into_iter().map(Into::into).collect();
     meta.resize(4, SharedString::default());
     data.set_meta(list(meta));
-    data.set_busy(model.busy.is_some());
+    data.set_busy(match model.busy {
+        None => HomeBusy::None,
+        Some(Busy::Paste) => HomeBusy::Paste,
+        Some(Busy::Copy) => HomeBusy::Copy,
+        Some(Busy::Clear) => HomeBusy::Clear,
+    });
     data.set_saving(model.saving);
     data.set_hotkeys(list(
         model
