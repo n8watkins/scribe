@@ -209,10 +209,10 @@ public static class HmLive {
 }
 '@
 # The live setting, as a word, of the element named `$name` in the window
-# `$h` that has one, else of the first so named (a label and its region can
+# (handle) `$h` that has one, else of the first so named (a label and its region can
 # share a name); "missing" when none is so named.
 function Live-Named($h, [string]$name) {
-  try { $values = @([HmLive]::Named([IntPtr]$h.Current.NativeWindowHandle, $name)) } catch { return "unreadable ($($_.Exception.Message))" }
+  try { $values = @([HmLive]::Named([IntPtr]$h, $name)) } catch { return "unreadable ($($_.Exception.Message))" }
   if ($values.Count -eq 0) { return "missing" }
   $said = @($values | ForEach-Object { switch ($_) { 0 { "off" } 1 { "polite" } 2 { "assertive" } default { "unknown ($_)" } } })
   $set = @($said | Where-Object { $_ -in @("polite", "assertive") })
