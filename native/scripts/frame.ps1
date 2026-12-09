@@ -104,6 +104,19 @@ $UPDATE_TITLES = [ordered]@{
   "overlay-restarting" = "Restarting Scribe$ELLIPSIS"
   "overlay-failed" = "Update paused"
 }
+# Edge-Check, looked at again 1.5 s later when it finds a mismatch, both
+# looks in the evidence and their pictures kept: something passing over the
+# screen for a moment is not the frame's (run 48223317283 found six white
+# pixels at the maximized window's right edge, which the same state at 100%
+# did not show minutes later). A fault of the frame is there both times.
+function Steady-Edges($hw, [string]$shot, [double]$scaleOf) {
+  $look1 = Edge-Check $hw $shot $scaleOf
+  if ($look1.ok) { return $look1 }
+  Start-Sleep -Milliseconds 1500
+  $look2 = Edge-Check $hw "$shot-again" $scaleOf
+  if ($look2.ok) { Note "edges $shot passed only on the second look, 1.5 s after the first (edges-$shot.png): $($look1.said)" }
+  [ordered]@{ ok = $look2.ok; said = "first look: $($look1.said); looked again 1.5 s later: $($look2.said)" }
+}
 function Update-Calls { $f = Join-Path $script:dataDir "update-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 function Wait-Call([string]$call, [int]$count = 1) {
   try { [void](Wait-Until "the update engine to hear '$call'" { @(Update-Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
@@ -567,12 +580,14 @@ function Run-Proofs {
 
   Try-Check "T" "frame-edges" "Every edge of the window is the frame's own, restored and maximized" {
     [void](Bring-Front $h)
-    $restored = Edge-Check $h "100-restored" 1
+    # Named apart from the scale check's (X scale-100 pictures 100-restored
+    # and 100-maximized again later), so a failure's pictures are kept.
+    $restored = Steady-Edges $h "frame-restored" 1
     $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
     $c = Client $h; $wa = [W]::WorkArea()
     $fills = ($c.x -eq $wa.L) -and ($c.y -eq $wa.T) -and ($c.w -eq ($wa.R - $wa.L)) -and ($c.h -eq ($wa.B - $wa.T))
     $o = Outer $h
-    $maxEdges = Edge-Check $h "100-maximized" 1
+    $maxEdges = Steady-Edges $h "frame-maximized" 1
     $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
     $back = Client $h
     Check "T" "frame-edges" "Every edge of the window is the frame's own, restored and maximized" (Verdict ($restored.ok -and $maxEdges.ok -and $fills)) "restored at $($back.w)x$($back.h): $($restored.said); maximized, the client area is $($c.x),$($c.y) $($c.w)x$($c.h) and the work area $($wa.L),$($wa.T) to $($wa.R),$($wa.B) (equal: $fills; the window's rectangle $(Rect-Text $o)): $($maxEdges.said)"
@@ -826,11 +841,11 @@ function Run-Proofs {
       Press K @("Ctrl"); Press Escape
       Press Tab -times 5; Press Enter; $t1 = Page-Title $h
       $e = Entry $h "Hotkeys"; $p = Center $e; Click-At $p[0] $p[1]; $t2 = Page-Title $h
-      $edges = Edge-Check $h "$pct-restored" $factor
+      $edges = Steady-Edges $h "$pct-restored" $factor
       $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
       $mc = Client $h
       $fills = ($mc.x -eq $wa.L) -and ($mc.y -eq $wa.T) -and ($mc.w -eq ($wa.R - $wa.L)) -and ($mc.h -eq ($wa.B - $wa.T))
-      $maxEdges = Edge-Check $h "$pct-maximized" $factor
+      $maxEdges = Steady-Edges $h "$pct-maximized" $factor
       Mouse-Away
       Stop-Shell
       $ok = $sizeOk -and ($parts.Count -eq 5) -and ($off -le 1.5) -and ($t1 -eq "Home") -and ($t2 -eq "Hotkeys") -and ($colors -gt 12) -and $edges.ok -and $maxEdges.ok -and $fills

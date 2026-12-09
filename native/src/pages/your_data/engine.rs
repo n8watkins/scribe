@@ -270,8 +270,6 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
-        // Today's command, which also forgets the kept "Nothing heard"
-        // recording and lets go of the database before it does (#220).
         data_hygiene::clear_history(self.0.backend())
     }
 
