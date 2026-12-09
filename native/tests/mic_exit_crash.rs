@@ -62,6 +62,14 @@ const VARIANTS: &[&str] = &[
     // notification.
     "threads_list_then_list",
     "threads_list_then_list_com_held",
+    // COM held, a refused test clip on this thread: then end at once, end
+    // with sounds off, end after 5 s, end after the shutdown.
+    "com_held_refused_exit",
+    "com_held_refused_sounds_off_exit",
+    "com_held_refused_wait",
+    "com_held_refused_shutdown",
+    // COM held, no engine: one notification, then end at once.
+    "com_held_notify_exit",
 ];
 
 /// Joins the multithreaded apartment on this thread and never leaves it.
@@ -219,6 +227,38 @@ fn run(variant: &str) {
             list_on_thread(&core);
             stop(core);
         }
+        "com_held_refused_exit" => {
+            hold_com();
+            let (dir, core) = started();
+            refused(&core);
+            std::mem::forget(dir);
+        }
+        "com_held_refused_sounds_off_exit" => {
+            hold_com();
+            let (dir, core) = started();
+            let mut patch = serde_json::Map::new();
+            patch.insert("soundsEnabled".into(), false.into());
+            scribe_core::settings_store::patch_settings_now(&core, &patch).expect("sounds off");
+            refused(&core);
+            std::mem::forget(dir);
+        }
+        "com_held_refused_wait" => {
+            hold_com();
+            let (dir, core) = started();
+            refused(&core);
+            std::thread::sleep(Duration::from_secs(5));
+            std::mem::forget(dir);
+        }
+        "com_held_refused_shutdown" => {
+            hold_com();
+            let (_dir, core) = started();
+            refused(&core);
+            stop(core);
+        }
+        "com_held_notify_exit" => {
+            hold_com();
+            notify();
+        }
         other => panic!("no variant {other}"),
     }
     step("returning");
@@ -288,7 +328,10 @@ fn variants() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(10);
     let mut table = Vec::new();
-    for variant in VARIANTS {
+    // `SCRIBE_EXIT_CRASH_ONLY`: a comma list of the variants to run.
+    let only = std::env::var("SCRIBE_EXIT_CRASH_ONLY").unwrap_or_default();
+    let chosen = |v: &&&str| only.is_empty() || only.split(',').any(|o| o == **v);
+    for variant in VARIANTS.iter().filter(chosen) {
         let mut crashed = 0;
         for run in 0..runs {
             let ended = one(variant);

@@ -190,13 +190,14 @@ jobs:
         continue-on-error: true
         env:
           SCRIBE_EXIT_CRASH: "1"
-          SCRIBE_EXIT_CRASH_RUNS: "10"
+          SCRIBE_EXIT_CRASH_RUNS: "12"
+          SCRIBE_EXIT_CRASH_ONLY: refused_exit,threads_list_then_record_com_held,threads_list_then_list_com_held,com_held_refused_exit,com_held_refused_sounds_off_exit,com_held_refused_wait,com_held_refused_shutdown,com_held_notify_exit
         run: cargo test --manifest-path native/Cargo.toml --locked --test mic_exit_crash -- variants --exact --nocapture
 
       - name: Diagnosis - the exit crash under the debugger
         continue-on-error: true
         shell: pwsh
-        run: native\scripts\mic-exit-crash.ps1 -Variants threads_list_then_list,threads_list_then_record,refused_exit,notify_only_exit -Runs 3
+        run: native\scripts\mic-exit-crash.ps1 -Variants threads_list_then_record_com_held,com_held_refused_exit -Runs 5
 
       - name: Run the native shell's tests
         run: cargo test --manifest-path native/Cargo.toml --locked

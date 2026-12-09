@@ -56,11 +56,11 @@ foreach ($variant in $Variants) {
         }
         $text = Get-Content $log -Raw
         $steps = ([regex]::Matches($text, 'step:([^\r\n]*)') | ForEach-Object { $_.Groups[1].Value }) -join ' > '
-        $av = $text -match 'CHANCE AV'
+        # The echoed command line also says "CHANCE AV": look for the event.
+        $av = $text -match 'Access violation - code c0000005'
         Write-Host "== $variant #$run`: steps [$steps]; access violation: $av"
         if ($av) {
-            $start = $text.IndexOf('=== FIRST-CHANCE AV ===')
-            if ($start -lt 0) { $start = $text.IndexOf('=== SECOND-CHANCE AV ===') }
+            $start = $text.IndexOf('Last event:')
             $tail = $text.Substring($start)
             if ($tail.Length -gt 60000) { $tail = $tail.Substring(0, 60000) }
             Write-Host $tail
