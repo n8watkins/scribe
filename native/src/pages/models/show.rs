@@ -7,13 +7,13 @@
 
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::ModelsController;
 use super::engine::Change;
 use super::model::{
-    self, Filter, ModelsModel, More, Pill, View, delete_message, language_code, language_options,
-    unload_options,
+    self, DELETE_LABEL, Filter, ModelsModel, More, Pill, View, delete_message, language_code,
+    language_options, unload_options,
 };
 use crate::pages::history::model::Confirm;
 use crate::pages::history::show::PageShell;
@@ -88,6 +88,47 @@ fn row(row: &model::Row) -> ModelsRow {
     }
 }
 
+/// Whether two rows' support lists say the same.
+fn same_support(old: &ModelRc<ModelsSupport>, new: &ModelRc<ModelsSupport>) -> bool {
+    old.row_count() == new.row_count() && old.iter().zip(new.iter()).all(|(a, b)| a == b)
+}
+
+/// Brings the catalog's rows to `rows` in place: a row that did not change
+/// is left alone and one that did is replaced where it is, so the element
+/// that has the keyboard focus (a row's Cancel during a download's
+/// progress) stays. Only a different list of models (the filter, a
+/// refresh that adds one) rebuilds the rows.
+fn sync_rows(ui: &ScribeWindow, rows: Vec<ModelsRow>) {
+    let data = ui.global::<ModelsData>();
+    let current = data.get_rows();
+    let Some(model) = current.as_any().downcast_ref::<VecModel<ModelsRow>>() else {
+        data.set_rows(ModelRc::new(VecModel::from(rows)));
+        return;
+    };
+    let same_ids = model.row_count() == rows.len()
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(i, r)| model.row_data(i).is_some_and(|old| old.id == r.id));
+    if !same_ids {
+        model.set_vec(rows);
+        return;
+    }
+    for (i, mut r) in rows.into_iter().enumerate() {
+        let Some(old) = model.row_data(i) else {
+            continue;
+        };
+        // The support list is a model (compared by identity): keep the old
+        // one when it says the same.
+        if same_support(&old.support, &r.support) {
+            r.support = old.support.clone();
+        }
+        if old != r {
+            model.set_row_data(i, r);
+        }
+    }
+}
+
 /// Draws `view`.
 pub fn show(ui: &ScribeWindow, view: &View) {
     let data = ui.global::<ModelsData>();
@@ -130,9 +171,7 @@ pub fn show(ui: &ScribeWindow, view: &View) {
     data.set_empty(view.empty.as_str().into());
     data.set_show_filter(view.show_filter);
     data.set_filter_index(view.filter as i32);
-    data.set_rows(ModelRc::new(VecModel::from(
-        view.rows.iter().map(row).collect::<Vec<_>>(),
-    )));
+    sync_rows(ui, view.rows.iter().map(row).collect());
     data.set_parakeet(view.parakeet);
     data.set_language_index(view.language as i32);
     data.set_translate(view.translate);
@@ -152,7 +191,7 @@ pub fn delete_confirm(model: &ModelsModel, id: &str) -> Option<Confirm> {
     Some(Confirm {
         title: format!("Delete {}?", info.name),
         message: delete_message(info, model.settings.selected_model_id.as_deref()),
-        confirm: "Delete model".into(),
+        confirm: DELETE_LABEL.into(),
     })
 }
 
@@ -167,6 +206,7 @@ pub fn bind(ui: &ScribeWindow, controller: &ModelsController, shell: Rc<dyn Page
     data.set_translate_text(more(&model::translate_more()));
     data.set_gpu_text(more(&model::gpu_more()));
     data.set_parakeet_text(more(&model::parakeet_more()));
+    data.set_delete_label(DELETE_LABEL.into());
     show(ui, &controller.model().view());
 
     let weak_ui = ui.as_weak();

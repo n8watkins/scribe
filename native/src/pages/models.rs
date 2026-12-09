@@ -37,6 +37,12 @@ use scribe_core::{app_state::AppStatus, error::CommandError, events::CoreEvent};
 use engine::{Change, ModelsEngine, ModelsSettings};
 use model::{Filter, ModelsModel, Save, error_text};
 
+/// Logs a failed engine command by its name and error code. Never the
+/// error's message: a model command's can carry the models folder's path.
+fn log_failed(command: &str, error: &CommandError) {
+    log::warn!("Models and language: {command} failed ({})", error.code);
+}
+
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 type Shown = Box<dyn FnOnce(&ModelsController) + Send>;
@@ -186,10 +192,7 @@ impl ModelsController {
                     this.change_model(|m| m.follow(settings));
                 }
                 Err(error) => {
-                    log::warn!(
-                        "Models and language could not read the settings: {}",
-                        error.message
-                    );
+                    log_failed("get_settings", &error);
                     this.change_model(|m| m.save_error = Some(error_text(&error)));
                 }
             })
@@ -217,10 +220,7 @@ impl ModelsController {
         self.run(|engine| {
             let answer = engine.models();
             if let Err(error) = &answer {
-                log::warn!(
-                    "Models and language could not list the models: {}",
-                    error.message
-                );
+                log_failed("list_models", error);
             }
             Box::new(move |this| this.change_model(|m| m.listed(answer)))
         });
@@ -252,8 +252,10 @@ impl ModelsController {
         let what = name.to_string();
         self.spawn(name, move |engine| {
             let answer = action(engine);
-            if let Err(error) = &answer {
-                log::warn!("Models and language: {what} failed. {}", error.message);
+            if let Err(error) = &answer
+                && !model::is_cancelled(error)
+            {
+                log_failed(&what, error);
             }
             // The list is read again whatever the answer, so a download
             // that failed or was cancelled shows its row as it now is.
@@ -270,19 +272,23 @@ impl ModelsController {
     /// Download was clicked.
     pub fn download(&self, id: &str) {
         let model = id.to_string();
-        self.command(id, "download", move |e| e.download(&model).map(|_| ()));
+        self.command(id, "download_model", move |e| {
+            e.download(&model).map(|_| ())
+        });
     }
 
     /// Retry was clicked on a failed download.
     pub fn retry(&self, id: &str) {
         let model = id.to_string();
-        self.command(id, "retry", move |e| e.retry(&model).map(|_| ()));
+        self.command(id, "retry_model_download", move |e| {
+            e.retry(&model).map(|_| ())
+        });
     }
 
     /// Cancel was clicked on a running download.
     pub fn cancel(&self, id: &str) {
         let model = id.to_string();
-        self.command(id, "cancel", move |e| e.cancel(&model));
+        self.command(id, "cancel_model_download", move |e| e.cancel(&model));
     }
 
     /// A downloaded model's radio was chosen.
@@ -296,7 +302,7 @@ impl ModelsController {
             return;
         }
         let chosen = id.to_string();
-        self.command(id, "select", move |e| e.select(&chosen).map(|_| ()));
+        self.command(id, "select_model", move |e| e.select(&chosen).map(|_| ()));
     }
 
     /// The delete dialog's confirm: deletes the model on a thread of its
@@ -313,7 +319,7 @@ impl ModelsController {
             .spawn(move || {
                 let answer = engine.delete(&model).map(|_| ());
                 if let Err(error) = &answer {
-                    log::warn!("Models and language: delete failed. {}", error.message);
+                    log_failed("delete_model", error);
                 }
                 let models = engine.models();
                 if let Some(inner) = weak.upgrade() {
@@ -346,7 +352,7 @@ impl ModelsController {
             .model(&target)
             .is_some_and(|m| model::is_downloaded(model.status_of(m)));
         let id = target.clone();
-        self.command(&target, "switch", move |e| {
+        self.command(&target, "download_model, select_model", move |e| {
             if !downloaded {
                 e.download(&id)?;
             }
@@ -365,10 +371,7 @@ impl ModelsController {
             let answer = engine.open_folder();
             Box::new(move |this| {
                 if let Err(error) = answer {
-                    log::warn!(
-                        "Models and language could not open the models folder. {}",
-                        error.message
-                    );
+                    log_failed("open_models_folder", &error);
                     this.change_model(|m| m.error = Some(error_text(&error)));
                 }
             })
@@ -387,10 +390,7 @@ impl ModelsController {
         };
         self.spawn("link", move |engine| {
             if let Err(error) = engine.open_link(url) {
-                log::warn!(
-                    "Models and language could not open a license link. {}",
-                    error.message
-                );
+                log_failed("open_link", &error);
             }
             Box::new(|_| ())
         });
@@ -419,13 +419,17 @@ impl ModelsController {
         self.run(move |engine| {
             let answer = engine.change(&save.change);
             if let Err(error) = &answer {
-                log::warn!(
-                    "Could not save {}. {}",
-                    save.change.describe(),
-                    error.message
+                log_failed(
+                    &format!("patch_settings ({})", save.change.describe()),
+                    error,
                 );
             }
-            Box::new(move |this| this.change_model(|m| m.saved(save, answer)))
+            Box::new(move |this| {
+                // A dismissal that waited for this save runs next.
+                if let Some(next) = this.change_model(|m| m.saved(save, answer)) {
+                    this.save(next);
+                }
+            })
         });
     }
 

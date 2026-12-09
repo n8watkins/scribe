@@ -294,7 +294,8 @@ pub struct FixtureModels {
     /// How many steps a download takes, and the downloads that fail.
     steps: Mutex<u32>,
     failing: Mutex<HashSet<String>>,
-    fail_next: Mutex<Option<String>>,
+    /// The command that fails next, and its message.
+    fail_next: Mutex<Option<(String, String)>>,
     gates: Gates,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
@@ -375,9 +376,12 @@ impl FixtureModels {
         lock(&self.failing).insert(id.into());
     }
 
-    /// The next command fails with `message`.
-    pub fn fail_next(&self, message: &str) {
-        *lock(&self.fail_next) = Some(message.to_string());
+    /// The next call of `command` (a call's first word in [`Self::calls`]:
+    /// `settings`, `set`, `models`, `download`, `retry`, `cancel`,
+    /// `delete`, `select`, `open-folder`, `engine-status`, `open-link`)
+    /// fails with `message`.
+    pub fn fail_next(&self, command: &str, message: &str) {
+        *lock(&self.fail_next) = Some((command.to_string(), message.to_string()));
     }
 
     /// Calls named `name` wait until [`Self::release`]: a command (`select`,
@@ -429,18 +433,25 @@ impl FixtureModels {
         self.send(CoreEvent::SettingsChanged(settings));
     }
 
-    /// Writes down `call`; the next command `fail_next` named fails.
+    /// Writes down `call`; fails when it is the command [`Self::fail_next`]
+    /// named (the call's first word), so a command running at the same
+    /// time (the GPU probe, a list) cannot take another's failure.
     fn record(&self, call: String) -> Result<(), CommandError> {
+        let command = call.split(' ').next().unwrap_or_default().to_owned();
         self.note(call);
-        match lock(&self.fail_next).take() {
-            Some(message) => Err(CommandError::new("fixture_failure", message)),
-            None => Ok(()),
+        let mut fail = lock(&self.fail_next);
+        match fail.take() {
+            Some((named, message)) if named == command => {
+                Err(CommandError::new("fixture_failure", message))
+            }
+            other => {
+                *fail = other;
+                Ok(())
+            }
         }
     }
 
-    /// Writes down `call` of a command that cannot fail (the GPU probe,
-    /// which runs on a thread of its own when the page opens): it leaves
-    /// `fail_next` for the command it was meant for.
+    /// Writes down `call` of a command that cannot fail (the GPU probe).
     fn note(&self, call: String) {
         log::info!("Fixture models engine: {call}");
         if let Some(path) = &self.journal {

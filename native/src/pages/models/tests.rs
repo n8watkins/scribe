@@ -306,7 +306,9 @@ fn cancel_really_stops_the_download_and_leaves_no_model() {
     );
     let view = p.model().view();
     assert!(!row(&view, "tiny.en").can_select);
-    assert_eq!(view.error, "Download for Tiny English was cancelled.");
+    // The user's own Cancel is no error (today's says "was cancelled" in
+    // red; docs/PARITY.md).
+    assert_eq!(view.error, "");
     assert_eq!(view.storage_count, "3 models downloaded");
 }
 
@@ -393,7 +395,7 @@ fn a_refused_save_rolls_back_and_says_why() {
     p.set(Change::Language("de".into()));
     assert_eq!(p.model().settings.language, "de", "shown at once");
     assert!(p.model().saving);
-    page.engine.fail_next("Could not save the settings.");
+    page.engine.fail_next("set", "Could not save the settings.");
     page.engine.release("probe");
     until(&p, "the probe", |m| !m.gpu.probing);
     page.engine.release("set");
@@ -459,6 +461,32 @@ fn the_suggestion_switches_to_small_english() {
     });
     assert!(page.engine.stored().suggestion_dismissed);
     assert!(p.model().view().suggestion.is_none());
+}
+
+#[test]
+fn keeping_the_model_during_a_save_is_saved_after_it() {
+    let page = Page::new();
+    page.engine.set_scene("models", Some("base.en"));
+    let mut settings = page.engine.stored();
+    settings.selected_model_id = Some("base.en".into());
+    page.engine.set_settings(settings);
+    let p = page.open();
+    assert!(p.model().view().suggestion.is_some());
+    page.engine.hold("set");
+    p.set(Change::Gpu(false));
+    assert!(p.model().saving);
+    // "Keep Base English" stays enabled while the save runs.
+    p.dismiss_suggestion();
+    assert!(p.model().view().suggestion.is_none(), "hidden at once");
+    page.engine.release("set");
+    until_true("the dismissal saved", || {
+        page.engine.stored().suggestion_dismissed
+    });
+    p.wait_idle();
+    let m = p.model();
+    assert!(!m.saving && !m.dismiss_waits);
+    assert!(!page.engine.stored().gpu);
+    assert!(m.view().suggestion.is_none());
 }
 
 #[test]

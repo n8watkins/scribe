@@ -82,6 +82,14 @@ pub fn error_text(error: &CommandError) -> String {
     }
 }
 
+/// The download stopped because the user cancelled it: no error to show.
+pub fn is_cancelled(error: &CommandError) -> bool {
+    error.code == "model_download_cancelled"
+}
+
+/// The words of a row's trash button and of the delete dialog's confirm.
+pub const DELETE_LABEL: &str = "Delete model";
+
 /// `isModelDownloaded`: the file is on this device.
 pub fn is_downloaded(status: ModelStatus) -> bool {
     matches!(
@@ -490,6 +498,9 @@ pub struct ModelsModel {
     pub save_error: Option<String>,
     /// A settings save is running (`savingSettings`).
     pub saving: bool,
+    /// The suggestion was dismissed while a save ran: it is hidden now and
+    /// saved when that save answers.
+    pub dismiss_waits: bool,
     pub progress: HashMap<String, ModelDownloadProgress>,
     /// `busyModelId`: a model command is running for this model.
     pub busy: Option<String>,
@@ -512,6 +523,7 @@ impl Default for ModelsModel {
             error: None,
             save_error: None,
             saving: false,
+            dismiss_waits: false,
             progress: HashMap::new(),
             busy: None,
             catalog_open: false,
@@ -595,8 +607,12 @@ impl ModelsModel {
     /// failure says why.
     pub fn ended(&mut self, id: &str, answer: Result<(), CommandError>) {
         self.progress.remove(id);
-        if let Err(error) = answer {
-            self.error = Some(error_text(&error));
+        // The user's own Cancel is no error (today's red "was cancelled"
+        // is not kept; docs/PARITY.md).
+        if let Err(error) = &answer
+            && !is_cancelled(error)
+        {
+            self.error = Some(error_text(error));
         }
         if self.busy.as_deref() == Some(id) {
             self.busy = None;
@@ -646,9 +662,13 @@ impl ModelsModel {
 
     /// A control changed a setting: shown at once, saved after. `None` while
     /// another save runs (today's controls are disabled then) or when
-    /// nothing changes.
+    /// nothing changes. The suggestion's buttons stay enabled during a
+    /// save, so a dismissal then waits for it ([`Self::saved`]) instead.
     pub fn change(&mut self, change: Change) -> Option<Save> {
         if self.saving {
+            if change == Change::DismissSuggestion {
+                self.dismiss_waits = true;
+            }
             return None;
         }
         let next = self.settings.with(&change);
@@ -662,8 +682,13 @@ impl ModelsModel {
     }
 
     /// A save's answer: the stored settings, or the change rolled back and
-    /// the reason shown.
-    pub fn saved(&mut self, save: Save, answer: Result<ModelsSettings, CommandError>) {
+    /// the reason shown. Returns the dismissal that waited for it, to save
+    /// next.
+    pub fn saved(
+        &mut self,
+        save: Save,
+        answer: Result<ModelsSettings, CommandError>,
+    ) -> Option<Save> {
         self.saving = false;
         match answer {
             Ok(stored) => self.settings = stored,
@@ -672,12 +697,16 @@ impl ModelsModel {
                 self.save_error = Some(error_text(&error));
             }
         }
+        if std::mem::take(&mut self.dismiss_waits) {
+            return self.change(Change::DismissSuggestion);
+        }
+        None
     }
 
     // ---- what is drawn ----
 
     fn suggestion(&self) -> Option<Suggestion> {
-        if self.settings.suggestion_dismissed {
+        if self.settings.suggestion_dismissed || self.dismiss_waits {
             return None;
         }
         let from = self.selected_model()?;

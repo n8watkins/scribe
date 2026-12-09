@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use scribe_core::models::ModelStatus;
+use scribe_core::{events::CoreEvent, model_manager::ModelDownloadProgress, models::ModelStatus};
 use scribe_native::{
     nav::Page, pages::models::fixtures::FixtureModels, state::ShellState, window::MainWindow,
 };
@@ -189,12 +189,13 @@ fn the_models_page_works_on_the_fixture_engine() {
     press(&ui, Key::Return);
     pump(&main);
     assert!(more_shown(), "More shows the rest");
-    // The link is gone with its focus: start again from the switch.
-    with_role(&ui, "Keep the speech model loaded", AccessibleRole::Switch)
-        .unwrap()
-        .mock_single_click(PointerEventButton::Left);
+    // The link goes with the click; the focus moves on to the row's switch.
+    press(&ui, " ");
     pump(&main);
-    assert!(engine.stored().keep_whisper_loaded, "the switch by mouse");
+    assert!(
+        engine.stored().keep_whisper_loaded,
+        "after More, the focus is on the switch"
+    );
     // Unload the model after now shows (the model is no longer kept
     // loaded once the engine says so); Tab past it reaches the catalog.
     // Tab: the catalog's toggle; Space opens it.
@@ -250,7 +251,31 @@ fn the_models_page_works_on_the_fixture_engine() {
         Some(true),
         "Cancel works at once"
     );
-    cancel.invoke_accessible_default_action();
+    // The keyboard on Cancel, then the download moves on: the focus stays
+    // on Cancel through its progress, and Space cancels. From the Show
+    // list, Tab passes the three downloaded rows first (Small English Q5_1's
+    // Delete, as its radio is the chosen one; Base English's and Large v3
+    // Turbo's radio and Delete), then Tiny English's Cancel (its radio waits
+    // while it downloads).
+    with_role(&ui, "Show", AccessibleRole::Combobox)
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    press(&ui, Key::Escape);
+    for _ in 0..6 {
+        press(&ui, Key::Tab);
+    }
+    for percent in [20.0, 40.0, 60.0] {
+        state.apply(&CoreEvent::ModelDownloadProgress(ModelDownloadProgress {
+            model_id: "tiny.en".into(),
+            bytes_downloaded: (percent * 1000.0) as u64,
+            total_bytes: Some(100_000),
+            percent: Some(percent),
+            status: ModelStatus::Downloading,
+        }));
+        pump(&main);
+    }
+    assert_eq!(count(&engine, "cancel tiny.en"), 0);
+    press(&ui, " ");
     pump_until(&main, "the cancel", || {
         engine.calls().contains(&"cancel tiny.en".to_string())
     });
@@ -262,7 +287,10 @@ fn the_models_page_works_on_the_fixture_engine() {
         engine.status_of("tiny.en"),
         Some(ModelStatus::NotDownloaded)
     );
-    assert!(says(&ui, "Download for Tiny English was cancelled."));
+    assert!(
+        !says(&ui, "Download for Tiny English was cancelled."),
+        "the user's own Cancel is no error"
+    );
 
     // ---- a download that goes on after the page closes ----
     engine.hold("download tiny.en");
@@ -402,16 +430,45 @@ fn the_models_page_works_on_the_fixture_engine() {
     }
     assert!(tabs > 3, "it took the keyboard to get there ({tabs} tabs)");
 
-    // ---- the language and GPU lists ----
-    // The catalog closes, so the two cards under it come into the window.
+    // ---- the language and GPU lists, by keyboard in today's order ----
+    // The catalog closes (a click, which leaves the focus on its toggle),
+    // so the two cards under it come into the window.
     with_role(&ui, "Browse models", AccessibleRole::Button)
         .unwrap()
-        .invoke_accessible_default_action();
+        .mock_single_click(PointerEventButton::Left);
     pump(&main);
     let language = with_role(&ui, "Language", AccessibleRole::Combobox).expect("Language");
     assert_eq!(language.accessible_value().as_deref(), Some("English"));
-    language.mock_single_click(PointerEventButton::Left);
-    press(&ui, Key::Escape);
+    assert_eq!(
+        with_role(&ui, "Graphics card", AccessibleRole::Combobox)
+            .expect("the card list")
+            .accessible_value()
+            .as_deref(),
+        Some("Automatic")
+    );
+    // Whether `row`'s More is open (its description has the rest).
+    let opened = |row: &str, rest: &str| {
+        ElementHandle::find_by_accessible_label(&ui, row)
+            .filter_map(|e| e.accessible_description())
+            .any(|d| d.contains(rest))
+    };
+    let rows = [
+        ("Language", "Auto-detect and anything but English"),
+        ("Translate to English", "Needs a multilingual model."),
+        (
+            "Use GPU acceleration",
+            "A big speedup for the larger models.",
+        ),
+    ];
+    for (row, rest) in rows {
+        assert!(!opened(row, rest), "{row}'s More starts closed");
+    }
+    // From the toggle, Tab by Tab: the Language list (Down picks the next
+    // language), the Translate switch (Space), the GPU switch, the card list
+    // (Down picks the first card). The three one-line "More" links are not
+    // Tab stops: the kit's `FlowText` draws a one-line paragraph's link in a
+    // box the focus chain and the search skip (left to the kit, docs/PARITY.md).
+    press(&ui, Key::Tab);
     press(&ui, Key::DownArrow);
     pump(&main);
     assert!(
@@ -419,21 +476,34 @@ fn the_models_page_works_on_the_fixture_engine() {
             .calls()
             .iter()
             .any(|c| c.starts_with("set language=")),
-        "{:?}",
+        "Tab reaches the Language list: {:?}",
         engine.calls()
     );
-    let device = with_role(&ui, "Graphics card", AccessibleRole::Combobox).expect("the card list");
-    assert_eq!(device.accessible_value().as_deref(), Some("Automatic"));
-    device.mock_single_click(PointerEventButton::Left);
-    press(&ui, Key::Escape);
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    pump(&main);
+    assert!(
+        engine.stored().translate,
+        "Tab reaches Translate to English"
+    );
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
     press(&ui, Key::DownArrow);
     pump(&main);
-    assert_eq!(engine.stored().gpu_device, Some(0));
+    assert_eq!(
+        engine.stored().gpu_device,
+        Some(0),
+        "Tab reaches the Graphics card list"
+    );
+    assert!(engine.stored().gpu, "Tab passed the GPU switch untouched");
+    for (row, rest) in rows {
+        assert!(!opened(row, rest), "{row}'s More stays closed");
+    }
 
     // ---- a refused save rolls back and says why ----
     let gpu = with_role(&ui, "Use GPU acceleration", AccessibleRole::Switch).expect("GPU");
     assert_eq!(gpu.accessible_checked(), Some(true));
-    engine.fail_next("Could not save the settings.");
+    engine.fail_next("set", "Could not save the settings.");
     gpu.invoke_accessible_default_action();
     pump(&main);
     assert_eq!(

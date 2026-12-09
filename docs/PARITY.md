@@ -250,7 +250,10 @@ Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/mo
 | A row the keyboard reaches below the catalog's 320 px box scrolls into view | Done: Slint scrolls a focused control into view, as the browser does | headless |
 | Download: the row shows "Downloading", a progress bar and Cancel at once | Done | unit, headless, pictures (`downloading`, native only) |
 | Cancel while the page's own download runs | Different: Cancel works at once. Today's Cancel stays disabled for the whole download the page itself started (the page's busy flag is held until the download's promise ends), so only a download started elsewhere can be cancelled; a fault of today's page | unit, headless |
-| Cancel really stops the download; the half-downloaded file is never offered | Same as today's (`model_manager`: the `.part` file is renamed only after the size and checksum check); the row is back to Download with "Download for X was cancelled." | unit, headless |
+| Cancel really stops the download; the half-downloaded file is never offered | Same as today's (`model_manager`: the `.part` file is renamed only after the size and checksum check); the row is back to Download | unit, headless |
+| The user's own Cancel | Different: no error. Today's shows "Download for X was cancelled." in red, as if something went wrong | unit, headless |
+| The keyboard's focus during a download | Done: the rows are updated in place, so a focused Cancel keeps the focus through every progress event | headless |
+| A download still running when Scribe quits | Different: quitting cancels it and waits up to 2 s, so its `.part` file is removed and its row reads "not downloaded" at the next start. Today's leaves the `.part` file and a "downloading" record behind (the next Cancel or Retry clears it) | unit (`scribe-core`) |
 | A download that fails: "Failed", Retry, and today's words for the error (`model_checksum_mismatch`, `model_download_failed`) | Done | unit, headless |
 | After a download that failed or was cancelled, the row as it now is | Different: the list is read again after every command, so the row is back at once. Today's row keeps "Downloading" (its progress entry stays) until Refresh | unit, headless |
 | A download goes on when the page closes, and when the window closes to the tray | Done: its thread holds the engine; a page opened meanwhile lists it as downloading and follows its progress | unit, headless |
@@ -262,10 +265,12 @@ Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/mo
 | Parakeet in use: "Detected" and the 25 languages behind More, no language list or translate switch | Done | unit, pictures (`parakeet`, native only: today's mock has no Parakeet) |
 | "GPU acceleration": Detecting, GPU or CPU in the heading; the switch with More; the detected cards; the card list when there is more than one, off with "Off because Use GPU acceleration is off." while the switch is off | Done: the probe runs on a thread of its own when the page opens | unit, headless, pictures |
 | The settings wait while a save runs | Done | unit |
+| "Keep ..." on the suggestion while a save runs | Done: the suggestion goes at once and the dismissal is saved when the running save answers (its buttons stay enabled during a save, as today's) | unit |
 | A refused save puts the old value back and shows the error line with Refresh until the next save | Done | unit, headless, pictures (`error`) |
 | The error line's place | Different: on the page, above the cards, as General's | pictures (`error`) |
-| More | Different: the link is named "More", as today's; once opened it is gone, and with it the keyboard's focus (the browser goes on from where it was; the native window starts the Tab order again) | headless |
-| Tab through the page in order, focus scrolled into view | Done for the order through the Models card and into the catalog; the order through Language and GPU acceleration, and the page's own scrolling to a focused control, are not checked | headless |
+| More | Different: the link is named "More", as today's; once opened it is gone, and the focus moves to the row's control (today's browser goes on from where the link was). Parakeet's Language row has no control: there the focus is lost | headless |
+| Tab through the page in order, focus scrolled into view | Done: through the Models card, into the catalog, and through Language (the list, Translate's switch) and GPU acceleration (the switch, the card list); a focused control scrolls into view | headless |
+| "More" after a one-line description (Language, Translate to English, Use GPU acceleration) | Not yet: the mouse opens it, but the keyboard and a screen reader skip it. The kit's `FlowText` puts a one-line paragraph's link in a box the focus chain and the accessibility search pass over (a multi-line one, as Keep loaded's, works); a kit fix | headless |
 | Each setting found by the settings search | Opens the page and says the setting, but does not scroll to it or flash it | not checked |
 
 ## Known gaps

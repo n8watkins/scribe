@@ -16,7 +16,7 @@
 // frame's 10 px gutter; the catalog scrolls inside its own 320 px box
 // (`.model-scroll`).
 import {
-    Theme, IconName, Icon, Label, WrapLabel, Card, SectionHeading, SettingRow, Toggle, Radio,
+    Theme, IconName, Icon, Label, WrapLabel, SpokenLabel, Card, SectionHeading, SettingRow, Toggle, Radio,
     InlineNotice, NoticeKind, Button, ButtonKind, IconButton, LinkButton, Badge, BadgeKind,
     DropDown, ProgressBar, ScrollArea, Pressable, FocusRing,
 } from "../kit/kit.slint";
@@ -94,6 +94,9 @@ export global ModelsData {
     in property <bool> show-filter;
     in-out property <int> filter-index;
     in property <[ModelsRow]> rows;
+    // A row's trash button, and the delete dialog's confirm (one name,
+    // `model::DELETE_LABEL`).
+    in property <string> delete-label;
     // Language.
     in property <bool> parakeet;
     in property <ModelsMore> parakeet-text;
@@ -144,15 +147,19 @@ global Pills {
 }
 
 // A `.settings-row` whose description ends with "More": the link, then
-// the words behind it in place of the link once clicked.
+// the words behind it in place of the link once clicked. The link goes
+// away with the click, so `opened-more` hands the focus on (to the row's
+// control) instead of leaving it nowhere.
 component MoreRow inherits SettingRow {
     in property <ModelsMore> words;
     property <bool> opened;
+    callback opened-more();
     description: root.opened || root.words.more == "" ? root.words.text + (root.words.more == "" ? "" : " " + root.words.more) : root.words.text;
     description-words: root.opened || root.words.more == "" ? [] : root.words.split;
     more: root.opened || root.words.more == "" ? "" : "More";
     more-clicked => {
         root.opened = true;
+        root.opened-more();
     }
 }
 
@@ -260,7 +267,8 @@ component ModelRowItem {
                 label: "Use " + root.item.name;
                 chosen => {
                     ModelsData.select(root.item.id);
-                }            }
+                }
+            }
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -340,7 +348,8 @@ component ModelRowItem {
                     line-height: 1.35;
                     clicked => {
                         ModelsData.license(root.item.id);
-                    }                }
+                    }
+                }
             }
             if root.item.downloading: ProgressBar {
                 progress: root.item.progress;
@@ -378,7 +387,8 @@ component ModelRowItem {
                     enabled: !root.item.busy;
                     clicked => {
                         ModelsData.download(root.item.id);
-                    }                }
+                    }
+                }
             }
             if root.item.show-retry: VerticalLayout {
                 alignment: center;
@@ -389,7 +399,8 @@ component ModelRowItem {
                     enabled: !root.item.busy;
                     clicked => {
                         ModelsData.retry(root.item.id);
-                    }                }
+                    }
+                }
             }
             if root.item.show-cancel: VerticalLayout {
                 alignment: center;
@@ -400,19 +411,21 @@ component ModelRowItem {
                     enabled: !root.item.busy;
                     clicked => {
                         ModelsData.cancel(root.item.id);
-                    }                }
+                    }
+                }
             }
             if root.item.show-delete: VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: IconName.trash;
-                    label: "Delete model";
+                    label: ModelsData.delete-label;
                     danger: true;
                     tip-leftward: true;
                     enabled: !root.item.busy && !root.item.downloading;
                     clicked => {
                         ModelsData.delete(root.item.id);
-                    }                }
+                    }
+                }
             }
         }
     }
@@ -530,12 +543,10 @@ component ModelsCard inherits Card {
             padding-bottom: 7px + Theme.hairline;
             padding-left: 9px + Theme.hairline;
             padding-right: 9px + Theme.hairline;
-            WrapLabel {
+            SpokenLabel {
                 text: "You're dictating. A model you pick now is used from your next dictation, and loads in the background when this one is done.";
                 font-size: Theme.text-small;
                 color: Theme.p.text-secondary;
-                accessible-role: text;
-                accessible-label: self.text;
             }
         }
     }
@@ -560,7 +571,10 @@ component ModelsCard inherits Card {
         compact: root.compact;
         label: "Keep the speech model loaded";
         words: ModelsData.keep-caveat;
-        Toggle {
+        opened-more => {
+            keep.focus();
+        }
+        keep := Toggle {
             label: "Keep the speech model loaded";
             checked <=> ModelsData.keep-on;
             enabled: ModelsData.keep-enabled;
@@ -660,11 +674,9 @@ component CatalogCard inherits Card {
     CatalogToggle { }
     if ModelsData.catalog-open: VerticalLayout {
         spacing: 0px;
-        WrapLabel {
+        SpokenLabel {
             text: "Downloads go to Scribe's models folder on this computer and work offline after that.";
             color: Theme.p.text-muted;
-            accessible-role: text;
-            accessible-label: self.text;
         }
         if ModelsData.loading: InlineNotice {
             kind: NoticeKind.pending;
@@ -745,7 +757,10 @@ component LanguageCard inherits Card {
         compact: root.compact;
         label: "Language";
         words: ModelsData.language-text;
-        DropDown {
+        opened-more => {
+            language.focus();
+        }
+        language := DropDown {
             label: "Language";
             options: ModelsData.language-options;
             current <=> ModelsData.language-index;
@@ -759,7 +774,10 @@ component LanguageCard inherits Card {
         compact: root.compact;
         label: "Translate to English";
         words: ModelsData.translate-text;
-        Toggle {
+        opened-more => {
+            translate.focus();
+        }
+        translate := Toggle {
             label: "Translate to English";
             checked <=> ModelsData.translate;
             enabled: !ModelsData.saving;
@@ -768,11 +786,9 @@ component LanguageCard inherits Card {
             }
         }
     }
-    if !ModelsData.parakeet && ModelsData.multilingual-notice: WrapLabel {
+    if !ModelsData.parakeet && ModelsData.multilingual-notice: SpokenLabel {
         text: "Your model only understands English, so this won't take effect. Pick a multilingual one above, such as Small (Multilingual).";
         color: Theme.p.text-muted;
-        accessible-role: text;
-        accessible-label: self.text;
     }
 }
 
@@ -802,7 +818,10 @@ component GpuCard inherits Card {
         compact: root.compact;
         label: "Use GPU acceleration";
         words: ModelsData.gpu-text;
-        Toggle {
+        opened-more => {
+            gpu.focus();
+        }
+        gpu := Toggle {
             label: "Use GPU acceleration";
             checked <=> ModelsData.gpu-on;
             enabled: !ModelsData.saving;
@@ -844,13 +863,11 @@ component GpuCard inherits Card {
                 ModelsData.gpu-device-chosen(index);
             }
         }
-        if !ModelsData.gpu-on: WrapLabel {
+        if !ModelsData.gpu-on: SpokenLabel {
             text: "Off because Use GPU acceleration is off.";
             font-size: Theme.text-button;
             line-height: 1.35;
             color: Theme.p.warning;
-            accessible-role: text;
-            accessible-label: self.text;
         }
     }
 }

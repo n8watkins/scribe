@@ -214,7 +214,7 @@ fn draw_all() -> Vec<(String, Picture)> {
                     ui.global::<ModelsData>().invoke_delete("base.en".into());
                 }
                 "error" => {
-                    engine.fail_next("Could not save the settings.");
+                    engine.fail_next("set", "Could not save the settings.");
                     page.set(Change::Translate(true));
                 }
                 _ => {}
