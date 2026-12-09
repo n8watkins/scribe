@@ -101,9 +101,27 @@ where
     R: FnOnce() -> Result<AppSettings, CommandError>,
     C: FnOnce(&AppSettings, AppSettings) -> Result<AppSettings, CommandError>,
 {
+    patch_locked_with(writes, |_| Ok(patch.clone()), read, commit)
+}
+
+/// [`patch_locked`] with the patch made from the stored settings, under the
+/// write lock: a change to one part of a setting (one of the custom theme's
+/// five colors) keeps what another window stored in the rest of it, even
+/// when that window saved a moment before.
+pub fn patch_locked_with<M, R, C>(
+    writes: &Mutex<()>,
+    make: M,
+    read: R,
+    commit: C,
+) -> Result<AppSettings, CommandError>
+where
+    M: FnOnce(&AppSettings) -> Result<Map<String, Value>, CommandError>,
+    R: FnOnce() -> Result<AppSettings, CommandError>,
+    C: FnOnce(&AppSettings, AppSettings) -> Result<AppSettings, CommandError>,
+{
     let _guard = lock(writes);
     let previous = read()?;
-    let next = merge_patch(&previous, patch)?;
+    let next = merge_patch(&previous, &make(&previous)?)?;
     if next == previous {
         return Ok(previous);
     }
@@ -117,10 +135,20 @@ pub fn patch_settings_now(
     core: &Core,
     patch: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<AppSettings, CommandError> {
+    patch_settings_now_with(core, |_| Ok(patch.clone()))
+}
+
+/// [`patch_settings_now`] with the patch made from the stored settings under
+/// the write lock ([`patch_locked_with`]). Blocks; call it off the main
+/// thread.
+pub fn patch_settings_now_with(
+    core: &Core,
+    make: impl FnOnce(&AppSettings) -> Result<Map<String, Value>, CommandError>,
+) -> Result<AppSettings, CommandError> {
     let state = core.backend();
-    patch_locked(
+    patch_locked_with(
         state.settings_writes(),
-        patch,
+        make,
         || state.db()?.get_settings(),
         |previous, next| apply_settings_change(core, previous, next),
     )
@@ -1052,6 +1080,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result, current);
+    }
+
+    /// A patch made from the stored settings sees what was stored before it,
+    /// so one custom color changed keeps the other four as stored.
+    #[test]
+    fn a_patch_made_from_the_stored_settings_keeps_the_rest() {
+        let writes = Mutex::new(());
+        let mut stored = AppSettings::default();
+        stored.custom_theme.accent = "#00ff00".into();
+        let next = patch_locked_with(
+            &writes,
+            |previous| {
+                let mut custom = previous.custom_theme.clone();
+                custom.background = "#101010".into();
+                Ok(patch(json!({ "customTheme": custom })))
+            },
+            || Ok(stored.clone()),
+            |_, next| Ok(next),
+        )
+        .unwrap();
+        assert_eq!(next.custom_theme.background, "#101010");
+        assert_eq!(next.custom_theme.accent, "#00ff00");
+        // A patch that cannot be made saves nothing.
+        let error = patch_locked_with(
+            &writes,
+            |_| Err(CommandError::new("bad", "no")),
+            || Ok(stored.clone()),
+            |_, _| panic!("nothing is saved"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "bad");
     }
 
     #[test]

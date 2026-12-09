@@ -11,6 +11,7 @@ use scribe_core::error::CommandError;
 use serde_json::{Map, Value};
 
 use super::engine::{After, Change, DictationSettings, Method};
+use crate::pages::settings_sync::SettingsSync;
 
 /// Today's `formatHotkey`: the parts joined with spaces around `+`, the
 /// backquote key named as the tilde it is labeled with.
@@ -82,6 +83,9 @@ pub struct DictationModel {
     /// today's `saveError` does (Refresh reads the settings again and
     /// keeps it).
     pub error: Option<String>,
+    /// The engine's events against this page's own answers and reads
+    /// (`pages::settings_sync`).
+    sync: SettingsSync<DictationSettings>,
 }
 
 /// What a change asks of the engine.
@@ -139,27 +143,50 @@ impl DictationModel {
         let before = std::mem::replace(&mut self.settings, next);
         self.error = None;
         self.saving = true;
+        self.sync.save_started();
         Some(Save { patch, before })
     }
 
-    /// The save's answer: the stored settings, or the refusal.
+    /// The save's answer: the stored settings, or the refusal. The last
+    /// event heard while it ran is newer than the answer and is shown in
+    /// its place; a refusal with no event puts the fields back.
     pub fn saved(&mut self, save: Save, answer: Result<DictationSettings, CommandError>) {
         self.saving = false;
-        match answer {
-            Ok(stored) => self.settings = stored,
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
-                self.settings = save.before;
                 self.error = Some(error_text(&error));
+                None
             }
+        };
+        self.settings = self.sync.answered(stored).unwrap_or(save.before);
+    }
+
+    /// The stored settings changed (this page's save, the Hotkeys page's
+    /// Paste last transcript, the tray, another window): shown, or kept
+    /// for the running save's answer.
+    pub fn follow(&mut self, settings: DictationSettings) {
+        if let Some(settings) = self.sync.event(settings, self.saving) {
+            self.settings = settings;
         }
     }
 
-    /// The stored settings changed elsewhere (the Hotkeys page's Paste
-    /// last transcript, another window). A save that is running wins: its
-    /// answer comes next.
-    pub fn follow(&mut self, settings: DictationSettings) {
-        if !self.saving {
+    /// The number a read of the settings is asked with (see `loaded`).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read asked for when `heard` was `asked`: shown unless an event
+    /// came since or a save runs (`pages::settings_sync`).
+    pub fn loaded(&mut self, settings: DictationSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving) {
             self.settings = settings;
         }
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while it ran, it was refused and no event came).
+    pub fn read_again(&mut self) -> bool {
+        !self.saving && self.sync.read_again()
     }
 }

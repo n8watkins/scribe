@@ -158,6 +158,8 @@ fn dev_build_error() -> CommandError {
 }
 
 /// Off unless a test asks for it ([`let_debug_builds_reach_the_host`]).
+/// Compiled only with the test-only `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
 static DEBUG_BUILDS_REACH_THE_HOST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -165,14 +167,28 @@ static DEBUG_BUILDS_REACH_THE_HOST: std::sync::atomic::AtomicBool =
 /// [`apply`] in a debug build go on to the host (its rules, then
 /// `Host::set_launch_at_login`) instead of refusing with
 /// `autostart_dev_build`, so a test can prove which path a switch takes.
-/// For the rest of the test process; nothing outside tests calls it.
+/// For the rest of the test process. Compiled only with the test-only
+/// `test-hooks` feature, which no shipped build turns on.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn let_debug_builds_reach_the_host() {
     DEBUG_BUILDS_REACH_THE_HOST.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Whether a test let this debug build reach the host.
+#[cfg(feature = "test-hooks")]
+fn debug_builds_reach_the_host() -> bool {
+    DEBUG_BUILDS_REACH_THE_HOST.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Without the `test-hooks` feature no test can let a debug build through.
+#[cfg(not(feature = "test-hooks"))]
+fn debug_builds_reach_the_host() -> bool {
+    false
+}
+
 fn refuses_as_dev_build() -> bool {
-    cfg!(debug_assertions) && !DEBUG_BUILDS_REACH_THE_HOST.load(std::sync::atomic::Ordering::SeqCst)
+    cfg!(debug_assertions) && !(cfg!(feature = "test-hooks") && debug_builds_reach_the_host())
 }
 
 /// Writes or removes the entry for the setting the user just chose in Scribe

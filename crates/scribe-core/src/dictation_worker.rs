@@ -672,6 +672,31 @@ pub async fn request(core: Core, command: DictationCommand) -> Result<Outcome, C
     result.await
 }
 
+/// Pastes the Last Transcript Buffer on the worker, so it never pastes over
+/// a dictation that is being output (`paste_last_transcript`). Waits as
+/// [`request`] does.
+pub async fn paste_last(core: Core) -> Result<OutputResult, CommandError> {
+    pasted(request(core, DictationCommand::PasteLast).await?)
+}
+
+/// [`paste_last`] for a caller that waits on a thread of its own (the
+/// native Home page's Insert).
+pub fn paste_last_blocking(core: &Core) -> Result<OutputResult, CommandError> {
+    pasted(core.dictation_worker().call(DictationCommand::PasteLast)?)
+}
+
+/// What a paste-last command's outcome tells its caller: a paste, or that
+/// it was not admitted (a dictation was busy).
+fn pasted(outcome: Outcome) -> Result<OutputResult, CommandError> {
+    match outcome {
+        Outcome::Output(result) => Ok(result),
+        _ => Err(CommandError::new(
+            "paste_failed",
+            "The last transcript could not be pasted.",
+        )),
+    }
+}
+
 /// Production side effects: the real audio, transcription, and output paths.
 struct AppExecutor {
     core: Core,
@@ -836,6 +861,15 @@ mod tests {
             DictationCommand::FinishDisconnected { .. } => "disconnected",
             DictationCommand::FinishSilent { .. } => "silent",
             DictationCommand::TranscribeNothingHeard => "transcribe-nothing-heard",
+        }
+    }
+
+    #[test]
+    fn a_paste_last_that_did_not_paste_says_so() {
+        for outcome in [Outcome::Skipped, Outcome::Done] {
+            let error = pasted(outcome).unwrap_err();
+            assert_eq!(error.code, "paste_failed");
+            assert_eq!(error.message, "The last transcript could not be pasted.");
         }
     }
 

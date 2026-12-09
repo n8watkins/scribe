@@ -10,10 +10,20 @@
 //! - the sign-in entry (`autostart::reconcile_at_launch`), which only the
 //!   installed copy keeps (`host::sign_in_for_this_copy`);
 //! - the updater (`updates::spawn`, the start counter and safe mode);
-//! - the pre-rebrand data migration, which reads the real data folder;
+//!   `main.rs` runs those around this, the updater's network and setups only
+//!   with `--updates`;
 //! - the global hotkeys, unless the shell was started with `--hotkeys`.
+//!
+//! The pre-rebrand data migration (`scribe_core::rebrand`) and the clean-up
+//! that then deletes the old folder (`data_hygiene::repair_rebrand_paths`)
+//! run only with `--updates` ([`StartOptions::pre_rebrand_migration`]), so
+//! no copy deletes a folder by default. They look for the old folder next to
+//! this copy's data folder, which before the switch is inside the folder the
+//! shell was given (`data_folder` refuses one that holds a real pre-rebrand
+//! folder), and their log lines name the folders by kind, never by path.
 #![forbid(unsafe_code)]
 
+use std::path::Path;
 use std::sync::Arc;
 
 use scribe_core::{
@@ -28,6 +38,7 @@ use scribe_core::{
     host::Host,
     hotkeys,
     note_sync::NoteSyncWorker,
+    rebrand::{self, LogPaths},
     replacements_file::{self, ReplacementStore},
     settings::HotkeySettings,
     speech_engine, state_server, status_file,
@@ -52,11 +63,25 @@ fn failed(what: &str, error: impl std::fmt::Display) -> StartError {
     StartError(format!("{what}: {error}"))
 }
 
+/// What a start may do beyond building the engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// Carry a pre-rebrand folder's data forward and let the clean-up
+    /// thread delete that folder once nothing points into it: `--updates`
+    /// (off by default, like everything that replaces or deletes files).
+    pub pre_rebrand_migration: bool,
+}
+
+/// [`start_with`] with every option off.
+pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
+    start_with(host, StartOptions::default())
+}
+
 /// Builds the engine on `host` and returns it running: the database open,
 /// the workers started, the dictation-state server up when it can be, the
 /// status file saying Idle. The caller owns the exit: it must call
 /// `Core::shutdown` once on its way out.
-pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
+pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, StartError> {
     let dyn_host: Arc<dyn Host> = host.clone();
     // The test-only audio input in place of the microphone, for the hands-off
     // dictation run on a CI runner (`scripts/dictation.ps1`): compiled in
@@ -71,6 +96,18 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     let audio_temp_dir = cache_dir.join("recordings");
     std::fs::create_dir_all(&data_dir).map_err(|e| failed("The data folder", e))?;
     std::fs::create_dir_all(&audio_temp_dir).map_err(|e| failed("The recordings folder", e))?;
+    // Carry forward a pre-rebrand install's data, as the Tauri setup does,
+    // before the database opens. Best-effort; never blocks the start. Only
+    // with `--updates`: its clean-up deletes the old folder.
+    let identifier = host.flavor().identifier();
+    let pre_rebrand_dir = rebrand::pre_rebrand_data_dir(identifier, &data_dir);
+    if options.pre_rebrand_migration {
+        rebrand::migrate_pre_rebrand_data_logged(identifier, &data_dir, LogPaths::ByKind);
+    } else if pre_rebrand_dir.as_deref().is_some_and(Path::is_dir) {
+        log::info!(
+            "A pre-rebrand data folder is here; carrying it forward is off in this copy (start it with --updates)"
+        );
+    }
 
     let db = Database::open(data_dir.join("scribe.sqlite3"))
         .map_err(|e| failed("The database", e.message))?;
@@ -141,12 +178,19 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     data_hygiene::sweep_nothing_heard(&backend);
     {
         let cleanup_backend = backend.clone();
+        // Without the migration the repair is never given the old folder,
+        // so it neither rewrites the database's paths nor deletes it.
+        let pre_rebrand_dir = pre_rebrand_dir.filter(|_| options.pre_rebrand_migration);
+        let migration_complete = rebrand::migration_complete(&data_dir);
         std::thread::Builder::new()
             .name("data-cleanup".into())
             .spawn(move || {
-                // No pre-rebrand folder: that migration reads the installed
-                // app's data, which this copy never touches.
-                data_hygiene::run_startup_maintenance(&cleanup_backend, None, true)
+                data_hygiene::run_startup_maintenance_logged(
+                    &cleanup_backend,
+                    pre_rebrand_dir,
+                    migration_complete,
+                    LogPaths::ByKind,
+                )
             })
             .map_err(|e| failed("The clean-up thread", e))?;
     }

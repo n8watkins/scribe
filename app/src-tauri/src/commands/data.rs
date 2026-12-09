@@ -56,9 +56,7 @@ pub async fn get_last_transcript(
 #[tauri::command]
 pub async fn clear_last_transcript(core: State<'_, Core>) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        state.set_unsaved_last_transcript(None);
-        state.db()?.clear_last_transcript()
+        data_hygiene::clear_last_transcript(core.backend())
     })
     .await
 }

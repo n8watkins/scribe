@@ -17,6 +17,16 @@ pub struct Args {
     /// `--hotkeys`: register the global hotkeys. Off unless asked for, so a
     /// test copy never takes or answers the keys of an installed Scribe.
     pub hotkeys: bool,
+    /// `--updates`: the updater acts on this computer, as the Tauri app's
+    /// does: the launch check (which installs a newer version when
+    /// "Install updates automatically" is on) and the check every six
+    /// hours, safe mode after two failed starts in a row, the Updates
+    /// card's Install, and starting an update's setup at exit; also the
+    /// pre-rebrand migration, whose clean-up deletes the old folder. Off
+    /// unless asked for (turned on at the switch), so a test copy never runs
+    /// a real signed setup over the installed Scribe or deletes a folder. The start counter itself always runs: it is a file
+    /// in this copy's cache folder.
+    pub updates: bool,
     /// `--exit-after-ms <n>`: quit through the usual exit path after this
     /// long. For checks that start the shell with nobody at the keyboard.
     pub exit_after_ms: Option<u64>,
@@ -56,6 +66,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
             parsed.data_dir = Some(OsString::from(value));
         } else if text == "--hotkeys" {
             parsed.hotkeys = true;
+        } else if text == "--updates" {
+            parsed.updates = true;
         } else if text == "--proof-screen" {
             parsed.proof_screen = true;
         } else if text == "--frame-proof" {
@@ -149,6 +161,15 @@ mod tests {
     fn hotkeys_are_off_unless_asked_for() {
         assert!(!parse_line("scribe-native --data-dir /tmp/a").hotkeys);
         assert!(parse_line("scribe-native --hotkeys --data-dir /tmp/a").hotkeys);
+    }
+
+    #[test]
+    fn updates_are_off_unless_asked_for() {
+        assert!(!parse_line("scribe-native --data-dir /tmp/a --hotkeys").updates);
+        let args = parse_line("scribe-native --updates --data-dir /tmp/a toggle");
+        assert!(args.updates && !args.hotkeys);
+        // The flag is the shell's own, not a remote command.
+        assert_eq!(args.rest, ["scribe-native", "toggle"]);
     }
 
     #[test]

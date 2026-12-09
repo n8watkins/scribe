@@ -11,6 +11,7 @@ use scribe_core::import::{ImportReport, TranscriptImportPreview};
 use super::engine::{
     Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, Retention,
 };
+use crate::pages::settings_sync::SettingsSync;
 
 /// Today's `commandErrorMessage` for these commands.
 pub fn error_text(error: &CommandError) -> String {
@@ -109,6 +110,9 @@ pub struct YourDataModel {
     /// How many times each folder's path went to the clipboard, in
     /// [`Folder::ALL`]'s order: each new one shows the copy button's check.
     pub copies: [u32; 4],
+    /// The settings events heard (`pages::settings_sync`): an older answer
+    /// or read does not undo another window's save.
+    sync: SettingsSync<DataSettings>,
 }
 
 /// What a setting change asks of the engine, if anything.
@@ -149,25 +153,56 @@ impl YourDataModel {
         }
         self.error = None;
         self.saving = true;
+        self.sync.save_started();
         self.settings = after;
         Some(Save { change, before })
     }
 
-    /// The save's answer: the stored settings, or the refusal.
+    /// The save's answer: the stored settings, or the refusal. The last
+    /// settings event heard while it ran is shown in place of the answer,
+    /// as it is never older (`pages::settings_sync`).
     pub fn saved(&mut self, save: Save, answer: Result<DataSettings, CommandError>) {
         self.saving = false;
-        match answer {
-            Ok(stored) => self.settings = stored,
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 self.settings = save.before;
                 self.error = Some(error_text(&error));
+                None
             }
+        };
+        if let Some(settings) = self.sync.answered(stored) {
+            self.settings = settings;
         }
     }
 
-    /// The stored settings changed elsewhere. A save that is running wins.
+    /// The engine announced the stored settings (another window, a save of
+    /// this page). A save that is running keeps showing its change; the
+    /// event is kept for its answer.
     pub fn follow(&mut self, settings: DataSettings) {
-        if !self.saving {
+        if let Some(settings) = self.sync.event(settings, self.saving) {
+            self.settings = settings;
+        }
+    }
+
+    /// The number a read of the settings is asked with (see `loaded`).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while it ran, it was refused and no event came,
+    /// `pages::settings_sync`).
+    pub fn read_again(&mut self) -> bool {
+        !self.saving && self.sync.read_again()
+    }
+
+    /// A read of the stored settings (the page opened, Refresh, the reload
+    /// after a clear or a restore), asked for when [`Self::heard`] was
+    /// `asked`: an event heard since is newer and stays; so does a running
+    /// save.
+    pub fn loaded(&mut self, settings: DataSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving) {
             self.settings = settings;
         }
     }

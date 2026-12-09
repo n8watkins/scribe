@@ -44,6 +44,10 @@ path = "src/main.rs"
 # hands-off dictation run on a CI runner (scripts/dictation.ps1). As in the
 # Tauri app, no build anybody runs turns it on.
 e2e-audio = ["scribe-core/e2e-audio"]
+# Test only, as in the Tauri app: the updater reads a feed on the runner and
+# a start can be made to fail on purpose (`updates::test_fail_start`), for
+# testing safe mode. No build anybody runs turns it on.
+test-updates = ["scribe-core/test-updates"]
 # The bundled fonts of the update screens' golden pictures (Stage 5). Only
 # the tests turn it on, through the dev-dependency below.
 update-pictures = []
@@ -67,6 +71,9 @@ chrono = "0.4"
 # and the WAV reader the engine uses, at its versions.
 cpal = "0.15"
 hound = "3.5"
+# The Microphone page's test clip, which the engine hands over in base64
+# (`get_test_clip_audio`); the engine's version.
+base64 = "0.22"
 # History's combine preview Copy, an ordinary clipboard write, as the web
 # view's `navigator.clipboard`; the engine's clipboard library.
 arboard = "3.4"
@@ -113,15 +120,19 @@ windows-sys = { version = "0.61", features = [
 tray-icon = { version = "=0.27.0", default-features = false }
 # The tray icon's picture, the app's own 32 px icon (the gallery's version).
 png = "0.18.1"
-# Your data's save and open dialogs (export, restore), as the Tauri app's
-# data commands show them: the same library and version, without its
-# portal and GTK pieces.
+# Your data's save and open dialogs (export, restore) and Words' Import file
+# (src/pages/words/engine.rs), as the Tauri app's data commands show them:
+# the same library and version, without its portal and GTK pieces.
 rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]
 # This crate with the pictures' fonts, for its own tests only (a build
 # nobody runs tests with never has them).
 scribe-native = { path = ".", features = ["update-pictures", "toast-fixtures"] }
+# The engine's test hooks (`autostart::let_debug_builds_reach_the_host`, for
+# tests/tray.rs), for this crate's tests only: the shell built to run has
+# them off.
+scribe-core = { path = "../crates/scribe-core", features = ["test-hooks"] }
 tempfile = "3"
 serde_json = "1"
 # Key names for the host's hotkey tests (the engine's version).
@@ -130,6 +141,9 @@ global-hotkey = "0.8"
 png = "0.18.1"
 # The window test runs on Slint's headless platform.
 i-slint-backend-testing = "=1.19.1"
+# A test makes the engine's database refuse a step (tests/settings_events.rs);
+# the engine's version.
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

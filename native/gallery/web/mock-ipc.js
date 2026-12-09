@@ -45,6 +45,7 @@
     recordingMode: "both",
     minRecordingMs: 300,
     maxRecordingMs: 600000,
+    recordingCeilingMs: 1800000,
     silenceTrimEnabled: true,
     silenceAutoStopEnabled: true,
     silenceAutoStopMs: 60000,
@@ -52,7 +53,8 @@
     segmentPauseEnabled: true,
     segmentPauseMs: 3000,
     segmentMaxMs: 25000,
-    selectedMicId: null,
+    // The Microphone page's scenes: a saved device, which may be gone.
+    selectedMicId: S.selectedMicId ?? null,
     selectedModelId: "small.en-q5_1",
     language: "en",
     translateToEnglish: false,
@@ -271,7 +273,13 @@
     get_basic_stats: () => stats,
     refresh_basic_stats: () => stats,
     list_models: () => models,
-    list_microphones: () => mics,
+    // `micsFail`: the devices cannot be listed (the native fixture's
+    // `failing` scene); `holdRecord`: a test clip that keeps recording.
+    list_microphones: () => {
+      if (S.micsFail) throw { code: "microphone_unavailable_list", message: S.micsFail };
+      return mics;
+    },
+    ...(S.holdRecord ? { record_test_clip: () => new Promise(() => {}) } : {}),
     get_data_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe",
     get_logs_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\logs",
     get_failed_recordings_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\failed-recordings",
@@ -299,7 +307,10 @@
     dismiss_whats_new: () => null,
     collect_diagnostics: () => "Scribe diagnostics\nApp: Scribe 0.8.0 (com.natkins.scribe)\n",
     "plugin:app|version": () => "0.8.0",
-    "plugin:app|name": () => "Scribe",
+    "plugin:app|name": () => S.appName || "Scribe",
+    // The Developer page's "Outer window": the window's device pixels.
+    "plugin:window|outer_size": () => ({ width: Math.round(window.innerWidth * window.devicePixelRatio), height: Math.round(window.innerHeight * window.devicePixelRatio) }),
+    load_production_hotkey_defaults: () => ({ bindings, noteChordActive: true, holdReleaseVerificationRequired: false }),
     "plugin:app|tauri_version": () => "2.9.0",
     "plugin:updater|check": () =>
       S.update
