@@ -66,6 +66,7 @@ use crate::pages::{
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
+use crate::toasts::{Toasts, engine::CoreToasts};
 use crate::ui::{
     CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName, NavEntry, NavGroup,
     NoteLinks, ScribeWindow, SearchHit, Theme, ThemeName,
@@ -494,6 +495,8 @@ struct Inner {
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
     dialog: RefCell<Dialog>,
+    /// The notices (`toasts`), kept while the window is closed.
+    toasts: Toasts,
 }
 
 thread_local! {
@@ -564,6 +567,7 @@ impl MainWindow {
             your_data_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
+            toasts: Toasts::new(&state),
         });
         FRAME.with(|frame| *frame.borrow_mut() = Some(inner.clone()));
         // The History page follows the engine's events while it is open.
@@ -664,7 +668,15 @@ impl MainWindow {
     /// The engine the window reads the settings from and starts dictations
     /// on, found through `cell` once it runs.
     pub fn attach(&self, cell: CoreCell) {
+        self.inner
+            .toasts
+            .use_engine(Arc::new(CoreToasts(cell.clone())));
         *self.inner.cell.borrow_mut() = Some(cell);
+    }
+
+    /// The window's notices.
+    pub fn toasts(&self) -> Toasts {
+        self.inner.toasts.clone()
     }
 
     /// Starts the update screens on the running engine: the real one, or
@@ -732,6 +744,7 @@ impl MainWindow {
     /// Takes the frame's settings from `settings` (as a settings change
     /// does), on the UI thread.
     pub fn apply_settings(&self, settings: &AppSettings) {
+        self.inner.toasts.set_settings(settings);
         self.inner.set_look(Look::from_settings(settings));
     }
 
@@ -880,6 +893,7 @@ impl Inner {
 
     fn refresh_settings(&self) {
         if let Some(settings) = self.core_settings() {
+            self.toasts.set_settings(&settings);
             self.set_look(Look::from_settings(&settings));
         }
     }
@@ -930,6 +944,13 @@ impl Inner {
         if let Some(screens) = self.updates.borrow().as_ref() {
             screens.focus_check();
         }
+    }
+
+    /// The window came to the front: "Launch at startup" follows a change
+    /// made in Windows' Startup apps list meanwhile, as today's window does
+    /// on focus (the installed copy only; `tray_menu::follow_windows_switch`).
+    fn follow_startup_switch(&self) {
+        crate::tray_menu::follow_windows_switch(self.core(), self.state.sign_in_allowed());
     }
 
     fn show_page(&self, ui: &ScribeWindow) {
@@ -1401,6 +1422,7 @@ impl Inner {
         ui.set_dictation(dictation);
         ui.set_can_start(can_start);
         self.show_updates_on(&ui);
+        self.toasts.show_in(&ui);
         let maximize = self.place(&ui, &look);
         if on_winit() {
             watch_window_events(&ui);
@@ -2248,7 +2270,10 @@ fn watch_window_events(ui: &ScribeWindow) {
         });
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
-            WindowEvent::Focused(true) => with_frame(|inner| inner.focus_check()),
+            WindowEvent::Focused(true) => with_frame(|inner| {
+                inner.focus_check();
+                inner.follow_startup_switch();
+            }),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && modifiers.control_key()
