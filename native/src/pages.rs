@@ -7,6 +7,7 @@
 //! and drops it when the page or the window closes.
 
 pub mod appearance;
+pub mod developer;
 pub mod dictation_page;
 pub mod general;
 pub mod history;
@@ -27,6 +28,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
+        Page::Developer => PageKind::Developer,
         _ => PageKind::None,
     }
 }

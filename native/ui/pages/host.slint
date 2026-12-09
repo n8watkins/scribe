@@ -26,9 +26,11 @@ import { YourDataPage, RestoreDialog, YourDataData } from "your_data.slint";
 export { YourDataData }
 import { DictationPage, DictationPageData } from "dictation_page.slint";
 export { DictationPageData }
+import { DeveloperPage, DeveloperData } from "developer.slint";
+export { DeveloperData }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, dictation }
+export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, dictation, developer }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -81,6 +83,14 @@ export component PageHost {
         width: 100%;
         height: 100%;
         compact: root.compact;
+    }
+    if root.kind == PageKind.developer: DeveloperPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+        window-width: root.window-width;
+        window-height: root.window-height;
     }
 }
 
