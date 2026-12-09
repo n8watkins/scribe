@@ -1,0 +1,487 @@
+// The Local AI page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `LocalAiPage` (app/src/views/pages.tsx), a two-column grid
+// (`.split-grid`) of the "Local AI server" card (`LocalAiSettings` with
+// `LlmConnectionCard`, views/Settings.tsx) beside a stack (`.stack`) of the
+// "What it powers" card over the Transform selection card
+// (`TransformSelectionPanel.tsx`, shown while Local AI is on), built from
+// the kit.
+//
+// The page draws what `LocalAiData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/local_ai/
+// show.rs`, `window.rs`) fills it. The words that depend on the settings or
+// a server's answer come from Rust; the fixed ones live here.
+//
+// The grid's columns are `minmax(0, 1.08fr) minmax(270px, 0.92fr)` 8 px
+// apart, the cards at their own heights (`align-items: start`); a window
+// 880 px wide or less puts them one under the other. The stack's cards are
+// 8 px apart (6 px in Compact). When they do not fit, the page scrolls with
+// today's bar in the frame's 10 px gutter, as General's does.
+import {
+    Theme, IconName, Icon, Card, SettingRow, SettingBlock, SectionHeading, Toggle, TextField,
+    Editor, InlineNotice, NoticeKind, Button, ButtonKind, ScrollArea, Label, WrapLabel, Badge,
+    BadgeKind, StatusDot, DotKind, Kbd,
+} from "../kit/kit.slint";
+
+// The three text fields, each saved when it loses the focus.
+export enum LocalAiField { endpoint, model, prompt }
+
+// A row whose "More" can be opened.
+export enum LocalAiMore { enabled, address }
+
+// What the connection card's head says: nothing tested yet, or the answer.
+export enum LocalAiHead { idle, connected, down }
+
+// A model the server listed, and whether it is the one set.
+export struct LocalAiPill {
+    id: string,
+    selected: bool,
+}
+
+export global LocalAiData {
+    // "Use local AI". The switch sets its own value when clicked (at once,
+    // as today's); a refused save sets it back from Rust.
+    in-out property <bool> enabled;
+    // What the text fields show: the stored value, or what was typed.
+    in-out property <string> endpoint;
+    in-out property <string> model;
+    in-out property <string> prompt;
+    // A save is running: the switch waits (`savingSettings`).
+    in property <bool> saving;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+    in property <bool> more-enabled;
+    in property <bool> more-address;
+    // "Test connection" is running, and what the last one found.
+    in property <bool> checking;
+    in property <LocalAiHead> head;
+    in property <string> models-hint;
+    in property <[LocalAiPill]> pills;
+    // Reachable, with no model loaded.
+    in property <bool> no-models;
+    // Nothing answered: the address it names and the engine's reason.
+    in property <string> down-endpoint;
+    in property <string> down-error;
+    // The Transform selection hotkey as today's writes it, and the lines
+    // that name it.
+    in property <string> hotkey;
+    in property <string> transform-line;
+    in property <string> transform-intro;
+    // The instruction typed for Transform selection; it goes with the page.
+    in-out property <string> instruction;
+    in property <bool> can-transform;
+    in property <bool> transforming;
+    in property <string> transform-error;
+    callback flipped(bool);
+    callback edited(LocalAiField, string);
+    callback left(LocalAiField);
+    callback more(LocalAiMore);
+    callback retry();
+    callback test();
+    callback instruction-edited(string);
+    callback transform();
+}
+
+// The amber line of the stacked rows while Local AI is off.
+component Blocked {
+    out property <string> text: LocalAiData.enabled ? "" : "Not used while Use local AI is off.";
+}
+
+// `.llm-status-card code`: a block of its own line, 1 x 5 px of padding,
+// the accent-bright text on a faint slate chip with the accent-soft border.
+component CodeLine {
+    in property <string> text;
+    property <length> size: 13px * 0.92;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 5px;
+        border-color: Theme.p.accent-soft;
+        background: Theme.line(0.14);
+    }
+    HorizontalLayout {
+        padding-top: 1px + Theme.hairline;
+        padding-bottom: 1px + Theme.hairline;
+        padding-left: 5px + Theme.hairline;
+        padding-right: 5px + Theme.hairline;
+        WrapLabel {
+            text: root.text;
+            font-size: root.size;
+            color: Theme.p.accent-bright;
+        }
+    }
+}
+
+// `LlmConnectionCard` (`.llm-status-card`): the state and Test connection,
+// then the models a reachable server lists, the note of one with none
+// loaded, or what to do when nothing answered.
+component ConnectionCard {
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 12px;
+        border-color: Theme.line(0.16);
+        // `background: rgba(15, 23, 42, 0.35)`, the same in every theme.
+        background: rgba(15, 23, 42, 0.35);
+    }
+    VerticalLayout {
+        padding-top: 12px + Theme.hairline;
+        padding-bottom: 12px + Theme.hairline;
+        padding-left: 14px + Theme.hairline;
+        padding-right: 14px + Theme.hairline;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                horizontal-stretch: 1;
+                if LocalAiData.head == LocalAiHead.idle: Label {
+                    y: (parent.height - self.height) / 2;
+                    text: "Local AI server";
+                    color: Theme.p.text-muted;
+                }
+                if LocalAiData.head != LocalAiHead.idle: StatusDot {
+                    y: (parent.height - self.height) / 2;
+                    kind: LocalAiData.head == LocalAiHead.connected ? DotKind.success : DotKind.neutral;
+                }
+                if LocalAiData.head != LocalAiHead.idle: Badge {
+                    y: (parent.height - self.height) / 2;
+                    text: LocalAiData.head == LocalAiHead.connected ? "Connected" : "Not running";
+                    kind: LocalAiData.head == LocalAiHead.connected ? BadgeKind.ready : BadgeKind.error;
+                }
+            }
+            Button {
+                kind: ButtonKind.secondary;
+                text: LocalAiData.checking ? "Checking..." : "Test connection";
+                enabled: !LocalAiData.checking;
+                clicked => {
+                    LocalAiData.test();
+                }
+            }
+        }
+        if LocalAiData.head == LocalAiHead.connected && !LocalAiData.no-models: VerticalLayout {
+            spacing: 6px;
+            WrapLabel {
+                text: LocalAiData.models-hint;
+                color: Theme.p.text-muted;
+            }
+            // `.llm-model-pills`: the badges, wrapped, 6 px apart.
+            FlexboxLayout {
+                spacing-horizontal: 6px;
+                spacing-vertical: 6px;
+                for pill in LocalAiData.pills: Badge {
+                    text: pill.id;
+                    kind: pill.selected ? BadgeKind.selected : BadgeKind.preserve;
+                }
+            }
+        }
+        if LocalAiData.head == LocalAiHead.connected && LocalAiData.no-models: WrapLabel {
+            text: "The server answered but has no model loaded. Load one, for example in LM Studio, so Scribe has something to run.";
+            color: Theme.p.text-muted;
+        }
+        // Today's two `code` elements are blocks of their own line (the
+        // global `code` rule), so the paragraph is five lines of parts.
+        if LocalAiData.head == LocalAiHead.down: VerticalLayout {
+            WrapLabel {
+                text: "No local AI server answered at";
+                color: Theme.p.text-muted;
+            }
+            CodeLine {
+                text: LocalAiData.down-endpoint;
+            }
+            WrapLabel {
+                text: ". Start LM Studio or Ollama, load a model, and make sure its local server is running at the address above (LM Studio uses";
+                color: Theme.p.text-muted;
+            }
+            CodeLine {
+                text: "http://127.0.0.1:1234/v1";
+            }
+            WrapLabel {
+                text: LocalAiData.down-error == "" ? ")." : "). " + LocalAiData.down-error;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+}
+
+// The "Local AI server" card: the switch, the server, the model, the
+// analysis prompt and the connection card.
+component ServerCard inherits Card {
+    title: "Local AI server";
+    icon: IconName.sparkles;
+    blocked := Blocked { }
+    SettingRow {
+        compact: root.compact;
+        label: "Use local AI";
+        description: LocalAiData.more-enabled ? "Turns on note analysis and transform selection. Text goes only to the server below." : "Turns on note analysis and transform selection.";
+        description-words: LocalAiData.more-enabled ? [] : ["Turns", "on", "note", "analysis", "and", "transform", "selection."];
+        more: LocalAiData.more-enabled ? "" : "More";
+        more-clicked => {
+            LocalAiData.more(LocalAiMore.enabled);
+        }
+        Toggle {
+            label: "Use local AI";
+            checked <=> LocalAiData.enabled;
+            enabled: !LocalAiData.saving;
+            toggled(checked) => {
+                LocalAiData.flipped(checked);
+            }
+        }
+    }
+    SettingBlock {
+        label: "Server address";
+        description: LocalAiData.more-address ? "LM Studio, Ollama or any OpenAI-compatible server. LM Studio uses http://127.0.0.1:1234/v1." : "LM Studio, Ollama or any OpenAI-compatible server.";
+        description-words: LocalAiData.more-address ? [] : ["LM", "Studio,", "Ollama", "or", "any", "OpenAI-compatible", "server."];
+        more: LocalAiData.more-address ? "" : "More";
+        blocked: blocked.text;
+        more-clicked => {
+            LocalAiData.more(LocalAiMore.address);
+        }
+        TextField {
+            label: "Local AI server address";
+            placeholder: "http://127.0.0.1:1234/v1";
+            text <=> LocalAiData.endpoint;
+            edited(text) => {
+                LocalAiData.edited(LocalAiField.endpoint, text);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    LocalAiData.left(LocalAiField.endpoint);
+                }
+            }
+        }
+    }
+    SettingBlock {
+        label: "Model";
+        description: "Leave empty to use whichever model the server has loaded.";
+        blocked: blocked.text;
+        TextField {
+            label: "Local AI model";
+            placeholder: "Loaded model (automatic)";
+            text <=> LocalAiData.model;
+            edited(text) => {
+                LocalAiData.edited(LocalAiField.model, text);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    LocalAiData.left(LocalAiField.model);
+                }
+            }
+        }
+    }
+    SettingBlock {
+        label: "Analysis prompt";
+        description: "Sent with each note you analyze. It decides what you get back.";
+        blocked: blocked.text;
+        // `rows={3}`: three 1.45 lines, 7 px of padding above and below and
+        // the border. Longer text wraps and scrolls inside.
+        Editor {
+            height: 3 * Theme.text-body * Theme.line-height + 14px + 2 * Theme.hairline;
+            label: "Notes analysis prompt";
+            placeholder: "Summarize this dictated note...";
+            text <=> LocalAiData.prompt;
+            edited(text) => {
+                LocalAiData.edited(LocalAiField.prompt, text);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    LocalAiData.left(LocalAiField.prompt);
+                }
+            }
+        }
+    }
+    ConnectionCard { }
+}
+
+// `.feature-row`: the accent icon, the name over its line, the On/Off
+// badge; 10 px apart, centered.
+component FeatureRow {
+    in property <IconName> icon;
+    in property <string> title;
+    in property <string> line;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.line;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                size: 16px;
+                colorize: Theme.p.accent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label {
+                text: root.title;
+                font-weight: Theme.weight-strong;
+            }
+            WrapLabel {
+                text: root.line;
+                font-size: 12px;
+                line-height: 1.35;
+                color: Theme.p.text-muted;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Badge {
+                text: LocalAiData.enabled ? "On" : "Off";
+                kind: LocalAiData.enabled ? BadgeKind.ready : BadgeKind.idle;
+            }
+        }
+    }
+}
+
+component PowersCard inherits Card {
+    title: "What it powers";
+    // `.feature-list`: the rows 10 px apart.
+    VerticalLayout {
+        spacing: 10px;
+        FeatureRow {
+            icon: IconName.notebook-pen;
+            title: "Notes analysis";
+            line: "A summary and action items for each note, in History.";
+        }
+        FeatureRow {
+            icon: IconName.wand;
+            title: "Transform selection";
+            line: LocalAiData.transform-line;
+        }
+    }
+}
+
+// `TransformSelectionPanel`: its heading with the hotkey, the intro, the
+// instruction (Ctrl+Enter runs it), the button and the failure under it.
+component TransformCard inherits Card {
+    accessible-label: "Transform selection";
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-bottom: root.compact ? 6px : 8px;
+            SectionHeading {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                title: "Transform selection";
+                icon: IconName.wand;
+            }
+            Kbd {
+                text: LocalAiData.hotkey;
+            }
+        }
+        WrapLabel {
+            text: LocalAiData.transform-intro;
+            color: Theme.p.text-muted;
+        }
+        // `.transform-instruction`: two 1.45 lines (52 px at the least),
+        // 6 px above and 10 px below.
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 10px;
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                height: max(52px, 2 * Theme.text-body * Theme.line-height + 14px + 2 * Theme.hairline);
+                capture-key-pressed(event) => {
+                    if event.text == Key.Return && (event.modifiers.control || event.modifiers.meta) {
+                        LocalAiData.transform();
+                        return accept;
+                    }
+                    return reject;
+                }
+                Editor {
+                    width: 100%;
+                    height: 100%;
+                    label: "Transform instruction";
+                    placeholder: "For example: make this shorter, fix the grammar, translate to Spanish";
+                    enabled: !LocalAiData.transforming;
+                    text <=> LocalAiData.instruction;
+                    edited(text) => {
+                        LocalAiData.instruction-edited(text);
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                kind: ButtonKind.primary;
+                icon: IconName.wand;
+                icon-size: 15px;
+                text: LocalAiData.transforming ? "Transforming..." : "Transform selection";
+                enabled: LocalAiData.can-transform;
+                clicked => {
+                    LocalAiData.transform();
+                }
+            }
+        }
+        if LocalAiData.transform-error != "": WrapLabel {
+            text: LocalAiData.transform-error;
+            color: Theme.p.text-muted;
+        }
+    }
+}
+
+export component LocalAiPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    property <length> gap: 8px;
+    property <length> stack-gap: root.compact ? 6px : 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: LocalAiData.error != "" ? notice.preferred-height + 8px : 0px;
+    // `minmax(0, 1.08fr) minmax(270px, 0.92fr)`.
+    property <length> right-width: root.narrow ? root.width : max(270px, (root.width - root.gap) * 0.92 / 2);
+    property <length> left-width: root.narrow ? root.width : root.width - root.gap - root.right-width;
+    property <length> content: root.top + (root.narrow ? server.preferred-height + root.gap + stack.preferred-height : max(server.preferred-height, stack.preferred-height));
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding, so the cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: LocalAiData.error != "";
+            kind: NoticeKind.error;
+            text: LocalAiData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    LocalAiData.retry();
+                }
+            }
+        }
+        server := ServerCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.left-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        stack := VerticalLayout {
+            x: root.left + (root.narrow ? 0px : root.left-width + root.gap);
+            y: root.above + root.top + (root.narrow ? server.preferred-height + root.gap : 0px);
+            width: root.right-width;
+            height: self.preferred-height;
+            spacing: root.stack-gap;
+            PowersCard {
+                compact: root.compact;
+            }
+            if LocalAiData.enabled: TransformCard {
+                compact: root.compact;
+            }
+        }
+    }
+}

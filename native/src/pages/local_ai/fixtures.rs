@@ -1,0 +1,284 @@
+//! A fixture engine for the Local AI page's proofs and tests: settings kept
+//! in memory and checked by the engine's own rules (`AppSettings::validate`,
+//! so a refused save says today's words), a model server that is never
+//! reached (its answers are chosen here), and a Transform selection that
+//! touches no other app. A proof run (`--frame-proof`) gets it instead of
+//! the real engine; every command it hears is written, one per line, to its
+//! journal (`local-ai-calls.txt` in the data folder). The journal and the
+//! log name a prompt or an instruction by its length only.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use scribe_core::{error::CommandError, settings::AppSettings};
+
+use super::engine::{LocalAiEngine, LocalAiSettings, Patch, Probe};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The models the fixture's server lists (the same as today's capture's,
+/// `native/gallery/web/mock-ipc.js`).
+pub const MODELS: [&str; 2] = ["gemma-3-4b-it", "qwen2.5-7b-instruct"];
+/// The error a server that is down gives (today's capture's).
+pub const DOWN_ERROR: &str = "Connection refused (os error 10061)";
+/// What a finished transform says.
+pub const TRANSFORMED: &str = "Selection transformed.";
+
+/// How the fixture's model server answers "Test connection".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    /// Up, listing [`MODELS`].
+    Models,
+    /// Up, with no model loaded.
+    NoModels,
+    /// Not running.
+    Down,
+    /// Answers, but not with an OpenAI-compatible model list.
+    Nonsense,
+}
+
+/// A picture's or a proof's state of the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scene {
+    pub name: &'static str,
+    pub enabled: bool,
+    /// The server's answer, and whether "Test connection" was pressed.
+    pub server: Server,
+    pub tested: bool,
+    /// The next save fails with this message (the `error` scene).
+    pub fail: Option<&'static str>,
+}
+
+/// The scenes, by name: `on` (today's capture: Local AI on, a model set),
+/// `off`, `connected` and `empty` (tested, a reachable server with and
+/// without models), `down` (tested, nothing answered), and `error` (a
+/// refused save and the error line).
+pub fn scene(name: &str) -> Option<Scene> {
+    let scene = |name, enabled, server, tested, fail| Scene {
+        name,
+        enabled,
+        server,
+        tested,
+        fail,
+    };
+    Some(match name {
+        "on" => scene("on", true, Server::Models, false, None),
+        "off" => scene("off", false, Server::Models, false, None),
+        "connected" => scene("connected", true, Server::Models, true, None),
+        "empty" => scene("empty", true, Server::NoModels, true, None),
+        "down" => scene("down", true, Server::Down, true, None),
+        "error" => scene(
+            "error",
+            true,
+            Server::Models,
+            false,
+            Some("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled."),
+        ),
+        _ => return None,
+    })
+}
+
+/// The stored settings of the fixture: the engine's defaults, Local AI on
+/// with a model set, as today's capture shows the page.
+pub fn app_settings(enabled: bool) -> AppSettings {
+    let mut settings = AppSettings {
+        notes_analysis_enabled: enabled,
+        notes_analysis_model: if enabled {
+            MODELS[0].to_string()
+        } else {
+            String::new()
+        },
+        ..AppSettings::default()
+    };
+    settings.hotkeys.transform_selection = "Ctrl+Alt+R".to_string();
+    settings
+}
+
+pub struct FixtureLocalAi {
+    settings: Mutex<AppSettings>,
+    server: Mutex<Server>,
+    /// The next settings command fails with this message.
+    fail_next: Mutex<Option<String>>,
+    /// The next transform fails with this message.
+    transform_fails: Mutex<Option<String>>,
+    /// While set, "Test connection" and Transform selection wait (a slow
+    /// server), until [`FixtureLocalAi::release`] or 20 seconds.
+    held: (Mutex<bool>, Condvar),
+    calls: Mutex<Vec<String>>,
+    journal: Option<PathBuf>,
+}
+
+impl FixtureLocalAi {
+    pub fn new(journal: Option<PathBuf>) -> Self {
+        Self {
+            settings: Mutex::new(app_settings(true)),
+            server: Mutex::new(Server::Models),
+            fail_next: Mutex::new(None),
+            transform_fails: Mutex::new(None),
+            held: (Mutex::new(false), Condvar::new()),
+            calls: Mutex::new(Vec::new()),
+            journal,
+        }
+    }
+
+    /// A scene's settings and server (its refusal is set apart, with
+    /// [`FixtureLocalAi::fail_next`], when the scene asks for it).
+    pub fn set_scene(&self, scene: &Scene) {
+        *lock(&self.settings) = app_settings(scene.enabled);
+        *lock(&self.server) = scene.server;
+    }
+
+    pub fn set_server(&self, server: Server) {
+        *lock(&self.server) = server;
+    }
+
+    pub fn stored(&self) -> LocalAiSettings {
+        LocalAiSettings::from_settings(&lock(&self.settings))
+    }
+
+    /// The next settings command fails with `message`.
+    pub fn fail_next(&self, message: &str) {
+        *lock(&self.fail_next) = Some(message.to_string());
+    }
+
+    /// The next transform fails with `message`.
+    pub fn fail_transform(&self, message: &str) {
+        *lock(&self.transform_fails) = Some(message.to_string());
+    }
+
+    /// The server is slow: tests and transforms wait.
+    pub fn hold(&self) {
+        *lock(&self.held.0) = true;
+    }
+
+    pub fn release(&self) {
+        *lock(&self.held.0) = false;
+        self.held.1.notify_all();
+    }
+
+    fn wait_while_held(&self) {
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut held = lock(&self.held.0);
+        while *held {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            held = self
+                .held
+                .1
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+
+    fn record(&self, call: String) {
+        log::info!("Fixture local AI engine: {call}");
+        if let Some(path) = &self.journal {
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{call}"));
+            if let Err(error) = written {
+                log::warn!(
+                    "The fixture local AI engine could not write {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        lock(&self.calls).push(call);
+    }
+
+    fn refusal(&self) -> Result<(), CommandError> {
+        match lock(&self.fail_next).take() {
+            Some(message) => Err(CommandError::invalid_settings(message)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// How a patch is written in the journal: a prompt by its length only.
+pub fn describe(patch: &Patch) -> String {
+    match patch {
+        Patch::Enabled(on) => format!("patch {}={on}", patch.key()),
+        Patch::Endpoint(text) | Patch::Model(text) => format!("patch {}={text}", patch.key()),
+        Patch::Prompt(text) => format!(
+            "patch {} ({} characters)",
+            patch.key(),
+            text.chars().count()
+        ),
+    }
+}
+
+impl LocalAiEngine for FixtureLocalAi {
+    fn settings(&self) -> Result<LocalAiSettings, CommandError> {
+        self.record("settings".into());
+        self.refusal()?;
+        Ok(self.stored())
+    }
+
+    fn patch(&self, patch: &Patch) -> Result<LocalAiSettings, CommandError> {
+        self.record(describe(patch));
+        self.refusal()?;
+        let mut settings = lock(&self.settings);
+        let next = scribe_core::settings_store::merge_patch(&settings, &patch.to_map())?;
+        next.validate().map_err(CommandError::invalid_settings)?;
+        *settings = next;
+        Ok(LocalAiSettings::from_settings(&settings))
+    }
+
+    fn status(&self, endpoint: &str) -> Probe {
+        self.record(format!("status {endpoint}"));
+        self.wait_while_held();
+        let endpoint = endpoint.trim().trim_end_matches('/').to_string();
+        let down = |error: String| Probe {
+            reachable: false,
+            endpoint: endpoint.clone(),
+            models: Vec::new(),
+            error: Some(error),
+        };
+        if endpoint.is_empty() {
+            return down("No server endpoint is set.".into());
+        }
+        match *lock(&self.server) {
+            Server::Models => Probe {
+                reachable: true,
+                endpoint: endpoint.clone(),
+                models: MODELS.iter().map(|m| m.to_string()).collect(),
+                error: None,
+            },
+            Server::NoModels => Probe {
+                reachable: true,
+                endpoint: endpoint.clone(),
+                models: Vec::new(),
+                error: None,
+            },
+            Server::Down => down(DOWN_ERROR.into()),
+            Server::Nonsense => down(format!(
+                "The server at {endpoint} did not return an OpenAI-compatible model list."
+            )),
+        }
+    }
+
+    fn transform(&self, instruction: &str) -> Result<String, CommandError> {
+        self.record(format!(
+            "transform ({} characters)",
+            instruction.chars().count()
+        ));
+        self.wait_while_held();
+        match lock(&self.transform_fails).take() {
+            Some(message) => Err(CommandError::new("selection_transform_failed", message)),
+            None => Ok(TRANSFORMED.into()),
+        }
+    }
+}
