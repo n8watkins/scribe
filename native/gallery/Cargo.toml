@@ -31,5 +31,10 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 # decoder; the gallery has no backend, so it asks for the decoder itself.
 i-slint-core = { version = "=1.19.1", default-features = false, features = ["svg", "image-decoders"] }
 
+[dev-dependencies]
+# The kit's behavior tests (tests/kit.rs) find elements by their accessible
+# names and read where they are drawn; the shell's version.
+i-slint-backend-testing = "=1.19.1"
+
 [build-dependencies]
 slint-build = "=1.19.1"

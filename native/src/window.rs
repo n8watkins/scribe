@@ -46,7 +46,7 @@ use crate::pages::{
     },
     general::{
         GeneralController, WeakGeneral,
-        engine::{CoreGeneral, GeneralEngine},
+        engine::{CoreGeneral, GeneralEngine, Switch},
         fixtures::FixtureGeneral,
     },
     history::{
@@ -56,6 +56,11 @@ use crate::pages::{
         model::{Confirm, Zone},
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
+    },
+    your_data::{
+        WeakYourData, YourDataController,
+        engine::{CoreYourData, YourDataEngine},
+        fixtures::FixtureYourData,
     },
 };
 use crate::settings_search::{self, Entry};
@@ -78,12 +83,17 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// transcripts), `history-fail <message>` (its next command fails),
 /// `history-analysis on|off`, `history-disabled on|off`, `history-player
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
-/// `history-combine <id> <id>` and `history-delete <id>`; for the
-/// Appearance page `appearance-fail <message>` (its next command fails) and
-/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
+/// `history-combine <id> <id>` and `history-delete <id>`; for the General
+/// page `general-fail <message>` (its next save is refused) and
+/// `general-flip <setting key> on|off`; for the Appearance page
+/// `appearance-fail <message>` (its next command fails) and
+/// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Your data page `your-data <request>`
+/// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
-/// A proof run's update engine is [`FixtureEngine`], never the network, and
-/// its History engine [`FixtureHistory`], never a real history.
+/// A proof run's update engine is [`FixtureEngine`], never the network, its
+/// History engine [`FixtureHistory`], never a real history, and its General
+/// engine [`FixtureGeneral`], never the real settings.
 pub const REQUEST_FILE: &str = "frame-request.txt";
 /// Where a proof run's dialog answer goes: `confirm` or `cancel`.
 pub const ANSWER_FILE: &str = "frame-answer.txt";
@@ -99,6 +109,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
+/// command it hears.
+pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
 /// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
 /// command it hears.
 pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
@@ -394,12 +407,20 @@ struct Inner {
     /// An engine a test or a proof run gives the General page instead of
     /// the real one.
     general_source: RefCell<Option<Arc<dyn GeneralEngine>>>,
+    /// A proof run's General fixture, for its requests.
+    general_fixture: RefCell<Option<Arc<FixtureGeneral>>>,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same three for the Your data page (`pages::your_data`), and a
+    /// proof run's fixture engine for it, which its requests drive.
+    your_data: RefCell<Option<YourDataController>>,
+    your_data_events: Arc<Mutex<Option<WeakYourData>>>,
+    your_data_source: RefCell<Option<Arc<dyn YourDataEngine>>>,
+    your_data_fixture: RefCell<Option<Arc<FixtureYourData>>>,
     /// The Developer page's controller while the page is open
     /// (`pages::developer`), and the engine a test or a proof run gives it.
     /// It follows no engine event.
@@ -460,10 +481,15 @@ impl MainWindow {
             general: RefCell::new(None),
             general_events: Arc::default(),
             general_source: RefCell::new(None),
+            general_fixture: RefCell::new(None),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            your_data: RefCell::new(None),
+            your_data_events: Arc::default(),
+            your_data_source: RefCell::new(None),
+            your_data_fixture: RefCell::new(None),
             developer: RefCell::new(None),
             developer_source: RefCell::new(None),
             dialog_waits: Cell::new(false),
@@ -502,6 +528,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Your data.
+        let your_data = inner.your_data_events.clone();
+        state.on_event(move |event| {
+            let open = your_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakYourData::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -699,6 +737,17 @@ impl MainWindow {
         self.inner.appearance.borrow().clone()
     }
 
+    /// The Your data page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_your_data(&self, engine: Arc<dyn YourDataEngine>) {
+        *self.inner.your_data_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Your data page's controller while the page is open.
+    pub fn your_data(&self) -> Option<YourDataController> {
+        self.inner.your_data.borrow().clone()
+    }
+
     /// The Developer page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_developer(&self, engine: Arc<dyn DeveloperEngine>) {
@@ -796,6 +845,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_your_data(ui);
         self.sync_developer(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
@@ -901,10 +951,33 @@ impl Inner {
         Some(Arc::new(CoreDeveloper(self.core()?)))
     }
 
+    /// The same for Your data.
+    fn sync_your_data(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::YourData;
+        let open = self.your_data.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.your_data_engine() else {
+                log::warn!("The Your data page has no engine yet");
+                return;
+            };
+            let controller = YourDataController::new(engine);
+            pages::your_data::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .your_data_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.your_data.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_your_data();
+        }
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.drop_your_data();
         self.developer.borrow_mut().take();
     }
 
@@ -912,6 +985,14 @@ impl Inner {
         self.appearance.borrow_mut().take();
         *self
             .appearance_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn drop_your_data(&self) {
+        self.your_data.borrow_mut().take();
+        *self
+            .your_data_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -935,6 +1016,34 @@ impl Inner {
             return Some(fixture);
         }
         Some(Arc::new(CoreAppearance(self.core()?)))
+    }
+
+    /// What the Your data page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; nothing real is
+    /// opened, cleared or written), or the real engine once it runs.
+    fn your_data_engine(&self) -> Option<Arc<dyn YourDataEngine>> {
+        if let Some(engine) = self.your_data_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.your_data_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreYourData(self.core()?)))
+    }
+
+    /// A proof run's Your data fixture, made on first use.
+    fn your_data_fixture(&self) -> Option<Arc<FixtureYourData>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.your_data_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureYourData::new(Some(
+                        requests.with_file_name(YOUR_DATA_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_history(&self) {
@@ -964,9 +1073,11 @@ impl Inner {
             return Some(engine);
         }
         if let Some(requests) = &self.requests {
-            let fixture: Arc<dyn GeneralEngine> = Arc::new(FixtureGeneral::new(Some(
+            let fixture = Arc::new(FixtureGeneral::new(Some(
                 requests.with_file_name(GENERAL_CALLS_FILE),
             )));
+            *self.general_fixture.borrow_mut() = Some(fixture.clone());
+            let fixture: Arc<dyn GeneralEngine> = fixture;
             *self.general_source.borrow_mut() = Some(fixture.clone());
             return Some(fixture);
         }
@@ -1757,6 +1868,36 @@ impl Inner {
                         }
                     }
                 }
+                // The General page's fixture: the next save is refused with
+                // this message.
+                ("general-fail", words) => {
+                    let message = words.join(" ");
+                    if self.general_fixture.borrow().is_none() {
+                        let _ = self.general_engine();
+                    }
+                    match self.general_fixture.borrow().as_ref() {
+                        Some(fixture) => fixture.fail_next(&message),
+                        None => log::warn!("Proof run: General has no fixture engine"),
+                    }
+                }
+                // A switch flipped through the open page's controller, as
+                // its click does (`general-flip launchAtStartup on`).
+                ("general-flip", [key, on]) => {
+                    let page = self.general.borrow().clone();
+                    match (page, Switch::ALL.into_iter().find(|s| s.key() == *key)) {
+                        (Some(page), Some(switch)) => page.flip(switch, *on == "on"),
+                        _ => log::warn!("Proof run: no open General page or no switch {key}"),
+                    }
+                }
+                // The Your data page's fixture and states
+                // (`pages::your_data::show::proof_request`).
+                ("your-data", words) => match self.your_data_fixture() {
+                    Some(fixture) => {
+                        let window = self.window.borrow();
+                        pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
+                    }
+                    None => log::warn!("Proof run: no Your data fixture"),
+                },
                 ("dialog", [kind]) => {
                     let dialog = match *kind {
                         "danger" => Dialog {

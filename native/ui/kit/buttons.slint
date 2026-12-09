@@ -47,8 +47,13 @@ export component Pressable {
             root.clicking = false;
         }
         key-pressed(event) => {
+            // Activated by a key's first press only: a held Space or Enter
+            // repeats, and a repeat must not reach what the first press
+            // opened (a danger dialog's focused confirm button).
             if event.text == " " || event.text == Key.Return {
-                root.clicked();
+                if !event.repeat {
+                    root.clicked();
+                }
                 return accept;
             }
             return root.key(event);
@@ -71,7 +76,9 @@ export component Pressable {
 
 // `danger-fill` is History's toolbar "Clear all" (`.toolbar-row .secondary-button.danger`,
 // history.css): a red fill instead of the faint red text and border.
-export enum ButtonKind { primary, secondary, ghost, compact, danger, danger-fill, stop, update }
+// `ghost-danger` is `.ghost-button.danger` (Your data's "All history"): the
+// ghost's clear face with the faint red text and border.
+export enum ButtonKind { primary, secondary, ghost, compact, danger, danger-fill, stop, update, ghost-danger }
 
 // A text button with an optional leading icon (14 px, 6 px before the text).
 export component Button {
@@ -84,14 +91,17 @@ export component Button {
     in property <bool> tab-stop <=> press.tab-stop;
     // Fill the width it is given, centered (`width: 100%` in a column).
     in property <bool> stretch;
+    // A toolbar's smaller button (`.hotkeys-toolbar .secondary-button`,
+    // `.ghost-button`): 26 px tall, 9 px a side, 11.5 px text.
+    in property <bool> dense;
     callback clicked <=> press.clicked;
     out property <bool> has-focus: press.has-focus;
     property <bool> compact: root.kind == ButtonKind.compact;
     property <bool> lifted: press.hovered || press.pressed;
-    property <length> pad: root.compact ? 7px : 10px;
-    property <length> size: root.compact ? Theme.text-compact : Theme.text-button;
+    property <length> pad: root.compact ? 7px : root.dense ? 9px : 10px;
+    property <length> size: root.compact ? Theme.text-compact : root.dense ? 11.5px : Theme.text-button;
     property <length> icon-room: root.icon == IconName.none ? 0px : root.icon-size + 6px;
-    min-height: root.compact ? 23px : Theme.control-height;
+    min-height: root.compact ? 23px : root.dense ? 26px : Theme.control-height;
     preferred-height: self.min-height;
     // A button keeps its own width in a row, as an inline box does.
     horizontal-stretch: root.stretch ? 1 : 0;
@@ -116,12 +126,12 @@ export component Button {
         : root.lifted ? (root.kind == ButtonKind.stop ? rgba(254, 202, 202, 0.8) : Theme.p.accent-soft)
         : root.kind == ButtonKind.primary ? Theme.p.accent
         : root.kind == ButtonKind.stop ? rgba(248, 113, 113, 0.72)
-        : root.kind == ButtonKind.danger ? Theme.red(0.24)
+        : root.kind == ButtonKind.danger || root.kind == ButtonKind.ghost-danger ? Theme.red(0.24)
         : root.kind == ButtonKind.secondary ? Theme.line(0.2)
         : Theme.line(0.16);
     property <color> ink: root.kind == ButtonKind.primary || root.kind == ButtonKind.update ? Theme.p.accent-on
         : root.kind == ButtonKind.stop ? Theme.stop-text
-        : root.kind == ButtonKind.danger || root.kind == ButtonKind.danger-fill ? Theme.p.danger
+        : root.kind == ButtonKind.danger || root.kind == ButtonKind.danger-fill || root.kind == ButtonKind.ghost-danger ? Theme.p.danger
         : root.kind == ButtonKind.ghost ? Theme.p.text-muted
         : Theme.p.text-secondary;
     property <color> glow: root.kind == ButtonKind.stop ? Theme.red(0.22) : root.kind == ButtonKind.primary ? Theme.p.accent-soft : transparent;
@@ -185,6 +195,9 @@ export component IconButton {
     in property <bool> tip-leftward;
     // The tooltip opens under the button (History's first row).
     in property <bool> tip-below;
+    // Accent icon and border, hovered or not (Your data's copy button for a
+    // moment after a copy, `.icon-button.is-copied`).
+    in property <bool> active;
     callback clicked <=> press.clicked;
     out property <bool> has-focus: press.has-focus;
     property <bool> lifted: press.hovered || press.pressed;
@@ -221,7 +234,7 @@ export component IconButton {
             height: 100%;
             border-width: Theme.hairline;
             border-radius: Theme.radius-control;
-            border-color: Theme.dim(root.lifted ? (root.danger ? Theme.red(0.55) : Theme.p.accent-soft) : Theme.line(0.16), root.enabled);
+            border-color: Theme.dim(root.active ? Theme.p.accent-soft : root.lifted ? (root.danger ? Theme.red(0.55) : Theme.p.accent-soft) : Theme.line(0.16), root.enabled);
             background: root.lifted && root.danger ? Theme.deep-red(0.22) : transparent;
             animate y, border-color { duration: Theme.quick; easing: ease; }
             Icon {
@@ -229,7 +242,7 @@ export component IconButton {
                 y: (parent.height - self.height) / 2;
                 name: root.icon;
                 size: 15px;
-                colorize: Theme.dim(root.lifted ? (root.danger ? Theme.p.danger : Theme.p.text) : Theme.p.text-muted, root.enabled);
+                colorize: Theme.dim(root.active ? Theme.p.accent : root.lifted ? (root.danger ? Theme.p.danger : Theme.p.text) : Theme.p.text-muted, root.enabled);
             }
             FocusRing {
                 width: 100%;

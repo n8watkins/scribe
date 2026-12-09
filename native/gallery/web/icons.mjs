@@ -21,6 +21,10 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Appearance (Stage 4).
   "maximize-2",
+  // Your data (Stage 4).
+  "hard-drive", "upload", "file-json",
+  // Hotkeys (Stage 4).
+  "rotate-ccw",
 ];
 
 mkdirSync(out, { recursive: true });

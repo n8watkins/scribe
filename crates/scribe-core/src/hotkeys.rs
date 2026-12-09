@@ -21,6 +21,7 @@ use crate::{
     events::{CoreEvent, HotkeyRegistrationFailedPayload},
     host::Host,
     settings::{HotkeySettings, TriggerEdge},
+    settings_store,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -361,6 +362,13 @@ pub struct HotkeyRuntime {
     /// The desktop's GlobalShortcuts portal delivers the hotkeys (native
     /// Wayland); nothing is registered with the global-shortcut plugin then.
     portal_owns_hotkeys: AtomicBool,
+    /// The set the last registration registered, so a capture can release
+    /// it and bring it back without reading the database.
+    registered_set: Mutex<Option<HotkeySettings>>,
+    /// The set released while a Hotkeys page records a new combination
+    /// ([`suspend_for_capture`]); the next registration of a set,
+    /// [`resume_after_capture`] or any other, ends it.
+    capture_released: Mutex<Option<HotkeySettings>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -799,6 +807,251 @@ pub fn replace_hotkeys(
     Ok(register_hotkey_set(core, next))
 }
 
+/// Binds `shortcut` to `action` (the `rebind_hotkey` command, and the native
+/// Hotkeys page): checks the new set, registers it, and saves it. When the
+/// changed binding is the one that could not be registered, the previous set
+/// is registered again and its error returned, so the working shortcut stays.
+/// Runs on an engine thread.
+pub fn rebind(
+    core: &Core,
+    action: HotkeyAction,
+    shortcut: String,
+) -> Result<HotkeyStatus, CommandError> {
+    let state = core.backend();
+    let _writes = settings_store::lock(state.settings_writes());
+    // An X11 grab needs a key and takes a bare key from every app.
+    #[cfg(target_os = "linux")]
+    if crate::settings::unusable_on_linux(&shortcut) {
+        return Err(CommandError::new(
+            "invalid_hotkey",
+            "Linux needs a key with Ctrl, Alt or Super, such as Ctrl+Alt+Space. Function keys such as F9 also work alone.",
+        ));
+    }
+    let mut settings = state.db()?.get_settings()?;
+    let previous_hotkeys = settings.hotkeys.clone();
+    let mut next_hotkeys = previous_hotkeys.clone();
+
+    action.set_shortcut(&mut next_hotkeys, shortcut);
+    validate_hotkeys(&next_hotkeys)?;
+    let failures = replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
+
+    // When the binding being changed is the one that failed, restore the
+    // previous set (other bindings stay registered either way) and surface
+    // the error inline to the rebind UI.
+    if let Some(failure) = failures.iter().find(|failure| failure.action == action) {
+        let message = failure.message.clone();
+        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
+        return Err(CommandError::new("hotkey_registration_failed", message));
+    }
+
+    settings.hotkeys = next_hotkeys.clone();
+    if let Err(error) = state.db()?.save_settings(&settings) {
+        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
+        return Err(error);
+    }
+
+    settings_store::emit_changed(core.host().as_ref(), &settings);
+    emit_registration_failures(core.host().as_ref(), &failures);
+    status(core, &settings.hotkeys)
+}
+
+/// Sets whether a single-shot bind (Toggle, Paste, Open Dashboard) acts on key
+/// press or release (the `set_hotkey_trigger` command, and the native Hotkeys
+/// page). Rejected for Hold-to-Talk, which is push-to-talk. Re-runs
+/// registration so the toggle watcher picks up the new edge, then persists.
+pub fn set_trigger(
+    core: &Core,
+    action: HotkeyAction,
+    trigger: TriggerEdge,
+) -> Result<HotkeyStatus, CommandError> {
+    let state = core.backend();
+    let _writes = settings_store::lock(state.settings_writes());
+    let mut settings = state.db()?.get_settings()?;
+    let previous_hotkeys = settings.hotkeys.clone();
+    let mut next_hotkeys = previous_hotkeys.clone();
+
+    if !action.set_trigger(&mut next_hotkeys, trigger) {
+        return Err(CommandError::new(
+            "invalid_hotkey_trigger",
+            "Hold-to-Talk is push-to-talk; it has no press/release option.",
+        ));
+    }
+
+    validate_hotkeys(&next_hotkeys)?;
+    let failures = replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
+
+    settings.hotkeys = next_hotkeys.clone();
+    if let Err(error) = state.db()?.save_settings(&settings) {
+        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
+        return Err(error);
+    }
+
+    settings_store::emit_changed(core.host().as_ref(), &settings);
+    emit_registration_failures(core.host().as_ref(), &failures);
+    status(core, &settings.hotkeys)
+}
+
+/// Puts every hotkey back to the flavor's defaults (the
+/// `reset_hotkeys_to_defaults` command, and the native Hotkeys page): the Dev
+/// flavor resets to its non-conflicting binds, stable to the production
+/// binds.
+pub fn reset_to_defaults(core: &Core) -> Result<HotkeyStatus, CommandError> {
+    let defaults = if core.flavor().is_dev() {
+        HotkeySettings::dev_defaults()
+    } else {
+        crate::settings::AppSettings::default().hotkeys
+    };
+    store_default_set(core, defaults)
+}
+
+/// Swaps the registered set for `next_hotkeys` (a set of defaults), saves
+/// it and marks the Dev flavor's one-shot seeding done, so it never puts the
+/// Dev binds back on the next launch; a refused save registers the previous
+/// set again. Shared by [`reset_to_defaults`] and the Dev flavor's "Load
+/// production defaults" (the `load_production_hotkey_defaults` command, with
+/// `AppSettings::default().hotkeys`). Blocks on the database: run it on an
+/// engine thread.
+pub fn store_default_set(
+    core: &Core,
+    next_hotkeys: HotkeySettings,
+) -> Result<HotkeyStatus, CommandError> {
+    let state = core.backend();
+    let _writes = settings_store::lock(state.settings_writes());
+    let mut settings = state.db()?.get_settings()?;
+    let previous_hotkeys = settings.hotkeys.clone();
+
+    validate_hotkeys(&next_hotkeys)?;
+    let failures = replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
+
+    settings.hotkeys = next_hotkeys.clone();
+    settings.dev_hotkeys_seeded = true;
+    if let Err(error) = state.db()?.save_settings(&settings) {
+        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
+        return Err(error);
+    }
+
+    settings_store::emit_changed(core.host().as_ref(), &settings);
+    emit_registration_failures(core.host().as_ref(), &failures);
+    status(core, &settings.hotkeys)
+}
+
+/// Releases every hotkey while a Hotkeys page records a new combination, so
+/// the keys pressed reach the page instead of starting a dictation: the
+/// shortcuts with a key are unregistered and the chord and toggle-key
+/// watchers stopped. [`resume_after_capture`], or any registration of a set
+/// (a rebind), brings them back. Releases the set the engine registered
+/// last, kept in memory, so nothing is read from the database. Does nothing
+/// when the desktop's portal owns the hotkeys, when no set is registered (a
+/// copy without hotkeys) or when they are released already. Runs on an
+/// engine thread.
+pub fn suspend_for_capture(core: &Core) {
+    let state = core.backend();
+    let _writes = settings_store::lock(state.settings_writes());
+    capture_suspend_for(core, &CoreWatchers(core));
+}
+
+/// [`suspend_for_capture`] for any target: a Hold to talk held as the set
+/// is released is stopped.
+fn capture_suspend_for(target: &(impl ActionTarget + ?Sized), watchers: &impl Watchers) {
+    if suspend_in(target.host(), target.runtime(), watchers) {
+        stop_a_held_hold(target);
+    }
+}
+
+/// [`resume_after_capture`] for any target, without the announcement.
+fn capture_resume_for(
+    target: &(impl ActionTarget + ?Sized),
+    watchers: &impl Watchers,
+) -> Vec<HotkeyRegistrationFailure> {
+    // A hold can only be held here if it began before the capture; the
+    // registration below forgets it, so it is stopped first.
+    if capture_suspended(target.runtime())
+        && target
+            .runtime()
+            .mark_released_once(HotkeyAction::HoldToTalk)
+    {
+        stop_a_held_hold(target);
+    }
+    resume_in(target.host(), target.runtime(), watchers)
+}
+
+/// Registers the set [`suspend_for_capture`] released again, from memory;
+/// does nothing when nothing is released (a rebind registered a set
+/// already). Returns the bindings that could not be registered, which are
+/// also sent as [`CoreEvent::HotkeyRegistrationFailed`] as at start-up, so
+/// the user hears of them. Runs on an engine thread.
+pub fn resume_after_capture(core: &Core) -> Vec<HotkeyRegistrationFailure> {
+    let state = core.backend();
+    let _writes = settings_store::lock(state.settings_writes());
+    let failures = capture_resume_for(core, &CoreWatchers(core));
+    emit_registration_failures(core.host().as_ref(), &failures);
+    failures
+}
+
+/// Stops a Hold to talk recording whose key was held as a capture released
+/// or registered the hotkeys again: that forgets the held key and stops the
+/// watcher that would see it let go, so its release would never come and
+/// the recording would run on.
+fn stop_a_held_hold(target: &(impl ActionTarget + ?Sized)) {
+    log::info!("Hold to talk was held as the hotkeys were released: its recording stops");
+    handle_release_edge(target, HotkeyAction::HoldToTalk);
+}
+
+/// Whether the hotkeys are released for a capture.
+pub fn capture_suspended(runtime: &HotkeyRuntime) -> bool {
+    lock_or_recover(&runtime.capture_released).is_some()
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The body of [`suspend_for_capture`] over the parts it uses.
+/// True when Hold to talk was held: the caller stops its recording.
+fn suspend_in(host: &dyn Host, runtime: &HotkeyRuntime, watchers: &impl Watchers) -> bool {
+    if portal_owns_hotkeys(runtime) {
+        return false;
+    }
+    let mut released = lock_or_recover(&runtime.capture_released);
+    if released.is_some() {
+        return false;
+    }
+    let Some(hotkeys) = lock_or_recover(&runtime.registered_set).clone() else {
+        return false;
+    };
+    let hold_was_held = runtime.mark_released_once(HotkeyAction::HoldToTalk);
+    unregister_hotkey_set(host, &hotkeys);
+    runtime.replace_bindings(HashMap::new());
+    watchers.configure_chords(Vec::new());
+    watchers.configure_toggle(None, hotkeys.toggle_dictation_trigger);
+    *released = Some(hotkeys);
+    log::info!("Hotkeys released while a new combination is recorded");
+    hold_was_held
+}
+
+/// The body of [`resume_after_capture`] over the parts it uses.
+fn resume_in(
+    host: &dyn Host,
+    runtime: &HotkeyRuntime,
+    watchers: &impl Watchers,
+) -> Vec<HotkeyRegistrationFailure> {
+    let Some(hotkeys) = lock_or_recover(&runtime.capture_released).clone() else {
+        return Vec::new();
+    };
+    let failures = register_hotkey_set_in(host, runtime, watchers, &hotkeys);
+    if failures.is_empty() {
+        log::info!("Hotkeys registered again after recording a combination");
+    } else {
+        log::warn!(
+            "After recording a combination, {} hotkeys could not be registered again",
+            failures.len()
+        );
+    }
+    failures
+}
+
 /// What [`register_bindings`] registered and what the watchers need.
 struct Registration {
     failures: Vec<HotkeyRegistrationFailure>,
@@ -828,7 +1081,20 @@ fn register_hotkey_set_in(
     watchers: &impl Watchers,
     hotkeys: &HotkeySettings,
 ) -> Vec<HotkeyRegistrationFailure> {
+    // Whatever set is registered now, a capture's release is over.
+    *lock_or_recover(&runtime.capture_released) = None;
+    if !host.hotkeys_enabled() {
+        // A copy without global hotkeys: nothing is grabbed, and no watcher
+        // reads the keyboard. Any watcher left running is stopped.
+        runtime.replace_bindings(HashMap::new());
+        runtime.store_registration_errors(&[]);
+        *lock_or_recover(&runtime.registered_set) = None;
+        watchers.configure_chords(Vec::new());
+        watchers.configure_toggle(None, hotkeys.toggle_dictation_trigger);
+        return Vec::new();
+    }
     let registration = register_bindings(host, runtime, hotkeys);
+    *lock_or_recover(&runtime.registered_set) = Some(hotkeys.clone());
 
     watchers.configure_chords(registration.chord_bindings);
 
@@ -1028,36 +1294,6 @@ fn configure_chord_watcher(core: &Core, bindings: Vec<(ModifierChord, HotkeyActi
         // non-Windows platforms, so this branch never sees a non-empty set.
         runtime.store_chord_bindings(Vec::new());
     }
-}
-
-/// Loads the production (stable-flavor) hotkey defaults: the Dev flavor's
-/// Developer page ("Load production defaults", the
-/// `load_production_hotkey_defaults` command, and the native Developer
-/// page), which switches Scribe Dev back to the real binds when it runs
-/// alone. Swaps the registered set, saves it, and sets `dev_hotkeys_seeded`
-/// so the one-shot Dev seeding never puts the Dev binds back on the next
-/// launch; a refused save registers the previous set again. Blocks on the
-/// database: run it on an engine thread.
-pub fn load_production_defaults(core: &Core) -> Result<HotkeyStatus, CommandError> {
-    let state = core.backend();
-    let _writes = crate::settings_store::lock(state.settings_writes());
-    let mut settings = state.db()?.get_settings()?;
-    let previous_hotkeys = settings.hotkeys.clone();
-    let next_hotkeys = crate::settings::AppSettings::default().hotkeys;
-
-    validate_hotkeys(&next_hotkeys)?;
-    let failures = replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-    settings.hotkeys = next_hotkeys.clone();
-    settings.dev_hotkeys_seeded = true;
-    if let Err(error) = state.db()?.save_settings(&settings) {
-        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-        return Err(error);
-    }
-
-    crate::settings_store::emit_changed(core.host().as_ref(), &settings);
-    emit_registration_failures(core.host().as_ref(), &failures);
-    status(core, &settings.hotkeys)
 }
 
 /// Where each hotkey stands, for the Hotkeys page.
@@ -1948,34 +2184,6 @@ mod tests {
         }
     }
 
-    /// "Load production defaults" stores the production binds in place of
-    /// the Dev ones, marks the Dev seeding done, and says the settings
-    /// changed.
-    #[test]
-    fn loading_the_production_defaults_stores_them_and_marks_the_seeding_done() {
-        let test = crate::core::test_core::TestCore::new();
-        {
-            // The database's guard is let go before the command takes it.
-            let db = test.core.backend().db().unwrap();
-            let mut settings = db.get_settings().unwrap();
-            settings.hotkeys = HotkeySettings::dev_defaults();
-            settings.dev_hotkeys_seeded = false;
-            db.save_settings(&settings).unwrap();
-            assert_ne!(settings.hotkeys, AppSettings::default().hotkeys);
-        }
-
-        load_production_defaults(&test.core).unwrap();
-
-        let stored = test.core.backend().db().unwrap().get_settings().unwrap();
-        assert_eq!(stored.hotkeys, AppSettings::default().hotkeys);
-        assert!(stored.dev_hotkeys_seeded);
-        assert!(test.host.events().iter().any(|event| matches!(
-            event,
-            CoreEvent::SettingsChanged(sent) if sent.hotkeys == AppSettings::default().hotkeys
-        )));
-        test.core.shutdown();
-    }
-
     fn recording_host() -> crate::host::RecordingHost {
         crate::host::RecordingHost::new(
             crate::paths::Paths::from_parts("/d".into(), "/c".into(), "/l".into(), None, None),
@@ -2728,6 +2936,465 @@ mod tests {
                 .unwrap()
                 .push(Configured::Toggle(vk, trigger, calls));
         }
+    }
+
+    /// A capture releases every key and stops both watchers, so a pressed
+    /// hotkey reaches the page; resuming registers the same set again, once,
+    /// from memory.
+    /// Hold to talk held as a capture starts (or ends): the release would
+    /// never arrive, so its recording is stopped then, once; a capture with
+    /// nothing held stops nothing.
+    #[test]
+    fn a_capture_stops_a_held_hold_to_talk() {
+        let target = Recorder::new();
+        let watchers = FakeWatchers {
+            host: &target.host,
+            log: Mutex::new(Vec::new()),
+        };
+        register_hotkey_set_in(&target.host, &target.runtime, &watchers, &keyed_hotkeys());
+
+        // Nothing held: no intent.
+        capture_suspend_for(&target, &watchers);
+        assert!(capture_resume_for(&target, &watchers).is_empty());
+        assert!(target.submitted().is_empty());
+
+        // Held as the capture starts.
+        assert!(target.runtime.mark_pressed_once(HotkeyAction::HoldToTalk));
+        handle_press_edge(&target, HotkeyAction::HoldToTalk);
+        capture_suspend_for(&target, &watchers);
+        assert_eq!(
+            target
+                .submitted()
+                .into_iter()
+                .map(|(intent, _)| intent)
+                .collect::<Vec<_>>(),
+            [Intent::StartHold, Intent::Stop]
+        );
+        // Its key let go later reaches nothing: no second stop.
+        assert!(!target.runtime.mark_released_once(HotkeyAction::HoldToTalk));
+        assert!(capture_resume_for(&target, &watchers).is_empty());
+        assert_eq!(target.submitted().len(), 2);
+
+        // Held as the capture ends (a press the page could not stop).
+        capture_suspend_for(&target, &watchers);
+        assert!(target.runtime.mark_pressed_once(HotkeyAction::HoldToTalk));
+        capture_resume_for(&target, &watchers);
+        assert_eq!(
+            target.submitted().pop().map(|(intent, _)| intent),
+            Some(Intent::Stop)
+        );
+        assert_eq!(target.submitted().len(), 3);
+    }
+
+    #[test]
+    fn a_capture_releases_every_hotkey_and_resuming_registers_them_again() {
+        let host = recording_host();
+        let runtime = HotkeyRuntime::default();
+        let watchers = FakeWatchers {
+            host: &host,
+            log: Mutex::new(Vec::new()),
+        };
+        let hotkeys = HotkeySettings {
+            toggle_dictation: "Backquote".to_string(),
+            toggle_dictation_trigger: TriggerEdge::Release,
+            ..keyed_hotkeys()
+        };
+        register_hotkey_set_in(&host, &runtime, &watchers, &hotkeys);
+        let keyed: Vec<HotKey> = HOTKEY_ACTIONS
+            .into_iter()
+            .filter(|action| action_enabled(*action, false))
+            .map(|action| plugin_shortcut(action.shortcut(&hotkeys)))
+            .collect();
+        assert!(keyed.iter().all(|key| host.is_shortcut_registered(*key)));
+        assert!(!capture_suspended(&runtime));
+        watchers.log.lock().unwrap().clear();
+
+        suspend_in(&host, &runtime, &watchers);
+        assert!(capture_suspended(&runtime));
+        assert!(keyed.iter().all(|key| !host.is_shortcut_registered(*key)));
+        assert_eq!(runtime.action_for(&plugin_shortcut("Backquote")), None);
+        let calls = host.calls().len();
+        assert_eq!(
+            watchers.log.lock().unwrap().drain(..).collect::<Vec<_>>(),
+            [
+                Configured::Chords(Vec::new(), calls),
+                Configured::Toggle(None, TriggerEdge::Release, calls),
+            ]
+        );
+        // A second suspend changes nothing.
+        suspend_in(&host, &runtime, &watchers);
+        assert_eq!(host.calls().len(), calls);
+        assert!(watchers.log.lock().unwrap().is_empty());
+
+        let failures = resume_in(&host, &runtime, &watchers);
+        assert!(failures.is_empty());
+        assert!(!capture_suspended(&runtime));
+        assert!(keyed.iter().all(|key| host.is_shortcut_registered(*key)));
+        assert_eq!(
+            runtime.action_for(&plugin_shortcut("Backquote")),
+            Some(HotkeyAction::ToggleDictation)
+        );
+        // Resuming again does nothing: nothing is registered twice.
+        let calls = host.calls().len();
+        assert!(resume_in(&host, &runtime, &watchers).is_empty());
+        assert_eq!(host.calls().len(), calls);
+    }
+
+    /// A registration of any set while the keys are released (a rebind
+    /// during a capture) ends the capture's release.
+    #[test]
+    fn registering_a_set_ends_a_capture() {
+        let host = recording_host();
+        let runtime = HotkeyRuntime::default();
+        let watchers = FakeWatchers {
+            host: &host,
+            log: Mutex::new(Vec::new()),
+        };
+        let hotkeys = keyed_hotkeys();
+        register_hotkey_set_in(&host, &runtime, &watchers, &hotkeys);
+        suspend_in(&host, &runtime, &watchers);
+        let next = HotkeySettings {
+            paste_last_transcript: "Ctrl+Alt+B".to_string(),
+            ..hotkeys.clone()
+        };
+        register_hotkey_set_in(&host, &runtime, &watchers, &next);
+        assert!(!capture_suspended(&runtime));
+        assert!(host.is_shortcut_registered(plugin_shortcut("Ctrl+Alt+B")));
+        let calls = host.calls().len();
+        assert!(resume_in(&host, &runtime, &watchers).is_empty());
+        assert_eq!(host.calls().len(), calls);
+    }
+
+    /// A test engine whose stored and registered hotkeys are
+    /// [`keyed_hotkeys`]: every binding has a key and modifiers, so no key
+    /// watcher starts on any system.
+    fn keyed_engine() -> crate::core::test_core::TestCore {
+        let test = crate::core::test_core::TestCore::new();
+        {
+            let db = test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.hotkeys = keyed_hotkeys();
+            db.save_settings(&settings).unwrap();
+        }
+        register_hotkey_set(&test.core, &keyed_hotkeys());
+        test
+    }
+
+    fn stored_hotkeys(test: &crate::core::test_core::TestCore) -> HotkeySettings {
+        test.core
+            .backend()
+            .db()
+            .unwrap()
+            .get_settings()
+            .unwrap()
+            .hotkeys
+    }
+
+    /// A rebind on the real engine registers the new shortcut in place of
+    /// the old one, saves it and says the settings changed.
+    #[test]
+    fn a_rebind_registers_saves_and_announces_the_new_shortcut() {
+        let test = keyed_engine();
+        let status = rebind(
+            &test.core,
+            HotkeyAction::PasteLastTranscript,
+            "Ctrl+Alt+B".to_string(),
+        )
+        .unwrap();
+        assert_eq!(stored_hotkeys(&test).paste_last_transcript, "Ctrl+Alt+B");
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+B")));
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+V")));
+        assert!(binding(&status, HotkeyAction::PasteLastTranscript).registered);
+        assert!(test.host.events().iter().any(|event| matches!(
+            event,
+            CoreEvent::SettingsChanged(sent) if sent.hotkeys.paste_last_transcript == "Ctrl+Alt+B"
+        )));
+        // A duplicate is refused before anything is registered.
+        let error = rebind(
+            &test.core,
+            HotkeyAction::OpenDashboard,
+            "Ctrl+Alt+B".to_string(),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("is already assigned to"));
+        assert_eq!(stored_hotkeys(&test).open_dashboard, "Ctrl+Alt+D");
+        test.core.shutdown();
+    }
+
+    /// A shortcut the system refuses (another app holds it): the working
+    /// set is registered again, nothing is saved, and the refusal is the
+    /// error.
+    #[test]
+    fn a_refused_rebind_keeps_the_working_set() {
+        let test = keyed_engine();
+        // Another app's shortcut.
+        test.host
+            .register_shortcut(plugin_shortcut("Ctrl+Alt+J"))
+            .unwrap();
+        let error = rebind(
+            &test.core,
+            HotkeyAction::OpenDashboard,
+            "Ctrl+Alt+J".to_string(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "hotkey_registration_failed");
+        assert_eq!(stored_hotkeys(&test).open_dashboard, "Ctrl+Alt+D");
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+D")),
+            Some(HotkeyAction::OpenDashboard)
+        );
+        test.core.shutdown();
+    }
+
+    /// A trigger change is saved; Hold to talk has none.
+    #[test]
+    fn a_trigger_change_is_saved_and_hold_to_talk_has_none() {
+        let test = keyed_engine();
+        set_trigger(
+            &test.core,
+            HotkeyAction::PasteLastTranscript,
+            TriggerEdge::Release,
+        )
+        .unwrap();
+        assert_eq!(
+            stored_hotkeys(&test).paste_last_transcript_trigger,
+            TriggerEdge::Release
+        );
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .trigger_for(HotkeyAction::PasteLastTranscript),
+            TriggerEdge::Release
+        );
+        let error =
+            set_trigger(&test.core, HotkeyAction::HoldToTalk, TriggerEdge::Release).unwrap_err();
+        assert_eq!(error.code, "invalid_hotkey_trigger");
+        test.core.shutdown();
+    }
+
+    /// Reset registers the flavor's defaults in place of the working set,
+    /// stores them, marks the Dev seeding done and says the settings
+    /// changed. A save that fails registers the working set again, stores
+    /// nothing and announces nothing.
+    #[test]
+    fn a_reset_registers_and_stores_the_defaults_or_rolls_back() {
+        let defaults = AppSettings::default().hotkeys;
+
+        // A refused save first: the working set comes back.
+        let test = keyed_engine();
+        test.core.backend().db().unwrap().fail_settings_saves();
+        let events = test.host.events().len();
+        reset_to_defaults(&test.core).unwrap_err();
+        for shortcut in ["Ctrl+Alt+T", "Ctrl+Alt+V", "Ctrl+Alt+D", "Ctrl+Alt+X"] {
+            assert!(
+                test.host.is_shortcut_registered(plugin_shortcut(shortcut)),
+                "{shortcut} is registered again"
+            );
+        }
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut(&defaults.open_dashboard)));
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+D")),
+            Some(HotkeyAction::OpenDashboard)
+        );
+        assert_eq!(stored_hotkeys(&test), keyed_hotkeys());
+        assert!(!test.host.events()[events..]
+            .iter()
+            .any(|event| matches!(event, CoreEvent::SettingsChanged(_))));
+        test.core.shutdown();
+
+        // Then a reset that saves.
+        let test = keyed_engine();
+        let status = reset_to_defaults(&test.core).unwrap();
+        let stored = test.core.backend().db().unwrap().get_settings().unwrap();
+        assert_eq!(stored.hotkeys, defaults);
+        assert!(stored.dev_hotkeys_seeded);
+        assert!(test.host.events().iter().any(|event| matches!(
+            event,
+            CoreEvent::SettingsChanged(sent) if sent.hotkeys == defaults
+        )));
+        // Every default with a key is registered, the working set's gone.
+        for binding in &status.bindings {
+            if binding.disabled_reason.is_some() {
+                continue;
+            }
+            if let Ok(ParsedShortcut::Plugin(shortcut)) = parse_shortcut(&binding.shortcut) {
+                assert!(binding.registered, "{:?}", binding.action);
+                assert!(test.host.is_shortcut_registered(shortcut));
+                assert_eq!(
+                    test.core.hotkey_runtime().action_for(&shortcut),
+                    Some(binding.action)
+                );
+            }
+        }
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        // Stop the watchers the defaults' bare key and chord started (on
+        // Windows) before the engine goes.
+        register_hotkey_set(&test.core, &keyed_hotkeys());
+        test.core.shutdown();
+    }
+
+    /// A refused rebind leaves the working set remembered: a capture then
+    /// releases and brings back the working shortcut, not the refused one.
+    #[test]
+    fn a_refused_rebind_leaves_the_working_set_for_a_capture() {
+        let test = keyed_engine();
+        test.host
+            .register_shortcut(plugin_shortcut("Ctrl+Alt+J"))
+            .unwrap();
+        suspend_for_capture(&test.core);
+        rebind(
+            &test.core,
+            HotkeyAction::OpenDashboard,
+            "Ctrl+Alt+J".to_string(),
+        )
+        .unwrap_err();
+        // The rollback registered the working set, which ended the capture.
+        assert!(!capture_suspended(test.core.hotkey_runtime()));
+        suspend_for_capture(&test.core);
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        assert!(resume_after_capture(&test.core).is_empty());
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+D")),
+            Some(HotkeyAction::OpenDashboard)
+        );
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+J")),
+            None
+        );
+        test.core.shutdown();
+    }
+
+    /// A trigger change whose save fails puts the registered edge back and
+    /// stores nothing.
+    #[test]
+    fn a_trigger_change_that_cannot_be_saved_is_rolled_back() {
+        let test = keyed_engine();
+        test.core.backend().db().unwrap().fail_settings_saves();
+        set_trigger(
+            &test.core,
+            HotkeyAction::PasteLastTranscript,
+            TriggerEdge::Release,
+        )
+        .unwrap_err();
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .trigger_for(HotkeyAction::PasteLastTranscript),
+            TriggerEdge::Press
+        );
+        assert_eq!(
+            stored_hotkeys(&test).paste_last_transcript_trigger,
+            TriggerEdge::Press
+        );
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+V")));
+        test.core.shutdown();
+    }
+
+    /// On the real engine: a capture releases the registered set, resuming
+    /// registers it again without reading the database (here it was changed
+    /// underneath), and a rebind during a capture ends it.
+    #[test]
+    fn a_capture_on_the_engine_resumes_from_memory() {
+        let test = keyed_engine();
+        let keyed: Vec<HotKey> = ["Ctrl+Alt+T", "Ctrl+Alt+V", "Ctrl+Alt+D"]
+            .into_iter()
+            .map(plugin_shortcut)
+            .collect();
+        suspend_for_capture(&test.core);
+        assert!(capture_suspended(test.core.hotkey_runtime()));
+        assert!(keyed
+            .iter()
+            .all(|key| !test.host.is_shortcut_registered(*key)));
+        {
+            let db = test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.hotkeys.open_dashboard = "Ctrl+Alt+Q".to_string();
+            db.save_settings(&settings).unwrap();
+        }
+        assert!(resume_after_capture(&test.core).is_empty());
+        assert!(!capture_suspended(test.core.hotkey_runtime()));
+        assert!(keyed
+            .iter()
+            .all(|key| test.host.is_shortcut_registered(*key)));
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+Q")));
+
+        // A resume that cannot register a key says so.
+        suspend_for_capture(&test.core);
+        test.host
+            .register_shortcut(plugin_shortcut("Ctrl+Alt+V"))
+            .unwrap();
+        let failures = resume_after_capture(&test.core);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].action, HotkeyAction::PasteLastTranscript);
+        assert!(test
+            .host
+            .events()
+            .iter()
+            .any(|event| event.name() == "scribe:hotkey-registration-failed"));
+        test.core.shutdown();
+    }
+
+    /// A copy without global hotkeys (the native shell without
+    /// `--hotkeys`): registering a set, as a settings save, a rebind or a
+    /// reset does, configures no watcher (both are stopped) and reports no
+    /// failure; a capture then has nothing to release.
+    #[test]
+    fn without_hotkeys_a_set_starts_no_watcher() {
+        let host = recording_host();
+        host.turn_hotkeys_off();
+        let runtime = HotkeyRuntime::default();
+        let watchers = FakeWatchers {
+            host: &host,
+            log: Mutex::new(Vec::new()),
+        };
+        let hotkeys = HotkeySettings {
+            hold_to_talk: "Ctrl+Win".to_string(),
+            toggle_dictation: "Backquote".to_string(),
+            toggle_dictation_trigger: TriggerEdge::Release,
+            ..keyed_hotkeys()
+        };
+        let failures = register_hotkey_set_in(&host, &runtime, &watchers, &hotkeys);
+        assert!(failures.is_empty());
+        assert!(host.calls().is_empty(), "no shortcut is even asked for");
+        assert_eq!(
+            watchers.log.lock().unwrap().drain(..).collect::<Vec<_>>(),
+            [
+                Configured::Chords(Vec::new(), 0),
+                Configured::Toggle(None, TriggerEdge::Release, 0),
+            ]
+        );
+        assert!(host.events().is_empty());
+        suspend_in(&host, &runtime, &watchers);
+        assert!(!capture_suspended(&runtime), "nothing to release");
+        assert!(watchers.log.lock().unwrap().is_empty());
     }
 
     /// Registering a set registers every binding with a key first, then

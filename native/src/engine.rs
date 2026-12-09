@@ -121,6 +121,10 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
         cache_dir: cache_dir.clone(),
     };
     let backend = BackendState::new(db, audio_temp_dir, dirs);
+    // The kept "Nothing heard" recording is swept now, before any page or
+    // dictation can read or keep one: on the clean-up thread it could remove
+    // a recording this run just kept.
+    data_hygiene::sweep_nothing_heard(&backend);
     {
         let cleanup_backend = backend.clone();
         std::thread::Builder::new()

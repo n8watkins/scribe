@@ -10,18 +10,28 @@ import { ReleaseNotes } from "flow.slint";
 // scrolled behind today's scroll bar. When it scrolls it is one Tab stop
 // and the arrow keys, Page Up, Page Down, Home and End scroll it, as a
 // scrollable region does in the browser. Its links are Tab stops after it.
+// With `stop-with-links` off (the General page's card), the box is no Tab
+// stop of its own when its notes hold a link, as a scrolling region in
+// Chromium is a stop only when nothing inside it takes the focus; Tab then
+// reaches the links, each scrolled into view.
 export component NotesBox {
     in property <[NoteLine]> lines;
     in property <length> limit: 180px;
     in property <string> label: "Release notes";
     // How many links the notes have, for `focus-first` and `focus-last`.
     in property <int> links;
+    // The box stays a Tab stop when its notes hold links (the full-window
+    // screen, which walks its own stops round with `focus-first` and
+    // `focus-last`).
+    in property <bool> stop-with-links: true;
     property <length> inner: notes.preferred-height + 24px;
     property <bool> scrolls: root.inner + 2 * Theme.hairline > root.limit;
     property <length> step: 40px;
     // Which link `focus-link-asked` gives the focus to.
     property <int> focus-link: -1;
     property <int> focus-link-asked;
+    // The box itself is a Tab stop.
+    property <bool> box-stop: root.scrolls && (root.stop-with-links || root.links == 0);
     min-height: min(root.inner + 2 * Theme.hairline, root.limit);
     preferred-height: self.min-height;
     max-height: self.min-height;
@@ -29,10 +39,10 @@ export component NotesBox {
     accessible-label: root.label;
     forward-focus: stop;
 
-    // Its first Tab stop takes the focus: the box when it scrolls, else
+    // Its first Tab stop takes the focus: the box when it is one, else
     // the first link; with neither, nothing.
     public function focus-first() {
-        if root.scrolls {
+        if root.box-stop {
             stop.focus();
         } else if root.links > 0 {
             root.focus-link = 0;
@@ -41,14 +51,47 @@ export component NotesBox {
     }
 
     // Its last Tab stop takes the focus: the last link, else the box when
-    // it scrolls; with neither, nothing.
+    // it is one; with neither, nothing.
     public function focus-last() {
         if root.links > 0 {
             root.focus-link = root.links - 1;
             root.focus-link-asked += 1;
-        } else if root.scrolls {
+        } else if root.box-stop {
             stop.focus();
         }
+    }
+
+    // The arrow keys, Page Up, Page Down, Home and End scroll the notes,
+    // as the browser scrolls a scrolling region for them.
+    function scroll-key(event: KeyEvent) -> EventResult {
+        if !root.scrolls {
+            return EventResult.reject;
+        }
+        if event.text == Key.DownArrow {
+            area.scroll-y = max(area.scroll-y - root.step, -(area.content-height - area.visible-height));
+            return EventResult.accept;
+        }
+        if event.text == Key.UpArrow {
+            area.scroll-y = min(area.scroll-y + root.step, 0px);
+            return EventResult.accept;
+        }
+        if event.text == Key.PageDown {
+            area.scroll-y = max(area.scroll-y - area.visible-height, -(area.content-height - area.visible-height));
+            return EventResult.accept;
+        }
+        if event.text == Key.PageUp {
+            area.scroll-y = min(area.scroll-y + area.visible-height, 0px);
+            return EventResult.accept;
+        }
+        if event.text == Key.Home {
+            area.scroll-y = 0px;
+            return EventResult.accept;
+        }
+        if event.text == Key.End {
+            area.scroll-y = -(area.content-height - area.visible-height);
+            return EventResult.accept;
+        }
+        return EventResult.reject;
     }
 
     Rectangle {
@@ -59,67 +102,59 @@ export component NotesBox {
     }
     stop := Pressable {
         enabled: root.scrolls;
-        tab-stop: root.scrolls;
+        tab-stop: root.box-stop;
         width: 100%;
         height: 100%;
         key(event) => {
-            if !root.scrolls {
-                return reject;
-            }
-            if event.text == Key.DownArrow {
-                area.scroll-y = max(area.scroll-y - root.step, -(area.content-height - area.visible-height));
-                return accept;
-            }
-            if event.text == Key.UpArrow {
-                area.scroll-y = min(area.scroll-y + root.step, 0px);
-                return accept;
-            }
-            if event.text == Key.PageDown {
-                area.scroll-y = max(area.scroll-y - area.visible-height, -(area.content-height - area.visible-height));
-                return accept;
-            }
-            if event.text == Key.PageUp {
-                area.scroll-y = min(area.scroll-y + area.visible-height, 0px);
-                return accept;
-            }
-            if event.text == Key.Home {
-                area.scroll-y = 0px;
-                return accept;
-            }
-            if event.text == Key.End {
-                area.scroll-y = -(area.content-height - area.visible-height);
-                return accept;
-            }
-            return reject;
+            return root.scroll-key(event);
         }
     }
-    area := ScrollArea {
-        x: Theme.hairline;
-        y: Theme.hairline;
-        width: root.width - 2 * Theme.hairline;
-        height: root.height - 2 * Theme.hairline;
-        content-height: root.inner;
-        notes := ReleaseNotes {
-            x: 14px;
-            y: 12px;
-            width: area.width - Theme.scrollbar - 28px;
-            // All of its height, so the lines are never squeezed to fit the
-            // visible part.
-            height: self.preferred-height;
-            focus-link: root.focus-link;
-            focus-asked: root.focus-link-asked;
-            // A link took the focus: scrolled into view, with the room its
-            // focus ring needs.
-            reveal(y, height) => {
-                let top = area.absolute-position.y + 2px;
-                let bottom = area.absolute-position.y + area.visible-height - 2px;
-                if y < top {
-                    area.scroll-y = min(area.scroll-y + (top - y), 0px);
-                } else if y + height > bottom {
-                    area.scroll-y = max(area.scroll-y - (y + height - bottom), -(area.content-height - area.visible-height));
-                }
+    // The keys a focused link leaves (it takes Enter and Space) come here,
+    // so they scroll the notes from a link too, as the browser scrolls the
+    // nearest scrolling region of the focused element. Not a Tab stop and
+    // never focused itself. Only in the General card: the full-window
+    // screen leaves its keys as they were (`stop-with-links`).
+    links-keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if root.stop-with-links {
+                return reject;
             }
-            lines: root.lines;
+            return root.scroll-key(event);
+        }
+        area := ScrollArea {
+            x: Theme.hairline;
+            y: Theme.hairline;
+            width: root.width - 2 * Theme.hairline;
+            height: root.height - 2 * Theme.hairline;
+            content-height: root.inner;
+            notes := ReleaseNotes {
+                x: 14px;
+                y: 12px;
+                width: area.width - Theme.scrollbar - 28px;
+                // All of its height, so the lines are never squeezed to fit the
+                // visible part.
+                height: self.preferred-height;
+                focus-link: root.focus-link;
+                focus-asked: root.focus-link-asked;
+                // A link took the focus: scrolled into view, with the room its
+                // focus ring needs.
+                reveal(y, height) => {
+                    let top = area.absolute-position.y + 2px;
+                    let bottom = area.absolute-position.y + area.visible-height - 2px;
+                    if y < top {
+                        area.scroll-y = min(area.scroll-y + (top - y), 0px);
+                    } else if y + height > bottom {
+                        area.scroll-y = max(area.scroll-y - (y + height - bottom), -(area.content-height - area.visible-height));
+                    }
+                }
+                lines: root.lines;
+            }
         }
     }
     FocusRing {
