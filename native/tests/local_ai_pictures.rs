@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_native::nav::Page;
 use scribe_native::pages::local_ai::{
     fixtures::{self, FixtureLocalAi},
@@ -31,7 +32,7 @@ use scribe_native::pages::local_ai::{
     show,
 };
 use scribe_native::state::ShellState;
-use scribe_native::ui::{Theme, ThemeName};
+use scribe_native::ui::{ScribeWindow, Theme, ThemeName};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::window::MainWindow;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -181,11 +182,59 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{name}-{theme_name}"), render(&window, size)));
+            if (name, theme) == ("on", ThemeName::Midnight) {
+                check_more_links(&ui, &settle);
+            }
             main.close();
             advance(Duration::from_millis(50));
         }
     }
     pictures
+}
+
+/// The two More links carry their own names ("More about <setting>"), not
+/// the bare "More", and open from a screen reader, the setting's words then
+/// read in full and the link gone. Checked here, after the `on` picture is
+/// taken, as this platform measures text and so lays `FlowText`'s link out,
+/// which the window test's testing platform does not.
+fn check_more_links(ui: &ScribeWindow, settle: &dyn Fn()) {
+    let with_role = |label: &str, role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .find(|e| e.accessible_role() == Some(role))
+    };
+    assert!(
+        with_role("More", AccessibleRole::Button).is_none(),
+        "no link is named by its bare text"
+    );
+    for (link, setting, words) in [
+        (
+            "More about Use local AI",
+            "Use local AI",
+            "Turns on note analysis and transform selection. Text goes only to the server below.",
+        ),
+        (
+            "More about Server address",
+            "Server address",
+            "LM Studio, Ollama or any OpenAI-compatible server. LM Studio uses http://127.0.0.1:1234/v1.",
+        ),
+    ] {
+        with_role(link, AccessibleRole::Button)
+            .unwrap_or_else(|| panic!("a link named {link:?}"))
+            .invoke_accessible_default_action();
+        settle();
+        assert_eq!(
+            with_role(setting, AccessibleRole::Groupbox)
+                .unwrap_or_else(|| panic!("the {setting:?} setting"))
+                .accessible_description()
+                .as_deref(),
+            Some(words),
+            "{link} opens the words"
+        );
+        assert!(
+            with_role(link, AccessibleRole::Button).is_none(),
+            "{link} gives way once open"
+        );
+    }
 }
 
 fn goldens() -> PathBuf {

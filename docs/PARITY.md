@@ -266,7 +266,8 @@ No test reaches a real server: the fixture engine answers as a server with model
 | The code chips in the monospace font | Done (Consolas on Windows; the pictures use the bundled DejaVu Sans Mono Bold, so they look bolder) | pictures (`down`) |
 | Each setting found by the settings search (Ctrl+K: Local AI, Transform selection) | Opens Local AI, as other pages; does not scroll to it or flash it | not checked |
 | Tab through the page in order | Done for the switch, the fields and the buttons | headless |
-| More reached by Tab, Enter opens it | Built (the kit's `FlowText`), not proven: Slint's testing platform does not measure text, so the link is not laid out headless | Windows proof (stage 2) |
+| Each More named for a screen reader ("More about Use local AI", "More about Server address"), opening the setting's full words | Done (the kit's `more-label`) | pictures run (the platform there measures text, so `FlowText` lays its link out: both names found, none named a bare "More", each opens its words and gives way) |
+| More reached by Tab, Enter opens it | Built (the kit's `FlowText`), not proven by a key press: the window test's platform does not measure text, so the link is not laid out there | Windows proof (stage 2) |
 | Every control named for a screen reader; the texts read | Done: the fields by today's `aria-label`s, the cards' texts as text | headless |
 
 ## Known gaps

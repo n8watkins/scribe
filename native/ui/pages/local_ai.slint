@@ -236,6 +236,7 @@ component ServerCard inherits Card {
         description: LocalAiData.more-enabled ? "Turns on note analysis and transform selection. Text goes only to the server below." : "Turns on note analysis and transform selection.";
         description-words: LocalAiData.more-enabled ? [] : ["Turns", "on", "note", "analysis", "and", "transform", "selection."];
         more: LocalAiData.more-enabled ? "" : "More";
+        more-label: "More about Use local AI";
         more-clicked => {
             LocalAiData.more(LocalAiMore.enabled);
         }
@@ -253,6 +254,7 @@ component ServerCard inherits Card {
         description: LocalAiData.more-address ? "LM Studio, Ollama or any OpenAI-compatible server. LM Studio uses http://127.0.0.1:1234/v1." : "LM Studio, Ollama or any OpenAI-compatible server.";
         description-words: LocalAiData.more-address ? [] : ["LM", "Studio,", "Ollama", "or", "any", "OpenAI-compatible", "server."];
         more: LocalAiData.more-address ? "" : "More";
+        more-label: "More about Server address";
         blocked: root.blocked;
         more-clicked => {
             LocalAiData.more(LocalAiMore.address);
