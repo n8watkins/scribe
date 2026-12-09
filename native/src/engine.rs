@@ -63,6 +63,29 @@ fn failed(what: &str, error: impl std::fmt::Display) -> StartError {
     StartError(format!("{what}: {error}"))
 }
 
+/// Keeps COM loaded in this process for as long as it runs (Windows).
+///
+/// The microphone list (cpal) makes its device enumerator once, on the
+/// first thread that asks, in that thread's apartment, and keeps it for the
+/// process. The engine asks from short-lived threads (a page's reads), and
+/// when the last apartment in the process closes COM unloads the audio
+/// library under that enumerator, so the next list crashes the process
+/// (an access violation; seen on a CI runner, where nothing else held
+/// COM). One lasting use of the multithreaded apartment keeps COM, and the
+/// enumerator, alive; it is never given back (`win::hold_mta`).
+#[cfg(windows)]
+fn keep_com_loaded() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        if let Err(result) = crate::win::hold_mta() {
+            log::warn!("COM could not be kept loaded (HRESULT {result:#x})");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn keep_com_loaded() {}
+
 /// What a start may do beyond building the engine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StartOptions {
@@ -83,6 +106,7 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
 /// `Core::shutdown` once on its way out.
 pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, StartError> {
     let dyn_host: Arc<dyn Host> = host.clone();
+    keep_com_loaded();
     // The test-only audio input in place of the microphone, for the hands-off
     // dictation run on a CI runner (`scripts/dictation.ps1`): compiled in
     // only with the `e2e-audio` feature, and on only in the Dev flavor with

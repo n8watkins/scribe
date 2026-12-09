@@ -254,17 +254,20 @@ export component IconButton {
 }
 
 // `.setting-more`: an underlined accent link in the text it sits in
-// ("More", "Open General"), at that text's size.
+// ("More", "Open General"), at that text's size. `padding-x` is room inside
+// the button at each side of the text, as a `<button>` with `padding: 0 4px`
+// (`.setup-cell-quiet`): part of the box and the click, not underlined.
 export component LinkButton {
     in property <string> text;
     in property <length> font-size: Theme.text-small;
     in property <float> line-height: Theme.line-height;
+    in property <length> padding-x: 0px;
     in property <bool> enabled <=> press.enabled;
     callback clicked <=> press.clicked;
     property <length> line: root.font-size * root.line-height;
     height: root.line;
-    min-width: label.min-width;
-    preferred-width: label.preferred-width;
+    min-width: label.min-width + 2 * root.padding-x;
+    preferred-width: label.preferred-width + 2 * root.padding-x;
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { press.clicked(); }
@@ -276,8 +279,9 @@ export component LinkButton {
         // Half a pixel higher than the line box puts it, as measured against
         // today's (a `<button>` inside the text lays out on its own box).
         label := Label {
+            x: root.padding-x;
             y: -0.5px;
-            width: 100%;
+            width: parent.width - 2 * root.padding-x;
             text: root.text;
             font-size: root.font-size;
             line-height: root.line-height;
@@ -286,8 +290,9 @@ export component LinkButton {
         // `text-decoration: underline; text-underline-offset: 2px`: from the
         // baseline down, the font's underline thickness (1 px at these sizes).
         Rectangle {
+            x: root.padding-x;
             y: Theme.css-baseline(root.font-size, root.line) + 2px - 0.5px;
-            width: 100%;
+            width: parent.width - 2 * root.padding-x;
             height: max(1px, round(root.font-size / 14px) * 1px);
             background: Theme.p.accent-bright;
         }

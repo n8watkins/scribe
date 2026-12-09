@@ -108,6 +108,7 @@
     dataDir: null,
     windowWidth: null,
     windowHeight: null,
+    ...(S.homeSettings || {}),
   };
 
   const texts = [
@@ -238,7 +239,10 @@
       return Object.assign(settings, a.patch);
     },
     stop_dictation: () => null,
-    get_last_transcript: () => transcripts.find((t) => !t.isNote) || null,
+    // Home's pictures fix its date (`homeLastAt`) to the native fixture's.
+    get_last_transcript: () => ((t) => (t && S.homeLastAt ? { ...t, createdAt: S.homeLastAt } : t))(transcripts.find((t) => !t.isNote) || null),
+    // Home's scenes: the replacements file and settings the scene changes.
+    ...(S.homeReplacements ? { get_replacements: () => S.homeReplacements } : {}),
     list_recent_transcripts: (a) => transcripts.slice(0, (a && a.limit) || 8),
     search_transcripts: (a) => {
       if (fixtureHistory) {
