@@ -339,35 +339,16 @@ async function captureYourData(dir) {
 //   <out>/hotkeys/<scene>-<theme>.png   default-midnight, default-daylight;
 //   <out>/hotkeys/geometry.json         where the page's parts are, in CSS
 //                                       pixels, by scene.
-// A failure here is written to <out>/hotkeys/capture-failed.txt and does not
-// fail the capture of the frame and the other pages. Not under
-// --only-history.
-if (HOTKEYS && !ONLY_HISTORY) {
-  const dir = path.join(OUT, "hotkeys");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureHotkeys(dir);
-  } catch (error) {
-    console.error(`today's Hotkeys page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  }
-}
+// Not passed at 125 percent (today-baseline.ps1).
+await capturePage("hotkeys", HOTKEYS, captureHotkeys);
 
 async function captureHotkeys(dir) {
   const hotkeysGeometry = {};
   for (const { scene, themes } of HOTKEYS_SCENES) {
     for (const theme of themes) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
       await stageHotkeys(page, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") hotkeysGeometry[scene] = await hotkeysGeometryOf(page);
       console.log(`today's Hotkeys, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);

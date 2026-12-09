@@ -570,6 +570,29 @@ fn a_failed_return_of_the_hotkeys_shows_on_the_rows() {
     engine.allow(&paste);
 }
 
+/// The status is never read while a row records (every binding would read
+/// as unregistered): a Refresh then ends the recording and reads it once
+/// the hotkeys are back.
+#[test]
+fn the_status_is_never_read_while_the_hotkeys_are_released() {
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    let page = HotkeysController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.wait_idle();
+    assert!(engine.suspended());
+    page.refresh();
+    page.wait_idle();
+    assert_eq!(page.model().capturing(), None, "Refresh ends the recording");
+    assert!(!engine.suspended());
+    let calls = engine.calls();
+    let suspend = calls.iter().rposition(|c| c == "suspend").unwrap();
+    let after: Vec<&str> = calls[suspend..].iter().map(String::as_str).collect();
+    assert_eq!(after, ["suspend", "resume", "status"]);
+    assert!(!page.model().loading);
+}
+
 #[test]
 fn a_change_queued_before_the_page_closes_still_reaches_the_engine() {
     let engine = Arc::new(FixtureHotkeys::new(None));

@@ -218,8 +218,15 @@ impl HotkeysController {
         self.refresh();
     }
 
-    /// Refresh (and the error line's Refresh): the status again.
+    /// Refresh (and the error line's Refresh): the status again. Never
+    /// while a row records: with the hotkeys released every row would read
+    /// as unregistered, so a Refresh then (a screen reader's, which moves no
+    /// focus) ends the recording first and reads the status once they are
+    /// back.
     pub fn refresh(&self) {
+        if self.model().capturing().is_some() {
+            self.cancel_capture();
+        }
         self.change(HotkeysModel::begin_load);
         self.run(|engine| {
             let answer = engine.status();
