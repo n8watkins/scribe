@@ -212,10 +212,13 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "TabItem", "TabList", "Group", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    $lists = @(Find-All $h "TabList" | Where-Object { $_.Current.Name -eq "Act on key press or release" })
+    # Slint's tab list reaches UI Automation as some control type; it is
+    # found by its name, whatever the type, and the types are recorded.
+    $lists = @(All-Els $h | Where-Object { try { $_.Current.Name -eq "Act on key press or release" } catch { $false } })
+    $listTypes = @($lists | ForEach-Object { Type-Name $_ } | Sort-Object -Unique)
     Check-All "names" "Every control has a name a screen reader reads" ([ordered]@{
       "no control is nameless" = @([bool]($nameless.Count -eq 0), $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' }))
-      "five Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 5), "found $($lists.Count)")
+      "five Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 5), "found $($lists.Count), control type $($listTypes -join ', ')")
     }) "" "K"
   }
 
@@ -481,15 +484,19 @@ function Run-Real {
   Mouse-Away
 
   Try-Check "R" "fires" "The real Open Scribe shortcut, outside a recording, hides and shows the window" {
-    Press F @("Ctrl", "Alt")
-    $hid = [bool](Wait-Shown $h { param($w) [bool](Window-Hidden) } "the window hidden by Ctrl+Alt+F" 8)
-    Press F @("Ctrl", "Alt")
-    $shown = [bool](Wait-Shown $h { param($w) [bool](Window-Shown) } "the window shown by Ctrl+Alt+F" 8)
+    # A Dev build's default for Open Scribe has Shift too (the engine's log
+    # says it registered Ctrl+Shift+Alt+F); the fixture's list is today's
+    # Windows defaults, which is why the fixture shows Ctrl + Alt + F.
+    $name = Bind-Name $h "Open Scribe"
+    Press F @("Ctrl", "Shift", "Alt")
+    $hid = [bool](Wait-Shown $h { param($w) [bool](Window-Hidden) } "the window hidden by the default Open Scribe shortcut" 8)
+    Press F @("Ctrl", "Shift", "Alt")
+    $shown = [bool](Wait-Shown $h { param($w) [bool](Window-Shown) } "the window shown by the default Open Scribe shortcut" 8)
     [void](Bring-Front (Hwnd))
     Check-All "fires" "The real Open Scribe shortcut, outside a recording, hides and shows the window" ([ordered]@{
-      "Ctrl+Alt+F hid the window" = $hid
-      "Ctrl+Alt+F showed it again" = $shown
-    }) "this is the control for the next check: the same keys do something when nothing records" "R"
+      "the default Open Scribe shortcut hid the window" = $hid
+      "and showed it again" = $shown
+    }) "the control for the next check: the same keys do something when nothing records; the button was '$name'" "R"
   }
 
   Try-Check "R" "recording-does-not-fire" "A bound key pressed while recording is recorded, does not fire, and fires again afterwards" {
@@ -625,7 +632,9 @@ function Wait-Still($h, [string]$what, [int]$seconds = 5) {
 }
 function Look-Scene($h) {
   Request "page Home"
-  Request "hotkeys-local-ai off"
+  # Local AI on: today's capture shows Transform selection's own hint (its
+  # mock has Local AI on), not the "Off while Local AI is off" line.
+  Request "hotkeys-local-ai on"
   Request "page Hotkeys"
   [void](Wait-Shown $h { param($w) [bool]((Page-Title $h) -eq "Hotkeys" -and (Bind-El $h "Open Scribe")) } "the Hotkeys page's rows" 15)
 }

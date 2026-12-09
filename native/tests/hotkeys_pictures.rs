@@ -210,6 +210,9 @@ fn draw_all() -> Vec<(String, Picture)> {
         ] {
             let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
             let engine = Arc::new(FixtureHotkeys::new(None));
+            // Local AI on, as today's capture (its mock has it on) shows
+            // Transform selection's own hint, which wraps to two lines.
+            engine.set_local_ai(true);
             main.use_hotkeys(engine);
             main.open_without_focus().unwrap();
             let window = windows.borrow_mut().pop().expect("the window's adapter");
