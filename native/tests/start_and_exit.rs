@@ -6,6 +6,11 @@
 //! step does is tested where it lives: `scribe_desktop::start` (the guard,
 //! safe mode and the session watch, with fakes), `scribe_desktop::instance`
 //! (the launch gate) and `scribe_native::shutdown` (the exit path).
+//!
+//! These are string pins, not behavior tests: they read `main.rs` as text
+//! and check that each step's line is there, once, in order. They catch a
+//! step moved, dropped or duplicated, not a step that is wrong, and a
+//! harmless rewording of a pinned line fails them until the pin is updated.
 
 const MAIN: &str = include_str!("../src/main.rs");
 
@@ -91,9 +96,11 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
         "run",
         &[
             "let _ = HOST.set(",
-            "engine::start(host.clone())",
+            "pre_rebrand_migration: args.updates,",
+            "engine::start_with(host.clone(), options)",
             "EngineShutdown::new(",
             "pill_window::start_on(",
+            "window.start_updates(core.clone(), args.updates);",
             "open_without_focus()",
             "if args.updates {",
             "updates::spawn(&core);",

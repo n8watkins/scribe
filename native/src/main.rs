@@ -233,7 +233,11 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         window.attach(host.cell().clone());
     }
 
-    let core = match engine::start(host.clone()) {
+    // The pre-rebrand migration's clean-up deletes a folder: `--updates` only.
+    let options = engine::StartOptions {
+        pre_rebrand_migration: args.updates,
+    };
+    let core = match engine::start_with(host.clone(), options) {
         Ok(core) => core,
         Err(error) => {
             log::error!("The engine could not start. {error}");
@@ -259,7 +263,8 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     if let Screen::Main(window) = &screen {
         window.refresh_settings();
         // The update screens in the window's frame (Stage 5's screens).
-        window.start_updates(core.clone());
+        // Install downloads and runs a setup, so only with `--updates`.
+        window.start_updates(core.clone(), args.updates);
         let host = host.clone();
         window.on_quit(move || host.exit(0));
     }

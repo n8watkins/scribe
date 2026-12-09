@@ -1112,24 +1112,50 @@ pub trait UpdateEngine: Send + Sync + 'static {
     fn set_setting(&self, setting: UpdateSetting, value: bool) -> Result<(), CommandError>;
 }
 
+/// The code of [`CoreUpdates::install`]'s refusal in a copy started without
+/// `--updates`.
+pub const INSTALLS_OFF: &str = "updates_off";
+
+/// What the card says when Install is clicked in a copy started without
+/// `--updates`.
+pub const INSTALLS_OFF_MESSAGE: &str =
+    "Installing updates is off in this copy. Start it with --updates to install.";
+
 /// The real engine's answers.
-pub struct CoreUpdates(pub Core);
+pub struct CoreUpdates {
+    core: Core,
+    installs: bool,
+}
+
+impl CoreUpdates {
+    /// `installs` is `--updates`: without it, Install is refused before
+    /// anything is downloaded, so a test copy never fetches a setup, never
+    /// writes an install record and never exits for a setup. Checks still
+    /// run (they read the feed and write nothing).
+    pub fn new(core: Core, installs: bool) -> Self {
+        Self { core, installs }
+    }
+}
 
 impl UpdateEngine for CoreUpdates {
     fn snapshot(&self) -> UpdateSnapshot {
-        self.0.updates().snapshot(self.0.host().as_ref())
+        self.core.updates().snapshot(self.core.host().as_ref())
     }
 
     fn check(&self, background: bool) -> Result<UpdateCheckResult, CommandError> {
-        updates::check_now(&self.0, background)
+        updates::check_now(&self.core, background)
     }
 
     fn install(&self) -> Result<(), CommandError> {
-        updates::start_install(&self.0)
+        if !self.installs {
+            log::info!("Install refused: updates are off in this copy (start it with --updates)");
+            return Err(CommandError::new(INSTALLS_OFF, INSTALLS_OFF_MESSAGE));
+        }
+        updates::start_install(&self.core)
     }
 
     fn whats_new_pending(&self) -> Result<Option<String>, CommandError> {
-        scribe_core::release_notes::pending_version(&self.0)
+        scribe_core::release_notes::pending_version(&self.core)
     }
 
     fn dismiss_whats_new(&self, version: &str) -> Result<(), CommandError> {
@@ -1137,7 +1163,7 @@ impl UpdateEngine for CoreUpdates {
         if version.is_empty() || version.len() > 64 {
             return Err(CommandError::new("invalid_version", "Invalid app version."));
         }
-        self.0.backend().db()?.set_whats_new_seen_version(version)
+        self.core.backend().db()?.set_whats_new_seen_version(version)
     }
 
     fn open_release_page(&self, url: &str) -> Result<(), CommandError> {
@@ -1145,14 +1171,14 @@ impl UpdateEngine for CoreUpdates {
         // it (the Tauri shell's `open_release_page` runs the same rule).
         let url = scribe_desktop::open::release_link(url)
             .map_err(|_| CommandError::new("invalid_url", "Refusing to open a non-release URL."))?;
-        self.0
+        self.core
             .host()
             .open_url(&url)
             .map_err(|error| CommandError::new("open_url_failed", error))
     }
 
     fn settings(&self) -> Result<UpdateSettings, CommandError> {
-        let settings = self.0.backend().db()?.get_settings()?;
+        let settings = self.core.backend().db()?.get_settings()?;
         Ok(UpdateSettings {
             auto_check: settings.auto_update_check_enabled,
             auto_install: settings.auto_install_updates,
@@ -1163,7 +1189,7 @@ impl UpdateEngine for CoreUpdates {
     fn set_setting(&self, setting: UpdateSetting, value: bool) -> Result<(), CommandError> {
         let mut patch = serde_json::Map::new();
         patch.insert(setting.key().to_string(), value.into());
-        scribe_core::settings_store::patch_settings_now(&self.0, &patch).map(|_| ())
+        scribe_core::settings_store::patch_settings_now(&self.core, &patch).map(|_| ())
     }
 }
 

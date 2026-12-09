@@ -20,6 +20,16 @@ use std::path::{Path, PathBuf};
 /// Written into the data folder once a migration finished every step.
 pub const MIGRATED_MARKER: &str = ".rebrand-migrated";
 
+/// How the migration's and the clean-up's log lines name the two folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogPaths {
+    /// Their full paths, the lines unchanged (the Tauri shell).
+    Full,
+    /// Only what each folder is ("the old data folder", "the data folder"),
+    /// so the log holds no path (the native shell).
+    ByKind,
+}
+
 /// The pre-rename data folder (`com.natkins.localdictate`, or `.dev` for the
 /// Dev flavor) next to `new_data_dir`, or `None` when `identifier` was never
 /// renamed.
@@ -44,6 +54,31 @@ pub fn migration_complete(new_data_dir: &Path) -> bool {
 /// Best-effort by design: any failure is logged and swallowed so a migration
 /// hiccup can never block app startup.
 pub fn migrate_pre_rebrand_data(identifier: &str, new_data_dir: &Path) {
+    migrate_pre_rebrand_data_logged(identifier, new_data_dir, LogPaths::Full);
+}
+
+/// The line that says a migration starts, naming the folders as `log_paths`
+/// says.
+fn migrating_line(log_paths: LogPaths, old_data_dir: &Path, new_data_dir: &Path) -> String {
+    match log_paths {
+        LogPaths::Full => format!(
+            "Migrating pre-rebrand data from {} to {}",
+            old_data_dir.display(),
+            new_data_dir.display()
+        ),
+        LogPaths::ByKind => {
+            "Migrating pre-rebrand data from the old data folder to the data folder".to_string()
+        }
+    }
+}
+
+/// [`migrate_pre_rebrand_data`], with its log lines naming the folders as
+/// `log_paths` says.
+pub fn migrate_pre_rebrand_data_logged(
+    identifier: &str,
+    new_data_dir: &Path,
+    log_paths: LogPaths,
+) {
     // Derive the old identifier from the current one. If they match, this build
     // wasn't renamed (or is the old flavor) and there's nothing to migrate.
     let Some(old_data_dir) = pre_rebrand_data_dir(identifier, new_data_dir) else {
@@ -63,11 +98,7 @@ pub fn migrate_pre_rebrand_data(identifier: &str, new_data_dir: &Path) {
         return;
     }
 
-    log::info!(
-        "Migrating pre-rebrand data from {} to {}",
-        old_data_dir.display(),
-        new_data_dir.display()
-    );
+    log::info!("{}", migrating_line(log_paths, &old_data_dir, new_data_dir));
 
     let new_db = new_data_dir.join("scribe.sqlite3");
     // Track whether every step succeeded; the marker is only written if so, so
@@ -254,6 +285,27 @@ mod tests {
         migrate_pre_rebrand_data(STABLE, &new);
         assert_eq!(read(&new.join("models/m.bin")), "model");
         assert!(migration_complete(&new));
+    }
+
+    #[test]
+    fn the_start_line_names_folders_by_kind_or_keeps_the_full_paths() {
+        let old = Path::new("/home/someone/appdata/com.natkins.localdictate");
+        let new = Path::new("/home/someone/appdata/com.natkins.scribe");
+        let by_kind = migrating_line(LogPaths::ByKind, old, new);
+        assert_eq!(
+            by_kind,
+            "Migrating pre-rebrand data from the old data folder to the data folder"
+        );
+        assert!(!by_kind.contains("someone"));
+        // The Tauri shell's line is unchanged.
+        assert_eq!(
+            migrating_line(LogPaths::Full, old, new),
+            format!(
+                "Migrating pre-rebrand data from {} to {}",
+                old.display(),
+                new.display()
+            )
+        );
     }
 
     #[test]

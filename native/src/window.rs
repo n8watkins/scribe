@@ -568,8 +568,10 @@ impl MainWindow {
     /// for a proof run (`--frame-proof`) a [`FixtureEngine`] that the
     /// requests drive and that writes what it hears to
     /// [`UPDATE_CALLS_FILE`]. What they start from (the switches, a pending
-    /// "What's new" card) is read off the interface thread.
-    pub fn start_updates(&self, core: scribe_core::core::Core) {
+    /// "What's new" card) is read off the interface thread. `installs` is
+    /// `--updates`: without it the real engine refuses Install
+    /// ([`CoreUpdates::new`]).
+    pub fn start_updates(&self, core: scribe_core::core::Core, installs: bool) {
         let engine: Arc<dyn UpdateEngine> = match &self.inner.requests {
             Some(requests) => {
                 let fixture = Arc::new(FixtureEngine::new(Some(
@@ -578,7 +580,7 @@ impl MainWindow {
                 *self.inner.fixture.borrow_mut() = Some(fixture.clone());
                 fixture
             }
-            None => Arc::new(CoreUpdates(core)),
+            None => Arc::new(CoreUpdates::new(core, installs)),
         };
         let screens = UpdateScreens::new(engine);
         self.attach_updates(screens.clone());

@@ -161,32 +161,21 @@ fn a_second_start_in_the_same_folder_finds_what_the_first_left() {
     core.shutdown();
 }
 
-/// The pre-rebrand migration runs as in the Tauri setup
-/// (`scribe_core::rebrand`), looking for the old folder next to this copy's
-/// data folder, which is inside the folder the shell was given: the old
-/// database, clips and models are carried into this copy's folder, and the
-/// clean-up thread then removes the old folder, as the Tauri app's does: a
-/// folder inside the one the shell was given (`data_folder` refuses a folder
-/// that holds a real pre-rebrand folder).
-#[test]
-fn a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward() {
-    // A database the engine wrote, with a setting changed, as the old one.
+/// A pre-rebrand Dev folder beside `root`'s data folder (`data/`), made
+/// from a database the engine wrote with "Minimize to tray" flipped, plus
+/// one clip. Returns the old folder and the flipped setting's value.
+fn pre_rebrand_folder_in(root: &Path) -> (std::path::PathBuf, bool) {
     let earlier = tempfile::tempdir().unwrap();
-    let before = scribe_core::settings::AppSettings::default().minimize_to_tray;
+    let flipped = !scribe_core::settings::AppSettings::default().minimize_to_tray;
     {
         let core = engine::start(host_in(earlier.path(), Flavor::Dev)).expect("the engine starts");
         let db = core.backend().db().unwrap();
         let mut settings = db.get_settings().unwrap();
-        settings.minimize_to_tray = !before;
+        settings.minimize_to_tray = flipped;
         db.save_settings(&settings).unwrap();
         drop(db);
         core.shutdown();
     }
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    // `data/` is this copy's data folder, so the old Dev folder is its
-    // sibling under the root.
     let old = root.join("com.natkins.localdictate.dev");
     std::fs::create_dir_all(old.join("clips")).unwrap();
     for suffix in ["", "-wal", "-shm"] {
@@ -196,11 +185,54 @@ fn a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward() {
         }
     }
     std::fs::write(old.join("clips/old.wav"), b"clip").unwrap();
+    (old, flipped)
+}
 
-    let core = engine::start(host_in(root, Flavor::Dev)).expect("the engine starts");
+/// By default (no `--updates`) the pre-rebrand migration does not run: the
+/// old folder beside the data folder is neither read nor deleted, and the
+/// clean-up thread is never given it.
+#[test]
+fn a_pre_rebrand_folder_is_left_alone_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (old, flipped) = pre_rebrand_folder_in(root);
+    let before = files_under(&old);
+
+    let core = engine::start_with(host_in(root, Flavor::Dev), engine::StartOptions::default())
+        .expect("the engine starts");
+    let settings = core.backend().db().unwrap().get_settings().unwrap();
+    assert_ne!(settings.minimize_to_tray, flipped, "nothing was carried");
+    assert!(!root.join("data/clips/old.wav").exists());
+    assert!(!scribe_core::rebrand::migration_complete(&root.join("data")));
+    core.shutdown();
+    assert_eq!(files_under(&old), before, "the old folder is untouched");
+    // `engine::start` is the same default.
+    let core = engine::start(host_in(root, Flavor::Dev)).expect("the engine starts again");
+    core.shutdown();
+    assert!(!scribe_core::rebrand::migration_complete(&root.join("data")));
+    assert_eq!(files_under(&old), before, "the old folder is untouched");
+}
+
+/// With `--updates` the pre-rebrand migration runs as in the Tauri setup
+/// (`scribe_core::rebrand`), looking for the old folder next to this copy's
+/// data folder, which is inside the folder the shell was given: the old
+/// database, clips and models are carried into this copy's folder, and the
+/// clean-up thread then removes the old folder, as the Tauri app's does: a
+/// folder inside the one the shell was given (`data_folder` refuses a folder
+/// that holds a real pre-rebrand folder).
+#[test]
+fn with_updates_a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (old, flipped) = pre_rebrand_folder_in(root);
+
+    let options = engine::StartOptions {
+        pre_rebrand_migration: true,
+    };
+    let core = engine::start_with(host_in(root, Flavor::Dev), options).expect("the engine starts");
     let settings = core.backend().db().unwrap().get_settings().unwrap();
     assert_eq!(
-        settings.minimize_to_tray, !before,
+        settings.minimize_to_tray, flipped,
         "the old settings came along"
     );
     assert_eq!(
@@ -271,4 +303,44 @@ fn a_start_that_fails_after_the_engine_runs_stops_it() {
             .unwrap();
     assert_eq!(status["status"], "Idle");
     wait_for("the engine to be dropped", || host.cell().get().is_none());
+}
+
+/// Without `--updates` the Updates card's Install is refused before the
+/// engine is asked: nothing is downloaded, no install record is written, the
+/// shell is not asked to exit, and the card says why.
+#[test]
+fn install_is_refused_without_updates() {
+    use scribe_native::update_view::{
+        CoreUpdates, INSTALLS_OFF, INSTALLS_OFF_MESSAGE, UpdateEngine, UpdateScreens,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let host = host_in(root, Flavor::Stable);
+    let core = engine::start(host.clone()).expect("the engine starts");
+    let cache = root.join("cache");
+
+    let engine = Arc::new(CoreUpdates::new(core.clone(), false));
+    let refused = engine.install().expect_err("Install is refused");
+    assert_eq!(refused.code, INSTALLS_OFF);
+    assert_eq!(refused.message, INSTALLS_OFF_MESSAGE);
+
+    // The card's own path (the button calls `install`, which runs this on a
+    // thread of its own).
+    let screens = UpdateScreens::new(engine);
+    screens.install_now();
+    assert_eq!(screens.model().panel().status, INSTALLS_OFF_MESSAGE);
+
+    // The updater never started: no download, no setup handed over.
+    assert_eq!(
+        core.updates().snapshot(core.host().as_ref()).activity,
+        scribe_core::updates::UpdateActivity::Idle
+    );
+    assert_eq!(host.exit_code(), None, "the shell was not asked to exit");
+    assert!(core.updates().take_pending_install().is_none());
+    assert!(
+        !cache.join(scribe_core::updates::INSTALL_RECORD).exists(),
+        "no install record"
+    );
+    core.shutdown();
 }
