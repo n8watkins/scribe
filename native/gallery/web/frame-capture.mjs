@@ -46,13 +46,14 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--words <file>]
+//          [--history <file> [--only-history]] [--words <file>] [--appearance]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
+import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -67,6 +68,8 @@ const WORDS = arg("--words");
 // Only the History page (the 125 percent look, which has no frame pictures
 // and no other page's): --words is then ignored.
 const ONLY_HISTORY = args.includes("--only-history");
+// The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
+const APPEARANCE = args.includes("--appearance");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -265,18 +268,19 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-// Words: not in an --only-history run (the 125 percent look pictures
-// History alone). A failure here is written down and does not fail the
-// capture, so the frame's and the other pages' pictures are still kept; the
-// Words look then finds its pictures missing and fails on its own.
+// Words, behind its own flag and not in an --only-history run (the 125
+// percent look pictures History alone). A failure here is written to
+// <out>/words/capture-failed.txt and does not fail the capture of the frame
+// and the other pages; the Words look fails on that file and the missing
+// pictures instead.
 if (WORDS && !ONLY_HISTORY) {
   const dir = path.join(OUT, "words");
   mkdirSync(dir, { recursive: true });
   try {
     await captureWords(dir);
   } catch (error) {
-    writeFileSync(path.join(dir, "error.txt"), String(error && error.stack ? error.stack : error));
-    console.error(`::error::Capturing today's Words page failed: ${error && error.message ? error.message : error}`);
+    console.error(`today's Words page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   }
 }
 
@@ -303,5 +307,50 @@ async function captureWords(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(wordsGeometry, null, 2));
+}
+
+// With --appearance, the Appearance page in each scene the native proof
+// pictures (native/scripts/appearance.ps1 -Look): the page as it opens in
+// Midnight and Daylight, and with Custom chosen in the custom theme above.
+//
+//   <out>/appearance/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                          custom-custom;
+//   <out>/appearance/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+// A failure here is written to <out>/appearance/capture-error.txt and does
+// not fail the capture of the frame and the other pages; the Appearance look
+// fails on the missing pictures instead.
+if (APPEARANCE) {
+  const dir = path.join(OUT, "appearance");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureAppearance(dir);
+  } catch (error) {
+    console.error(`today's Appearance page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureAppearance(dir) {
+  const appearanceGeometry = {};
+  for (const { scene, themes } of APPEARANCE_SCENES) {
+    for (const theme of themes) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageAppearance(page, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme !== "daylight") appearanceGeometry[scene] = await appearanceGeometryOf(page);
+      console.log(`today's Appearance, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 await browser.close().catch(() => {});

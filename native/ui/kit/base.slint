@@ -12,6 +12,7 @@ export enum IconName {
     palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
     archive, layers, list-checks, square-check-big, settings, save,
     filter, type, scissors, clipboard-copy, file-up,
+    maximize,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -78,6 +79,7 @@ export component Icon {
         : root.name == IconName.scissors ? @image-url("icons/scissors.svg")
         : root.name == IconName.clipboard-copy ? @image-url("icons/clipboard-copy.svg")
         : root.name == IconName.file-up ? @image-url("icons/file-up.svg")
+        : root.name == IconName.maximize ? @image-url("icons/maximize-2.svg")
         : @image-url("icons/circle-check.svg");
     }
 }

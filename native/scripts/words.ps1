@@ -330,24 +330,36 @@ function Run-Proofs {
 $LOOK_SCENES = @("default", "busy", "parakeet", "paste", "format")
 # The boxes compared: today's geometry names, which the native geometry
 # uses too (gallery/web/words-scenes.mjs, tests/words_pictures.rs).
-$BOXES = @("customCard", "fillerCard", "replacementsCard", "customHint", "customWords", "counter", "sentence",
+$BOX_NAMES = @("customCard", "fillerCard", "replacementsCard", "customHint", "customWords", "counter", "sentence",
   "removeRow", "removeToggle", "fillerRow", "fillerWords", "advanced", "advancedSummary", "replacementsHint",
   "summary", "openFile", "copyAll", "format", "heard", "written", "add", "search", "list", "pasteList", "importFile")
 # The scenes measured box by box, with their boxes: the default page, the
 # over-limit warning with Advanced open (busy), and the paste box with its
 # preview (paste).
 $MEASURED = [ordered]@{
-  default = $BOXES
-  busy = $BOXES + @("customWarning", "keepFits", "skipped", "advancedSummary", "pauseRow", "pauseInput")
-  paste = @($BOXES | Where-Object { $_ -notin @("pasteList", "importFile") }) + @("pasteBox", "preview")
+  default = $BOX_NAMES
+  busy = $BOX_NAMES + @("customWarning", "keepFits", "skipped", "pauseRow", "pauseInput")
+  paste = @($BOX_NAMES | Where-Object { $_ -notin @("pasteList", "importFile") }) + @("pasteBox", "preview")
 }
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
   $todayDir = Join-Path $Today "words"
+  $failedFile = Join-Path $todayDir "capture-failed.txt"
+  $pictured = (Test-Path $todayDir) -and -not (Test-Path $failedFile)
   # Today's app is pictured on Words at 100 and 150 percent only (the 125
   # percent baseline pictures History alone): no Words look there.
-  if (-not (Test-Path $todayDir)) { Note "today's app was not pictured on the Words page at ${pct}%: no look at this scale"; return }
+  if ($pct -eq 125 -and -not (Test-Path $todayDir)) { Note "today's app is not pictured on the Words page at 125%: no look at this scale"; return }
+  # At 100 and 150 percent missing pictures are a failed capture: every look
+  # check of this scale fails and says why.
+  if (-not $pictured) {
+    $why = if (Test-Path $failedFile) { "the capture failed: " + ((Get-Content -Raw $failedFile) -replace '\s+', ' ').Trim() } else { "no folder $todayDir" }
+    Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict $false) "today's app was not pictured on the Words page at ${pct}%: $why"
+    foreach ($scene in $MEASURED.Keys) {
+      Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict $false) "nothing compared: $why"
+    }
+    return
+  }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale
@@ -430,9 +442,12 @@ function Run-Look {
   $report.look["boxes$pct"] = $boxResults
   # One check per measured scene; a scene with no boxes fails.
   foreach ($scene in $MEASURED.Keys) {
-    $boxes = $boxResults[$scene]
-    $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-    Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
+    $sceneBoxes = $boxResults[$scene]
+    # The scene's named boxes and its first replacement row.
+    $expected = $MEASURED[$scene].Count + 1
+    $compared = if ($sceneBoxes) { @($sceneBoxes.parts.Keys).Count } else { 0 }
+    $boxSaid = if ($sceneBoxes) { (@($sceneBoxes.parts.Keys) | ForEach-Object { "$_ $($sceneBoxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
+    Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict ($sceneBoxes -and $compared -eq $expected -and $sceneBoxes.unmeasured.Count -eq 0 -and $sceneBoxes.worstDevicePx -le 1.05)) "compared $compared of $expected boxes; worst edge $(if ($sceneBoxes) { "$($sceneBoxes.worstDevicePx) device px ($($sceneBoxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($sceneBoxes -and $sceneBoxes.unmeasured.Count) { '; not measured: ' + ($sceneBoxes.unmeasured -join ', ') })"
   }
   Stop-Shell
 }

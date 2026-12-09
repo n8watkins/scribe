@@ -26,6 +26,9 @@ component FieldText {
     public function focus-now() {
         input.focus();
     }
+    public function select-all() {
+        input.select-all();
+    }
 
     if root.text == "" && root.placeholder != "": Text {
         x: 0;
@@ -91,6 +94,9 @@ export component TextField {
     forward-focus: field;
     // No role of its own: the `TextInput` inside carries it, as it takes the
     // focus.
+    public function select-all() {
+        field.select-all();
+    }
 
     FieldRing {
         width: 100%;
