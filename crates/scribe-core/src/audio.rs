@@ -1586,11 +1586,14 @@ impl CaptureStream {
         session_id: String,
     ) -> Result<Self, CommandError> {
         let (stop_tx, stop_rx) = bounded::<()>(1);
+        // The stand-in's audio starts now, however late its thread runs.
+        let started = Instant::now();
         let thread = thread::Builder::new()
             .name("scribe-e2e-audio".to_string())
             .spawn(move || {
                 crate::test_audio::play(
                     &clip,
+                    started,
                     &stop_rx,
                     |samples| chunk_tx.send(AudioChunk { samples }).is_ok(),
                     || {
