@@ -237,6 +237,9 @@ Scribe downloads models only when you ask, and each keeps its own license.
 - Whisper models by OpenAI, MIT license, in ggml format from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp).
 - [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Scribe uses the q8_0 GGUF conversion from [ggml-org/parakeet-GGUF](https://huggingface.co/ggml-org/parakeet-GGUF): converted to ggml format and quantized to 8 bits, otherwise unchanged.
 
+Scribe ships one model of its own: the [Silero VAD](https://github.com/snakers4/silero-vad) v5.1.2 voice detector (MIT, Copyright (c) 2020-present Silero Team), in ggml form from [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad), which tells whether anyone spoke in a dictation.
+Its license notice ships beside it ([`app/src-tauri/resources/models/README.md`](app/src-tauri/resources/models/README.md)).
+
 ## Release integrity
 
 Scribe's Windows executables and installers are intentionally not Authenticode-signed, so Windows SmartScreen can show an unrecognized-app warning on first install.

@@ -55,6 +55,11 @@ use crate::pages::{
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
     },
+    your_data::{
+        WeakYourData, YourDataController,
+        engine::{CoreYourData, YourDataEngine},
+        fixtures::FixtureYourData,
+    },
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
@@ -78,7 +83,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the
 /// Appearance page `appearance-fail <message>` (its next command fails) and
-/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
+/// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Your data page `your-data <request>`
+/// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -97,6 +104,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
+/// command it hears.
+pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
 /// Where a proof run's Microphone engine and player ([`FixtureMicrophone`])
 /// write each command they hear; its requests are `microphone…` lines
 /// (`pages::microphone::fixtures::request`).
@@ -401,6 +411,12 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same three for the Your data page (`pages::your_data`), and a
+    /// proof run's fixture engine for it, which its requests drive.
+    your_data: RefCell<Option<YourDataController>>,
+    your_data_events: Arc<Mutex<Option<WeakYourData>>>,
+    your_data_source: RefCell<Option<Arc<dyn YourDataEngine>>>,
+    your_data_fixture: RefCell<Option<Arc<FixtureYourData>>>,
     /// The same for the Microphone page (`pages::microphone`), and a proof
     /// run's fixture engine, which its requests drive.
     microphone: RefCell<Option<MicrophoneController>>,
@@ -466,6 +482,10 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            your_data: RefCell::new(None),
+            your_data_events: Arc::default(),
+            your_data_source: RefCell::new(None),
+            your_data_fixture: RefCell::new(None),
             microphone: RefCell::new(None),
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
@@ -506,6 +526,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Your data.
+        let your_data = inner.your_data_events.clone();
+        state.on_event(move |event| {
+            let open = your_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakYourData::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -725,6 +757,17 @@ impl MainWindow {
     pub fn microphone(&self) -> Option<MicrophoneController> {
         self.inner.microphone.borrow().clone()
     }
+
+    /// The Your data page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_your_data(&self, engine: Arc<dyn YourDataEngine>) {
+        *self.inner.your_data_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Your data page's controller while the page is open.
+    pub fn your_data(&self) -> Option<YourDataController> {
+        self.inner.your_data.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -812,6 +855,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_your_data(ui);
         self.sync_microphone(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
@@ -904,10 +948,33 @@ impl Inner {
         }
     }
 
+    /// The same for Your data.
+    fn sync_your_data(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::YourData;
+        let open = self.your_data.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.your_data_engine() else {
+                log::warn!("The Your data page has no engine yet");
+                return;
+            };
+            let controller = YourDataController::new(engine);
+            pages::your_data::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .your_data_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.your_data.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_your_data();
+        }
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.drop_your_data();
         self.drop_microphone();
     }
 
@@ -915,6 +982,14 @@ impl Inner {
         self.appearance.borrow_mut().take();
         *self
             .appearance_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn drop_your_data(&self) {
+        self.your_data.borrow_mut().take();
+        *self
+            .your_data_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -980,6 +1055,34 @@ impl Inner {
             return Some(fixture);
         }
         Some(Arc::new(CoreAppearance(self.core()?)))
+    }
+
+    /// What the Your data page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; nothing real is
+    /// opened, cleared or written), or the real engine once it runs.
+    fn your_data_engine(&self) -> Option<Arc<dyn YourDataEngine>> {
+        if let Some(engine) = self.your_data_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.your_data_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreYourData(self.core()?)))
+    }
+
+    /// A proof run's Your data fixture, made on first use.
+    fn your_data_fixture(&self) -> Option<Arc<FixtureYourData>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.your_data_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureYourData::new(Some(
+                        requests.with_file_name(YOUR_DATA_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_history(&self) {
@@ -1802,6 +1905,15 @@ impl Inner {
                         }
                     }
                 }
+                // The Your data page's fixture and states
+                // (`pages::your_data::show::proof_request`).
+                ("your-data", words) => match self.your_data_fixture() {
+                    Some(fixture) => {
+                        let window = self.window.borrow();
+                        pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
+                    }
+                    None => log::warn!("Proof run: no Your data fixture"),
+                },
                 ("dialog", [kind]) => {
                     let dialog = match *kind {
                         "danger" => Dialog {

@@ -87,16 +87,22 @@ export function ModelsView({
   const autoExpandedRef = useRef(false);
   const engineStatus = useEngineStatus();
 
-  const loadModels = useCallback(async () => {
-    setModelsLoading(true);
-    setModelsError(null);
+  // `quiet` re-reads the list without the loading state or clearing a message,
+  // for the background re-reads that follow a download.
+  const loadModels = useCallback(async (quiet = false) => {
+    if (!quiet) {
+      setModelsLoading(true);
+      setModelsError(null);
+    }
 
     try {
       setModels(await listModels());
     } catch (error) {
       setModelsError(commandErrorMessage(error));
     } finally {
-      setModelsLoading(false);
+      if (!quiet) {
+        setModelsLoading(false);
+      }
     }
   }, []);
 
@@ -130,7 +136,7 @@ export function ModelsView({
             event.payload.status === "selected" ||
             event.payload.status === "failed"
           ) {
-            void loadModels();
+            void loadModels(true);
           }
         },
       );
@@ -178,6 +184,65 @@ export function ModelsView({
     },
     [actions, loadModels],
   );
+
+  // A download runs for as long as the transfer takes, so it must not hold the
+  // row's busy flag: that would keep Cancel disabled until the download had
+  // already ended. The row shows "downloading" from the click, and whatever way
+  // the download ends (done, failed, cancelled) the live entry is dropped and
+  // the list re-read, so the row shows what the backend recorded. A cancel is
+  // the user's own choice, so it is not shown as an error.
+  const runDownload = useCallback(
+    async (
+      modelId: string,
+      start: () => Promise<unknown>,
+      afterDownload?: () => Promise<unknown>,
+    ) => {
+      setModelsError(null);
+      setProgressByModel((current) => ({
+        ...current,
+        [modelId]: {
+          modelId,
+          bytesDownloaded: 0,
+          totalBytes: null,
+          percent: 0,
+          status: "downloading",
+        },
+      }));
+
+      try {
+        await start();
+        await afterDownload?.();
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code !== "model_download_cancelled") {
+          setModelsError(commandErrorMessage(error));
+        }
+      } finally {
+        setProgressByModel((current) => {
+          if (!(modelId in current)) {
+            return current;
+          }
+          const next = { ...current };
+          delete next[modelId];
+          return next;
+        });
+        await loadModels(true);
+        await actions.refresh();
+      }
+    },
+    [actions, loadModels],
+  );
+
+  // A download this page did not start (it began before the page was opened)
+  // sends progress, but nothing tells the page when it was cancelled or failed:
+  // re-read the list while any row says it is downloading.
+  const anyDownloading = models.some((model) => model.status === "downloading");
+  useEffect(() => {
+    if (!anyDownloading) {
+      return;
+    }
+    const timer = window.setInterval(() => void loadModels(true), 2000);
+    return () => window.clearInterval(timer);
+  }, [anyDownloading, loadModels]);
 
   // The effective download-state per model, merged with any live progress event
   // so the row reflects an in-flight download before listModels refreshes.
@@ -302,7 +367,7 @@ export function ModelsView({
           </div>
         </div>
         {modelsError ? (
-          <InlineError message={modelsError} onRetry={loadModels} />
+          <InlineError message={modelsError} onRetry={() => loadModels()} />
         ) : null}
 
         {suggestion ? (
@@ -318,22 +383,30 @@ export function ModelsView({
             <div className="row-actions">
               <button
                 className="primary-button"
-                disabled={busyModelId !== null}
+                disabled={
+                  busyModelId !== null ||
+                  effectiveStatus(suggestion.to) === "downloading"
+                }
                 onClick={() => {
                   const target = suggestion.to;
                   dismissSuggestion();
-                  void runModelAction(target.id, async () => {
-                    if (!isModelDownloaded(effectiveStatus(target))) {
-                      await downloadModel(target.id);
-                    }
-                    await selectModel(target.id);
-                  });
+                  if (isModelDownloaded(effectiveStatus(target))) {
+                    void runModelAction(target.id, () => selectModel(target.id));
+                  } else {
+                    void runDownload(
+                      target.id,
+                      () => downloadModel(target.id),
+                      () => selectModel(target.id),
+                    );
+                  }
                 }}
                 type="button"
               >
                 {isModelDownloaded(effectiveStatus(suggestion.to))
                   ? "Switch to Small English"
-                  : "Download and switch"}
+                  : effectiveStatus(suggestion.to) === "downloading"
+                    ? "Downloading..."
+                    : "Download and switch"}
               </button>
               <button
                 className="ghost-button"
@@ -603,7 +676,14 @@ export function ModelsView({
                             </span>
                           ) : null}
                           {isDownloading ? (
-                            <div className="progress-track">
+                            <div
+                              aria-label={`Downloading ${model.name}`}
+                              aria-valuemax={100}
+                              aria-valuemin={0}
+                              aria-valuenow={Math.round(percent)}
+                              className="progress-track"
+                              role="progressbar"
+                            >
                               <div style={{ width: `${percent}%` }} />
                             </div>
                           ) : null}
@@ -625,25 +705,27 @@ export function ModelsView({
                         <div className="row-actions">
                           {!downloaded && !isDownloading && status !== "failed" ? (
                             <button
+                              aria-label={`Download ${model.name}`}
                               className="secondary-button"
                               disabled={isBusy}
                               onClick={() =>
-                                void runModelAction(model.id, () =>
+                                void runDownload(model.id, () =>
                                   downloadModel(model.id),
                                 )
                               }
                               type="button"
                             >
                               <Download aria-hidden="true" size={15} />
-                              {isBusy ? "Starting..." : "Download"}
+                              Download
                             </button>
                           ) : null}
                           {status === "failed" ? (
                             <button
+                              aria-label={`Retry download of ${model.name}`}
                               className="secondary-button"
                               disabled={isBusy}
                               onClick={() =>
-                                void runModelAction(model.id, () =>
+                                void runDownload(model.id, () =>
                                   retryModelDownload(model.id),
                                 )
                               }
@@ -655,6 +737,7 @@ export function ModelsView({
                           ) : null}
                           {isDownloading ? (
                             <button
+                              aria-label={`Cancel download of ${model.name}`}
                               className="secondary-button"
                               disabled={isBusy}
                               onClick={() =>

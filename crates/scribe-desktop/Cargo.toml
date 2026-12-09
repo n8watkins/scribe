@@ -37,6 +37,12 @@ open = { version = "5", features = ["shellexecute-on-windows"] }
 # `scribe_core::hotkeys` and this crate share one `HotKey`.
 global-hotkey = "0.8"
 
+# The release page rule (`open::release_link`): an address is parsed the
+# way the browser that opens it parses it (the WHATWG URL standard), so dot
+# segments are resolved before the path is checked. Already in the tree
+# through reqwest and Tauri, at the version both lock files have.
+url = "2.5"
+
 [target.'cfg(windows)'.dependencies]
 # The sign-in entry's Run value (the version scribe-core reads it with).
 windows-registry = "0.6"

@@ -10,6 +10,7 @@ pub mod appearance;
 pub mod general;
 pub mod history;
 pub mod microphone;
+pub mod your_data;
 
 use crate::nav::Page;
 use crate::ui::PageKind;
@@ -20,6 +21,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Appearance => PageKind::Appearance,
+        Page::YourData => PageKind::YourData,
         Page::Microphone => PageKind::Microphone,
         _ => PageKind::None,
     }
