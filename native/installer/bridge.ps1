@@ -168,7 +168,14 @@ function Check-Answers([string] $exe, [bool] $minimized) {
   $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
   $line = ([regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*')) | Select-Object -Last 1
   Check "its log in $log says it runs in $roamingData" ($line -and $line.Value -like "*data folder $roamingData*") "('$line')"
-  Check "its log has no panic" (-not $text.Contains("PANIC"))
+  $panics = @($text -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
+  Check "its log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
+  # Kept for the uploaded results: Clean-All empties the data folders.
+  if (Test-Path $log) {
+    $keep = Join-Path $env:RUNNER_TEMP "logs"
+    New-Item -ItemType Directory -Force $keep | Out-Null
+    Copy-Item $log (Join-Path $keep "$($script:scenario -replace '[^\w.-]+', '-').log") -Force
+  }
 }
 
 function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
@@ -194,7 +201,8 @@ function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
 
 # What an uninstall leaves, as lines to compare.
 function Footprint([string] $folder) {
-  $local = if (Test-Path $localData) { @(Get-ChildItem $localData -Name | Where-Object { $_ -ne "EBWebView" } | Sort-Object) -join "," } else { "missing" }
+  # EBWebViewKeep is a planted neighbor (Plant-Neighbors), checked on its own.
+  $local = if (Test-Path $localData) { @(Get-ChildItem $localData -Name | Where-Object { $_ -notin "EBWebView", "EBWebViewKeep" } | Sort-Object) -join "," } else { "missing" }
   $roaming = if (Test-Path $roamingData) { "kept" } else { "missing" }
   [ordered]@{
     "files in the install folder"     = (Files-Under $folder) -join ","
@@ -205,9 +213,10 @@ function Footprint([string] $folder) {
     "Start menu shortcut"             = Test-Path -LiteralPath (Join-Path $userStartMenu "Scribe\Scribe.lnk")
     "desktop shortcut"                = Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "Scribe.lnk")
     "roaming data folder"             = $roaming
-    "local data folder (but EBWebView)" = $local
+    $localKey                         = $local
   }
 }
+$localKey = "local data folder (but EBWebView)"
 
 function Uninstall-Nsis([string] $folder) {
   Stop-All
@@ -295,6 +304,17 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   Uninstall-Nsis $defaultDir
   $after = Footprint $defaultDir
   foreach ($k in $reference.Keys) {
+    if ($k -eq $localKey) {
+      # The uninstall keeps the app's data, as today's. What the native
+      # exe wrote there while it ran (a file the old release never made)
+      # stays too: the check is that nothing today's keeps went.
+      $kept = @("$($after[$k])" -split ",")
+      $gone = @("$($reference[$k])" -split "," | Where-Object { $_ -and $_ -notin $kept })
+      Check "after uninstall, as today: $k keeps all today's does" ($gone.Count -eq 0) "(gone: $($gone -join ', '))"
+      $extra = @($kept | Where-Object { $_ -and $_ -notin ("$($reference[$k])" -split ",") })
+      if ($extra.Count) { Note "the native exe's own files there, kept as data: $($extra -join ', ')" }
+      continue
+    }
     Check "after uninstall, as today: $k" ("$($after[$k])" -eq "$($reference[$k])") "(native '$($after[$k])', today '$($reference[$k])')"
   }
   Check-Neighbors
@@ -317,9 +337,10 @@ Note "$OldTag MSI installed: $((Files-Under $programDir) -join ', ')"
 Stop-All
 $code = Run-Wait $msiexec "/i `"$Msi`" /quiet /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=`"--minimized`""
 Check "native MSI exit code is 0" ($code -eq 0) "(was $code)"
-# The WiX template adds an "Uninstall Scribe" shortcut target, not a file;
-# the major upgrade removes every file of the old product.
-Check-NativeInstall $programDir @()
+# The WiX template puts an "Uninstall Scribe" shortcut in the install folder
+# (the release's MSI has it too); the major upgrade removes every other file
+# of the old product.
+Check-NativeInstall $programDir @("Uninstall Scribe.lnk")
 Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $programDir "bin\windows\README.md")))
 Note "the MSI has no hooks: the WebView2 folder is $(if (Test-Path $webView) { 'left' } else { 'gone' }) after the upgrade"
 Check-Answers $exe $true
