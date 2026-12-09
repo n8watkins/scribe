@@ -13,14 +13,9 @@ use super::engine::{
 };
 use crate::pages::settings_sync::SettingsSync;
 
-/// Today's `commandErrorMessage` for these commands: the message, or the
-/// code when there is none (its friendly texts are all about recording).
+/// Today's `commandErrorMessage` for these commands.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// The drop-down's row (`ui/pages/your_data.slint` lists the words, in
