@@ -121,48 +121,58 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     named(&ui, "Release notes", AccessibleRole::Groupbox);
     named(&ui, "Updates", AccessibleRole::Groupbox);
 
-    // Tab order is reading order: the notes (they scroll), the link in
-    // them, Install, Check for updates, View releases, then the switches.
-    // Enter and Space activate.
-    let activations = [
-        (vec![Key::Tab], None), // the notes box: nothing to activate
-        (
-            vec![Key::Tab],
-            Some((
-                "open https://github.com/n8watkins/scribe/releases",
-                Key::Return,
-            )),
-        ),
-        (vec![Key::Tab], Some(("install", Key::Return))),
-        (vec![Key::Tab], Some(("check", Key::Return))),
-        (vec![Key::Tab], Some(("releases", Key::Return))),
-    ];
-    for (keys, expect) in activations {
-        for key in keys {
-            tab(&ui);
-            let _ = key;
-        }
-        if let Some((what, _)) = expect {
-            press(&ui, Key::Return);
-            assert_eq!(take(&log), [what], "Enter on {what}");
-            if what.starts_with("open ") {
-                // The focused link was scrolled into the box's view (it is
-                // the last line of notes taller than the box), and Space
-                // presses it too.
-                let link = named(&ui, "release", AccessibleRole::Button);
-                let notes = named(&ui, "Release notes", AccessibleRole::Groupbox);
-                let (l, n) = (link.absolute_position(), notes.absolute_position());
-                assert!(
-                    l.y >= n.y && l.y + link.size().height <= n.y + notes.size().height,
-                    "the focused link is in view: {l:?} in {n:?} {:?}",
-                    notes.size()
-                );
-                press(&ui, " ");
-                assert_eq!(take(&log), [what], "Space on the link");
-            }
-        } else {
-            press(&ui, Key::Return);
-            assert!(take(&log).is_empty(), "Enter on the notes does nothing");
+    // Tab order is reading order: the link in the notes, Install, Check for
+    // updates, View releases, then the switches. The notes scroll, but hold
+    // a link, so the box is no stop of its own, as a scrolling region
+    // holding a link is not in today's web view. Enter and Space activate.
+    for what in [
+        "open https://github.com/n8watkins/scribe/releases",
+        "install",
+        "check",
+        "releases",
+    ] {
+        tab(&ui);
+        press(&ui, Key::Return);
+        assert_eq!(take(&log), [what], "Enter on {what}");
+        if what.starts_with("open ") {
+            // The focused link was scrolled into the box's view (it is the
+            // last line of notes taller than the box), and Space presses it
+            // too.
+            let link = named(&ui, "release", AccessibleRole::Button);
+            let notes = named(&ui, "Release notes", AccessibleRole::Groupbox);
+            let (l, n) = (link.absolute_position(), notes.absolute_position());
+            assert!(
+                l.y >= n.y && l.y + link.size().height <= n.y + notes.size().height,
+                "the focused link is in view: {l:?} in {n:?} {:?}",
+                notes.size()
+            );
+            press(&ui, " ");
+            assert_eq!(take(&log), [what], "Space on the link");
+            // With the link focused, the keys it leaves scroll the notes,
+            // as the browser scrolls the focused link's scrolling region:
+            // Home to the top (the link goes down by what the notes overflow,
+            // about 9.5 px here), End back.
+            let at = link.absolute_position().y;
+            press(&ui, Key::Home);
+            assert!(
+                link.absolute_position().y > at + 5.0,
+                "Home on the link scrolls the notes up: {at} to {}",
+                link.absolute_position().y
+            );
+            press(&ui, Key::End);
+            assert!(
+                link.absolute_position().y < at,
+                "End scrolls them to the end, past where the focus left the link (the box's bottom padding): {at} to {}",
+                link.absolute_position().y
+            );
+            let at = link.absolute_position().y;
+            press(&ui, Key::UpArrow);
+            assert!(
+                link.absolute_position().y > at + 5.0,
+                "Up on the link scrolls them too: {at} to {}",
+                link.absolute_position().y
+            );
+            assert!(take(&log).is_empty(), "the keys pressed nothing");
         }
     }
     tab(&ui);
@@ -185,6 +195,56 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     );
     press(&ui, Key::Escape);
     assert!(take(&log).is_empty(), "Escape does nothing here");
+    ui.hide().unwrap();
+
+    // ---- notes that scroll and hold no link: the box is a Tab stop ---------------
+    // As a scrolling region with nothing focusable in it is in the browser:
+    // Tab stops on the box before Install, and the keys scroll it.
+    let mut plain = scribe_native::update_view::UpdateModel::new();
+    let lines = (1..=14)
+        .map(|n| format!("- Line {n} of notes with no link."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    plain.set_snapshot(fixtures::offering(fixtures::NEWER, Some(&lines)));
+    let ui = UpdateProofWindow::new().unwrap();
+    let installs: Log = Rc::default();
+    {
+        let installs = installs.clone();
+        ui.on_install(move || installs.borrow_mut().push("install".into()));
+    }
+    show(&ui, &plain);
+    ui.window().set_size(slint::PhysicalSize::new(960, 680));
+    ui.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let first = || {
+        ElementHandle::find_by_element_type_name(&ui, "NoteRunView")
+            .next()
+            .expect("a run of the notes")
+            .absolute_position()
+            .y
+    };
+    let top = first();
+    tab(&ui);
+    press(&ui, Key::DownArrow);
+    assert!(
+        first() < top - 5.0,
+        "Tab stops on the box and Down scrolls it: {top} to {}",
+        first()
+    );
+    press(&ui, Key::End);
+    let bottom = first();
+    assert!(bottom < top - 5.0, "End scrolls to the end");
+    press(&ui, Key::PageUp);
+    assert!(first() > bottom, "Page Up scrolls back");
+    press(&ui, Key::Home);
+    assert!((first() - top).abs() < 0.5, "Home scrolls to the top");
+    tab(&ui);
+    press(&ui, Key::Return);
+    assert_eq!(
+        *installs.borrow(),
+        ["install"],
+        "the stop after the box is Install"
+    );
     ui.hide().unwrap();
 
     // ---- links in the notes: buttons a screen reader names, the mouse and
