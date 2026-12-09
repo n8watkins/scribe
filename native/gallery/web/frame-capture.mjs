@@ -62,10 +62,13 @@
 // page whose capture fails twice gets <out>/<page>/capture-failed.txt
 // instead of stopping the others; its -Look then fails and says why.
 //
+// With --dictation-page, also the Dictation page in each state its native
+// look pictures (dictation_page-scenes.mjs): <out>/dictation_page/.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--your-data] [--hotkeys]
+//          [--your-data] [--dictation-page] [--hotkeys]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -80,6 +83,7 @@ import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
+import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -100,6 +104,8 @@ const APPEARANCE = args.includes("--appearance");
 const HOTKEYS = args.includes("--hotkeys");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
+// The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
+const DICTATION_PAGE = args.includes("--dictation-page");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
@@ -404,4 +410,17 @@ async function captureHotkeys(dir) {
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(hotkeysGeometry, null, 2));
 }
+
+// With --dictation-page (described at the top), at 100, 125 and 150 percent.
+await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
+  captureDictationPage({
+    page,
+    dir,
+    width: WIDTH,
+    height: HEIGHT,
+    scale: SCALE,
+    load: (theme) => reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }),
+    check: checkDrawn,
+  }),
+);
 await browser.close().catch(() => {});
