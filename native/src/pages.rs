@@ -9,6 +9,7 @@
 pub mod appearance;
 pub mod general;
 pub mod history;
+pub mod hotkeys;
 
 use crate::nav::Page;
 use crate::ui::PageKind;
@@ -19,6 +20,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::Appearance => PageKind::Appearance,
+        Page::Hotkeys => PageKind::Hotkeys,
         _ => PageKind::None,
     }
 }
