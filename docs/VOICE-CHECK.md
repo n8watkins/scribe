@@ -10,6 +10,7 @@ Scribe never deletes a recording because it judged it empty.
 A recording that ends "Nothing heard" is kept (the last one, replaced by the next) and "Transcribe anyway" on the notice or in History transcribes it.
 Only a recording of exact digital silence (a muted microphone) is not kept: nothing could have been said.
 If it cannot be kept (a disk error), it is quarantined in `failed/` like a failed transcription, and the notice offers no "Transcribe anyway".
+If it can be neither kept nor quarantined, it stays in the temp folder where it was recorded; only the 24-hour stale-temp sweep may remove it.
 
 ## Where the kept recording lives
 
@@ -17,14 +18,21 @@ It follows the privacy settings (`nothing_heard.rs`):
 
 | Settings | Where | When it goes |
 | --- | --- | --- |
-| History and "Save audio clips" both on | `<app data>/nothing-heard/` | replaced by the next one, after "Transcribe anyway", on "Clear history", at startup once older than the History retention window, or when either setting is turned off (it then lasts this run only) |
+| History and "Save audio clips" both on | `<app data>/nothing-heard/` | replaced by the next one, after "Transcribe anyway", on "Clear history", once older than the History retention window (checked at startup, after every saved dictation and when the window is changed), or when either setting is turned off (it then lasts this run only) |
 | History or "Save audio clips" off | `<app cache>/nothing-heard/` (the app's temp area), this run only | when the next dictation ends, when Scribe exits, at startup at once (so never after a restart or a crash), and on "Clear history" |
 
 "Clear notes" forgets it when it was a note.
-The "Nothing heard" notice with "Transcribe anyway" stays until it is used or dismissed, and it shows even when in-app notifications are off or right after a lost microphone: it is the only way, besides History, to get those words back.
+The startup sweep runs in each shell's setup, before any command or dictation can read or keep a recording, never on the later clean-up thread.
+It also removes half-kept leftovers (audio without a readable description, or the reverse, from a crash mid-write); the description is written to a partial file and renamed into place.
+Deciding where to keep a recording and moving it after a settings change share one lock, so a recording decided "saved" just before History is turned off is still moved.
+
+The "Nothing heard" notice with "Transcribe anyway" stays until it is used or dismissed, later plain notices never push it out, and it shows even when in-app notifications are off or right after a lost microphone: it is the only way, besides History, to get those words back.
+The History row for it reloads after every dictation, and a note's recording shows in Notes rather than History.
 
 "Transcribe anyway" never pastes (the user is in Scribe's window, or long past where they meant to type).
 Its text is kept the way a dictation's text is: in History when History is on; with History off, only in the Last Transcript Buffer (Paste last, Copy last), as with any dictation, and the notice says so; a note goes to Notes either way.
+It saves the audio as a clip ("Save audio clips") only when the recording was kept with the app's data; a recording kept for this run only never becomes a clip, so it can't outlive the run through the transcript that points at it.
+If it fails (no speech model, say), its temporary copy is deleted and nothing goes to `failed/`; the kept recording stays for another try.
 
 ## The decision
 
