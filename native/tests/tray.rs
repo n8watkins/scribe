@@ -11,7 +11,7 @@ use scribe_native::{
     engine,
     host::{NativeHost, NoWindow},
     state::ShellState,
-    tray_menu::{TrayAction, perform},
+    tray_menu::{TrayAction, follow_windows_switch, perform},
 };
 
 fn host_in(root: &Path) -> Arc<NativeHost> {
@@ -70,5 +70,111 @@ fn the_menu_items_reach_the_engine() {
     assert_eq!(host.exit_code(), None);
     perform(TrayAction::Quit, &host, false);
     assert_eq!(host.exit_code(), Some(0));
+    core.shutdown();
+}
+
+/// General's "Launch at startup" switch and the tray's item both reach the
+/// host's sign-in entry through `settings_store::set_launch_at_startup`.
+/// The engine refuses every debug build before the host
+/// (`autostart_dev_build`), so this test lets it through
+/// (`let_debug_builds_reach_the_host`) to prove the path:
+///
+/// - in a copy that is not the installed Scribe, both meet the host's own
+///   refusal (`SIGN_IN_REFUSED`) and neither changes the setting;
+/// - in the installed copy (here a fake registry, never the real one),
+///   General's switch writes the entry and the tray's tick changes it.
+#[test]
+fn generals_switch_and_the_tray_write_launch_at_startup_one_way() {
+    use scribe_core::{autostart, settings_store};
+    use scribe_desktop::autostart::{Entry, MemoryRunKeys, SignInEntry};
+    use scribe_native::host::SIGN_IN_REFUSED;
+    use scribe_native::pages::general::engine::{CoreGeneral, GeneralEngine, Switch};
+
+    autostart::let_debug_builds_reach_the_host();
+
+    // Not the installed copy: the host refuses, whichever path asks.
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path());
+    assert!(!host.sign_in_allowed());
+    let core = engine::start(host.clone()).expect("the engine starts");
+    let general = CoreGeneral(core.clone());
+    let from_tray = settings_store::set_launch_at_startup(&core, true).unwrap_err();
+    let from_general = general.set(Switch::LaunchAtStartup, true).unwrap_err();
+    assert_eq!(from_tray.code, "autostart_failed");
+    assert!(
+        from_tray.message.ends_with(SIGN_IN_REFUSED),
+        "{}",
+        from_tray.message
+    );
+    assert_eq!(from_general.code, from_tray.code);
+    assert_eq!(from_general.message, from_tray.message);
+    assert!(!general.settings().unwrap().launch_at_startup);
+    // Nor does it re-read Windows' Startup apps switch.
+    assert!(follow_windows_switch(Some(core.clone()), host.sign_in_allowed()).is_none());
+    core.shutdown();
+
+    // The installed copy, on a fake registry.
+    let dir = tempfile::tempdir().unwrap();
+    let keys = MemoryRunKeys::with_startup_list();
+    let exe = r"C:\Program Files\Scribe Dev\scribe-native.exe";
+    let host = Arc::new(
+        NativeHost::new(
+            Folders::under(dir.path()).paths(),
+            Flavor::Dev,
+            Arc::new(ShellState::new()),
+            Box::new(NoWindow),
+            false,
+        )
+        .expect("the host starts")
+        .with_sign_in(SignInEntry::new(
+            Entry::new("Scribe Dev", exe, &[autostart::SIGN_IN_FLAG]),
+            keys.clone(),
+        )),
+    );
+    assert!(host.sign_in_allowed());
+    assert!(host.state().sign_in_allowed());
+    let core = engine::start(host.clone()).expect("the engine starts");
+    let general = CoreGeneral(core.clone());
+    let written = format!("\"{exe}\" --minimized");
+
+    // General's switch writes the entry.
+    assert!(
+        general
+            .set(Switch::LaunchAtStartup, true)
+            .unwrap()
+            .launch_at_startup
+    );
+    assert_eq!(keys.commands().get("Scribe Dev"), Some(&written));
+
+    // The tray's tick, off then on, goes the same way.
+    perform(TrayAction::LaunchAtStartup, &host, false)
+        .expect("the setting is written on a thread of its own")
+        .join()
+        .unwrap();
+    assert!(!general.settings().unwrap().launch_at_startup);
+    // (Off Windows the engine reads the entry through the host, so it knows
+    // the value is this copy's and removes it; on Windows it reads the real
+    // registry, where this invented entry is not, and leaves the fake alone.)
+    #[cfg(not(windows))]
+    assert!(keys.commands().is_empty());
+    perform(TrayAction::LaunchAtStartup, &host, true)
+        .expect("the setting is written on a thread of its own")
+        .join()
+        .unwrap();
+    assert!(general.settings().unwrap().launch_at_startup);
+    assert_eq!(keys.commands().get("Scribe Dev"), Some(&written));
+    assert_eq!(keys.commands().len(), 1);
+
+    // The re-read of Windows' Startup apps switch (tray hover, window focus)
+    // starts nothing without an engine; with one, in the installed copy, it
+    // reads on a thread of its own (off Windows the engine leaves the
+    // setting as it is).
+    assert!(follow_windows_switch(None, true).is_none());
+    follow_windows_switch(Some(core.clone()), host.sign_in_allowed())
+        .expect("the installed copy re-reads")
+        .join()
+        .unwrap();
+    #[cfg(not(windows))]
+    assert!(general.settings().unwrap().launch_at_startup);
     core.shutdown();
 }
