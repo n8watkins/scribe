@@ -79,6 +79,11 @@ pub struct TranscribeModel {
     pub copied: bool,
     pub saving: bool,
     pub saved_path: Option<String>,
+    /// Which transcription the result is: each start adds one. A Copy or a
+    /// Save carries the generation it was asked in, and an answer from an
+    /// older one is dropped, so "Copied" or "Saved to" never lands on a
+    /// newer result than the one copied or saved.
+    pub generation: u64,
 }
 
 impl TranscribeModel {
@@ -104,6 +109,10 @@ impl TranscribeModel {
         self.result = None;
         self.saved_path = None;
         self.copied = false;
+        // A save of the last result may still be writing; its answer
+        // belongs to that result and is dropped, so Save waits for nothing.
+        self.saving = false;
+        self.generation += 1;
         Some(path)
     }
 
@@ -118,31 +127,48 @@ impl TranscribeModel {
         }
     }
 
-    /// Copy: the text to put on the clipboard.
-    pub fn copy(&self) -> Option<String> {
-        self.result.as_ref().map(|r| r.text.clone())
+    /// Copy: the generation asked in and the text to put on the clipboard.
+    pub fn copy(&self) -> Option<(u64, String)> {
+        self.result
+            .as_ref()
+            .map(|r| (self.generation, r.text.clone()))
     }
 
-    pub fn copied(&mut self, answer: Result<(), CommandError>) {
+    /// The clipboard answered a Copy asked in `generation`; an answer for
+    /// an older result than the one shown is dropped.
+    pub fn copied(&mut self, generation: u64, answer: Result<(), CommandError>) {
+        if generation != self.generation {
+            return;
+        }
         match answer {
             Ok(()) => self.copied = true,
             Err(error) => self.error = Some(error_text(&error)),
         }
     }
 
-    /// Save: the source path and the text, or `None` while a save runs.
-    pub fn save(&mut self) -> Option<(String, String)> {
+    /// Save: the generation asked in, the source path and the text, or
+    /// `None` while a save runs.
+    pub fn save(&mut self) -> Option<(u64, String, String)> {
         let result = self.result.as_ref()?;
         if self.saving {
             return None;
         }
-        let save = (self.result_path.clone(), result.text.clone());
+        let save = (
+            self.generation,
+            self.result_path.clone(),
+            result.text.clone(),
+        );
         self.saving = true;
         self.error = None;
         Some(save)
     }
 
-    pub fn saved(&mut self, answer: Result<String, CommandError>) {
+    /// The engine answered a Save asked in `generation`; an answer for an
+    /// older result than the one shown is dropped.
+    pub fn saved(&mut self, generation: u64, answer: Result<String, CommandError>) {
+        if generation != self.generation {
+            return;
+        }
         self.saving = false;
         match answer {
             Ok(path) => self.saved_path = Some(path),

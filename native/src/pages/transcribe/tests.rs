@@ -87,9 +87,10 @@ fn a_new_transcription_clears_the_last_one() {
     model.edit("a.wav");
     model.start();
     model.finished("a.wav".into(), Ok(done()));
-    model.copied(Ok(()));
-    model.save();
-    model.saved(Ok("a.wav.txt".into()));
+    let (generation, _) = model.copy().unwrap();
+    model.copied(generation, Ok(()));
+    let (generation, ..) = model.save().unwrap();
+    model.saved(generation, Ok("a.wav.txt".into()));
     assert!(model.copied);
     assert_eq!(model.saved_path.as_deref(), Some("a.wav.txt"));
     model.edit("b.wav");
@@ -119,14 +120,17 @@ fn save_writes_beside_the_result_s_file_even_after_the_field_changed() {
     model.edit("something else");
     assert_eq!(
         model.save(),
-        Some(("a.wav".to_string(), "Hello there.".to_string()))
+        Some((1, "a.wav".to_string(), "Hello there.".to_string()))
     );
     assert!(model.saving);
     assert_eq!(model.save(), None, "a second while one saves");
-    model.saved(Err(CommandError::new(
-        "save_text_failed",
-        "Could not write a.wav.txt. Access is denied.",
-    )));
+    model.saved(
+        1,
+        Err(CommandError::new(
+            "save_text_failed",
+            "Could not write a.wav.txt. Access is denied.",
+        )),
+    );
     assert!(!model.saving);
     assert_eq!(
         model.error.as_deref(),
@@ -265,6 +269,184 @@ fn a_held_clipboard_does_not_hold_up_a_save_or_a_transcription() {
     *engine.held.lock().unwrap() = false;
     engine.let_go.notify_all();
     assert!(page.wait_idle(WAIT));
+}
+
+/// An engine that panics in the calls named, to show that a job that
+/// panics still answers the page.
+struct Panicking {
+    inner: FixtureTranscribe,
+    transcribe: bool,
+    copy: bool,
+    save: bool,
+}
+
+impl TranscribeEngine for Panicking {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        assert!(!self.transcribe, "a test engine's transcription panicked");
+        self.inner.transcribe(path)
+    }
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        assert!(!self.save, "a test engine's save panicked");
+        self.inner.save_text(path, text)
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        assert!(!self.copy, "a test engine's copy panicked");
+        self.inner.copy_text(text)
+    }
+}
+
+#[test]
+fn a_transcription_that_panics_ends_with_an_error_and_the_page_can_go_again() {
+    let page = TranscribeController::new(Arc::new(Panicking {
+        inner: FixtureTranscribe::new(None),
+        transcribe: true,
+        copy: false,
+        save: false,
+    }));
+    page.edit("a.wav");
+    page.start();
+    assert!(
+        page.wait_idle(WAIT),
+        "the panicked job still counts as done"
+    );
+    let model = page.model();
+    assert!(!model.busy, "Transcribe is back");
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Transcribing the file stopped unexpectedly. Try again.")
+    );
+    assert!(model.can_start(), "a second try can start");
+}
+
+#[test]
+fn a_copy_or_a_save_that_panics_ends_with_an_error_and_saving_ends() {
+    let page = TranscribeController::new(Arc::new(Panicking {
+        inner: FixtureTranscribe::new(None),
+        transcribe: false,
+        copy: true,
+        save: true,
+    }));
+    page.edit("a.wav");
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    page.copy();
+    assert!(
+        page.wait_idle(WAIT),
+        "the panicked copy still counts as done"
+    );
+    assert!(!page.model().copied);
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("Copying stopped unexpectedly. Try again.")
+    );
+    page.save();
+    assert!(
+        page.wait_idle(WAIT),
+        "the panicked save still counts as done"
+    );
+    let model = page.model();
+    assert!(!model.saving, "Save is back");
+    assert_eq!(model.saved_path, None);
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Saving the text stopped unexpectedly. Try again.")
+    );
+    assert!(model.result.is_some(), "the result stays");
+}
+
+/// Copy result A, start B, B finishes, then the held Copy of A answers:
+/// "Copied" must not show on B, whose text is not on the clipboard.
+#[test]
+fn a_late_copy_answer_does_not_land_on_a_newer_result() {
+    let engine = Arc::new(SlowClipboard {
+        inner: FixtureTranscribe::new(None),
+        held: Mutex::new(true),
+        let_go: Condvar::new(),
+    });
+    let page = TranscribeController::new(engine.clone());
+    page.edit("a.wav");
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    page.copy();
+    page.edit("b.wav");
+    page.start();
+    let deadline = std::time::Instant::now() + WAIT;
+    while page.model().busy {
+        assert!(std::time::Instant::now() < deadline, "B never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(page.model().result_path, "b.wav");
+    *engine.held.lock().unwrap() = false;
+    engine.let_go.notify_all();
+    assert!(page.wait_idle(WAIT));
+    assert!(
+        engine.inner.calls().iter().any(|c| c.starts_with("copy ")),
+        "A's copy reached the clipboard"
+    );
+    assert!(!page.model().copied, "B shows no Copied");
+    // A copy of B itself still says so.
+    page.copy();
+    assert!(page.wait_idle(WAIT));
+    assert!(page.model().copied);
+}
+
+/// An engine whose save waits until let go.
+struct SlowSave {
+    inner: FixtureTranscribe,
+    held: Mutex<bool>,
+    let_go: Condvar,
+}
+
+impl TranscribeEngine for SlowSave {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        self.inner.transcribe(path)
+    }
+    fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
+        let mut held = self.held.lock().unwrap();
+        while *held {
+            held = self.let_go.wait(held).unwrap();
+        }
+        self.inner.save_text(path, text)
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.inner.copy_text(text)
+    }
+}
+
+/// Save result A, start B, B finishes, then the held Save of A answers:
+/// "Saved to a.wav.txt" must not show beside B, and B can be saved.
+#[test]
+fn a_late_save_answer_does_not_land_on_a_newer_result() {
+    let engine = Arc::new(SlowSave {
+        inner: FixtureTranscribe::new(None),
+        held: Mutex::new(true),
+        let_go: Condvar::new(),
+    });
+    let page = TranscribeController::new(engine.clone());
+    page.edit("a.wav");
+    page.start();
+    assert!(page.wait_idle(WAIT));
+    page.save();
+    assert!(page.model().saving);
+    page.edit("b.wav");
+    page.start();
+    let deadline = std::time::Instant::now() + WAIT;
+    while page.model().busy {
+        assert!(std::time::Instant::now() < deadline, "B never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!page.model().saving, "B's Save does not wait on A's");
+    *engine.held.lock().unwrap() = false;
+    engine.let_go.notify_all();
+    assert!(page.wait_idle(WAIT));
+    assert!(
+        engine.inner.calls().iter().any(|c| c.starts_with("save ")),
+        "A's save reached the engine"
+    );
+    assert_eq!(page.model().saved_path, None, "B shows no Saved to");
+    page.save();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().saved_path.as_deref(), Some("b.wav.txt"));
 }
 
 #[test]

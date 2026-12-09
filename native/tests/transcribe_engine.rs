@@ -94,6 +94,19 @@ fn the_page_runs_on_the_real_engine() {
         .unwrap();
     assert_eq!(std::fs::read_to_string(&written).unwrap(), "Newer words.");
 
+    // A path pasted in quotes (Explorer's "Copy as path"), with the spaces
+    // a paste brings: the engine finds the file (its model error, not "No
+    // file found") and saves beside it, not beside a quoted name.
+    let quoted = format!(" \"{}\" ", clip.display());
+    let error = page.transcribe(&quoted).unwrap_err();
+    assert_eq!(error.code, "whisper_model_missing", "{}", error.message);
+    let from_quoted = page.save_text(&quoted, "Quoted words.").unwrap();
+    assert_eq!(
+        std::path::Path::new(&from_quoted),
+        root.join("tone.wav.txt")
+    );
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "Quoted words.");
+
     // Nothing went to the history.
     let db = core.backend().db().unwrap();
     assert_eq!(db.list_recent_transcripts(10).unwrap().len(), 0);

@@ -28,11 +28,13 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use engine::TranscribeEngine;
 use model::TranscribeModel;
+use scribe_core::error::CommandError;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -102,14 +104,31 @@ impl TranscribeController {
     }
 
     /// Runs `job` on a thread of its own named `name`. The job holds the
-    /// controller, so its answer always reaches the page's state.
-    fn spawn(&self, name: &str, job: impl FnOnce(&TranscribeController) + Send + 'static) {
+    /// controller, so its answer always reaches the page's state. A job
+    /// that panics gets `recover` instead, which answers the page with an
+    /// error, so nothing waits on it forever (the controller lives as
+    /// long as the shell); either way the call stops counting as running.
+    fn spawn(
+        &self,
+        name: &str,
+        job: impl FnOnce(&TranscribeController) + Send + 'static,
+        recover: impl FnOnce(&TranscribeController) + Send + 'static,
+    ) {
         *lock(&self.inner.running) += 1;
         let this = self.clone();
+        let label = name.to_string();
         let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                job(&this);
+                let ran = catch_unwind(AssertUnwindSafe(|| job(&this)));
+                if ran.is_err() {
+                    // The panic's own words can hold the path or the text;
+                    // the log names the call only.
+                    log::error!("Transcribe a file: {label} stopped unexpectedly");
+                    if catch_unwind(AssertUnwindSafe(|| recover(&this))).is_err() {
+                        log::error!("Transcribe a file: {label} could not answer the page");
+                    }
+                }
                 *lock(&this.inner.running) -= 1;
                 this.inner.idle.notify_all();
             });
@@ -151,40 +170,83 @@ impl TranscribeController {
         let Some(path) = self.change(TranscribeModel::start) else {
             return;
         };
-        self.spawn("transcribe-file", move |this| {
-            let answer = this.inner.engine.transcribe(&path);
-            if let Err(error) = &answer {
-                log::warn!("Transcribe a file failed: {}", error.code);
-            }
-            this.change(|m| m.finished(path, answer));
-        });
+        let after_panic = path.clone();
+        self.spawn(
+            "transcribe-file",
+            move |this| {
+                let answer = this.inner.engine.transcribe(&path);
+                if let Err(error) = &answer {
+                    log::warn!("Transcribe a file failed: {}", error.code);
+                }
+                this.change(|m| m.finished(path, answer));
+            },
+            move |this| {
+                this.change(|m| {
+                    m.finished(
+                        after_panic,
+                        Err(CommandError::new(
+                            "transcribe_failed",
+                            "Transcribing the file stopped unexpectedly. Try again.",
+                        )),
+                    );
+                });
+            },
+        );
     }
 
     /// Copy: the result onto the clipboard.
     pub fn copy(&self) {
-        let Some(text) = self.model().copy() else {
+        let Some((generation, text)) = self.model().copy() else {
             return;
         };
-        self.spawn("transcribe-copy", move |this| {
-            let answer = this.inner.engine.copy_text(&text);
-            if let Err(error) = &answer {
-                log::warn!("Transcribe a file could not copy: {}", error.code);
-            }
-            this.change(|m| m.copied(answer));
-        });
+        self.spawn(
+            "transcribe-copy",
+            move |this| {
+                let answer = this.inner.engine.copy_text(&text);
+                if let Err(error) = &answer {
+                    log::warn!("Transcribe a file could not copy: {}", error.code);
+                }
+                this.change(|m| m.copied(generation, answer));
+            },
+            move |this| {
+                this.change(|m| {
+                    m.copied(
+                        generation,
+                        Err(CommandError::new(
+                            "copy_failed",
+                            "Copying stopped unexpectedly. Try again.",
+                        )),
+                    );
+                });
+            },
+        );
     }
 
     /// Save as .txt next to the file.
     pub fn save(&self) {
-        let Some((path, text)) = self.change(TranscribeModel::save) else {
+        let Some((generation, path, text)) = self.change(TranscribeModel::save) else {
             return;
         };
-        self.spawn("transcribe-save", move |this| {
-            let answer = this.inner.engine.save_text(&path, &text);
-            if let Err(error) = &answer {
-                log::warn!("Transcribe a file could not save: {}", error.code);
-            }
-            this.change(|m| m.saved(answer));
-        });
+        self.spawn(
+            "transcribe-save",
+            move |this| {
+                let answer = this.inner.engine.save_text(&path, &text);
+                if let Err(error) = &answer {
+                    log::warn!("Transcribe a file could not save: {}", error.code);
+                }
+                this.change(|m| m.saved(generation, answer));
+            },
+            move |this| {
+                this.change(|m| {
+                    m.saved(
+                        generation,
+                        Err(CommandError::new(
+                            "save_failed",
+                            "Saving the text stopped unexpectedly. Try again.",
+                        )),
+                    );
+                });
+            },
+        );
     }
 }
