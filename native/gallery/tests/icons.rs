@@ -48,7 +48,10 @@ fn files(base: &str) -> Vec<(Option<String>, String)> {
 fn every_icon_name_has_its_own_file() {
     let base = base();
     let files = files(&base);
-    let drawn: Vec<&str> = files.iter().filter_map(|(name, _)| name.as_deref()).collect();
+    let drawn: Vec<&str> = files
+        .iter()
+        .filter_map(|(name, _)| name.as_deref())
+        .collect();
     for name in names(&base) {
         // `none` draws nothing, and `circle-check` is the fallback.
         if name == "none" || name == "circle-check" {
@@ -60,7 +63,9 @@ fn every_icon_name_has_its_own_file() {
         );
     }
     assert_eq!(
-        files.last().map(|(name, file)| (name.is_none(), file.as_str())),
+        files
+            .last()
+            .map(|(name, file)| (name.is_none(), file.as_str())),
         Some((true, "circle-check.svg")),
         "the fallback is circle-check"
     );
@@ -96,6 +101,9 @@ fn the_models_page_icons_are_lucides() {
             "IconName.{name} draws {file}"
         );
         let svg = std::fs::read_to_string(kit().join("icons").join(file)).unwrap();
-        assert!(svg.contains("stroke=\"#ffffff\""), "{file} is white, for the kit to recolor");
+        assert!(
+            svg.contains("stroke=\"#ffffff\""),
+            "{file} is white, for the kit to recolor"
+        );
     }
 }
