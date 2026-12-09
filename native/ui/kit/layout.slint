@@ -120,9 +120,14 @@ export component FlowText {
         width: root.width;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
-        // `Label` measures its words exactly (see there).
+        // `Label` measures its words exactly (see there). Each word is one
+        // line tall: measured unconstrained, a word reported the height of
+        // one letter a line, and the lines after the first fell out of
+        // sight below the paragraph.
         for word in root.words: Label {
             min-width: self.preferred-width;
+            min-height: root.line;
+            max-height: root.line;
             text: word;
             font-size: root.font-size;
             line-height: root.line-height;
