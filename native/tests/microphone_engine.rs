@@ -157,9 +157,12 @@ fn the_device_calls_answer_on_a_machine_with_no_device() {
         let (said, status) = done
             .recv_timeout(DEADLINE + Duration::from_secs(30))
             .unwrap_or_else(|_| panic!("{call}: the child process never ended"));
+        // The harness writes `test one_device_call ... ` with no line end
+        // before the test runs, so the answer is found inside its line
+        // (run 48373231016).
         let answer = said
             .lines()
-            .find_map(|l| l.strip_prefix(ANSWERED))
+            .find_map(|l| l.split_once(ANSWERED).map(|(_, answer)| answer))
             .unwrap_or_else(|| panic!("{call}: no answer before the process ended ({status:?})"));
         eprintln!("{call} answered{answer}; the process ended with {status:?}");
         if !status.as_ref().is_ok_and(|s| s.success()) {
