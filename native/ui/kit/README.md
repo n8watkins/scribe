@@ -45,6 +45,8 @@ Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itse
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
+Home (Stage 4) added the `arrow-up-right` icon (the status cards' corner arrow; today's cards hide their own icons at every size) and `gallery/tests/icons.rs`, which checks that every icon has its file and its line in `icons.mjs`; no golden picture changed.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).

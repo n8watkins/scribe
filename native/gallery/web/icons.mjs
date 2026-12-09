@@ -19,6 +19,8 @@ const NAMES = [
   "eraser", "download",
   // History (Stage 4).
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
+  // Home (Stage 4).
+  "arrow-up-right",
   // Appearance (Stage 4).
   "maximize-2",
 ];
