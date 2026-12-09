@@ -12,7 +12,6 @@
 use scribe_core::{
     app_state::AppStatus,
     core::Core,
-    dictation_worker::{DictationCommand, Outcome},
     error::CommandError,
     hotkeys::HotkeyAction,
     output::OutputResult,
@@ -189,7 +188,9 @@ pub fn gpu_of(probe: &scribe_core::gpu::GpuProbe) -> Gpu {
     }
 }
 
-/// The real engine's answers: the bodies of today's commands.
+/// The real engine's answers: the engine functions today's commands call
+/// (`hotkeys::saved_status`, `gpu::probe_app`, `dictation_worker::
+/// paste_last`, `data_hygiene::clear_last_transcript` and the rest).
 pub struct CoreHome(pub Core);
 
 impl HomeEngine for CoreHome {
@@ -247,9 +248,7 @@ impl HomeEngine for CoreHome {
     }
 
     fn hotkeys(&self) -> Result<HotkeyHealth, CommandError> {
-        let settings = self.0.backend().db()?.get_settings()?;
-        let status = scribe_core::hotkeys::status(&self.0, &settings.hotkeys)?;
-        Ok(health_of(&status))
+        Ok(health_of(&scribe_core::hotkeys::saved_status(&self.0)?))
     }
 
     fn replacements(&self) -> Result<Replacements, CommandError> {
@@ -261,28 +260,11 @@ impl HomeEngine for CoreHome {
     }
 
     fn gpu(&self) -> Result<Gpu, CommandError> {
-        // Only Windows runs a probe (the bundled whisper-cli loads a model).
-        let probe = scribe_core::gpu::probe(
-            self.0.host().as_ref(),
-            cfg!(windows).then_some(self.0.warm_transcriber()),
-        );
-        Ok(gpu_of(&probe))
+        Ok(gpu_of(&scribe_core::gpu::probe_app(&self.0)))
     }
 
     fn paste_last(&self) -> Result<OutputResult, CommandError> {
-        // Through the dictation worker, ordered with every hotkey, tray and
-        // pill action, as today's `paste_last_transcript`.
-        match self
-            .0
-            .dictation_worker()
-            .call(DictationCommand::PasteLast)?
-        {
-            Outcome::Output(result) => Ok(result),
-            _ => Err(CommandError::new(
-                "paste_failed",
-                "The last transcript could not be pasted.",
-            )),
-        }
+        scribe_core::dictation_worker::paste_last_blocking(&self.0)
     }
 
     fn copy_last(&self) -> Result<OutputResult, CommandError> {
@@ -290,9 +272,7 @@ impl HomeEngine for CoreHome {
     }
 
     fn clear_last(&self) -> Result<(), CommandError> {
-        let state = self.0.backend();
-        state.set_unsaved_last_transcript(None);
-        state.db()?.clear_last_transcript()
+        scribe_core::data_hygiene::clear_last_transcript(self.0.backend())
     }
 
     fn fix(&self, fix: &Fix) -> Result<AppSettings, CommandError> {
