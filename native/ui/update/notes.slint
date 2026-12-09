@@ -9,9 +9,13 @@ import { ReleaseNotes } from "flow.slint";
 // 12 x 14 px of padding, at most `limit` tall (180 px), the rest
 // scrolled behind today's scroll bar. When it scrolls it is one Tab stop
 // and the arrow keys, Page Up, Page Down, Home and End scroll it, as a
-// scrollable region does in the browser.
+// scrollable region does in the browser; as there, it is no Tab stop of its
+// own when its notes hold a link (Tab reaches the links instead).
 export component NotesBox {
     in property <[NoteLine]> lines;
+    // Some line holds a link (the full-window screen leaves it off: it
+    // gives the box the focus itself).
+    in property <bool> links;
     in property <length> limit: 180px;
     in property <string> label: "Release notes";
     property <length> inner: notes.preferred-height + 24px;
@@ -39,7 +43,7 @@ export component NotesBox {
     }
     stop := Pressable {
         enabled: root.scrolls;
-        tab-stop: root.scrolls;
+        tab-stop: root.scrolls && !root.links;
         width: 100%;
         height: 100%;
         key(event) => {

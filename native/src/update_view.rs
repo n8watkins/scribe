@@ -1416,11 +1416,22 @@ fn lines(notes: &[Note]) -> ModelRc<NoteLine> {
     ))
 }
 
+/// Some line of the notes holds a link.
+fn has_links(notes: &[Note]) -> bool {
+    notes.iter().any(|note| {
+        let (Note::Heading(text) | Note::Paragraph(text) | Note::Bullet(text)) = note;
+        parse_inline(text)
+            .iter()
+            .any(|run| run.kind == InlineKind::Link)
+    })
+}
+
 /// The card's state for Slint.
 pub fn panel_state(view: &PanelView) -> PanelState {
     PanelState {
         status: view.status.as_str().into(),
         notes: lines(&view.notes),
+        notes_links: has_links(&view.notes),
         poll: view.poll.as_str().into(),
         action: match view.action {
             Action::None => UpdateAction::None,

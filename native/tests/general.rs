@@ -217,6 +217,15 @@ fn the_general_page_works_on_the_fixture_engines() {
     assert!(!main.is_open());
     assert!(main.general().is_none());
 
+    // ---- notes with a link: the box is no Tab stop of its own, as a
+    // scrolling region holding a link is not in the browser ----
+    let mut offer = scribe_native::update_view::UpdateModel::new();
+    offer.set_snapshot(fixtures::engine_state("available").expect("available"));
+    assert!(
+        scribe_native::update_view::panel_state(&offer.panel()).notes_links,
+        "the fixture's notes hold a link (\"release\")"
+    );
+
     // ---- a proof run's requests (`--frame-proof`, scripts/general.ps1) ----
     let dir = tempfile::tempdir().unwrap();
     let proof = MainWindow::new(true, Arc::new(ShellState::new()), Some(dir.path().into()));

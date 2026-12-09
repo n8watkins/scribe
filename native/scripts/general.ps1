@@ -163,14 +163,15 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { break }
     }
     $want = @($SWITCHES.Keys) + @("Check for updates", "View releases", "Automatically check for updates", "Install updates automatically", "Minimize")
-    # With an update on offer, its notes (one stop, as a scrolling region is
-    # in the browser: the fixture's notes are taller than the box's 180 px)
-    # and its install button come first in the card.
+    # With an update on offer, the link in its notes and its install button
+    # come first in the card. The notes scroll (taller than the box's
+    # 180 px) but hold a link, so the box is no stop of its own, as in
+    # today's web view (Chromium 148: the link, Install, Check for updates).
     Request "update available"; Start-Sleep -Milliseconds 500
     [void](Tab-To $h "Developer settings")
     $withUpdate = @(); for ($i = 0; $i -lt 4; $i++) { Press Tab; $withUpdate += (Focused).name }
     Request "update idle"
-    $ok = (($stops -join "|") -eq ($want -join "|")) -and $before.name -eq "Start" -and $outOfView.Count -eq 0 -and (($withUpdate -join "|") -eq "Release notes|Install v0.20.0|Check for updates|View releases")
+    $ok = (($stops -join "|") -eq ($want -join "|")) -and $before.name -eq "Start" -and $outOfView.Count -eq 0 -and (($withUpdate -join "|") -eq "release|Install v0.20.0|Check for updates|View releases")
     Set-Content (Join-Path $out "tab-stops.txt") (@("before: $(Short $before)") + $stops) -Encoding utf8
     Check "K" "tab-order" "Tab reaches every control in today's order after the top bar, each in view, then leaves the page" (Verdict $ok) "the stop before the page: $(Short $before); then $($stops -join ', '); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' }); with an update on offer, Tab from Developer settings went $($withUpdate -join ', ')"
   }
