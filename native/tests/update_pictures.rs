@@ -348,9 +348,10 @@ fn no_golden_picture_is_left_over() {
 
 /// The scenes whose release notes are measured box by box beside today's
 /// (`native/gallery/web/notes-boxes.mjs`), and the scales they are drawn at.
-const NOTE_SCENES: [&str; 3] = [
+const NOTE_SCENES: [&str; 4] = [
     "panel-available",
     "panel-notes-rich",
+    "panel-notes-long",
     "panel-notes-paragraph",
 ];
 const NOTE_SCALES: [f32; 3] = [1.0, 1.25, 1.5];
@@ -360,13 +361,18 @@ const NOTE_SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 /// the box, each line's flow and each run with its text, for the
 /// comparison with today's at 100, 125 and 150 percent. Each scene is also
 /// drawn at that scale (`<scene>-<percent>.png`, midnight and daylight).
+///
+/// Not a check: it writes files for `notes-boxes.mjs`, which measures them.
+/// Ignored in an ordinary run; run it on its own with the folder set:
+/// `SCRIBE_NOTES_BOXES=<folder> cargo test --test update_pictures --
+/// --ignored the_notes_boxes`.
 #[test]
+#[ignore = "writes the notes' boxes for notes-boxes.mjs; run with SCRIBE_NOTES_BOXES set and --ignored"]
 fn the_notes_boxes_are_written_for_the_web_comparison() {
     use i_slint_backend_testing::ElementHandle;
     use scribe_native::update_view::{Note, parse_inline, words};
-    let Some(folder) = std::env::var_os("SCRIBE_NOTES_BOXES") else {
-        return;
-    };
+    let folder = std::env::var_os("SCRIBE_NOTES_BOXES")
+        .expect("SCRIBE_NOTES_BOXES names the folder to write the boxes to");
     let folder = PathBuf::from(folder);
     for name in NOTE_SCENES {
         let scene = fixtures::scene_named(name).expect("the scene exists");
@@ -441,17 +447,13 @@ fn the_notes_boxes_are_written_for_the_web_comparison() {
                     ElementHandle::find_by_element_type_name(&ui, "NoteRunView")
                         .map(|e| at(&e))
                         .collect();
-                // The runs in the order they are laid out, with their text.
-                // A word wider than a line is drawn as one wrapping text
-                // (its runs are hidden): it is listed whole, as "Long".
+                // The runs in the order they are laid out, with their text
+                // (the search finds shown elements only). A word wider than
+                // a line is drawn character by character (`NoteWordItem`'s
+                // `wrap`; its row of runs is hidden): it is listed one
+                // character at a time.
                 let notes = scene.model.panel().notes;
                 let mut runs = Vec::new();
-                // The flow lays its words out 8 times larger than drawn
-                // (`NoteWordItem`); a wrapped long word is its `wrap` text.
-                let mut long_boxes = ElementHandle::find_by_element_id(&ui, "NoteWordItem::wrap")
-                    .map(|e| at(&e))
-                    .collect::<Vec<_>>()
-                    .into_iter();
                 let mut next_run = run_boxes.iter();
                 for note in &notes {
                     let (text, heading) = match note {
@@ -459,16 +461,19 @@ fn the_notes_boxes_are_written_for_the_web_comparison() {
                         Note::Paragraph(t) | Note::Bullet(t) => (t, false),
                     };
                     for word in words(&parse_inline(text), heading) {
-                        // The fixtures' only word wider than a line is the
-                        // checksum (64 characters).
+                        // The fixtures' only words wider than a line are the
+                        // checksums (64 characters) and a long setting's
+                        // name (51); every other word is under 30.
                         if word.text().chars().count() > 40 {
-                            let b = long_boxes.next().expect("a long word's text");
-                            runs.push(serde_json::json!({
-                                "text": word.text(),
-                                "kind": "Long",
-                                "opens": true,
-                                "box": rel(b),
-                            }));
+                            for run in word.characters() {
+                                let b = *next_run.next().expect("a box per character");
+                                runs.push(serde_json::json!({
+                                    "text": run.text,
+                                    "kind": format!("{:?}", run.kind),
+                                    "opens": run.opens,
+                                    "box": rel(b),
+                                }));
+                            }
                             continue;
                         }
                         for run in &word.runs {
@@ -482,10 +487,7 @@ fn the_notes_boxes_are_written_for_the_web_comparison() {
                         }
                     }
                 }
-                assert!(
-                    long_boxes.next().is_none() && next_run.next().is_none(),
-                    "{name}: every box has its run"
-                );
+                assert!(next_run.next().is_none(), "{name}: every box has its run");
                 let json = serde_json::json!({
                     "scale": scale,
                     "box": [0.0, 0.0, origin[2], origin[3]],

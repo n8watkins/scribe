@@ -18,7 +18,7 @@
 // main window. Each slot is empty and takes no room while it has nothing
 // to show.
 import { Button, ButtonKind, IconName } from "../kit/kit.slint";
-import { BannerState, OverlayState, OverlayPhase, PanelState } from "../update/types.slint";
+import { BannerState, NoteLine, OverlayState, OverlayPhase, PanelState } from "../update/types.slint";
 import { WhatsNewBanner } from "../update/banner.slint";
 import { UpdateOverlay as UpdateScreen } from "../update/overlay.slint";
 
@@ -99,9 +99,10 @@ export component TopbarUpdate {
 export component UpdateOverlay {
     // Over the whole window. The screen blocks the pointer itself; this
     // scope keeps the keyboard: it takes the focus from the page when the
-    // screen appears, a Tab or Shift+Tab goes to the screen's one Tab stop
-    // (or stays where it is when there is none), and Escape does nothing,
-    // as on today's screen.
+    // screen appears, Tab and Shift+Tab walk the screen's stops in order
+    // (the notes box, each link in the notes, "Continue") and go round at
+    // either end, never to the page behind, and Escape does nothing, as on
+    // today's screen. With no stop, the focus stays on the scope.
     if FrameSlots.overlay-shown: trap := FocusScope {
         width: 100%;
         height: 100%;
@@ -117,15 +118,54 @@ export component UpdateOverlay {
         changed phase => {
             self.focus();
         }
+        // New notes within a phase are new lines and links: a link that had
+        // the focus is gone, so the scope takes it back. (Notes that did not
+        // change keep their model, `update_view::lines`, and their focus.)
+        property <[NoteLine]> notes: FrameSlots.overlay-state.notes;
+        changed notes => {
+            self.focus();
+        }
+        // From the scope itself, Tab goes to the screen's first stop and
+        // Shift+Tab to its last; from a stop, the window's own Tab order
+        // walks the stops, and the two guards around the screen send it
+        // round when it walks off either end. On Windows, Shift+Tab arrives
+        // as a Tab with Shift held, not as `Key.Backtab`.
         capture-key-pressed(event) => {
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                screen.focus-first();
+            if self.has-focus && (event.text == Key.Tab || event.text == Key.Backtab) {
+                if event.text == Key.Backtab || event.modifiers.shift {
+                    screen.focus-last();
+                } else {
+                    screen.focus-first();
+                }
                 return accept;
             }
             if event.text == Key.Escape {
                 return accept;
             }
             return reject;
+        }
+        // Set by a guard that took the focus; handled once the focus has
+        // settled (a focus change inside a focus event is not safe), with
+        // the scope taking it first so it never rests on a guard.
+        property <int> round-to-first;
+        property <int> round-to-last;
+        changed round-to-first => {
+            self.focus();
+            screen.focus-first();
+        }
+        changed round-to-last => {
+            self.focus();
+            screen.focus-last();
+        }
+        // Shift+Tab from the first stop lands here.
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-click: false;
+            accessible-role: none;
+            focus-gained => {
+                trap.round-to-last += 1;
+            }
         }
         screen := UpdateScreen {
             width: 100%;
@@ -136,6 +176,16 @@ export component UpdateOverlay {
             }
             drag-window => {
                 FrameSlots.drag-window();
+            }
+        }
+        // Tab from the last stop lands here.
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-click: false;
+            accessible-role: none;
+            focus-gained => {
+                trap.round-to-first += 1;
             }
         }
     }

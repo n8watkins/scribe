@@ -53,11 +53,18 @@ pub const NOTES: &str = "### Features\n\n\
 
 /// Notes with every inline mark in a list: **bold**, `code` (one piece and
 /// one over two words), links (one word and two), a hyphen the line may
-/// break at, and a word wider than a whole line.
+/// break at, and a word wider than a whole line. Every link is one the real
+/// engine opens (`scribe_desktop::open::release_link`).
 pub const RICH_NOTES: &str = "### Features in `0.20`\n\n\
 - **Get beta versions** in General lets you try the next version early, and `Check now` asks at once.\n\
-- The card links to the [release page](https://github.com/n8watkins/scribe/releases) and to [GitHub](https://github.com/n8watkins/scribe).\n\
+- The card links to the [release page](https://github.com/n8watkins/scribe/releases) and to [GitHub](https://github.com/n8watkins/scribe/blob/main/README.md).\n\
 - The setup's checksum 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 is checked before it runs.";
+
+/// Marks wider than a whole line, which keep their style as they wrap: a
+/// backticked 64-character checksum (a code chip over three lines, one
+/// left edge, one right edge) and a long **bold** name; and a no-break
+/// space ("10\u{a0}MB") the line never breaks at.
+pub const LONG_NOTES: &str = "- The 10\u{a0}MB setup's SHA-256 is `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, and **SCRIBE_PASTE_DELAY_MILLISECONDS_FOR_REMOTE_DESKTOPS** is read at start.";
 
 /// One long paragraph with marks inside it, and text that must not be read
 /// as markup.
@@ -201,6 +208,11 @@ pub fn scenes() -> Vec<Scene> {
             "panel-notes-rich",
             Kind::Panel,
             model(offering(NEWER, Some(RICH_NOTES))),
+        ),
+        scene(
+            "panel-notes-long",
+            Kind::Panel,
+            model(offering(NEWER, Some(LONG_NOTES))),
         ),
         scene(
             "panel-notes-paragraph",

@@ -7,9 +7,11 @@
 // included, and its background is a drag region for the window
 // (`drag-window`, which the frame answers by starting a drag; the Stage 3
 // frame owns that call). There is no Escape and no autofocus, as today:
-// "Continue" on a failure, or the notes box when it scrolls, is reached
-// with Tab. The frame keeps the keyboard inside the screen
-// (`ui/frame/slots.slint`) and sends a Tab here (`focus-first`).
+// "Continue" on a failure, or the notes box when it scrolls and each link
+// in the notes, are reached with Tab. The frame keeps the keyboard inside
+// the screen (`ui/frame/slots.slint`): it lets Tab and Shift+Tab walk the
+// screen's stops and sends the walk round to `focus-first` or `focus-last`
+// at either end.
 import { Theme, Label, Button, ButtonKind } from "../kit/kit.slint";
 import { OverlayState, OverlayPhase } from "types.slint";
 import { WrapText } from "text.slint";
@@ -22,13 +24,21 @@ export component UpdateOverlay {
     // The pointer went down on the screen's own background: the window is
     // dragged from here, as `-webkit-app-region: drag` does.
     callback drag-window;
-    // The screen's one Tab stop takes the focus: "Continue" on a failure,
-    // the notes box while it scrolls; nothing else is focusable here.
+    // The screen's first Tab stop takes the focus: "Continue" on a
+    // failure; else the notes box while it scrolls, or the first link in
+    // the notes. Nothing else is focusable here; with no stop, nothing.
     public function focus-first() {
-        root.focus-asked += 1;
+        root.first-asked += 1;
     }
-    // Counted up by `focus-first`; the control that is shown hears it.
-    property <int> focus-asked;
+    // Its last Tab stop takes the focus: "Continue" on a failure; else the
+    // last link in the notes, or the notes box while it scrolls.
+    public function focus-last() {
+        root.last-asked += 1;
+    }
+    // Counted up by `focus-first` and `focus-last`; the controls that are
+    // shown hear them.
+    property <int> first-asked;
+    property <int> last-asked;
     property <bool> failed: root.state.phase == OverlayPhase.error;
     // The logo's pulse and the sweep of an unsized bar, each a 0 to 1 loop.
     property <float> pulse;
@@ -196,11 +206,16 @@ export component UpdateOverlay {
                             color: Theme.p.text;
                         }
                         NotesBox {
-                            property <int> asked: root.focus-asked;
-                            changed asked => {
-                                self.focus-if-scrolling();
+                            property <int> first: root.first-asked;
+                            property <int> last: root.last-asked;
+                            changed first => {
+                                self.focus-first();
+                            }
+                            changed last => {
+                                self.focus-last();
                             }
                             lines: root.state.notes;
+                            links: root.state.links;
                             label: root.state.notes-title;
                         }
                     }
@@ -223,8 +238,12 @@ export component UpdateOverlay {
                                 min-width: 132px;
                                 // Not focused when it shows: today's is not
                                 // either, and one Tab reaches it.
-                                property <int> asked: root.focus-asked;
-                                changed asked => {
+                                property <int> first: root.first-asked;
+                                property <int> last: root.last-asked;
+                                changed first => {
+                                    self.focus();
+                                }
+                                changed last => {
                                     self.focus();
                                 }
                                 clicked => {

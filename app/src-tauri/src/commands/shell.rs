@@ -93,11 +93,32 @@ pub fn update_install(core: tauri::State<'_, Core>) -> Result<(), CommandError> 
 #[tauri::command]
 pub fn open_release_page(url: Option<String>) -> Result<(), CommandError> {
     let url = url.unwrap_or_else(|| crate::updates::RELEASES_PAGE_URL.to_string());
-    if !url.starts_with("https://github.com/n8watkins/scribe/") {
-        return Err(CommandError::new(
-            "invalid_url",
-            "Refusing to open a non-release URL.",
-        ));
-    }
+    // A page of Scribe's repository only, as the browser will resolve it
+    // (the native shell's release page runs the same rule).
+    let url = scribe_desktop::open::release_link(&url)
+        .map_err(|_| CommandError::new("invalid_url", "Refusing to open a non-release URL."))?;
     scribe_desktop::open::link(&url).map_err(|error| CommandError::new("open_url_failed", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A crafted link in release notes cannot open another GitHub page: the
+    /// command refuses it before anything is opened (only refusals are
+    /// tried here, so no test opens a browser).
+    #[test]
+    fn the_release_page_command_refuses_a_link_out_of_the_repository() {
+        for url in [
+            "https://github.com/n8watkins/scribe/../../other/repo",
+            "https://github.com/n8watkins/scribe/%2e%2e/%2e%2e/other/repo",
+            "https://user@github.com/n8watkins/scribe/releases",
+            "https://github.com:8443/n8watkins/scribe/releases",
+            "https://github.com/n8watkins/scribe",
+            "https://evil.example/n8watkins/scribe/",
+        ] {
+            let error = open_release_page(Some(url.to_string())).expect_err(url);
+            assert_eq!(error.code, "invalid_url", "{url}");
+        }
+    }
 }
