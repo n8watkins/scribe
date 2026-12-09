@@ -580,7 +580,7 @@ fn an_open_picker_holds_up_nothing_and_loses_nothing() {
 #[test]
 fn a_save_refused_after_closing_shows_when_words_opens_again() {
     let engine = Arc::new(FixtureWords::new(None));
-    let left = super::LeftBehind::default();
+    let left = super::WordsWorker::default();
     let page = WordsController::keeping(engine.clone(), left.clone());
     page.start();
     page.wait_idle();
@@ -680,17 +680,150 @@ fn changes_queued_when_the_page_closes_still_reach_the_engine() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // Every change, in the order it was made.
     let calls = engine.calls();
-    for call in [
-        "set fillerSuppressionEnabled=true",
-        "remove nate builds -> n8builds",
-        "remove clawed -> Claude",
-        "remove super base -> Supabase",
-        "set vocabularyPrompt=\"typed\"",
-    ] {
-        assert!(calls.iter().any(|c| c == call), "{call} in {calls:?}");
-    }
+    let made: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("set ") || c.starts_with("remove "))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            "set fillerSuppressionEnabled=true",
+            "remove nate builds -> n8builds",
+            "remove clawed -> Claude",
+            "remove super base -> Supabase",
+            "set vocabularyPrompt=\"typed\"",
+        ],
+        "{calls:?}"
+    );
     assert_eq!(engine.info().rows.len(), 3);
+}
+
+/// Holds the page's engine thread until the returned sender is used.
+fn hold(page: &WordsController) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    page.send(Box::new(move || {
+        let _ = held.recv();
+    }));
+    release
+}
+
+/// The same field edited and left twice while its first save runs: the
+/// engine ends with the last text, not one in between.
+#[test]
+fn the_last_edit_made_while_a_save_runs_is_the_one_stored() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    let release = hold(&page);
+    for text in ["first", "second", "third"] {
+        page.edit_vocabulary(text);
+        page.leave_vocabulary();
+    }
+    assert!(page.model().saving);
+    release.send(()).unwrap();
+    for _ in 0..3 {
+        page.wait_idle();
+    }
+    assert_eq!(engine.stored().vocabulary, "third");
+    let saves: Vec<String> = engine
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("set vocabularyPrompt="))
+        .collect();
+    assert_eq!(
+        saves.last().map(String::as_str),
+        Some("set vocabularyPrompt=\"third\"")
+    );
+    assert!(!saves.iter().any(|c| c.contains("second")), "{saves:?}");
+    assert_eq!(page.model().vocabulary, "third");
+    assert!(!page.model().saving);
+}
+
+/// Every opening of Words in a window runs its engine calls on the window's
+/// one thread: a save queued behind a slow call when the page closed lands
+/// before anything the next opening saves, so the newer text wins on disk.
+#[test]
+fn one_engine_thread_serves_every_opening_of_the_window() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let worker = super::WordsWorker::default();
+    let thread_of = |page: &WordsController| {
+        let (send, receive) = std::sync::mpsc::channel();
+        page.send(Box::new(move || {
+            let _ = send.send(std::thread::current().id());
+        }));
+        receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    let first = WordsController::keeping(engine.clone(), worker.clone());
+    first.start();
+    first.wait_idle();
+    let first_thread = thread_of(&first);
+    // A slow call, and text typed behind it, as the page closes.
+    let release = hold(&first);
+    first.edit_vocabulary("old");
+    first.close();
+    drop(first);
+
+    let second = WordsController::keeping(engine.clone(), worker.clone());
+    second.start();
+    release.send(()).unwrap();
+    second.wait_idle();
+    assert_eq!(thread_of(&second), first_thread, "one thread per window");
+    assert_eq!(second.model().vocabulary, "old", "it opened after the save");
+    second.edit_vocabulary("new");
+    second.leave_vocabulary();
+    second.wait_idle();
+    assert_eq!(engine.stored().vocabulary, "new");
+    let saves: Vec<String> = engine
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("set vocabularyPrompt="))
+        .collect();
+    assert_eq!(
+        saves,
+        [
+            "set vocabularyPrompt=\"old\"",
+            "set vocabularyPrompt=\"new\""
+        ]
+    );
+}
+
+/// A change made in another window while a save runs is ignored then (the
+/// save's answer comes next); when that save is refused, the page reads the
+/// settings again, so the other window's change shows.
+#[test]
+fn a_refused_save_reads_the_settings_again() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    let release = hold(&page);
+    page.flip_filler(true);
+    let elsewhere = WordsSettings {
+        vocabulary: "from the other window".into(),
+        ..engine.stored()
+    };
+    engine.set_settings(elsewhere.clone());
+    page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(
+        &elsewhere,
+    )));
+    assert!(page.model().settings.filler_on, "the save shows at once");
+    engine.fail_next("The settings could not be saved.");
+    release.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.settings, elsewhere);
+    assert_eq!(model.vocabulary, "from the other window");
+    assert!(!model.settings.filler_on, "the refused switch goes back");
+    assert_eq!(
+        model.error.as_deref(),
+        Some("The settings could not be saved.")
+    );
 }
 
 #[test]

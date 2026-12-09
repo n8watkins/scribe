@@ -161,7 +161,7 @@ The worst edge is 0.11 device px at 100 percent, 0.57 at 125 and 0.18 at 150.
 
 Every behavior of today's Words page (`WordsPage` in `views/pages.tsx`: `ContextHintSettings` with `components/CustomWords.tsx`, `FillerSettings` and `BlurSavedTextArea` in `views/Settings.tsx`, `ReplacementsSettings` with `components/Replacements.tsx`, `lib/replacementSets.ts`, `lib/useReplacements.ts`, `lib/promptBudget.ts`, `App.css`), and what the native page does.
 Built in one pass (2026-12-08).
-"Proof" names where it is checked: "W" and "K" are `native/scripts/words.ps1` on a Windows runner (real keys and mouse), "headless" is `native/tests/words.rs`, "unit" is `native/src/pages/words/tests.rs` and the engine's `prompt_budget.rs` tests, "pictures" is `native/tests/words_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "look" is `words.ps1 -Look` beside today's app.
+"Proof" names where it is checked: "W" and "K" are `native/scripts/words.ps1` on a Windows runner (real keys and mouse), "headless" is `native/tests/words.rs`, "unit" is `native/src/pages/words/tests.rs` and the engine's `prompt_budget.rs` tests, "engine" is `native/tests/words_engine.rs` (every `CoreWords` call on the real engine in a temporary folder, and the page's controller on it end to end), "pictures" is `native/tests/words_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "look" is `words.ps1 -Look` beside today's app at 100, 125 and 150 percent.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |

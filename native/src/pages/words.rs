@@ -9,11 +9,13 @@
 //! - `show`: the model handed to Slint (`ui/pages/words.slint`) and the
 //!   controls wired back.
 //!
-//! [`WordsController`] holds the model and runs every engine call on one
-//! thread of its own, in order, so the interface never waits on the
-//! database or the file. The window builds one when Words opens and drops it
-//! when the page or the window closes; what was typed and not saved is saved
-//! then ([`WordsController::close`]), as today's fields save on unmount.
+//! [`WordsController`] holds the model and runs every engine call on the
+//! window's one Words thread ([`WordsWorker`]), in order, so the interface
+//! never waits on the database or the file and a later opening's saves come
+//! after an earlier one's. The window builds a controller when Words opens
+//! and drops it when the page or the window closes; what was typed and not
+//! saved is saved then ([`WordsController::close`]), as today's fields save
+//! on unmount.
 
 pub mod engine;
 pub mod fixtures;
@@ -45,25 +47,79 @@ struct Inner {
     engine: Arc<dyn WordsEngine>,
     model: Mutex<WordsModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    worker: WordsWorker,
     /// Calls running on threads of their own ([`WordsController::aside`]).
     aside: Arc<AtomicUsize>,
     /// Import file's picker is open: another click does nothing.
     picking: Arc<std::sync::atomic::AtomicBool>,
-    left: LeftBehind,
 }
 
-/// A save refused after its page had closed, shown on the error line when
-/// Words opens next, so a lost change is never silent.
-pub type LeftBehind = Arc<Mutex<Option<String>>>;
+/// The one thread a window's Words pages run their engine calls on, in the
+/// order they were asked for, across every opening of the page: a save
+/// queued behind a slow call when the page closed lands before anything the
+/// next opening saves, so older text never wins on disk. It also keeps a
+/// save refused after its page closed, shown on the error line when Words
+/// opens next, so a lost change is never silent. The window keeps one; the
+/// thread starts with the first call and ends, after the calls already
+/// asked for, when the window lets go of it.
+#[derive(Clone, Default)]
+pub struct WordsWorker(Arc<Worker>);
 
-fn leave_behind(left: &LeftBehind, patch: &Patch, error: &scribe_core::error::CommandError) {
-    log::warn!(
-        "Could not save {} after Words closed. {}",
-        patch.key(),
-        error.message
-    );
-    *lock(left) = Some(error_text(error));
+#[derive(Default)]
+struct Worker {
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    left: Mutex<Option<String>>,
+}
+
+impl WordsWorker {
+    /// Queues `job` on the thread, starting it if it is not running.
+    fn send(&self, job: Job) {
+        let mut jobs = lock(&self.0.jobs);
+        // Never started, or gone: start it (again) and hand it the job.
+        let job = match jobs.as_ref() {
+            Some(sender) => match sender.send(job) {
+                Ok(()) => return,
+                Err(mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        *jobs = start_worker();
+        let sent = jobs.as_ref().map(|sender| sender.send(job).is_ok());
+        if sent != Some(true) {
+            log::warn!("The Words page's thread is gone; an action was dropped");
+        }
+    }
+
+    fn leave_behind(&self, patch: &Patch, error: &scribe_core::error::CommandError) {
+        log::warn!(
+            "Could not save {} after Words closed ({})",
+            patch.key(),
+            error.code
+        );
+        *lock(&self.0.left) = Some(error_text(error));
+    }
+
+    fn take_left(&self) -> Option<String> {
+        lock(&self.0.left).take()
+    }
+}
+
+fn start_worker() -> Option<mpsc::Sender<Job>> {
+    let (send, receive) = mpsc::channel::<Job>();
+    let spawned = std::thread::Builder::new()
+        .name("words".into())
+        .spawn(move || {
+            for job in receive {
+                job();
+            }
+        });
+    match spawned {
+        Ok(_) => Some(send),
+        Err(error) => {
+            log::warn!("The Words page's thread could not start: {error}");
+            None
+        }
+    }
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -87,35 +143,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl WordsController {
+    /// The page on a thread of its own (tests).
     pub fn new(engine: Arc<dyn WordsEngine>) -> Self {
-        Self::keeping(engine, LeftBehind::default())
+        Self::keeping(engine, WordsWorker::default())
     }
 
-    /// The page, with `left` carrying a save refused after an earlier page
-    /// closed (the window keeps one for every opening of Words).
-    pub fn keeping(engine: Arc<dyn WordsEngine>, left: LeftBehind) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
-        // The page's one engine thread; it ends when the controller goes,
-        // after the jobs already sent.
-        let spawned = std::thread::Builder::new()
-            .name("words".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("The Words page's thread could not start: {error}");
-        }
+    /// The page on the window's `worker`, which every opening of Words in
+    /// that window shares.
+    pub fn keeping(engine: Arc<dyn WordsEngine>, worker: WordsWorker) -> Self {
         Self {
             inner: Arc::new(Inner {
                 engine,
                 model: Mutex::new(WordsModel::default()),
                 changed: Mutex::new(None),
-                jobs: Mutex::new(send),
+                worker,
                 aside: Arc::default(),
                 picking: Arc::default(),
-                left,
             }),
         }
     }
@@ -150,9 +193,7 @@ impl WordsController {
     }
 
     fn send(&self, job: Job) {
-        if lock(&self.inner.jobs).send(job).is_err() {
-            log::warn!("The Words page's thread is gone; an action was dropped");
-        }
+        self.inner.worker.send(job);
     }
 
     /// Runs `job` on the page's engine thread, after what was asked before,
@@ -246,14 +287,13 @@ impl WordsController {
         self.run(|this| {
             // A save refused after the last page closed shows on the error
             // line, as a refused save does on an open page.
-            let left = lock(&this.inner.left).take();
-            if let Some(message) = left {
+            if let Some(message) = this.inner.worker.take_left() {
                 this.change(|m| m.error = Some(message));
             }
             match this.inner.engine.settings() {
                 Ok(settings) => this.change(|m| m.follow(settings)),
                 Err(error) => {
-                    log::warn!("Words could not read the settings: {}", error.message);
+                    log::warn!("Words could not read the settings ({})", error.code);
                     this.change(|m| m.error = Some(error_text(&error)));
                 }
             }
@@ -270,7 +310,7 @@ impl WordsController {
     fn read_replacements(&self) {
         match self.inner.engine.replacements() {
             Ok(info) => self.change(|m| m.info = Some(info)),
-            Err(error) => log::warn!("Words could not read replacements.txt: {}", error.message),
+            Err(error) => log::warn!("Words could not read replacements.txt ({})", error.code),
         }
     }
 
@@ -301,21 +341,34 @@ impl WordsController {
         };
         let patch = save.patch.clone();
         let page = self.downgrade();
-        let left = self.inner.left.clone();
+        let worker = self.inner.worker.clone();
         self.act(
             move |engine| {
                 let answer = engine.patch(&patch);
+                // A refused save puts the old value back; a change another
+                // window made while it ran was not followed then (the
+                // save's answer was to come), so the settings are read
+                // again.
+                let mut stored = None;
                 if let Err(error) = &answer {
                     if page.upgrade().is_none() {
-                        leave_behind(&left, &patch, error);
+                        worker.leave_behind(&patch, error);
                     } else {
-                        log::warn!("Could not save {}. {}", patch.key(), error.message);
+                        log::warn!("Could not save {} ({})", patch.key(), error.code);
+                        stored = engine.settings().ok();
                     }
                 }
-                answer
+                (answer, stored)
             },
-            move |this, answer| {
-                if this.change(|m| m.saved(&save, answer)) {
+            move |this, (answer, stored)| {
+                let pending = this.change(|m| {
+                    let pending = m.saved(&save, answer);
+                    if let Some(stored) = stored {
+                        m.follow(stored);
+                    }
+                    pending
+                });
+                if pending {
                     this.save(this.change(|m| m.leave_vocabulary()));
                     this.save(this.change(|m| m.leave_filler_words()));
                     this.save(this.change(|m| m.waiting_pause()));
@@ -433,7 +486,7 @@ impl WordsController {
             move |engine| {
                 let answer = engine.add(&rows);
                 if let Err(error) = &answer {
-                    log::warn!("Could not add replacements. {}", error.message);
+                    log::warn!("Could not add replacements ({})", error.code);
                 }
                 answer
             },
@@ -456,7 +509,7 @@ impl WordsController {
             |engine| engine.open_file(),
             |this, answer| {
                 if let Err(error) = answer {
-                    log::warn!("{}", error.message);
+                    log::warn!("Open file failed ({})", error.code);
                     this.change(|m| m.replacements_error = Some(error_text(&error)));
                 }
             },
@@ -499,7 +552,7 @@ impl WordsController {
                         }
                     });
             }
-            Err(error) => log::warn!("Copy all: {}", error.message),
+            Err(error) => log::warn!("Copy all failed ({})", error.code),
         }
     }
 
@@ -513,7 +566,7 @@ impl WordsController {
         self.act(
             |engine| {
                 if let Err(error) = engine.open_guide() {
-                    log::warn!("The replacements guide did not open: {}", error.message);
+                    log::warn!("The replacements guide did not open ({})", error.code);
                 }
             },
             |_, ()| {},
@@ -555,7 +608,8 @@ impl WordsController {
                 Ok(Some(text)) => this.change(|m| m.importing = Some(text)),
                 Ok(None) => {}
                 Err(error) => {
-                    log::warn!("{}", error.message);
+                    // The message names the file: it stays on screen only.
+                    log::warn!("Import file failed ({})", error.code);
                     this.change(|m| m.replacements_error = Some(error_text(&error)));
                 }
             },
@@ -585,11 +639,11 @@ impl WordsController {
             return;
         }
         let engine = self.inner.engine.clone();
-        let left = self.inner.left.clone();
+        let worker = self.inner.worker.clone();
         self.send(Box::new(move || {
             for patch in unsaved {
                 if let Err(error) = engine.patch(&patch) {
-                    leave_behind(&left, &patch, &error);
+                    worker.leave_behind(&patch, &error);
                 }
             }
         }));

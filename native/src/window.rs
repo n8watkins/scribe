@@ -433,8 +433,10 @@ struct Inner {
     /// A proof run's Words engine, which its requests drive; kept while the
     /// page is closed, so a scene stays chosen.
     words_fixture: RefCell<Option<Arc<FixtureWords>>>,
-    /// A Words save refused after its page closed, for the next opening.
-    words_left: pages::words::LeftBehind,
+    /// The window's one Words engine thread, which every opening of the page
+    /// shares (so an earlier opening's saves land first), and a save refused
+    /// after its page closed, for the next opening.
+    words_worker: pages::words::WordsWorker,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
@@ -511,7 +513,7 @@ impl MainWindow {
             words_events: Arc::default(),
             words_source: RefCell::new(None),
             words_fixture: RefCell::new(None),
-            words_left: Arc::default(),
+            words_worker: Default::default(),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
@@ -1025,7 +1027,7 @@ impl Inner {
                 log::warn!("The Words page has no engine yet");
                 return;
             };
-            let controller = WordsController::keeping(engine, self.words_left.clone());
+            let controller = WordsController::keeping(engine, self.words_worker.clone());
             pages::words::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
                 .words_events
