@@ -97,6 +97,13 @@ afterEach(cleanup);
 async function openCatalog() {
   const toggle = await screen.findByRole("button", { name: /browse models/i });
   await waitFor(() => expect(toggle).toHaveTextContent(/of [1-9]\d* downloaded/));
+  // Refresh is enabled only once the load has finished, which is the render
+  // after which the page decides whether to open the catalog. That decision
+  // runs in an effect, so flush effects and their re-render before reading.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+  );
+  await act(async () => {});
   if (toggle.getAttribute("aria-expanded") !== "true") {
     fireEvent.click(toggle);
   }

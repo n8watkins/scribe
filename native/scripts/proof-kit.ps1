@@ -300,9 +300,21 @@ function Stop-Shell {
   }
   $script:proc = $null
 }
+# The shell reads the request file and deletes it. While Windows still has
+# the deletion pending, a look at the file or a write to it is refused with
+# "Access is denied" (a History look stopped on it at 125%, run
+# 48217455090): both wait it out instead of ending the run.
 function Request([string]$line) {
-  [IO.File]::WriteAllText((Join-Path $script:dataDir "frame-request.txt"), $line)
-  Wait-Until "the shell to take the request '$line'" { -not (Test-Path (Join-Path $script:dataDir "frame-request.txt")) } 10 | Out-Null
+  $requestFile = Join-Path $script:dataDir "frame-request.txt"
+  $script:requestRefused = ""
+  try {
+    Wait-Until "the request file to take '$line'" {
+      try { [IO.File]::WriteAllText($requestFile, $line); $true } catch { $script:requestRefused = $_.Exception.Message; $false }
+    } 10 | Out-Null
+  } catch { throw "$($_.Exception.Message) (last refusal: $script:requestRefused)" }
+  # [IO.File]::Exists answers false, never throws, while the deletion is
+  # pending: the shell has taken the request by then.
+  Wait-Until "the shell to take the request '$line'" { -not [IO.File]::Exists($requestFile) } 10 | Out-Null
   Start-Sleep -Milliseconds 500
 }
 function Answer {

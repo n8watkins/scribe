@@ -7,7 +7,8 @@
 //! because it would act on the installed Scribe or the user's system rather
 //! than on this copy's own folder:
 //!
-//! - the sign-in entry (`autostart::reconcile_at_launch`);
+//! - the sign-in entry (`autostart::reconcile_at_launch`), which only the
+//!   installed copy keeps (`host::sign_in_for_this_copy`);
 //! - the updater (`updates::spawn`, the start counter and safe mode);
 //!   `main.rs` runs those around this, the updater's network and setups only
 //!   with `--updates`;
@@ -26,6 +27,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use scribe_core::{
+    autostart,
     backend::BackendState,
     child_guard,
     core::{Core, CoreParts},
@@ -150,6 +152,18 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
         .map_err(|e| failed("History retention", e.message))?;
     db.enforce_notes_retention(settings.notes_retention_days)
         .map_err(|e| failed("Notes retention", e.message))?;
+    // The installed copy only (`host::sign_in_for_this_copy`), as the Tauri
+    // setup: repair an entry left pointing at a missing program, write a
+    // missing one, and follow Windows' Startup apps switch. Any other copy
+    // never reads or writes the entry.
+    if host.sign_in_allowed()
+        && let Some(value) =
+            autostart::reconcile_at_launch(dyn_host.as_ref(), settings.launch_at_startup)
+    {
+        settings.launch_at_startup = value;
+        db.save_settings(&settings)
+            .map_err(|e| failed("Saving the settings", e.message))?;
+    }
 
     // The folders user data is written into and deleted from. In this shell
     // they are the host's own `Paths`, so the two can never disagree.
