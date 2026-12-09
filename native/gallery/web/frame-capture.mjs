@@ -264,10 +264,23 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-if (WORDS) {
-  const fixtures = JSON.parse(readFileSync(WORDS, "utf8"));
+// Words: not in an --only-history run (the 125 percent look pictures
+// History alone). A failure here is written down and does not fail the
+// capture, so the frame's and the other pages' pictures are still kept; the
+// Words look then finds its pictures missing and fails on its own.
+if (WORDS && !ONLY_HISTORY) {
   const dir = path.join(OUT, "words");
   mkdirSync(dir, { recursive: true });
+  try {
+    await captureWords(dir);
+  } catch (error) {
+    writeFileSync(path.join(dir, "error.txt"), String(error && error.stack ? error.stack : error));
+    console.error(`::error::Capturing today's Words page failed: ${error && error.message ? error.message : error}`);
+  }
+}
+
+async function captureWords(dir) {
+  const fixtures = JSON.parse(readFileSync(WORDS, "utf8"));
   const wordsGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of WORDS_SCENES) {

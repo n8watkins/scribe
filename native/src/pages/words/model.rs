@@ -19,11 +19,6 @@ use scribe_core::{
 
 use super::engine::{PAUSE_MAX_MS, PAUSE_MIN_MS, Patch, WordsSettings};
 
-/// Custom words' placeholder.
-pub const VOCABULARY_PLACEHOLDER: &str =
-    "My notes mention Scribe, Tauri, whisper.cpp and Claude Code.";
-/// The paste box's placeholder.
-pub const PASTE_PLACEHOLDER: &str = "nate builds -> n8builds\nsuperbase = Supabase\nclawed, Claude";
 /// The pasted entries the preview lists, at most, and the errors it names.
 const PREVIEW_ROWS: usize = 50;
 const PREVIEW_ERRORS: usize = 5;

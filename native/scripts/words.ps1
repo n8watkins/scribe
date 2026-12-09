@@ -337,6 +337,9 @@ function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
   $todayDir = Join-Path $Today "words"
+  # Today's app is pictured on Words at 100 and 150 percent only (the 125
+  # percent baseline pictures History alone): no Words look there.
+  if (-not (Test-Path $todayDir)) { Note "today's app was not pictured on the Words page at ${pct}%: no look at this scale"; return }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale

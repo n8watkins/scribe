@@ -492,6 +492,71 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
 }
 
 #[test]
+fn closing_advanced_commits_a_half_typed_pause() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    page.set_advanced(true);
+    page.edit_pause("7");
+    page.set_advanced(false);
+    page.wait_idle();
+    // 7 is under the range: held to 100 and saved, as on blur.
+    assert!(
+        engine
+            .calls()
+            .contains(&"set fillerPauseThresholdMs=100".to_string())
+    );
+    assert_eq!(page.model().pause, "100");
+    page.set_advanced(true);
+    page.edit_pause("");
+    page.set_advanced(false);
+    page.wait_idle();
+    assert_eq!(
+        page.model().pause,
+        "100",
+        "an emptied field shows the stored value"
+    );
+}
+
+#[test]
+fn changes_queued_when_the_page_closes_still_reach_the_engine() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    // Shown as done at once, queued behind each other, then the page goes.
+    page.flip_filler(true);
+    for (from, to) in [
+        ("nate builds", "n8builds"),
+        ("clawed", "Claude"),
+        ("super base", "Supabase"),
+    ] {
+        page.remove(row(from, to));
+    }
+    page.edit_vocabulary("typed");
+    page.close();
+    drop(page);
+    for _ in 0..500 {
+        if engine.calls().len() >= 7 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let calls = engine.calls();
+    for call in [
+        "set fillerSuppressionEnabled=true",
+        "remove nate builds -> n8builds",
+        "remove clawed -> Claude",
+        "remove super base -> Supabase",
+        "set vocabularyPrompt=\"typed\"",
+    ] {
+        assert!(calls.iter().any(|c| c == call), "{call} in {calls:?}");
+    }
+    assert_eq!(engine.info().rows.len(), 3);
+}
+
+#[test]
 fn every_scene_exists_and_is_written_for_today() {
     let json = fixtures::scenes_json();
     let scenes = json["scenes"].as_array().unwrap();

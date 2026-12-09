@@ -22,6 +22,7 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
@@ -41,6 +42,8 @@ struct Inner {
     model: Mutex<WordsModel>,
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
+    /// Calls running on threads of their own ([`WordsController::aside`]).
+    aside: Arc<AtomicUsize>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -84,6 +87,7 @@ impl WordsController {
                 model: Mutex::new(WordsModel::default()),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
+                aside: Arc::default(),
             }),
         }
     }
@@ -134,13 +138,67 @@ impl WordsController {
         }));
     }
 
-    /// Waits until every job asked for so far has run (tests and proofs).
+    /// Runs `call` on the page's engine thread, after what was asked before,
+    /// even when the page has closed by then: a save or an edit the page
+    /// showed as done is never dropped. `then` hands the answer to the page
+    /// while it is open.
+    fn act<T: 'static>(
+        &self,
+        call: impl FnOnce(&dyn WordsEngine) -> T + Send + 'static,
+        then: impl FnOnce(&WordsController, T) + Send + 'static,
+    ) {
+        let engine = self.inner.engine.clone();
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        self.send(Box::new(move || {
+            let answer = call(engine.as_ref());
+            if let Some(inner) = weak.upgrade() {
+                then(&WordsController { inner }, answer);
+            }
+        }));
+    }
+
+    /// The same on a thread of its own, for a call that can wait on the
+    /// user or the system (the file picker, the clipboard), so neither the
+    /// interface nor the page's other commands wait on it (today's
+    /// `on_dialog_thread`).
+    fn aside<T: 'static>(
+        &self,
+        name: &str,
+        call: impl FnOnce(&dyn WordsEngine) -> T + Send + 'static,
+        then: impl FnOnce(&WordsController, T) + Send + 'static,
+    ) {
+        let engine = self.inner.engine.clone();
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        let running = self.inner.aside.clone();
+        running.fetch_add(1, Ordering::SeqCst);
+        let counted = running.clone();
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let answer = call(engine.as_ref());
+                if let Some(inner) = weak.upgrade() {
+                    then(&WordsController { inner }, answer);
+                }
+                counted.fetch_sub(1, Ordering::SeqCst);
+            });
+        if let Err(error) = spawned {
+            running.fetch_sub(1, Ordering::SeqCst);
+            log::warn!("The Words page could not start {name}: {error}");
+        }
+    }
+
+    /// Waits until every job asked for so far has run, on the page's thread
+    /// and on threads of their own (tests and proofs).
     pub fn wait_idle(&self) {
         let (done, wait) = mpsc::channel::<()>();
         self.send(Box::new(move || {
             let _ = done.send(());
         }));
         let _ = wait.recv_timeout(Duration::from_secs(20));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while self.inner.aside.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The page opened, or Refresh: the stored settings and replacements.txt.
@@ -195,16 +253,22 @@ impl WordsController {
             self.change(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.patch(&save.patch);
-            if let Err(error) = &answer {
-                log::warn!("Could not save {}. {}", save.patch.key(), error.message);
-            }
-            if this.change(|m| m.saved(&save, answer)) {
-                this.save(this.change(|m| m.leave_vocabulary()));
-                this.save(this.change(|m| m.leave_filler_words()));
-            }
-        });
+        let patch = save.patch.clone();
+        self.act(
+            move |engine| {
+                let answer = engine.patch(&patch);
+                if let Err(error) = &answer {
+                    log::warn!("Could not save {}. {}", patch.key(), error.message);
+                }
+                answer
+            },
+            move |this, answer| {
+                if this.change(|m| m.saved(&save, answer)) {
+                    this.save(this.change(|m| m.leave_vocabulary()));
+                    this.save(this.change(|m| m.leave_filler_words()));
+                }
+            },
+        );
     }
 
     /// Custom words were typed in.
@@ -266,6 +330,12 @@ impl WordsController {
     /// The Advanced disclosure opened or closed.
     pub fn set_advanced(&self, open: bool) {
         self.quietly(|m| m.advanced = open);
+        // Closing takes the pause field away without its losing the focus:
+        // what was typed in it commits, as today's field does on blur, and
+        // never waits half-typed for the next opening.
+        if !open {
+            self.commit_pause();
+        }
     }
 
     /// Refresh on the error line: the settings and the file again.
@@ -306,39 +376,54 @@ impl WordsController {
     }
 
     fn add(&self, rows: Vec<TextReplacement>, pasted: bool) {
-        self.run(move |this| {
-            let answer = this.inner.engine.add(&rows);
-            if let Err(error) = &answer {
-                log::warn!("Could not add replacements. {}", error.message);
-            }
-            this.change(|m| m.added(pasted, answer));
-        });
+        self.act(
+            move |engine| {
+                let answer = engine.add(&rows);
+                if let Err(error) = &answer {
+                    log::warn!("Could not add replacements. {}", error.message);
+                }
+                answer
+            },
+            move |this, answer| this.change(|m| m.added(pasted, answer)),
+        );
     }
 
     /// A row's remove button: the row as the list shows it.
     pub fn remove(&self, row: TextReplacement) {
         self.change(|m| m.start_remove());
-        self.run(move |this| {
-            let answer = this.inner.engine.remove(&row);
-            this.change(|m| m.replacements_answer(answer));
-        });
+        self.act(
+            move |engine| engine.remove(&row),
+            |this, answer| this.change(|m| m.replacements_answer(answer)),
+        );
     }
 
     /// Open file.
     pub fn open_file(&self) {
-        self.run(|this| {
-            if let Err(error) = this.inner.engine.open_file() {
-                log::warn!("{}", error.message);
-                this.change(|m| m.replacements_error = Some(error_text(&error)));
-            }
-        });
+        self.act(
+            |engine| engine.open_file(),
+            |this, answer| {
+                if let Err(error) = answer {
+                    log::warn!("{}", error.message);
+                    this.change(|m| m.replacements_error = Some(error_text(&error)));
+                }
+            },
+        );
     }
 
     /// Copy all: every replacement as "heard -> written" lines, then
     /// "Copied" for a moment. A refused clipboard does nothing more.
     pub fn copy_all(&self) {
         let text = format_replacement_lines(&self.model().info.map(|i| i.rows).unwrap_or_default());
-        self.run(move |this| match this.inner.engine.copy_text(&text) {
+        self.aside(
+            "words-copy",
+            move |engine| engine.copy_text(&text),
+            |this, answer| this.copied(answer),
+        );
+    }
+
+    fn copied(&self, answer: Result<(), scribe_core::error::CommandError>) {
+        let this = self;
+        match answer {
             Ok(()) => {
                 let moment = this.change(|m| {
                     let moment = m.copied.map_or(1, |n| n + 1);
@@ -360,7 +445,7 @@ impl WordsController {
                     });
             }
             Err(error) => log::warn!("Copy all: {}", error.message),
-        });
+        }
     }
 
     /// Format: the guide's dialog.
@@ -370,11 +455,14 @@ impl WordsController {
 
     /// The guide's "Full guide" link. A failure is only logged, as today's.
     pub fn full_guide(&self) {
-        self.run(|this| {
-            if let Err(error) = this.inner.engine.open_guide() {
-                log::warn!("The replacements guide did not open: {}", error.message);
-            }
-        });
+        self.act(
+            |engine| {
+                if let Err(error) = engine.open_guide() {
+                    log::warn!("The replacements guide did not open: {}", error.message);
+                }
+            },
+            |_, ()| {},
+        );
     }
 
     /// Paste a list: the paste box, empty.
@@ -395,14 +483,18 @@ impl WordsController {
 
     /// Import file: the picked file's text in the paste box.
     pub fn import_file(&self) {
-        self.run(|this| match this.inner.engine.pick_list_file() {
-            Ok(Some(text)) => this.change(|m| m.importing = Some(text)),
-            Ok(None) => {}
-            Err(error) => {
-                log::warn!("{}", error.message);
-                this.change(|m| m.replacements_error = Some(error_text(&error)));
-            }
-        });
+        self.aside(
+            "words-picker",
+            |engine| engine.pick_list_file(),
+            |this, answer| match answer {
+                Ok(Some(text)) => this.change(|m| m.importing = Some(text)),
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("{}", error.message);
+                    this.change(|m| m.replacements_error = Some(error_text(&error)));
+                }
+            },
+        );
     }
 
     /// A scene's own state, for pictures: the paste box, Advanced, the
