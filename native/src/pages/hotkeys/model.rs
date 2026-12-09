@@ -147,10 +147,47 @@ pub enum KeyName {
     Unknown,
 }
 
-/// The name of a key the window reports as typed text: the US position of
-/// a letter, digit or punctuation key, shifted or not, as today's page
-/// reads `KeyboardEvent.code`. Named keys (F1, arrows) are mapped by the
-/// caller, which knows the toolkit's codes.
+/// The name of a key by its place, a W3C code name (`KeyA`, `Digit1`,
+/// `Numpad1`, `Backquote`), as today's page names it (`captureKeyName`):
+/// `KeyA` is `A`, `Digit1` is `1`, any other code is its own name. The
+/// modifier keys and Escape by their place too. None for an empty code.
+pub fn name_of_code(code: &str) -> Option<KeyName> {
+    if code.is_empty() {
+        return None;
+    }
+    let modifier = match code {
+        "ControlLeft" | "ControlRight" => Some(Modifier::Ctrl),
+        "ShiftLeft" | "ShiftRight" => Some(Modifier::Shift),
+        "AltLeft" | "AltRight" => Some(Modifier::Alt),
+        "SuperLeft" | "SuperRight" | "MetaLeft" | "MetaRight" | "Meta" | "Super" => {
+            Some(Modifier::Super)
+        }
+        _ => None,
+    };
+    if let Some(m) = modifier {
+        return Some(KeyName::Modifier(m));
+    }
+    if code == "Escape" {
+        return Some(KeyName::Escape);
+    }
+    let name = match (code.strip_prefix("Key"), code.strip_prefix("Digit")) {
+        (Some(letter), _)
+            if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) =>
+        {
+            letter.to_string()
+        }
+        (_, Some(digit)) if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
+            digit.to_string()
+        }
+        _ => code.to_string(),
+    };
+    Some(KeyName::Key(name))
+}
+
+/// The name of a key the window reports as typed text, when the window
+/// gave no place for it (a test's events): the US position of a letter,
+/// digit or punctuation key, shifted or not. Named keys (F1, arrows) are
+/// mapped by the caller, which knows the toolkit's codes.
 pub fn name_of_text(text: &str) -> KeyName {
     let mut chars = text.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else {
@@ -522,6 +559,13 @@ impl HotkeysModel {
             self.status = Some(status);
         }
         self.busy = false;
+    }
+
+    /// An engine call broke off (a panic on the page's thread): nothing
+    /// waits any more and no row records; the status is read again.
+    pub fn job_failed(&mut self) {
+        self.busy = false;
+        self.capture = Capture::default();
     }
 
     /// Reset to defaults was answered.

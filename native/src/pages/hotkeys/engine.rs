@@ -10,7 +10,7 @@
 use scribe_core::{
     core::Core,
     error::CommandError,
-    hotkeys::{self, HotkeyAction, HotkeyStatus},
+    hotkeys::{self, HotkeyAction, HotkeyRegistrationFailure, HotkeyStatus},
     settings::{HotkeySettings, TriggerEdge},
 };
 
@@ -33,9 +33,11 @@ pub trait HotkeysEngine: Send + Sync + 'static {
     /// `reset_hotkeys_to_defaults`.
     fn reset(&self) -> Result<HotkeyStatus, CommandError>;
     /// Releases every hotkey while a new combination is recorded.
-    fn suspend(&self) -> Result<(), CommandError>;
-    /// Registers them again; nothing when a rebind already did.
-    fn resume(&self) -> Result<(), CommandError>;
+    fn suspend(&self);
+    /// Registers them again, from the set the engine released (no database
+    /// read); nothing when a rebind already did. The bindings that could not
+    /// be registered again (another app took one meanwhile).
+    fn resume(&self) -> Vec<HotkeyRegistrationFailure>;
 }
 
 /// The real engine's answers.
@@ -67,11 +69,11 @@ impl HotkeysEngine for CoreHotkeys {
         hotkeys::reset_to_defaults(&self.0)
     }
 
-    fn suspend(&self) -> Result<(), CommandError> {
-        hotkeys::suspend_for_capture(&self.0)
+    fn suspend(&self) {
+        hotkeys::suspend_for_capture(&self.0);
     }
 
-    fn resume(&self) -> Result<(), CommandError> {
-        hotkeys::resume_after_capture(&self.0).map(|_| ())
+    fn resume(&self) -> Vec<HotkeyRegistrationFailure> {
+        hotkeys::resume_after_capture(&self.0)
     }
 }

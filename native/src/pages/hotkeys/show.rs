@@ -3,22 +3,127 @@
 //! on the interface thread; the controller's changes arrive from its engine
 //! thread and are drawn through the event loop. What the user does is drawn
 //! at once, before the next key arrives, so a recording never misses one.
+//!
+//! Slint's key events carry only the text a key types, which depends on the
+//! keyboard layout (AZERTY's 1 key types "&"). Today's page names a key by
+//! its place (`KeyboardEvent.code`), so the window's own events
+//! ([`observe`], called from the window's winit event hook before Slint
+//! sees the event) keep the place of the key being pressed, as winit's
+//! `PhysicalKey` names it (the W3C code names), and [`key_name`] prefers it.
+//! The same hook ends a recording on a pointer press anywhere but the
+//! recording button.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use scribe_core::{hotkeys::HotkeyAction, settings::TriggerEdge};
 use slint::platform::Key;
+use slint::winit_030::winit::{
+    event::{ElementState, WindowEvent},
+    keyboard::PhysicalKey,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::HotkeysController;
-use super::model::{HOLD_NOTE, HotkeysModel, KeyName, Keystroke, Modifier, name_of_text};
+use super::model::{
+    HOLD_NOTE, HotkeysModel, KeyName, Keystroke, Modifier, name_of_code, name_of_text,
+};
+use super::{HotkeysController, WeakHotkeys};
 use crate::ui::{HotkeyRow, HotkeysData, ScribeWindow};
 
 /// What the page shows while the status is read.
 pub const PENDING: &str = "Loading hotkey registration status...";
 
-/// A key as Slint reports it, named for the engine: the named keys by
-/// their W3C code names, the rest from their text (`name_of_text`).
-pub fn key_name(text: &str) -> KeyName {
+thread_local! {
+    /// The place of the key whose press the window is handling (winit's
+    /// `PhysicalKey`, as a W3C code name), until the next release.
+    static PRESSED_CODE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A row's button took the pointer press being handled.
+    static BIND_PRESSED: Cell<bool> = const { Cell::new(false) };
+    /// The open page, for the window's pointer watch.
+    static OPEN: RefCell<Option<(WeakHotkeys, slint::Weak<ScribeWindow>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The W3C code name winit gives a key's place (`KeyA`, `Digit1`,
+/// `Numpad1`, `Backquote`, `IntlBackslash`), or none for a key it cannot
+/// place.
+pub fn code_of(key: &PhysicalKey) -> Option<String> {
+    match key {
+        PhysicalKey::Code(code) => Some(format!("{code:?}")),
+        PhysicalKey::Unidentified(_) => None,
+    }
+}
+
+/// Sets the place of the key being pressed, as the window's hook does
+/// (tests, which have no winit window, call it before sending the key).
+pub fn set_pressed_code(code: Option<&str>) {
+    PRESSED_CODE.with(|c| *c.borrow_mut() = code.map(str::to_string));
+}
+
+/// Whether a row of the open page records keys (the window then leaves
+/// every key to it, Ctrl+K too).
+pub fn recording() -> bool {
+    OPEN.with(|open| {
+        open.borrow()
+            .as_ref()
+            .and_then(|(page, _)| page.upgrade())
+            .is_some_and(|page| page.model().capturing().is_some())
+    })
+}
+
+/// What the page takes from the window's events, before Slint sees them:
+/// the place of each key pressed, and a pointer press, which ends a
+/// recording unless a row's button takes it.
+pub fn observe(event: &WindowEvent) {
+    match event {
+        WindowEvent::KeyboardInput { event, .. } => {
+            let code = (event.state == ElementState::Pressed)
+                .then(|| code_of(&event.physical_key))
+                .flatten();
+            set_pressed_code(code.as_deref());
+        }
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } if recording() => {
+            BIND_PRESSED.with(|b| b.set(false));
+            // After Slint has handed the press to what is under it.
+            slint::Timer::single_shot(Duration::ZERO, || {
+                if !BIND_PRESSED.with(Cell::get) {
+                    end_recording();
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn end_recording() {
+    let open = OPEN.with(|open| open.borrow().clone());
+    if let Some((page, ui)) = open
+        && let (Some(page), Some(ui)) = (page.upgrade(), ui.upgrade())
+    {
+        page.cancel_capture();
+        show(&ui, &page.model());
+    }
+}
+
+/// A key as Slint reports it, named for the engine: by its place (`code`,
+/// from the window's hook) as today's page names it, else the named keys by
+/// their W3C code names and the rest from their text (`name_of_text`, the
+/// US layout's places). Modifiers and Escape are known by their text, which
+/// no layout changes.
+pub fn key_name(text: &str, code: Option<&str>) -> KeyName {
     let is = |key: Key| text == SharedString::from(key).as_str();
+    if !is(Key::Escape)
+        && ![Key::Control, Key::ControlR, Key::Shift, Key::ShiftR]
+            .into_iter()
+            .chain([Key::Alt, Key::AltGr, Key::Meta, Key::MetaR])
+            .any(is)
+        && let Some(named) = code.and_then(name_of_code)
+    {
+        return named;
+    }
     if is(Key::Control) || is(Key::ControlR) {
         return KeyName::Modifier(Modifier::Ctrl);
     }
@@ -177,6 +282,17 @@ pub fn bind(ui: &ScribeWindow, controller: &HotkeysController) {
         }
     });
     let (w, u) = (controller.downgrade(), ui.as_weak());
+    data.on_pointer_down_elsewhere(move || {
+        if let (Some(c), Some(ui)) = (w.upgrade(), u.upgrade())
+            && c.model().capturing().is_some()
+        {
+            c.cancel_capture();
+            show(&ui, &c.model());
+        }
+    });
+    data.on_bind_pointer_down(|| BIND_PRESSED.with(|b| b.set(true)));
+    OPEN.with(|open| *open.borrow_mut() = Some((controller.downgrade(), ui.as_weak())));
+    let (w, u) = (controller.downgrade(), ui.as_weak());
     data.on_trigger_chosen(move |index, edge| {
         if let (Some(c), Some(ui)) = (w.upgrade(), u.upgrade())
             && let Some(action) = action_at(&c, index)
@@ -193,8 +309,15 @@ pub fn bind(ui: &ScribeWindow, controller: &HotkeysController) {
     let (w, u) = (controller.downgrade(), ui.as_weak());
     data.on_capture_key(move |text, pressed, repeat, ctrl, shift, alt, meta| {
         if let (Some(c), Some(ui)) = (w.upgrade(), u.upgrade()) {
+            // The place of a pressed key; a release needs none (only a
+            // modifier's counts, known by its text).
+            let code = if pressed {
+                PRESSED_CODE.with(|c| c.borrow().clone())
+            } else {
+                None
+            };
             let stroke = Keystroke {
-                key: key_name(&text),
+                key: key_name(&text, code.as_deref()),
                 pressed,
                 repeat,
                 ctrl,

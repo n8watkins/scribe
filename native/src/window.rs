@@ -1990,11 +1990,16 @@ fn watch_window_events(ui: &ScribeWindow) {
     let weak = ui.as_weak();
     let mut modifiers = ModifiersState::empty();
     ui.window().on_winit_window_event(move |_, event| {
+        // The Hotkeys page names keys by their place and ends a recording
+        // on a press elsewhere.
+        pages::hotkeys::show::observe(event);
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| inner.focus_check()),
+            // While the Hotkeys page records, Ctrl+K is a key to record.
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
+                    && !pages::hotkeys::show::recording()
                     && modifiers.control_key()
                     && !modifiers.alt_key()
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("k") || c == "\u{b}") =>

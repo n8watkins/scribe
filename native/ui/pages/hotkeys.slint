@@ -6,16 +6,20 @@
 //
 // The page draws what `HotkeysData` holds and says what the user did
 // through its callbacks; the shell's Rust code (`src/pages/hotkeys/show.rs`)
-// fills it. Every word comes from Rust (`model.rs`), the one owner.
+// fills it. What changes (each row's name, line, shortcut and spoken name,
+// the error and pending lines, the note) comes from Rust (`model.rs`); the
+// fixed words of the toolbar and of the Press and Release choice are here.
+// No word is in both.
 //
 // A row's shortcut is the button that records a new one (`.hotkeys-bind`):
-// pressed (Space, Enter or a click) it takes every key until a combination
-// is complete, Escape, a second press, or the focus leaves it (another
-// control, a dialog, the window going to the back), and hands each key to
-// Rust, which names it as today's page does.
+// pressed (Space, Enter, a click or a screen reader) it takes every key
+// until a combination is complete, Escape, a second press, the focus
+// leaving it (another control, a dialog, the window going to the back) or a
+// press of the pointer anywhere else, and hands each key to Rust, which
+// names it by the key's place, as today's page does.
 import {
-    Theme, IconName, Icon, Card, Label, WrapLabel, InlineNotice, NoticeKind, Button, ButtonKind,
-    ScrollArea, Segmented,
+    Theme, IconName, Icon, Card, Label, WrapLabel, SpokenLabel, InlineNotice, NoticeKind, Button,
+    ButtonKind, ScrollArea, Segmented,
 } from "../kit/kit.slint";
 
 export struct HotkeyRow {
@@ -55,6 +59,12 @@ export global HotkeysData {
     callback press-bind(int);
     // The focus left the recording button.
     callback cancel-capture();
+    // The pointer was pressed on the page somewhere other than a control
+    // (blank space, plain text): a recording ends.
+    callback pointer-down-elsewhere();
+    // The pointer was pressed on a row's button (the window's own pointer
+    // watch ends a recording on any other press).
+    callback bind-pointer-down();
     callback trigger-chosen(int, int);
     // A key while a row records: its text, pressed or released, repeated,
     // and the modifiers held.
@@ -83,8 +93,14 @@ component BindKey {
     accessible-role: button;
     accessible-label: root.name;
     accessible-enabled: root.live;
+    // A screen reader's press: the button takes the focus first, so the
+    // keys reach it and the focus leaving it ends the recording.
     accessible-action-default => {
         if root.live {
+            if !focus.has-focus {
+                root.clicking = true;
+                focus.focus();
+            }
             HotkeysData.press-bind(root.index);
         }
     }
@@ -182,6 +198,9 @@ component BindKey {
         enabled: root.live;
         mouse-cursor: root.live ? pointer : default;
         pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                HotkeysData.bind-pointer-down();
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !focus.has-focus {
                 root.clicking = true;
                 focus.focus();
@@ -216,6 +235,12 @@ component HotkeyRowView {
     // The whole row is hovered for the words under the button.
     hover := TouchArea {
         mouse-cursor: default;
+        // A press on the row's words or blank space ends a recording.
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                HotkeysData.pointer-down-elsewhere();
+            }
+        }
         body := HorizontalLayout {
             padding-top: 7px + Theme.hairline;
             padding-bottom: 7px + Theme.hairline;
@@ -321,12 +346,25 @@ export component HotkeysPage {
     property <length> left: 16px;
     property <length> above: root.compact ? 8px : 10px;
     property <length> below: root.compact ? 10px : 14px;
-    ScrollArea {
+    scroll := ScrollArea {
         x: -root.left;
         y: -root.above;
         width: root.width + 2 * root.left;
         height: root.height + root.above + root.below;
         content-height: root.above + card.preferred-height + root.below;
+        // Behind the card: a press on the page's blank space or plain text
+        // ends a recording.
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: scroll.width;
+            height: max(scroll.height, scroll.content-height);
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    HotkeysData.pointer-down-elsewhere();
+                }
+            }
+        }
         card := Card {
             x: root.left;
             y: root.above;
@@ -401,7 +439,7 @@ export component HotkeysPage {
                 // `.hotkeys-notes`: 12 px above, there even when empty.
                 VerticalLayout {
                     padding-top: 12px;
-                    if HotkeysData.note != "": WrapLabel {
+                    if HotkeysData.note != "": SpokenLabel {
                         text: HotkeysData.note;
                         font-size: 12px;
                         line-height: 1.4;

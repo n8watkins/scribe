@@ -59,25 +59,93 @@ fn keys_are_named_by_their_us_position() {
     assert_eq!(name_of_text(""), KeyName::Unknown);
     use slint::platform::Key;
     let text = |k: Key| slint::SharedString::from(k).to_string();
-    assert_eq!(key_name(&text(Key::F9)), key("F9"));
-    assert_eq!(key_name(&text(Key::Return)), key("Enter"));
-    assert_eq!(key_name(&text(Key::Tab)), key("Tab"));
-    assert_eq!(key_name(&text(Key::Backtab)), key("Tab"));
-    assert_eq!(key_name(&text(Key::UpArrow)), key("ArrowUp"));
-    assert_eq!(key_name(&text(Key::Escape)), KeyName::Escape);
+    assert_eq!(key_name(&text(Key::F9), None), key("F9"));
+    assert_eq!(key_name(&text(Key::Return), None), key("Enter"));
+    assert_eq!(key_name(&text(Key::Tab), None), key("Tab"));
+    assert_eq!(key_name(&text(Key::Backtab), None), key("Tab"));
+    assert_eq!(key_name(&text(Key::UpArrow), None), key("ArrowUp"));
+    assert_eq!(key_name(&text(Key::Escape), None), KeyName::Escape);
     assert_eq!(
-        key_name(&text(Key::ControlR)),
+        key_name(&text(Key::ControlR), None),
         KeyName::Modifier(Modifier::Ctrl)
     );
     assert_eq!(
-        key_name(&text(Key::Meta)),
+        key_name(&text(Key::Meta), None),
         KeyName::Modifier(Modifier::Super)
     );
     assert_eq!(
-        key_name(&text(Key::AltGr)),
+        key_name(&text(Key::AltGr), None),
         KeyName::Modifier(Modifier::Alt)
     );
-    assert_eq!(key_name("`"), key("Backquote"));
+    assert_eq!(key_name("`", None), key("Backquote"));
+}
+
+/// The window gives each pressed key's place (winit's `PhysicalKey`, from
+/// the scan code on Windows): the page names the key by it, whatever the
+/// layout types, as today's page names it by `KeyboardEvent.code`.
+#[test]
+fn keys_are_named_by_their_place_whatever_the_layout() {
+    use super::show::code_of;
+    use slint::platform::Key;
+    use slint::winit_030::winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
+    let text = |k: Key| slint::SharedString::from(k).to_string();
+    let code = |c: KeyCode| code_of(&PhysicalKey::Code(c));
+    // AZERTY's 1 key types "&" (or "1" with Shift): it is still `1`.
+    assert_eq!(key_name("&", code(KeyCode::Digit1).as_deref()), key("1"));
+    // AZERTY's A key is where QWERTY's Q is: named by its place, `Q`.
+    assert_eq!(key_name("a", code(KeyCode::KeyQ).as_deref()), key("Q"));
+    // German "#" sits where the US backslash is.
+    assert_eq!(
+        key_name("#", code(KeyCode::Backslash).as_deref()),
+        key("Backslash")
+    );
+    // A key the US layout lacks, and AltGr's characters.
+    assert_eq!(
+        key_name("<", code(KeyCode::IntlBackslash).as_deref()),
+        key("IntlBackslash")
+    );
+    assert_eq!(key_name("@", code(KeyCode::KeyQ).as_deref()), key("Q"));
+    // The number pad is itself, not the digits row.
+    assert_eq!(
+        key_name("1", code(KeyCode::Numpad1).as_deref()),
+        key("Numpad1")
+    );
+    assert_eq!(
+        key_name(&text(Key::Return), code(KeyCode::NumpadEnter).as_deref()),
+        key("NumpadEnter")
+    );
+    assert_eq!(key_name("f", code(KeyCode::F9).as_deref()), key("F9"));
+    // Modifiers and Escape by their text, which no layout changes.
+    assert_eq!(
+        key_name(&text(Key::AltGr), code(KeyCode::AltRight).as_deref()),
+        KeyName::Modifier(Modifier::Alt)
+    );
+    assert_eq!(
+        key_name(&text(Key::Escape), code(KeyCode::Escape).as_deref()),
+        KeyName::Escape
+    );
+    // A key winit cannot place falls back to its text.
+    let unplaced = code_of(&PhysicalKey::Unidentified(NativeKeyCode::Windows(0xE0)));
+    assert_eq!(unplaced, None);
+    assert_eq!(key_name("7", unplaced.as_deref()), key("7"));
+    // The places named above are ones the engine accepts (not
+    // `IntlBackslash`, which the engine refuses as invalid, as today's).
+    for c in [
+        KeyCode::Numpad0,
+        KeyCode::Numpad9,
+        KeyCode::NumpadAdd,
+        KeyCode::NumpadEnter,
+        KeyCode::Backslash,
+        KeyCode::Digit1,
+        KeyCode::KeyQ,
+    ] {
+        let KeyName::Key(name) = key_name("", code(c).as_deref()) else {
+            panic!("{c:?} is not a key");
+        };
+        let shortcut = format!("Ctrl+Alt+{name}");
+        scribe_core::hotkeys::parse_shortcut(&shortcut)
+            .unwrap_or_else(|e| panic!("{shortcut}: {}", e.message));
+    }
 }
 
 #[test]
@@ -413,6 +481,93 @@ fn recording_releases_the_hotkeys_and_every_end_brings_them_back() {
     until("the page closing brings the hotkeys back", || {
         !engine.suspended()
     });
+}
+
+/// An engine call that panics stops only itself: the page's thread goes
+/// on, the released hotkeys come back, and later recordings still end with
+/// them registered.
+#[test]
+fn a_panicking_engine_call_never_leaves_the_hotkeys_released() {
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    let page = HotkeysController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    let combination = |k: &str| Keystroke {
+        ctrl: true,
+        alt: true,
+        ..stroke(key(k), true)
+    };
+
+    engine.panic_next_rebind();
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.key(&combination("O"));
+    page.wait_idle();
+    assert!(!engine.suspended(), "the panic's recovery registers again");
+    assert!(!page.model().busy, "nothing waits any more");
+    assert_eq!(page.model().capturing(), None);
+    assert_eq!(engine.stored_hotkeys().open_dashboard, "Ctrl+Alt+F");
+    let reads = engine.calls().iter().filter(|c| *c == "status").count();
+    assert!(reads >= 2, "the status is read again");
+
+    // The thread still runs: Escape brings the hotkeys back.
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.wait_idle();
+    assert!(engine.suspended());
+    page.key(&stroke(KeyName::Escape, true));
+    page.wait_idle();
+    assert!(!engine.suspended(), "Escape after a panic");
+
+    // And a combination still saves.
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.key(&combination("O"));
+    page.wait_idle();
+    assert_eq!(engine.stored_hotkeys().open_dashboard, "Ctrl+Alt+O");
+
+    // A panic, then the page closing while a row records.
+    engine.panic_next_rebind();
+    page.press_bind(HotkeyAction::DiscardDictation);
+    page.key(&combination("D"));
+    page.wait_idle();
+    assert!(!engine.suspended());
+    page.press_bind(HotkeyAction::DiscardDictation);
+    page.wait_idle();
+    assert!(engine.suspended());
+    drop(page);
+    until(
+        "the page closing after a panic brings the hotkeys back",
+        || !engine.suspended(),
+    );
+}
+
+/// A recording ends and some hotkeys cannot be registered again: the page
+/// reads the status, so their rows say why.
+#[test]
+fn a_failed_return_of_the_hotkeys_shows_on_the_rows() {
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    let page = HotkeysController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.wait_idle();
+    let paste = engine.stored_hotkeys().paste_last_transcript;
+    engine.refuse(&paste);
+    page.key(&stroke(KeyName::Escape, true));
+    page.wait_idle();
+    let row = page
+        .model()
+        .rows()
+        .into_iter()
+        .find(|r| r.action == HotkeyAction::PasteLastTranscript)
+        .expect("the paste row");
+    assert!(row.failed, "the row is marked");
+    assert!(row.line_is_error);
+    assert!(
+        row.line
+            .starts_with(&format!("Could not register {paste}.")),
+        "the engine's reason: {}",
+        row.line
+    );
+    engine.allow(&paste);
 }
 
 #[test]

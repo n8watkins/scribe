@@ -4,8 +4,9 @@
 //! held, a modifier-only chord, Tab and Space as keys, the tilde), the
 //! hotkeys released while a row records and back after every way a
 //! recording ends (a combination saved, Escape, the button again, a
-//! dialog taking the focus, the window going to the back, another page,
-//! the window closing), the engine's refusals in today's words with the
+//! dialog taking the focus, a press on blank space, the window going to
+//! the back, another page, the window closing), a screen reader's press,
+//! the engine's refusals in today's words with the
 //! working shortcut kept, Reset to defaults, Refresh, and Tab, Shift+Tab,
 //! Enter and Space outside a recording. One test, so the testing backend is
 //! set up once.
@@ -357,6 +358,53 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         engine.calls().iter().filter(|c| *c == "status").count() > reads,
         "Refresh read the status"
     );
+
+    // ---- a press on blank space or plain text ends a recording ----
+    let click_at = |at: slint::LogicalPosition| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: at,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: at,
+            button: PointerEventButton::Left,
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    let row = with_role(&ui, "Discard recording", AccessibleRole::Groupbox).unwrap();
+    let card = ElementHandle::find_by_element_type_name(&ui, "Card")
+        .next()
+        .expect("the card");
+    let inside = |e: &ElementHandle| {
+        let p = e.absolute_position();
+        slint::LogicalPosition::new(p.x + 4.0, p.y + 4.0)
+    };
+    for (what, at) in [
+        ("a row's blank space", inside(&row)),
+        ("the card's blank space", inside(&card)),
+    ] {
+        bind(&ui, "Discard recording").mock_single_click(PointerEventButton::Left);
+        pump(&main);
+        assert!(engine.suspended(), "recording before {what}");
+        click_at(at);
+        pump(&main);
+        assert!(!recording(&ui, "Discard recording"), "{what} ends it");
+        assert!(!engine.suspended(), "{what} brings the hotkeys back");
+    }
+
+    // ---- a screen reader's press: the button takes the focus, so the keys
+    // reach it ----
+    bind(&ui, "Discard recording").invoke_accessible_default_action();
+    pump(&main);
+    assert!(recording(&ui, "Discard recording"));
+    down(&ui, Key::Control);
+    down(&ui, Key::Alt);
+    press(&ui, "y");
+    up(&ui, Key::Alt);
+    up(&ui, Key::Control);
+    pump(&main);
+    assert_eq!(engine.stored_hotkeys().discard_dictation, "Ctrl+Alt+Y");
+    assert!(!engine.suspended());
 
     // ---- the window going to the back ----
     bind(&ui, "Discard recording").mock_single_click(PointerEventButton::Left);

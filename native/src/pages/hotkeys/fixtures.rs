@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use scribe_core::{
     error::CommandError,
-    hotkeys::{self, HotkeyAction, HotkeyBindingStatus, HotkeyStatus},
+    hotkeys::{self, HotkeyAction, HotkeyBindingStatus, HotkeyRegistrationFailure, HotkeyStatus},
     settings::{HotkeySettings, TriggerEdge},
 };
 
@@ -53,6 +53,7 @@ struct State {
     /// Bindings that failed at their last registration.
     failed: HashSet<HotkeyAction>,
     fail_next: Option<String>,
+    panic_next: bool,
 }
 
 pub struct FixtureHotkeys {
@@ -72,6 +73,7 @@ impl FixtureHotkeys {
                 refused: HashSet::new(),
                 failed: HashSet::new(),
                 fail_next: None,
+                panic_next: false,
             }),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -89,6 +91,11 @@ impl FixtureHotkeys {
     /// Local AI on registers Transform selection too.
     pub fn set_local_ai(&self, on: bool) {
         lock(&self.state).local_ai = on;
+    }
+
+    /// `shortcut` (as stored, `Ctrl+Alt+K`) can be registered again.
+    pub fn allow(&self, shortcut: &str) {
+        lock(&self.state).refused.remove(shortcut);
     }
 
     /// `shortcut` (as stored, `Ctrl+Alt+K`) cannot be registered from now
@@ -117,7 +124,23 @@ impl FixtureHotkeys {
         lock(&self.calls).clone()
     }
 
+    /// The next rebind panics (after its call is recorded), as an engine
+    /// bug would.
+    pub fn panic_next_rebind(&self) {
+        lock(&self.state).panic_next = true;
+    }
+
+    /// Records `call`; the next failure asked for is the answer.
     fn record(&self, call: String) -> Result<(), CommandError> {
+        self.note(call);
+        match lock(&self.state).fail_next.take() {
+            Some(message) => Err(CommandError::new("fixture_failure", message)),
+            None => Ok(()),
+        }
+    }
+
+    /// Records `call` in the list and the journal.
+    fn note(&self, call: String) {
         log::info!("Fixture hotkeys engine: {call}");
         if let Some(path) = &self.journal {
             let written = std::fs::OpenOptions::new()
@@ -133,10 +156,6 @@ impl FixtureHotkeys {
             }
         }
         lock(&self.calls).push(call);
-        match lock(&self.state).fail_next.take() {
-            Some(message) => Err(CommandError::new("fixture_failure", message)),
-            None => Ok(()),
-        }
     }
 
     /// Registers `hotkeys` as the engine does, binding by binding; the
@@ -202,6 +221,9 @@ impl HotkeysEngine for FixtureHotkeys {
 
     fn rebind(&self, action: HotkeyAction, shortcut: &str) -> Result<HotkeyStatus, CommandError> {
         self.record(format!("rebind {}={shortcut}", action.event_name()))?;
+        if std::mem::take(&mut lock(&self.state).panic_next) {
+            panic!("the fixture's rebind panics, as asked");
+        }
         let mut state = lock(&self.state);
         let previous = state.hotkeys.clone();
         let mut next = previous.clone();
@@ -249,22 +271,28 @@ impl HotkeysEngine for FixtureHotkeys {
         Ok(Self::status_of(&state))
     }
 
-    fn suspend(&self) -> Result<(), CommandError> {
-        self.record("suspend".into())?;
+    fn suspend(&self) {
+        self.note("suspend".into());
         lock(&self.state).suspended = true;
-        Ok(())
     }
 
-    fn resume(&self) -> Result<(), CommandError> {
-        let mut state = lock(&self.state);
-        if !state.suspended {
-            return Ok(());
+    fn resume(&self) -> Vec<HotkeyRegistrationFailure> {
+        if !lock(&self.state).suspended {
+            return Vec::new();
         }
-        drop(state);
-        self.record("resume".into())?;
-        state = lock(&self.state);
+        self.note("resume".into());
+        let mut state = lock(&self.state);
         let hotkeys = state.hotkeys.clone();
-        Self::register(&mut state, &hotkeys);
-        Ok(())
+        Self::register(&mut state, &hotkeys)
+            .into_iter()
+            .map(|action| {
+                let shortcut = action.shortcut(&hotkeys).to_string();
+                HotkeyRegistrationFailure {
+                    action,
+                    message: CommandError::hotkey_registration_failed(&shortcut).message,
+                    shortcut,
+                }
+            })
+            .collect()
     }
 }

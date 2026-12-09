@@ -61,17 +61,36 @@ impl Drop for Inner {
         let recording = lock(&self.model).capture.action.is_some();
         if recording {
             let engine = self.engine.clone();
-            let _ = lock(&self.jobs).send(Box::new(move || resume(engine.as_ref())));
+            let _ = lock(&self.jobs).send(Box::new(move || {
+                resume(engine.as_ref());
+            }));
         }
     }
 }
 
-fn resume(engine: &dyn HotkeysEngine) {
-    if let Err(error) = engine.resume() {
+/// Registers the released hotkeys again. True when some could not be (the
+/// engine also announces them); the page then reads the status, whose rows
+/// say which and why.
+fn resume(engine: &dyn HotkeysEngine) -> bool {
+    let failures = engine.resume();
+    if !failures.is_empty() {
         log::warn!(
-            "The hotkeys could not be registered again after recording. {}",
-            error.message
+            "After recording, {} hotkeys could not be registered again",
+            failures.len()
         );
+    }
+    !failures.is_empty()
+}
+
+/// Runs `job`; a panic in it is logged and stops only that job, so the
+/// page's thread goes on with the next one (a queued resume above all).
+fn contained<R>(what: &str, job: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(result) => Some(result),
+        Err(_) => {
+            log::error!("A Hotkeys page job ({what}) panicked; the page goes on");
+            None
+        }
     }
 }
 
@@ -103,7 +122,7 @@ impl HotkeysController {
             .name("hotkeys".into())
             .spawn(move || {
                 for job in receive {
-                    job();
+                    contained("a queued job", job);
                 }
             });
         if let Err(error) = spawned {
@@ -144,12 +163,26 @@ impl HotkeysController {
 
     /// Runs `work` on the page's engine thread, after what was asked
     /// before. The work holds the engine, so it runs even when the page has
-    /// closed; what it returns is shown only while the page is open.
+    /// closed; what it returns is shown only while the page is open. When
+    /// the work panics, the hotkeys are registered again if a recording had
+    /// released them, nothing waits any more, and the status is read again.
     fn run(&self, work: impl FnOnce(&dyn HotkeysEngine) -> Shown + Send + 'static) {
         let engine = self.inner.engine.clone();
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         let sent = lock(&self.inner.jobs).send(Box::new(move || {
-            let show = work(engine.as_ref());
+            let shown = contained("an engine call", || work(engine.as_ref()));
+            let Some(show) = shown else {
+                contained("registering the hotkeys again", || resume(engine.as_ref()));
+                let status =
+                    contained("reading the status", || engine.status()).and_then(Result::ok);
+                if let Some(inner) = weak.upgrade() {
+                    HotkeysController { inner }.change(|m| {
+                        m.job_failed();
+                        m.refreshed(status);
+                    });
+                }
+                return;
+            };
             if let Some(inner) = weak.upgrade() {
                 show(&HotkeysController { inner });
             }
@@ -206,26 +239,34 @@ impl HotkeysController {
         }
         if self.change(|m| m.start_capture(action)) {
             self.run(|engine| {
-                if let Err(error) = engine.suspend() {
-                    log::warn!(
-                        "The hotkeys could not be released for recording. {}",
-                        error.message
-                    );
-                }
+                engine.suspend();
                 Box::new(|_| ())
             });
         }
     }
 
     /// The recording ends without a change (Escape, the focus leaving the
-    /// button or the window): the hotkeys come back.
+    /// button or the window, a press elsewhere): the hotkeys come back.
     pub fn cancel_capture(&self) {
         if self.change(HotkeysModel::cancel_capture) {
-            self.run(|engine| {
-                resume(engine);
-                Box::new(|_| ())
-            });
+            self.resume_then_show();
         }
+    }
+
+    /// Registers the hotkeys again; when some cannot be, reads the status,
+    /// whose rows then say which and why.
+    fn resume_then_show(&self) {
+        self.run(|engine| -> Shown {
+            if !resume(engine) {
+                return Box::new(|_| ());
+            }
+            let status = engine.status().ok();
+            Box::new(move |this| {
+                if let Some(status) = status {
+                    this.change(|m| m.status = Some(status));
+                }
+            })
+        });
     }
 
     /// A key while a row records. True when the page took it (the window
@@ -236,12 +277,7 @@ impl HotkeysController {
         }
         match self.change(|m| m.key(stroke)) {
             Recorded::Nothing | Recorded::Held => {}
-            Recorded::Cancelled => {
-                self.run(|engine| {
-                    resume(engine);
-                    Box::new(|_| ())
-                });
-            }
+            Recorded::Cancelled => self.resume_then_show(),
             Recorded::Done(action, shortcut) => self.rebind(action, shortcut),
         }
         true
@@ -256,13 +292,16 @@ impl HotkeysController {
         self.change(|m| m.saving(Some(action)));
         self.run(move |engine| {
             let answer = engine.rebind(action, &shortcut);
-            resume(engine);
-            let fresh = answer_then_status(engine, &answer);
+            let resume_failed = resume(engine);
+            let mut fresh = answer_then_status(engine, &answer);
+            if resume_failed && fresh.is_none() {
+                fresh = engine.status().ok();
+            }
             Box::new(move |this| {
                 this.change(|m| {
-                    let failed = answer.is_err();
+                    let refused = answer.is_err();
                     m.saved(action, answer);
-                    if failed {
+                    if refused || resume_failed {
                         m.refreshed(fresh);
                     }
                 })
