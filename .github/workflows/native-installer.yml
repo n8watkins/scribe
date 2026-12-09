@@ -152,47 +152,49 @@ jobs:
           "msi=$env:RUNNER_TEMP\candidate\$($msi[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
 
       # The shared hooks file gained three `!ifmacrodef SCRIBE_NATIVE_*`
-      # blocks. Today's Tauri build defines none of those macros, so its
-      # installer script must preprocess exactly as with main's hooks file:
-      # the generated installer.nsi, preprocessed by the same makensis once
-      # with main's hooks and once with this branch's.
+      # blocks. Today's Tauri build defines none of those macros, so
+      # `!ifmacrodef` drops them and its installer is as before. Checked
+      # exactly: the branch's file without those blocks (comments aside) is
+      # main's, and nothing the Tauri build reads defines such a macro.
+      # (makensis /PPO cannot do this: it only echoes the script's
+      # `!addplugindir`, then aborts on the first nsis_tauri_utils call.)
       - name: Today's installer script is unchanged by the hooks edit
         shell: pwsh
         run: |
-          $nsiDir = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64"
-          $nsi = Join-Path $nsiDir "installer.nsi"
+          $nsi = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64\installer.nsi"
           if (-not (Test-Path $nsi)) { throw "No generated installer.nsi at $nsi" }
-          $makensis = Get-ChildItem "$env:LOCALAPPDATA\tauri" -Recurse -Filter makensis.exe | Select-Object -First 1
-          if (-not $makensis) { throw "makensis.exe not found under $env:LOCALAPPDATA\tauri" }
-          git show origin/main:app/src-tauri/installer-hooks.nsh 2>$null | Set-Content "$env:RUNNER_TEMP\hooks-main.nsh" -Encoding utf8
+          $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
+          if (-not (Get-Content $nsi -Raw).Contains($nativeHooks)) { throw "installer.nsi does not include $nativeHooks" }
+          $main = git show origin/main:app/src-tauri/installer-hooks.nsh 2>$null
           if ($LASTEXITCODE -ne 0) {
             git fetch --no-tags --depth 1 origin main
-            git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh | Set-Content "$env:RUNNER_TEMP\hooks-main.nsh" -Encoding utf8
+            $main = git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh
           }
-          $branchHooks = (Resolve-Path app/src-tauri/installer-hooks.nsh).Path
-          $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
-          $text = Get-Content $nsi -Raw
-          if (-not $text.Contains($nativeHooks)) { throw "installer.nsi does not include $nativeHooks" }
-          # With /PPO, makensis only echoes the script's own `!addplugindir`,
-          # so the nsis_tauri_utils calls fail as unknown plugins. A /X line
-          # placed before /PPO runs in normal mode and adds the directory.
-          $plugin = Get-ChildItem "$env:LOCALAPPDATA\tauri" -Recurse -Filter nsis_tauri_utils.dll | Select-Object -First 1
-          if (-not $plugin) { throw "nsis_tauri_utils.dll not found under $env:LOCALAPPDATA\tauri" }
-          $outputs = @{}
-          foreach ($pair in @(@("main", "$env:RUNNER_TEMP\hooks-main.nsh"), @("branch", $branchHooks))) {
-            $copy = Join-Path $nsiDir "installer-$($pair[0]).nsi"
-            Set-Content $copy $text.Replace($nativeHooks, $pair[1]) -Encoding utf8
-            Push-Location $nsiDir
-            $pp = & $makensis.FullName /V1 "/X!addplugindir /x86-unicode `"$($plugin.DirectoryName)`"" /PPO $copy 2>&1
-            $code = $LASTEXITCODE
-            Pop-Location
-            if ($code -ne 0) { throw "makensis /PPO failed for the $($pair[0]) hooks: $((@($pp) | Select-Object -Last 8) -join "`n")" }
-            # Comments and blank lines aside.
-            $outputs[$pair[0]] = @($pp | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") })
+          $branch = Get-Content app/src-tauri/installer-hooks.nsh
+          function Code-Lines($lines) { @($lines | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_.Trim() -and -not $_.TrimStart().StartsWith(";") }) }
+          $kept = [System.Collections.Generic.List[string]]::new()
+          $blocks = 0
+          $code = Code-Lines $branch
+          for ($i = 0; $i -lt $code.Count; $i++) {
+            if ($code[$i] -match '^\s*!ifmacrodef (SCRIBE_NATIVE_\w+)$') {
+              $name = $Matches[1]
+              if ($i + 2 -ge $code.Count -or $code[$i + 1] -notmatch "^\s*!insertmacro $name$" -or $code[$i + 2] -notmatch '^\s*!endif$') {
+                throw "The $name block is not exactly !ifmacrodef, !insertmacro, !endif"
+              }
+              $blocks++; $i += 2; continue
+            }
+            $kept.Add($code[$i])
           }
-          $diff = Compare-Object $outputs["main"] $outputs["branch"] -SyncWindow 0
-          if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; throw "The preprocessed Tauri installer script differs with this branch's hooks" }
-          Write-Host "Preprocessed with main's and this branch's hooks: $($outputs['main'].Count) identical lines."
+          if ($blocks -ne 3) { throw "Expected three SCRIBE_NATIVE_* blocks, found $blocks" }
+          # Once the blocks are on main, later edits to the hooks are their own.
+          if (-not ($main -match '!ifmacrodef SCRIBE_NATIVE_')) {
+            $diff = Compare-Object (Code-Lines $main) $kept -SyncWindow 0
+            if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; throw "Without its SCRIBE_NATIVE_* blocks, the hooks file is not main's" }
+          }
+          $defined = @(Get-ChildItem app/src-tauri -Recurse -File -Include *.nsh, *.nsi, *.json -Exclude node_modules |
+            Select-String -Pattern '!macro\s+SCRIBE_NATIVE_|"SCRIBE_NATIVE_')
+          if ($defined) { $defined | Out-String | Write-Host; throw "The Tauri build defines a SCRIBE_NATIVE_* macro" }
+          Write-Host "Without its $blocks SCRIBE_NATIVE_* blocks the hooks file is main's ($($kept.Count) code lines); the Tauri build defines none."
 
       # Runs even when the script comparison above fails, so one run
       # reports both.

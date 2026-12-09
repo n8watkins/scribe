@@ -34,7 +34,9 @@ The installer job identifies the installed native exe by its hash, so it does no
   The MSI has no hooks, so an MSI copy keeps the folder (see the open decisions).
 - **Shared hooks, one file.**
   `app/src-tauri/installer-hooks.nsh` ends each of its three hooks with an `!ifmacrodef SCRIBE_NATIVE_*` block; only `native/installer/hooks.nsh` defines those macros, before it includes the shared file.
-  The Tauri build defines none, so its installer script preprocesses exactly as before; the job proves it with `makensis /PPO` against main's hooks file.
+  The Tauri build defines none, so `!ifmacrodef` drops the blocks and its installer is as before.
+  The job checks that the file without those three blocks is main's, line for line, and that nothing the Tauri build reads defines such a macro.
+  (`makensis /PPO` cannot prove it: in preprocess-only mode it does not add the script's plugin folder and aborts at the first `nsis_tauri_utils` call.)
 
 ## The data folder
 

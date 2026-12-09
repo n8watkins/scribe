@@ -11,9 +11,9 @@
 #   reference      today's footprint: the Tauri release installed, started,
 #                  uninstalled; what its uninstall leaves is what the native
 #                  uninstall must leave.
-#   nsis-closed    the app closed before the update, the sign-in form
-#                  (/S /UPDATE /R /ARGS --minimized): every check, the data
-#                  folders byte for byte.
+#   nsis-closed    the app closed before the update (/S /UPDATE, no /R so
+#                  the data folders can be compared byte for byte before the
+#                  exe opens them), then started as sign-in does (--minimized).
 #   nsis-running   the Tauri app and its WebView2 still running when the
 #                  setup starts (/S /UPDATE /R /ARGS): the setup stops them,
 #                  the WebView data folder still goes.
@@ -280,8 +280,13 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   Check "the app's local data folder itself stays (cache, logs)" (Test-Path $localData)
   Check-Neighbors
   if (-not $running) {
-    # Before the native exe opens the database.
+    # Before the native exe opens the database: so this scenario's setup
+    # runs without /R, and the exe is started below as sign-in would.
     Check "the data folders are byte for byte unchanged (but the WebView folder)" ((Data-Print) -eq $dataBefore)
+  }
+  if ($arguments -notmatch '(^|\s)/R(\s|$)') {
+    Check "the setup started no Scribe without /R" (@(Get-Process Scribe -ErrorAction SilentlyContinue).Count -eq 0)
+    if ($minimized) { Start-Process $exe -ArgumentList "--minimized" } else { Start-Process $exe }
   }
   Check "no Tauri Scribe process is left" (@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "Scribe.exe" -and $_.ExecutablePath -and (Get-FileHash $_.ExecutablePath).Hash -ne $nativeHash }).Count -eq 0)
 
@@ -295,7 +300,10 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   Check-Neighbors
 }
 
-Nsis-Scenario "app closed" $false "/S /UPDATE /R /ARGS --minimized" $true
+# /R would start the native exe at once, and it opens the database and
+# writes its log before the data folders can be compared. The relaunch is
+# proved by the scenario below and by the MSI's AUTOLAUNCHAPP.
+Nsis-Scenario "app closed" $false "/S /UPDATE" $true
 Nsis-Scenario "app and WebView2 running" $true "/S /UPDATE /R /ARGS" $false
 
 # ---- MSI --------------------------------------------------------------------
