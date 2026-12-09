@@ -67,11 +67,16 @@ fn bounds(e: &ElementHandle) -> Box {
 }
 
 /// The words laid out one by one, in order (none when the paragraph is
-/// drawn as one text).
+/// drawn as one text). Element names and types exist only in a build with
+/// debug assertions (`build.rs` keeps Slint's debug info there), so these
+/// tests run under `cargo test`, not `cargo test --release`.
 fn word_boxes(ui: &KitProbe) -> Vec<Box> {
     let flow = ElementHandle::find_by_element_id(ui, "FlowText::flow")
         .next()
-        .expect("FlowText's flexbox");
+        .expect(
+            "FlowText's flexbox by its name: Slint keeps element names only in a build with \
+             debug assertions (gallery/build.rs), so run these tests without --release",
+        );
     flow.query_descendants()
         .match_type_name("Label")
         .find_all()

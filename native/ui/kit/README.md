@@ -22,7 +22,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | File | Controls |
 |---|---|
 | `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
-| `base.slint` | `Label`, `WrapLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
+| `base.slint` | `Label`, `WrapLabel`, `SpokenLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
 | `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
 | `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
 | `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
@@ -45,7 +45,11 @@ Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itse
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
 
-A kit pull request of its own (2026-12-08) fixed two faults pages had each patched: `FlowText`'s paragraph whose link follows its last word on a later line drew that line out of view (the flexbox gave a word the height of `Label`'s hidden measuring text), so each word and the link are now one line box tall and the lines keep to the top; and `Tabs` left the keyboard focus on the old tab when an arrow key opened another, so the opened tab now takes it, as `Segmented` does.
+Your data (Stage 4) added three icons (`hard-drive`, `upload`, `file-json`), `ButtonKind.ghost-danger` (`.ghost-button.danger`: the ghost's clear face with the faint red text and border), `active` on `IconButton` (the accent icon and border of `.icon-button.is-copied`), and a fix to `FlowText`'s word-by-word paragraph: each word is one line box tall, where the flexbox had taken its height from `Label`'s hidden measuring text and put a second line about 117 px down, out of sight; no golden picture changed.
+It also made `Pressable` (every button, switch, check box and link) act on a key's first press only: a held Space or Enter repeats, and a repeat landed on the danger dialog the first press had opened and confirmed it.
+And it added `SpokenLabel`, a `WrapLabel` a screen reader says as a text of its own, for `SettingRow`'s amber `blocked` note, which no control's name or description carried (a plain `WrapLabel` is silent, as its text is usually a row's description already).
+
+A kit pull request of its own (2026-12-08) made one version of two faults pages had each patched: `FlowText`'s words and link are one line box tall (`height`, replacing Your data's `min-height` and `max-height`) and its lines keep to the top where the flexbox makes fewer lines than the measured paragraph; and `Tabs` left the keyboard focus on the old tab when an arrow key opened another, so the opened tab now takes it, as `Segmented` does.
 It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `SettingBlock` (the link's name for a screen reader, its text by default), `strong-words` to `FlowText` (the first words in bold; the paragraph is then laid out word by word and is as tall as its lines), and `live` to `InlineNotice`, a live region (assertive for an error, polite otherwise) so a notice that appears is read out.
 `tests/kit.rs` in the gallery checks these on the headless platform; the only new golden pictures are `flow-text`'s.
 
