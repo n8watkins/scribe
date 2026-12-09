@@ -201,11 +201,12 @@ public static class AboutGui {
 # state showed it down, FilterKeys, StickyKeys and ToggleKeys were off,
 # the app was the foreground window with the keyboard focus, no process
 # came or went, yet the app's own UI thread keyboard hook (WH_KEYBOARD,
-# called as the thread takes a key from its queue) never saw it, for
-# about 30 s; then keys worked again for the rest of the run. So a key
-# here is only counted as pressed when that hook counts it: a press the
-# app does not get is released, and once the key reads up and 300 ms
-# have passed it is sent again, for up to 40 s. Real input through
+# called as the thread takes a key from its queue) never saw it, until
+# the check ended; the next check's keys worked. So a key here is only
+# counted as pressed when that hook counts it: a press the app does not
+# get is released, and once the key reads up and 300 ms have passed it
+# is sent again, for up to 8 s (the Setup check then tries its steps
+# back, see there). Real input through
 # SendInput every time, as `Press` sends it (down, 25 ms, up, 120 ms
 # after); never a posted key. The first dropped press of the run is held
 # 1.5 s instead, to see whether a long press gets through where a short
@@ -223,7 +224,7 @@ function Verified-Press([string]$name) {
   $since = if ($script:lastKeyAt) { "$([int]((Get-Date) - $script:lastKeyAt).TotalMilliseconds) ms after the last key" } else { "the first key" }
   $before = "$since; keys down $([AboutGui]::Down()); foreground $([W]::GetForegroundWindow()), its thread $([AboutGui]::Thread(0)); $([AboutGui]::Access())"
   $first = Get-Date
-  $end = $first.AddSeconds(40)
+  $end = $first.AddSeconds(8)
   $dropped = 0; $tries = @(); $took = $false
   while ($true) {
     $hookBefore = Hook-Down
@@ -256,7 +257,7 @@ function Verified-Press([string]$name) {
   Start-Sleep -Milliseconds 120
   $script:droppedPresses += $dropped
   $span = [int]((Get-Date) - $first).TotalMilliseconds
-  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "reached the app after $dropped dropped, $span ms after the first try" } else { "none of $($dropped) presses reached the app in 40 s" }))" }
+  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "reached the app after $dropped dropped, $span ms after the first try" } else { "none of $($dropped) presses reached the app in 8 s" }))" }
 }
 # The names of the processes running, for a diff between two moments.
 function Process-Names { @(Get-Process | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
@@ -387,7 +388,7 @@ function Run-Proofs {
   }
 
   Try-Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" {
-    $said = @(); $ok = $true
+    $said = @(); $ok = $true; $backBy = @()
     $i = 0
     $droppedBefore = $script:droppedPresses
     $procsBefore = Process-Names
@@ -416,30 +417,52 @@ function Run-Proofs {
         $procs = "; processes since the first visit: new $(if ($new.Count) { $new -join ', ' } else { 'none' }), gone $(if ($gone.Count) { $gone -join ', ' } else { 'none' })"
       }
       $clicked = "UIA $(Short (Focused)), $(Keys-State)"
-      $f = $null; $path = @()
-      for ($t = 0; $t -lt $i; $t++) {
-        $press = Verified-Press "Tab"
-        if (-not $press.took) { $ok = $false }
-        $f = Focused
-        $path += "[$($press.said); UIA $(Short $f), $(Keys-State)]"
+      # Run 48343051132: once keys stopped reaching the app they stayed
+      # away for the rest of this check (84 presses over 5 minutes, each
+      # down in the system's key state), yet worked again in the next
+      # check, which opens About on App details and clicks a tab. So when
+      # a press does not reach the app within 8 s, the visit tries these
+      # steps in turn, each by mouse, and sends its Tabs and Enter again
+      # after each; the evidence says which step brought the keys back.
+      # The check still fails when none does.
+      $steps = [ordered]@{
+        "a click on the Setup tab" = { Click-El (Tab-Of $h "Setup") }
+        "a click on App details, then on Setup" = { Click-El (Tab-Of $h "App details"); Start-Sleep -Milliseconds 400; Click-El (Tab-Of $h "Setup") }
+        "Home, About on App details, the pointer away, then a click on Setup" = { Fresh-About $h; Click-El (Tab-Of $h "Setup") }
       }
-      if ($f.name -ne $pair[0]) {
+      $stepNames = @($steps.Keys)
+      $attempts = @()
+      for ($a = 0; $a -le $stepNames.Count; $a++) {
+        if ($a -gt 0) { & $steps[$stepNames[$a - 1]]; Start-Sleep -Milliseconds 400; $attempts += "then $($stepNames[$a - 1]):" }
+        $f = $null; $path = @(); $through = $true
+        for ($t = 0; $t -lt $i; $t++) {
+          $press = Verified-Press "Tab"
+          if (-not $press.took) { $through = $false }
+          $f = Focused
+          $path += "[$($press.said); UIA $(Short $f), $(Keys-State)]"
+          if (-not $through) { break }
+        }
+        if ($through) { $enter = Verified-Press "Enter"; $through = $enter.took } else { $enter = [ordered]@{ took = $false; dropped = 0; said = "not sent: a Tab did not reach the app" } }
+        $attempts += "$($path.Count) Tabs: $($path -join ' > '); Enter: $($enter.said)"
+        if ($through) { if ($a -gt 0) { $backBy += "visit $i, $($stepNames[$a - 1])" }; break }
+      }
+      if (-not $through) {
+        $ok = $false
         Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
         Dump-Tree $h "about-setup-stuck-$i"
       }
-      $enter = Verified-Press "Enter"
-      if (-not $enter.took) { $ok = $false }
+      if ($f.name -ne $pair[0]) { $ok = $false }
       $keys = Opened-Page $pair[1]
       $afterEnter = Keys-State
       $uiaPage = Page-Title $h
       if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h)$procs; after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter: $($enter.said); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
+      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h)$procs; after the click on Setup: $clicked; $($attempts -join ' '); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
     }
     $dropped = $script:droppedPresses - $droppedBefore
     # This script sends no Shift at all, so no Shift held 8 s (Windows'
     # shortcut for FilterKeys) can have come from it.
-    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses never reached the app and were sent again" })"
-    $lead = "$dropped presses never reached the app before one did$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
+    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses never reached the app and were sent again" })$(if ($backBy.Count) { "; keys back after $($backBy -join '; ')" })"
+    $lead = "$dropped presses never reached the app before one did; keys back after a step: $(if ($backBy.Count) { $backBy -join '; ' } else { 'none needed or none worked' })$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
     Check "A" "setup" $title (Verdict $ok) ("$lead; " + ($said -join "; "))
   }
 
