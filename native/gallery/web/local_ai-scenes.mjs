@@ -35,37 +35,69 @@ export async function stage(page, scene, width, height) {
   await page.waitForTimeout(900);
 }
 
-// Where the page's parts are, in CSS pixels.
-export async function geometry(page) {
-  return page.evaluate(() => {
-    const box = (el) => {
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
-    };
-    const all = (s, root = document) => (root ? [...root.querySelectorAll(s)].map(box) : []);
+// Every box the Windows look compares (scripts/local_ai.ps1 -Look), in one
+// table: its name, which the native side's boxes also carry
+// (native/tests/local_ai_pictures.rs, `write_geometry`), today's element
+// (the nth match of `selector` inside the nth `main .panel-card` when
+// `card` is given, else in the document), and the scenes that show it
+// (`only`), or those that do not (`not`). How many boxes a scene compares
+// is counted from here alone, and written beside its boxes.
+const box = (name, selector, { card = null, nth = 0, only = null, not = [] } = {}) => ({
+  name,
+  selector,
+  card,
+  nth,
+  only,
+  not,
+});
+const many = (prefix, selector, count, options = {}) =>
+  Array.from({ length: count }, (_, i) => box(`${prefix} ${i}`, selector, { ...options, nth: i }));
+
+export const BOXES = [
+  box("card 0", null, { card: 0 }),
+  box("card 1", null, { card: 1 }),
+  box("card 2", null, { card: 2, not: ["off"] }),
+  ...many("row", ".settings-row", 4, { card: 0 }),
+  box("switch", '[role="switch"], .toggle', { card: 0 }),
+  box("address", 'input[aria-label="Local AI server address"]'),
+  box("model", 'input[aria-label="Local AI model"]'),
+  box("prompt", 'textarea[aria-label="Notes analysis prompt"]'),
+  box("status", ".llm-status-card"),
+  box("test", ".llm-status-card button"),
+  // "Connected" or "Not running", then the listed models.
+  box("pill 0", ".llm-status-card .pill", { only: ["connected", "down"] }),
+  ...many("pill", ".llm-status-card .pill", 3, { only: ["connected"] }).slice(1),
+  ...many("code", ".llm-status-card code", 2, { only: ["down"] }),
+  ...many("feature", ".feature-row", 2),
+  ...many("feature badge", ".feature-row .pill", 2),
+  box("kbd", "kbd", { card: 2, not: ["off"] }),
+  box("intro", ".transform-intro", { card: 2, not: ["off"] }),
+  box("instruction", 'textarea[aria-label="Transform instruction"]', { not: ["off"] }),
+  box("transform button", ".primary-button", { card: 2, not: ["off"] }),
+];
+
+// Whether `scene` shows the box `b`.
+export function shows(b, scene) {
+  return (b.only ? b.only.includes(scene) : true) && !b.not.includes(scene);
+}
+
+// The boxes of `scene` that today's page has, in CSS pixels, by name, and
+// how many the table says the scene shows (`expected`): a box the page does
+// not draw is left out here and counted missing by the look.
+export async function geometry(page, scene) {
+  const wanted = BOXES.filter((b) => shows(b, scene));
+  const boxes = await page.evaluate((wanted) => {
     const cards = [...document.querySelectorAll("main .panel-card")];
-    const [server, powers, transform] = cards;
-    const status = document.querySelector(".llm-status-card");
-    return {
-      serverCard: box(server),
-      powersCard: box(powers),
-      transformCard: box(transform),
-      rows: all(".settings-row", server),
-      switch: box(server && server.querySelector('[role="switch"], .toggle')),
-      address: box(document.querySelector('input[aria-label="Local AI server address"]')),
-      model: box(document.querySelector('input[aria-label="Local AI model"]')),
-      prompt: box(document.querySelector('textarea[aria-label="Notes analysis prompt"]')),
-      statusCard: box(status),
-      test: box(status && status.querySelector("button")),
-      statusPills: all(".pill", status),
-      codes: all("code", status),
-      featureRows: all(".feature-row"),
-      featureBadges: all(".feature-row .pill"),
-      transformKbd: box(transform && transform.querySelector("kbd")),
-      transformIntro: box(transform && transform.querySelector(".transform-intro")),
-      instruction: box(document.querySelector('textarea[aria-label="Transform instruction"]')),
-      transformButton: box(transform && transform.querySelector(".primary-button")),
-    };
-  });
+    const found = {};
+    for (const b of wanted) {
+      const root = b.card === null ? document : cards[b.card];
+      if (!root) continue;
+      const el = b.selector === null ? root : (root.querySelectorAll(b.selector)[b.nth] ?? null);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      found[b.name] = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
+    }
+    return found;
+  }, wanted);
+  return { expected: wanted.length, boxes };
 }

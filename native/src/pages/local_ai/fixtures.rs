@@ -67,6 +67,17 @@ pub enum Server {
     Nonsense,
 }
 
+/// A server by the name a proof request gives it (`local-ai-server`).
+pub fn server(name: &str) -> Option<Server> {
+    Some(match name {
+        "models" => Server::Models,
+        "none" => Server::NoModels,
+        "down" => Server::Down,
+        "nonsense" => Server::Nonsense,
+        _ => return None,
+    })
+}
+
 /// A picture's or a proof's state of the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {

@@ -554,6 +554,8 @@ struct Inner {
     local_ai_events: Arc<Mutex<Option<WeakLocalAi>>>,
     local_ai_source: RefCell<Option<Arc<dyn LocalAiEngine>>>,
     local_ai_kept: LocalAiKept,
+    /// A proof run's Local AI fixture engine, which its requests drive.
+    local_ai_fixture: RefCell<Option<Arc<FixtureLocalAi>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -653,6 +655,7 @@ impl MainWindow {
             local_ai_events: Arc::default(),
             local_ai_source: RefCell::new(None),
             local_ai_kept: LocalAiKept::new(),
+            local_ai_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
             toasts: Toasts::new(&state),
@@ -1502,14 +1505,27 @@ impl Inner {
         if let Some(engine) = self.local_ai_source.borrow().clone() {
             return Some(engine);
         }
-        if let Some(requests) = &self.requests {
-            let fixture: Arc<dyn LocalAiEngine> = Arc::new(FixtureLocalAi::new(Some(
-                requests.with_file_name(LOCAL_AI_CALLS_FILE),
-            )));
-            *self.local_ai_source.borrow_mut() = Some(fixture.clone());
+        if let Some(fixture) = self.local_ai_fixture() {
             return Some(fixture);
         }
         Some(Arc::new(CoreLocalAi(self.core()?)))
+    }
+
+    /// A proof run's Local AI fixture, made once (by the page's first
+    /// opening or the first request that sets it up); `None` outside a
+    /// proof run.
+    fn local_ai_fixture(&self) -> Option<Arc<FixtureLocalAi>> {
+        let requests = self.requests.as_ref()?;
+        let fixture = self
+            .local_ai_fixture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(FixtureLocalAi::new(Some(
+                    requests.with_file_name(LOCAL_AI_CALLS_FILE),
+                )))
+            })
+            .clone();
+        Some(fixture)
     }
 
     fn drop_pages(&self) {
@@ -2651,6 +2667,40 @@ impl Inner {
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
+                },
+                // The Local AI page's fixture (made here if the page has
+                // not opened): a scene's settings and server, read when the
+                // page opens next; the server Test connection meets; the
+                // next save or transform refused; a slow server held and
+                // let go. No request reaches a real server.
+                (
+                    "local-ai"
+                    | "local-ai-server"
+                    | "local-ai-fail"
+                    | "local-ai-transform-fail"
+                    | "local-ai-hold",
+                    words,
+                ) => match self.local_ai_fixture() {
+                    Some(fixture) => match (verb, words) {
+                        ("local-ai", [scene]) => match pages::local_ai::fixtures::scene(scene) {
+                            Some(scene) => fixture.set_scene(&scene),
+                            None => log::warn!("Proof run: no Local AI scene {scene}"),
+                        },
+                        ("local-ai-server", [server]) => {
+                            match pages::local_ai::fixtures::server(server) {
+                                Some(server) => fixture.set_server(server),
+                                None => log::warn!("Proof run: no Local AI server {server}"),
+                            }
+                        }
+                        ("local-ai-fail", words) => fixture.fail_next(&words.join(" ")),
+                        ("local-ai-transform-fail", words) => {
+                            fixture.fail_transform(&words.join(" "))
+                        }
+                        ("local-ai-hold", ["on"]) => fixture.hold(),
+                        ("local-ai-hold", ["off"]) => fixture.release(),
+                        _ => log::warn!("Proof run: not a Local AI request"),
+                    },
+                    None => log::warn!("Proof run: no Local AI fixture"),
                 },
                 ("hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai", words) => {
                     // The fixture is made here if the page has not opened.

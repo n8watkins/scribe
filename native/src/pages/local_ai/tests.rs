@@ -556,8 +556,10 @@ fn a_read_older_than_another_windows_save_is_not_shown() {
     assert_eq!(model.settings.model, "from-another-window");
     assert_eq!(model.model, "from-another-window", "the field too");
     // A read asked after the event is shown.
-    let mut later = LocalAiSettings::default();
-    later.model = "read-later".into();
+    let later = LocalAiSettings {
+        model: "read-later".into(),
+        ..LocalAiSettings::default()
+    };
     model.loaded(later, model.heard());
     assert_eq!(model.model, "read-later");
 }
@@ -572,8 +574,10 @@ fn a_save_answered_after_another_windows_save_shows_the_newer_settings() {
     let first = model.leave(Field::Model).unwrap();
     model.edit(Field::Prompt, "Shorter.");
     let second = model.leave(Field::Prompt).unwrap();
-    let mut first_stored = LocalAiSettings::default();
-    first_stored.model = "mine".into();
+    let first_stored = LocalAiSettings {
+        model: "mine".into(),
+        ..LocalAiSettings::default()
+    };
     // The engine announces this page's first save, then another window's.
     model.follow(first_stored.clone());
     let mut theirs = first_stored.clone();

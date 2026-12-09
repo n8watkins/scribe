@@ -581,13 +581,14 @@ await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
   }),
 );
 
-// With --local-ai (described at the top; not passed at 125 percent), the
-// Local AI page in each scene today's fixture IPC can show
-// (local_ai-scenes.mjs), in Midnight and Daylight:
+// With --local-ai, the Local AI page in each scene today's fixture IPC can
+// show (local_ai-scenes.mjs), in Midnight and Daylight:
 //
 //   <out>/local_ai/<scene>-<theme>.png   on, off, connected, down;
-//   <out>/local_ai/geometry.json         where the page's parts are, in CSS
-//                                        pixels, by scene.
+//   <out>/local_ai/geometry.json         each scene's boxes in CSS pixels,
+//                                        by the names of local_ai-scenes.mjs
+//                                        BOXES, and how many it counts.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
 await capturePage("local_ai", LOCAL_AI, captureLocalAi);
 
 async function captureLocalAi(dir) {
@@ -598,7 +599,7 @@ async function captureLocalAi(dir) {
       await stageLocalAi(page, scene, WIDTH, HEIGHT);
       await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene.scene}-${theme}.png`) });
-      if (theme === "midnight") localAiGeometry[scene.scene] = await localAiGeometryOf(page);
+      if (theme === "midnight") localAiGeometry[scene.scene] = await localAiGeometryOf(page, scene.scene);
       console.log(`today's Local AI, ${scene.scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
     }
   }
