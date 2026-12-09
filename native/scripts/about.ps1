@@ -217,7 +217,16 @@ function Run-Proofs {
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {
-    Fresh-About $h "Release notes"
+    # How long the tab takes to show the bundled changelog, from the click
+    # to the window answering again (every release is built at once).
+    Fresh-About $h
+    $w = [Diagnostics.Stopwatch]::StartNew()
+    Click-El (Tab-Of $h "Release notes")
+    $answer = [W]::Answers($h, 5000)
+    [void](Wait-Until "the release list" { Find-El $h "Release notes" "List" } 10)
+    $openMs = $w.ElapsedMilliseconds
+    $report.timings = [ordered]@{ releaseNotesOpenMs = $openMs; windowAnswerMs = $answer }
+    Mouse-Away
     $first = @(Releases-Shown $h)
     $installedAtTop = @($first | Where-Object { $_ -like "*Installed*" }).Count
     Shot-Client $h "about-releases" | ForEach-Object { $_.Dispose() }
@@ -240,7 +249,7 @@ function Run-Proofs {
       for ($i = 0; $i -lt 80 -and -not $installed; $i++) { Press "PageDown"; Start-Sleep -Milliseconds 150; $installed = @(Releases-Shown $h | Where-Object { $_ -like "0.8.0*Installed" }).Count -gt 0 }
     }
     $ok = $first.Count -ge 2 -and $first[0] -notlike "0.3.0*" -and $installedAtTop -eq 0 -and $f.name -eq "Release notes" -and $oldest -and $top[0] -eq $first[0] -and $moved -and $installed
-    Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" (Verdict $ok) "first in view: $($first -join ' / '); Tab from the tab reached $(Short $f); End showed the oldest (0.3.0): $oldest; Home back to '$($top[0])'; 60 wheel notches moved the list: $moved (now from '$($wheeled[0])'); 0.8.0 marked Installed: $installed"
+    Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" (Verdict $ok) "first in view: $($first -join ' / '); Tab from the tab reached $(Short $f); End showed the oldest (0.3.0): $oldest; Home back to '$($top[0])'; 60 wheel notches moved the list: $moved (now from '$($wheeled[0])'); 0.8.0 marked Installed: $installed; the tab showed the list $openMs ms after the click (the window answered after $answer ms)"
   }
 
   Try-Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard" {
