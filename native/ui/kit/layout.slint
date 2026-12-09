@@ -12,11 +12,18 @@ import { Pressable, LinkButton } from "buttons.slint";
 // by one (Traybay D37); give them as `words` (the shell splits the text
 // on spaces) and the link as `link`.
 export component FlowText {
-    // The same paragraph as one text (it sets the height: a
-    // `FlexboxLayout` cannot say how tall it is at a width), and as words.
+    // The same paragraph as one text (it sets the height, measured as
+    // Chromium wraps it, except for a bold start: see `lines-height`),
+    // and as words.
     in property <string> text;
     in property <[string]> words;
     in property <string> link;
+    // The link's name for a screen reader (today's `aria-label`, "More
+    // about Split on pause"); its text when not given.
+    in property <string> link-label: root.link;
+    // The first this many words in bold (`<strong>`, Words' "Not used by
+    // Parakeet."). The paragraph is then laid out word by word.
+    in property <int> strong-words: 0;
     in property <length> font-size: Theme.text-small;
     in property <float> line-height: Theme.line-height;
     in property <brush> color: Theme.p.text-muted;
@@ -27,7 +34,14 @@ export component FlowText {
     // width up to a whole pixel, which added up along a line and wrapped
     // it earlier than Chromium does (Traybay D37).
     property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
-    property <length> lines-height: floor(whole.preferred-height / root.line + 0.01) * root.line;
+    // Laid out word by word (the flexbox below): a paragraph whose last
+    // line keeps the link, or one that starts in bold.
+    property <bool> chained: root.words.length > 0 && (root.strong-words > 0 || (root.text-lines > 1 && root.link != "" && !root.link-alone));
+    // Bold words are wider than the measuring texts' (one weight): then the
+    // flexbox's own lines at this width give the height.
+    property <length> lines-height: root.chained && root.strong-words > 0
+        ? floor(flow.preferred-height / root.line + 0.5) * root.line
+        : floor(whole.preferred-height / root.line + 0.01) * root.line;
     min-height: root.lines-height;
     preferred-height: root.lines-height;
     max-height: root.lines-height;
@@ -81,7 +95,7 @@ export component FlowText {
 
     // One line with the link after it, or a paragraph with the link on a
     // line of its own: the text in one piece and the link placed by hand.
-    if root.text-lines == 1 || root.link == "" || root.link-alone: Rectangle {
+    if !root.chained: Rectangle {
         first := WrapLabel {
             x: 0;
             y: 0;
@@ -99,6 +113,7 @@ export component FlowText {
             y: (root.link-alone ? root.text-lines * root.line : 0px) + 1px;
             width: self.preferred-width;
             text: root.link;
+            accessible-label: root.link-label;
             font-size: root.font-size;
             line-height: root.line-height;
             clicked => {
@@ -113,34 +128,39 @@ export component FlowText {
             font-size: root.font-size;
         }
     }
-    // A paragraph whose last line keeps the link: word by word.
-    if root.text-lines > 1 && root.link != "" && !root.link-alone: FlexboxLayout {
+    // Word by word (`chained`); empty otherwise, so it can measure itself
+    // for `lines-height` (an element under `if` cannot be named).
+    flow := FlexboxLayout {
         x: 0;
         y: 0;
         width: root.width;
+        height: root.lines-height;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
-        // `Label` measures its words exactly (see there). Each word is one
-        // line box tall, said outright: the flexbox otherwise took a
-        // word's height from `Label`'s hidden measuring text (eight times
-        // the size), and a second line went about 117 px down, out of the
-        // paragraph (found on Your data's "Save audio clips" in the Compact
-        // window).
-        for word in root.words: Label {
+        // Each line one line box tall, from the top. Left to themselves, a
+        // word took the height of `Label`'s hidden measuring text (eight
+        // times the size) and a wrapped line went about 117 px down, out
+        // of the paragraph (found on Your data's "Save audio clips" in the
+        // Compact window); and where the flexbox makes fewer lines than the
+        // measured paragraph, they keep to the top.
+        cross-axis-line-alignment: start;
+        cross-axis-alignment: start;
+        // `Label` measures its words exactly (see there).
+        for word[i] in root.chained ? root.words : []: Label {
+            height: root.line;
             min-width: self.preferred-width;
-            min-height: root.line;
-            max-height: root.line;
             text: word;
             font-size: root.font-size;
+            font-weight: i < root.strong-words ? Theme.weight-strong : 400;
             line-height: root.line-height;
             color: root.color;
             overflow: clip;
         }
-        LinkButton {
+        if root.chained && root.link != "": LinkButton {
+            height: root.line;
             min-width: self.preferred-width;
-            min-height: root.line;
-            max-height: root.line;
             text: root.link;
+            accessible-label: root.link-label;
             font-size: root.font-size;
             line-height: root.line-height;
             clicked => {
@@ -241,6 +261,8 @@ export component SettingRow {
     in property <string> description;
     in property <[string]> description-words;
     in property <string> more;
+    // The link's name for a screen reader ("More about <setting>").
+    in property <string> more-label: root.more;
     in property <string> blocked;
     // The Compact window (`@media (max-height: 660px)`): 5 px above and
     // below, at least 32 px tall, the description 12 px on 1.3 lines.
@@ -276,6 +298,7 @@ export component SettingRow {
                 text: root.description;
                 words: root.description-words;
                 link: root.more;
+                link-label: root.more-label;
                 font-size: root.compact ? 12px : Theme.text-small;
                 line-height: root.compact ? 1.3 : 1.35;
                 link-clicked => {
@@ -317,6 +340,8 @@ export component SettingBlock {
     in property <string> description;
     in property <[string]> description-words;
     in property <string> more;
+    // The link's name for a screen reader ("More about <setting>").
+    in property <string> more-label: root.more;
     callback more-clicked;
     accessible-role: groupbox;
     accessible-label: root.label;
@@ -345,6 +370,7 @@ export component SettingBlock {
                 text: root.description;
                 words: root.description-words;
                 link: root.more;
+                link-label: root.more-label;
                 line-height: 1.35;
                 link-clicked => {
                     root.more-clicked();
