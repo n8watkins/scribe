@@ -154,7 +154,7 @@ function Run-Proofs {
     if ($item) { Click-El $item }
     Mouse-Away
     $saved = Heard "set selectedMicId=usb"
-    $shows = $saved -and (Has-Text $h $HEADSET)
+    $shows = $saved -and $(try { [void](Wait-Until "the headset's name" { Has-Text $h $HEADSET } 10); $true } catch { $false })
     # Whatever happened, the list is closed again: a click outside it.
     if (Find-Anywhere $h $HEADSET "ListItem") { $c = Client $h; Click-At ($c.x + 300) ($c.y + 50); Mouse-Away }
     Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it" (Verdict ($item -and $saved -and $shows)) "the list opened: $([bool]$item); a click on the headset saved selectedMicId=usb: $saved; the line says it: $shows"
@@ -360,9 +360,12 @@ $LEVELS = @(0.010, 0.022, 0.035, 0.050, 0.065, 0.040, 0.028, 0.055, 0.070, 0.045
 function Look-Scene($h, [string]$scene) {
   Request "page Home"
   Request "microphone-hold off"
-  Request "microphone $(if ($scene -eq 'fallback') { 'fallback' } else { 'ready' })"
+  # The fixture's scene first: the page reads it when it opens.
+  $fixture = switch ($scene) { "fallback" { "fallback" } "error" { "failing" } default { "ready" } }
+  Request "microphone $fixture"
   Request "page Microphone"
-  [void](Wait-Until "Ready" { Has-Text $h "Ready" } 10)
+  $badge = if ($scene -eq "error") { "Needs attention" } else { "Ready" }
+  [void](Wait-Until "'$badge'" { Has-Text $h $badge } 10)
   switch ($scene) {
     "advanced" { Click-El (Btn $h "Advanced timing") }
     "blocked" {
@@ -371,7 +374,6 @@ function Look-Scene($h, [string]$scene) {
       Start-Sleep -Milliseconds 400
       Click-El (Btn $h "Advanced timing")
     }
-    "error" { Request "microphone failing"; [void](Wait-Until "Needs attention" { Has-Text $h "Needs attention" } 10) }
     "testing" {
       Request "microphone-hold on"
       Click-El (Btn $h "Record test")
@@ -459,8 +461,11 @@ function Run-Look {
             # A row below the window's bottom: Slint leaves what a scroll
             # area hides out of the tree the boxes are read from.
             if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { continue }
-            # Rows inside today's closed `details` have no box.
+            # Rows inside today's closed `details` (the default scene): the
+            # native page does not build them, and Chromium keeps a box for
+            # them under the summary.
             if (-not $nb2 -and $t -and ($t[2] -eq 0 -or $t[3] -eq 0)) { continue }
+            if (-not $nb2 -and $t -and $scene -eq "default" -and $g.summary -and $t[1] -ge ($g.summary[1] + $g.summary[3] - 0.5)) { continue }
             if (-not $nb2 -or -not $t) { $emissing += $k; continue }
             $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
             $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))

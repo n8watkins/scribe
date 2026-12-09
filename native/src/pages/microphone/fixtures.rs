@@ -143,8 +143,8 @@ fn write_journal(journal: Option<&PathBuf>, call: &str) {
 /// A proof run's request for the page (`--frame-proof`, `microphone…`
 /// lines of `window::REQUEST_FILE`); false for one it does not know.
 ///
-/// - `microphone <scene>`: a scene of [`SCENES`]; the open page reads the
-///   settings and the devices again;
+/// - `microphone <scene>`: a scene of [`SCENES`] (the page shows it when it
+///   next reads the settings and the devices: opening, Refresh);
 /// - `microphone-fail <message>`: the next command fails;
 /// - `microphone-record-fail <code> <message>`: the next test clip fails;
 /// - `microphone-hold on|off`: test clips keep recording, or end;
@@ -163,14 +163,7 @@ pub fn request(
         return false;
     };
     match (verb, words) {
-        ("microphone", [scene]) => {
-            if !engine.set_scene(scene) {
-                return false;
-            }
-            if let Some(page) = page {
-                page.start();
-            }
-        }
+        ("microphone", [scene]) => return engine.set_scene(scene),
         ("microphone-fail", words) => engine.fail_next(&words.join(" ")),
         ("microphone-record-fail", [code, words @ ..]) => {
             engine.fail_record(code, &words.join(" "))
