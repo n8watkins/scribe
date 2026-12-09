@@ -276,6 +276,10 @@ impl HotkeysEngine for FixtureHotkeys {
         lock(&self.state).suspended = true;
     }
 
+    fn hotkeys_enabled(&self) -> bool {
+        true
+    }
+
     fn resume(&self) -> Vec<HotkeyRegistrationFailure> {
         if !lock(&self.state).suspended {
             return Vec::new();

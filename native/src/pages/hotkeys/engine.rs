@@ -38,6 +38,9 @@ pub trait HotkeysEngine: Send + Sync + 'static {
     /// read); nothing when a rebind already did. The bindings that could not
     /// be registered again (another app took one meanwhile).
     fn resume(&self) -> Vec<HotkeyRegistrationFailure>;
+    /// Whether this copy takes global hotkeys (`--hotkeys`); without them
+    /// no row is registered, which is no failure.
+    fn hotkeys_enabled(&self) -> bool;
 }
 
 /// The real engine's answers.
@@ -75,5 +78,9 @@ impl HotkeysEngine for CoreHotkeys {
 
     fn resume(&self) -> Vec<HotkeyRegistrationFailure> {
         hotkeys::resume_after_capture(&self.0)
+    }
+
+    fn hotkeys_enabled(&self) -> bool {
+        self.0.host().hotkeys_enabled()
     }
 }

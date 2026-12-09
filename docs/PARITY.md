@@ -64,7 +64,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
-| Hotkeys page | web UI only | Differs | Built (Stage 4, stage 1: headless only) | `views/Hotkeys.tsx`, `views/hotkeys.css`, plus the Wayland panel row above; Slint `native/ui/pages/hotkeys.slint`, `native/src/pages/hotkeys*` on the real engine (`CoreHotkeys`: `scribe_core::hotkeys::{rebind, set_trigger, reset_to_defaults}`, moved out of today's Tauri commands, which now call them). Slint difference: while a row records a new shortcut, the global hotkeys are released (`suspend_for_capture`) and registered again however the recording ends; today's page leaves them registered, so pressing a bound key (the tilde) while recording fires it. No Windows proof and no comparison with today's window yet; every behavior and how it compares is in "Hotkeys, behavior by behavior" below. |
+| Hotkeys page | web UI only | Differs | Built (Stage 4, stages 1 and 2: proven headless and on Windows) | `views/Hotkeys.tsx`, `views/hotkeys.css`, plus the Wayland panel row above; Slint `native/ui/pages/hotkeys.slint`, `native/src/pages/hotkeys*` on the real engine (`CoreHotkeys`: `scribe_core::hotkeys::{rebind, set_trigger, reset_to_defaults}`, moved out of today's Tauri commands, which now call them). Slint difference: while a row records a new shortcut, the global hotkeys are released (`suspend_for_capture`) and registered again however the recording ends; today's page leaves them registered, so pressing a bound key (the tilde) while recording fires it. The Windows proof and the comparison with today's window are `native/scripts/hotkeys.ps1`; every behavior and how it compares is in "Hotkeys, behavior by behavior" below. |
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`YourDataPage`), `views/DataPrivacy.tsx`, `views/Sync.tsx` (`part="files"`: export and restore); Slint `native/ui/pages/your_data.slint`, `native/src/pages/your_data*` on the real engine (`CoreYourData`, the bodies of today's data commands), proven on the fixture engine. Every behavior and how it compares is in "Your data, behavior by behavior" below. |
@@ -237,12 +237,14 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 ## Hotkeys, behavior by behavior
 
 Every behavior of today's Hotkeys page (`HotkeysView` in `views/Hotkeys.tsx`, `views/hotkeys.css`, the commands in `app/src-tauri/src/commands/hotkeys.rs`), and what the native page does on Windows.
-Built in stage 1 (2026-12-08): proven headless only, with no Windows proof and no comparison with today's window yet.
+Built in stage 1 (2026-12-08), proven on Windows in stage 2 (`native/scripts/hotkeys.ps1`: the page's behaviors on the fixture engine, then a shell on the real engine that registers, records over, rebinds and releases real global hotkeys, and the page against today's at 100, 125 and 150%).
 "Proof" names where it is checked: "headless" is `native/tests/hotkeys.rs`, "unit" is `native/src/pages/hotkeys/tests.rs`, "pictures" is `native/tests/hotkeys_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux), "core" is the tests in `crates/scribe-core/src/hotkeys.rs`.
-Every proof runs on a fixture engine; none registers or presses a real global hotkey.
+"engine" is `native/tests/hotkeys_engine.rs`, the page on the real engine started headless (a copy without `--hotkeys`, so no shortcut is grabbed); "windows" is `native/scripts/hotkeys.ps1`.
+The headless, unit and pictures proofs run on a fixture engine; only "engine" and "windows" use the real one.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
+| A copy started without `--hotkeys` registers no shortcut | Done: no row says "Not registered" (that is no failure); one line at the top of the card says "Started without --hotkeys: this copy takes no hotkeys." (the Developer page's words); recording and Escape still work | unit, engine, windows (`hotkeys-off`) |
 | A toolbar: Reset to defaults, Refresh, "Global shortcuts" on the right | Done (the kit's dense buttons and the rotate icon) | headless, pictures |
 | "Loading hotkey registration status..." until the first status | Done | unit |
 | A row per action (Hold to talk, Toggle dictation, Paste last transcript, Open Scribe, Discard recording, Transform selection) with its name, its line and its shortcut button | Done | unit, headless, pictures |

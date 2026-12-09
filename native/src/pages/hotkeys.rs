@@ -128,10 +128,12 @@ impl HotkeysController {
         if let Err(error) = spawned {
             log::warn!("The Hotkeys page's thread could not start: {error}");
         }
+        let mut model = HotkeysModel::new();
+        model.hotkeys_off = !engine.hotkeys_enabled();
         Self {
             inner: Arc::new(Inner {
                 engine,
-                model: Mutex::new(HotkeysModel::new()),
+                model: Mutex::new(model),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
             }),
@@ -193,13 +195,14 @@ impl HotkeysController {
     }
 
     /// Waits until every job asked for so far has run (tests and proofs).
-    pub fn wait_idle(&self) {
+    /// False when they did not within 20 seconds.
+    pub fn wait_idle(&self) -> bool {
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_| {
             let _ = done.send(());
             Box::new(|_| ())
         });
-        let _ = wait.recv_timeout(Duration::from_secs(20));
+        wait.recv_timeout(Duration::from_secs(20)).is_ok()
     }
 
     /// The page opened: the stored hotkeys and the status.

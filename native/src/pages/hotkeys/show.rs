@@ -225,6 +225,7 @@ pub fn show(ui: &ScribeWindow, model: &HotkeysModel) {
     data.set_error(model.status_error.as_deref().unwrap_or_default().into());
     data.set_reset_enabled(model.reset_enabled());
     data.set_refresh_enabled(model.refresh_enabled());
+    data.set_off_note(model.off_note().into());
     data.set_note(if model.hold_note() { HOLD_NOTE } else { "" }.into());
 }
 

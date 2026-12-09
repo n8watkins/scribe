@@ -53,6 +53,8 @@ export global HotkeysData {
     in property <bool> refresh-enabled;
     // The hold-to-talk note under the rows (empty: none).
     in property <string> note;
+    // "Started without --hotkeys..." (empty: none).
+    in property <string> off-note;
     callback reset();
     callback refresh();
     // A row's button was pressed or clicked: it records, or stops.
@@ -87,7 +89,8 @@ component BindKey {
     property <bool> hovered: touch.has-hover && root.live;
     property <bool> lit: root.capturing || root.focus-visible;
     // 14 px on a 1.45 line, 5 px above and below, and the border.
-    height: 14px * Theme.line-height + 10px + 2 * Theme.hairline;
+    // At least today's `.hotkeys-bind` `min-height: 32px`.
+    height: max(32px, 14px * Theme.line-height + 10px + 2 * Theme.hairline);
     min-width: max(148px, label.preferred-width + 28px + 2 * Theme.hairline);
     preferred-width: self.min-width;
     accessible-role: button;
@@ -421,6 +424,13 @@ export component HotkeysPage {
                                 HotkeysData.refresh();
                             }
                         }
+                    }
+                }
+                if HotkeysData.off-note != "": VerticalLayout {
+                    padding-bottom: 8px;
+                    InlineNotice {
+                        kind: NoticeKind.empty;
+                        text: HotkeysData.off-note;
                     }
                 }
                 if HotkeysData.pending: InlineNotice {

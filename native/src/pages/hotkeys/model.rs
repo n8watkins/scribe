@@ -72,6 +72,9 @@ pub fn toggle_hint(trigger: Option<TriggerEdge>, active: bool, supported: bool) 
 /// A binding that the status says is not registered, with no reason of its
 /// own.
 pub const NOT_REGISTERED: &str = "Not registered. Another app may already use this shortcut.";
+/// The line a copy started without `--hotkeys` shows (the Developer page's
+/// words).
+pub const HOTKEYS_OFF: &str = "Started without --hotkeys: this copy takes no hotkeys.";
 /// The note under the rows on Windows.
 pub const HOLD_NOTE: &str = "Hold-to-talk release is tracked by a native key watcher, so modifier-only chords like Ctrl+Shift work for holding.";
 /// What the button shows while it waits for the first key.
@@ -308,6 +311,9 @@ pub struct HotkeysModel {
     /// A change is being saved (`hotkeyBusy`).
     pub busy: bool,
     pub capture: Capture,
+    /// This copy was started without `--hotkeys`: it registers none, so a
+    /// row not registered is no failure.
+    pub hotkeys_off: bool,
 }
 
 impl HotkeysModel {
@@ -316,6 +322,11 @@ impl HotkeysModel {
             loading: true,
             ..Self::default()
         }
+    }
+
+    /// The line saying this copy takes no hotkeys (empty: none).
+    pub fn off_note(&self) -> &'static str {
+        if self.hotkeys_off { HOTKEYS_OFF } else { "" }
     }
 
     pub fn capturing(&self) -> Option<HotkeyAction> {
@@ -396,6 +407,7 @@ impl HotkeysModel {
                     .cloned()
                     .or(binding.error.clone());
                 let failed = self.status.is_some()
+                    && !self.hotkeys_off
                     && !binding.registered
                     && binding.disabled_reason.is_none();
                 let (line, line_is_error) = if let Some(error) = row_error {

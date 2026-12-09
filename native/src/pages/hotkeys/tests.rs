@@ -358,6 +358,15 @@ fn a_binding_windows_refused_is_marked() {
     let mut model = HotkeysModel::new();
     model.loaded(Ok(status));
     assert_eq!(model.rows()[2].line, NOT_REGISTERED);
+    // A copy started without `--hotkeys` registers none: no row is a
+    // failure, and the card says why.
+    assert_eq!(model.off_note(), "");
+    model.hotkeys_off = true;
+    assert!(model.rows().iter().all(|r| !r.failed && !r.line_is_error));
+    assert_eq!(
+        model.off_note(),
+        "Started without --hotkeys: this copy takes no hotkeys."
+    );
 }
 
 #[test]

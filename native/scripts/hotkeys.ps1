@@ -257,7 +257,7 @@ function Run-Proofs {
     Check-All "tab-order" "Tab reaches every control in today's order, each in view, and Shift+Tab walks it back" ([ordered]@{
       "Reset to defaults then Refresh come first" = [bool]$firstTwo
       "the six shortcut buttons follow in today's order" = [bool]$inOrder
-      "the five rows with a choice give Press and Release a stop each" = @([bool]($choices -ge 5), "$choices stops named Press or Release")
+      "the five rows with a choice give Press and Release a stop each" = @([bool]($choices -eq 5), "$choices stops named Press or Release")
       "the page is left for the title bar after the last shortcut" = [bool]($stops[$stops.Count - 1] -eq "Minimize" -and $page[$page.Count - 1] -eq (Bound-Name "Transform selection" "Ctrl + Alt + R"))
       "every stop is in view" = @([bool]($outOfView.Count -eq 0), $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none out of view' }))
       "Shift+Tab walks the same stops back" = @([bool](($back -join "|") -eq ($forward -join "|")), "back: $($back -join ' > ')")
@@ -375,6 +375,7 @@ function Run-Proofs {
   Try-Check "H" "triggers" "Press and Release save the row's choice, and only that row's" {
     Fresh-Page $h -Reset
     $facts = [ordered]@{}
+    $triggersBefore = @(Calls | Where-Object { $_ -like "trigger *" }).Count
     Click-El (Trigger-El $h "Paste last transcript" "Release")
     $facts["a click on Release saves it for Paste last transcript"] = [bool](Heard "trigger paste_last_transcript=release")
     $facts["Release is chosen there"] = [bool](Wait-Shown $h { param($w) [bool](Chosen (Trigger-El $h "Paste last transcript" "Release")) } "Release chosen" 8)
@@ -384,7 +385,7 @@ function Run-Proofs {
     Click-El (Trigger-El $h "Toggle dictation" "Press")
     $facts["Toggle dictation's own Press is saved"] = [bool](Heard "trigger toggle_dictation=press")
     $facts["its line now says it acts on press"] = [bool](Wait-Shown $h { param($w) [bool](Chosen (Trigger-El $h "Toggle dictation" "Press")) } "Press chosen" 8)
-    $triggers = @(Calls | Where-Object { $_ -like "trigger *" }).Count
+    $triggers = @(Calls | Where-Object { $_ -like "trigger *" }).Count - $triggersBefore
     $facts["three choices, three saves"] = @([bool]($triggers -eq 3), "$triggers trigger lines")
     Check-All "triggers" "Press and Release save the row's choice, and only that row's" $facts "" "H"
   }
@@ -475,7 +476,23 @@ function Start-Real([string]$name, [string[]]$more = @()) {
 }
 # The window hidden or shown by the Open Scribe shortcut, which toggles it.
 function Window-Hidden { -not (Window-Shown) }
+# What a shell might leave on the machine besides its own --data-dir: a
+# value in the current user's Run key, and a data folder of an installed
+# Scribe or Scribe Dev.
+function Machine-Traces {
+  $run = @()
+  $key = Get-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+  if ($key) { $run = @($key.GetValueNames() | Sort-Object | ForEach-Object { "$_=" + $key.GetValue($_) }) }
+  $folders = @()
+  foreach ($root in @($env:APPDATA, $env:LOCALAPPDATA)) {
+    foreach ($leaf in @("com.natkins.scribe", "com.natkins.scribe.dev")) {
+      if (Test-Path (Join-Path $root $leaf)) { $folders += (Join-Path $root $leaf) }
+    }
+  }
+  [pscustomobject]@{ run = $run; folders = $folders }
+}
 function Run-Real {
+  $tracesBefore = Machine-Traces
   Start-Real "real-hotkeys" @("--hotkeys")
   $h = Wait-Window; Start-Sleep -Seconds 4
   [void](Bring-Front $h)
@@ -504,23 +521,24 @@ function Run-Real {
     if (-not (Bind-El $h "Open Scribe")) { Open-Page $h "Hotkeys"; [void](Wait-Shown $h { param($w) [bool](Bind-El $h "Open Scribe") } "the rows" 15) }
     Click-El (Bind-El $h "Open Scribe")
     $rec = [bool](Is-Recording $h "Open Scribe")
-    Press F @("Ctrl", "Alt")
-    $recorded = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
+    # Open Scribe's real default on this build, registered at this moment.
+    Press F @("Ctrl", "Alt", "Shift")
+    $recorded = [bool](Is-Bound $h "Open Scribe" "Ctrl + Shift + Alt + F")
     # The window would have hidden at once if the hotkey had fired.
     Start-Sleep -Milliseconds 1500
     $still = [bool](Window-Shown)
     Shot-Client $h "hotkeys-real-recorded" | ForEach-Object { $_.Dispose() }
     Mouse-Away
-    Press F @("Ctrl", "Alt")
-    $fires = [bool](Wait-Shown $h { param($w) [bool](Window-Hidden) } "the window hidden by Ctrl+Alt+F after the recording" 8)
-    Press F @("Ctrl", "Alt")
+    Press F @("Ctrl", "Alt", "Shift")
+    $fires = [bool](Wait-Shown $h { param($w) [bool](Window-Hidden) } "the window hidden by Ctrl+Alt+Shift+F after the recording" 8)
+    Press F @("Ctrl", "Alt", "Shift")
     $back = [bool](Wait-Shown $h { param($w) [bool](Window-Shown) } "the window shown again" 8)
     [void](Bring-Front (Hwnd))
     Check-All "recording-does-not-fire" "A bound key pressed while recording is recorded, does not fire, and fires again afterwards" ([ordered]@{
       "the button records after a click" = $rec
-      "Ctrl+Alt+F is recorded for Open Scribe" = $recorded
+      "Ctrl + Shift + Alt + F, Open Scribe's own registered shortcut, is recorded for it (the page names the modifiers Ctrl, Shift, Alt)" = $recorded
       "the window did not hide while recording" = $still
-      "afterwards Ctrl+Alt+F hides the window" = $fires
+      "afterwards Ctrl+Alt+Shift+F hides the window" = $fires
       "and shows it again" = $back
     }) "" "R"
   }
@@ -533,10 +551,10 @@ function Run-Real {
     $saved = [bool](Is-Bound $h "Paste last transcript" "Ctrl + Alt + 4")
     Click-El (Bind-El $h "Open Scribe"); [void](Is-Recording $h "Open Scribe")
     Press Escape
-    $ended = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
-    Press F @("Ctrl", "Alt")
+    $ended = [bool](Is-Bound $h "Open Scribe" "Ctrl + Shift + Alt + F")
+    Press F @("Ctrl", "Alt", "Shift")
     $fires = [bool](Wait-Shown $h { param($w) [bool](Window-Hidden) } "the window hidden after Escape" 8)
-    Press F @("Ctrl", "Alt")
+    Press F @("Ctrl", "Alt", "Shift")
     [void](Wait-Shown $h { param($w) [bool](Window-Shown) } "the window shown again" 8)
     [void](Bring-Front (Hwnd))
     Check-All "real-record" "A shortcut recorded on the real engine is saved and works; Escape registers the hotkeys again" ([ordered]@{
@@ -560,15 +578,23 @@ function Run-Real {
     Click-El (Bind-El $h "Open Scribe"); $rec = [bool](Is-Recording $h "Open Scribe")
     Press Escape
     $ended = [bool](Wait-Shown $h { param($w) [bool]((Bind-Name $h "Open Scribe") -like "Open Scribe: *") } "Open Scribe's button back" 8)
-    Press F @("Ctrl", "Alt")
+    # Open Scribe's real default on this build; a copy with hotkeys on
+    # would hide the window at once.
+    Press F @("Ctrl", "Alt", "Shift")
     Start-Sleep -Milliseconds 1500
     $still = [bool](Window-Shown)
-    $lines = @(Find-All $h "Text" | Where-Object { $_.Current.Name -like "Not registered*" -or $_.Current.Name -like "*hotkeys*off*" } | ForEach-Object { $_.Current.Name })
+    # Any control type: the card's line and the rows' lines, by name.
+    $said = @(All-Els $h | ForEach-Object { try { $_.Current.Name } catch {} })
+    $notRegistered = @($said | Where-Object { $_ -like "Not registered*" })
+    $offLine = @($said | Where-Object { $_ -eq "Started without --hotkeys: this copy takes no hotkeys." })
+    $lines = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "*hotkeys*" })
     Check-All "hotkeys-off" "With hotkeys off the page still lists the six rows, records and ends, and no shortcut fires" ([ordered]@{
       "six rows are listed" = @([bool]($rows.Count -eq 6), "$($rows.Count) rows")
       "a click records" = $rec
       "Escape ends it" = $ended
-      "Ctrl+Alt+F does not hide the window" = $still
+      "Ctrl+Alt+Shift+F, Open Scribe's default, does not hide the window" = $still
+      "the card says: Started without --hotkeys: this copy takes no hotkeys." = @([bool]($offLine.Count -eq 1), "$($offLine.Count) such lines")
+      "no row says Not registered" = @([bool]($notRegistered.Count -eq 0), "$($notRegistered.Count) such lines")
     }) "lines the page showed about registration: $(if ($lines.Count) { $lines -join ' | ' } else { 'none read' })" "R"
   }
   Stop-Shell
@@ -576,12 +602,22 @@ function Run-Real {
   Try-Check "R" "clean" "No global hotkey is left registered after the shells ended" {
     $probes = [ordered]@{}
     $id = 9000
-    foreach ($p in @(@("Ctrl+Alt+V", 3, 0x56), @("Ctrl+Alt+F", 3, 0x46), @("Ctrl+Alt+X", 3, 0x58), @("Ctrl+Alt+R", 3, 0x52),
-        @("Ctrl+Alt+4", 3, 0x34), @("Ctrl+Alt+1", 3, 0x31), @("Ctrl+Alt+K", 3, 0x4B), @("Backquote", 0, 0xC0))) {
+    # Modifiers: Alt 1, Ctrl 2, Shift 4. The first four are the Dev build's
+    # own defaults (Paste, Open Scribe, Discard, Transform; Toggle is Ctrl+Shift+
+    # Backquote), the rest what the checks above bound.
+    foreach ($p in @(@("Ctrl+Alt+Shift+V", 7, 0x56), @("Ctrl+Alt+Shift+F", 7, 0x46), @("Ctrl+Alt+Shift+X", 7, 0x58), @("Ctrl+Alt+Shift+R", 7, 0x52),
+        @("Ctrl+Shift+Backquote", 6, 0xC0), @("Backquote", 0, 0xC0),
+        @("Ctrl+Alt+V", 3, 0x56), @("Ctrl+Alt+F", 3, 0x46), @("Ctrl+Alt+X", 3, 0x58), @("Ctrl+Alt+R", 3, 0x52),
+        @("Ctrl+Alt+4", 3, 0x34), @("Ctrl+Alt+1", 3, 0x31), @("Ctrl+Alt+K", 3, 0x4B))) {
       $id++; $probes[$p[0]] = [HK]::Probe($id, [uint32]$p[1], [uint32]$p[2])
     }
     $facts = [ordered]@{}
     foreach ($k in $probes.Keys) { $facts["$k is free"] = @([bool]($probes[$k] -eq "free"), $probes[$k]) }
+    $tracesAfter = Machine-Traces
+    $runNew = @($tracesAfter.run | Where-Object { $tracesBefore.run -notcontains $_ })
+    $folderNew = @($tracesAfter.folders | Where-Object { $tracesBefore.folders -notcontains $_ })
+    $facts["the shells added nothing to the Run key (start with Windows)"] = @([bool]($runNew.Count -eq 0), $(if ($runNew.Count) { $runNew -join '; ' } else { 'no new value' }))
+    $facts["the shells left no data folder of an installed Scribe"] = @([bool]($folderNew.Count -eq 0), $(if ($folderNew.Count) { $folderNew -join '; ' } else { 'no new folder' }))
     Check-All "clean" "No global hotkey is left registered after the shells ended" $facts "each shortcut was registered by this script and released at once" "R"
   }
 }
@@ -701,22 +737,10 @@ function Run-Look {
           $nativeBoxes[$entry[0]] = $ng.($entry[1])
           $todayBoxes[$entry[0]] = & ($entry[2]) $g
         }
-        # At 150% Chromium's rows are 0.36 CSS px (0.54 device px) taller each
-        # than Slint's (0.00 at 100% and 125%), so the rows below the first
-        # drift apart by up to 2.7 device px in their top and bottom edges.
-        # There only their left and right edges are compared, and what the
-        # drift is made of is checked directly below: every row's own
-        # height within a device pixel of today's.
-        $edgesFor = @{}
-        $driftExcused = @()
-        if ($pct -eq 150) {
-          for ($i = 1; $i -lt $HK_ROWS.Count; $i++) {
-            $rowName = $HK_ROWS[$i][0]
-            foreach ($key in @("row $rowName", "shortcut $rowName", "choice $rowName")) { $edgesFor[$key] = @(0, 2); $driftExcused += $key }
-          }
-        }
-        $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height $edgesFor
-        $report.look["boxesDriftExcused$pct"] = $driftExcused
+        # Every box on all four edges, at every scale: the button's
+        # 32 px floor (today's .hotkeys-bind min-height) makes the rows as
+        # tall as Chromium's at 150% too.
+        $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height
         $heights = [ordered]@{}
         foreach ($row in $HK_ROWS) {
           $nbx = ProofKit-Box $nativeBoxes["row $($row[0])"]; $tbx = ProofKit-Box $todayBoxes["row $($row[0])"]
@@ -744,8 +768,7 @@ function Run-Look {
   if ($rh) {
     foreach ($k in $rh.Keys) { $rhFacts["row '$k' is $($rh[$k]) device px taller than today's, at most 1.05"] = [bool]($null -ne $rh[$k] -and [math]::Abs([double]$rh[$k]) -le 1.05) }
   } else { $rhFacts["row heights were measured"] = $false }
-  $excusedKeys = @($report.look["boxesDriftExcused$pct"])
-  Check-All "hotkeys-row-heights-$pct" "Every row's own height within one device pixel of today's, at $pct%" $rhFacts "top and bottom edges not compared at $pct% (only left and right), because the rows' heights add up: $(if ($excusedKeys.Count) { $excusedKeys -join ', ' } else { 'none excused at this scale' })" "L"
+  Check-All "hotkeys-row-heights-$pct" "Every row's own height within one device pixel of today's, at $pct%" $rhFacts "every box is compared on all four edges at $pct%, with no excuse" "L"
   Note "boxes of today's page not compared at $pct%: $($HK_LEFT_OUT -join '; ')"
   Stop-Shell
 }
