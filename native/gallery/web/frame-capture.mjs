@@ -45,9 +45,6 @@
 //                                       (960 x 660), narrow (860 x 660);
 //   <out>/general/geometry.json         where the page's parts are, in CSS
 //                                       pixels, per scene.
-// A failure here is written to <out>/general/capture-failed.txt and does not
-// fail the capture of the frame and the other pages; the General look fails
-// on the missing pictures instead.
 //
 // With --your-data, also the Your data page in Midnight and Daylight, fed
 // the answers the native page's fixture engine gives, in each state the
@@ -285,10 +282,10 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
 
 // Throws unless the page is drawn at the size and scale asked for, so a
 // picture at the wrong size is never compared.
-async function checkDrawn() {
+async function checkDrawn(width = WIDTH, height = HEIGHT) {
   const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+  if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
+    throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
   }
 }
 
@@ -309,45 +306,31 @@ await capturePage("history", HISTORY, async (dir) => {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 });
 
-if (GENERAL) {
-  const dir = path.join(OUT, "general");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureGeneral(dir);
-  } catch (error) {
-    console.error(`today's General page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  } finally {
-    // Its compact and narrow scenes change the size; the pages after it are
-    // pictured at the size asked for.
-    await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
-  }
-}
+await capturePage("general", GENERAL, captureGeneral);
 
 async function captureGeneral(dir) {
   const states = JSON.parse(readFileSync(UPDATE_STATES, "utf8"));
   const generalGeometry = {};
-  for (const theme of ["midnight", "daylight"]) {
-    for (const scene of general.SCENES) {
-      const [width, height] = general.sizeOf(scene, WIDTH, HEIGHT);
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...general.scenarioFor(scene, states) };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
-      await general.stage(page, scene, width, height);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== width || drawn[2] !== height) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
+  try {
+    for (const theme of ["midnight", "daylight"]) {
+      for (const scene of general.SCENES) {
+        await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...general.scenarioFor(scene, states) });
+        // The scene's own size (compact and narrow are smaller), asked for
+        // after the reload, which puts the window's size back.
+        const [width, height] = general.sizeOf(scene, WIDTH, HEIGHT);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { ...METRICS, width, height });
+        await general.stage(page, scene, width, height);
+        await checkDrawn(width, height);
+        await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+        // With the scene's box count and today's boxes no native box pairs
+        // with, so general.ps1 -Look takes them from general-scenes.mjs too.
+        if (theme === "midnight") generalGeometry[scene] = { size: [width, height], expected: general.EXPECTED[scene], unpaired: general.UNPAIRED, ...(await general.geometry(page)) };
+        console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
       }
-      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
-      // With the scene's box count and today's boxes no native box pairs
-      // with, so general.ps1 -Look takes them from general-scenes.mjs too.
-      if (theme === "midnight") generalGeometry[scene] = { size: [width, height], expected: general.EXPECTED[scene], unpaired: general.UNPAIRED, ...(await general.geometry(page)) };
-      console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
     }
+  } finally {
+    // The window's own size again, for whatever runs after.
+    await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(generalGeometry, null, 2));
 }

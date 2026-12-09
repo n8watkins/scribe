@@ -14,6 +14,7 @@ export enum IconName {
     maximize,
     hard-drive, upload, file-json,
     git-branch, cloud-off,
+    rotate-ccw,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -81,6 +82,7 @@ export component Icon {
         : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
         : root.name == IconName.git-branch ? @image-url("icons/git-branch.svg")
         : root.name == IconName.cloud-off ? @image-url("icons/cloud-off.svg")
+        : root.name == IconName.rotate-ccw ? @image-url("icons/rotate-ccw.svg")
         : @image-url("icons/circle-check.svg");
     }
 }

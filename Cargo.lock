@@ -4300,6 +4300,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tiny_http",
+ "unicode-segmentation",
  "uuid",
  "windows 0.58.0",
  "windows-registry",
