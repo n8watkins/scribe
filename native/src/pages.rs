@@ -7,6 +7,7 @@
 //! and drops it when the page or the window closes.
 
 pub mod about;
+pub mod appearance;
 pub mod general;
 pub mod history;
 
@@ -19,6 +20,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
         Page::About => PageKind::About,
+        Page::Appearance => PageKind::Appearance,
         _ => PageKind::None,
     }
 }

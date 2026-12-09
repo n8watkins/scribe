@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // About (Stage 4).
   "arrow-up-right", "clipboard-copy", "clock", "sticky-note", "replace", "scroll-text",
+  // Appearance (Stage 4).
+  "maximize-2",
 ];
 
 mkdirSync(out, { recursive: true });

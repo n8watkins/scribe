@@ -269,6 +269,8 @@ export component ScribeWindow inherits Window {
                             kind: root.page-kind;
                             compact: root.height <= 660px;
                             narrow: root.width <= 880px;
+                            window-width: root.width;
+                            window-height: root.height;
                         }
                         // Where the search went, until the page can show the
                         // setting itself (Stage 4): said, not drawn.
