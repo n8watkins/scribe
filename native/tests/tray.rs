@@ -72,3 +72,26 @@ fn the_menu_items_reach_the_engine() {
     assert_eq!(host.exit_code(), Some(0));
     core.shutdown();
 }
+
+/// General's "Launch at startup" switch calls the function the tray's item
+/// calls (`settings_store::set_launch_at_startup`), so in a copy that is not
+/// the installed Scribe both meet the same refusal and neither changes the
+/// setting. No test copy is the installed one, so no registry is touched.
+#[test]
+fn generals_switch_and_the_tray_write_launch_at_startup_one_way() {
+    use scribe_core::settings_store;
+    use scribe_native::pages::general::engine::{CoreGeneral, GeneralEngine, Switch};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path());
+    assert!(!host.sign_in_allowed());
+    let core = engine::start(host.clone()).expect("the engine starts");
+    let general = CoreGeneral(core.clone());
+
+    let from_tray = settings_store::set_launch_at_startup(&core, true).unwrap_err();
+    let from_general = general.set(Switch::LaunchAtStartup, true).unwrap_err();
+    assert_eq!(from_general.code, from_tray.code);
+    assert_eq!(from_general.message, from_tray.message);
+    assert!(!general.settings().unwrap().launch_at_startup);
+    core.shutdown();
+}

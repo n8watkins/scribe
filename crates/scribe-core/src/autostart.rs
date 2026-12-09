@@ -264,13 +264,19 @@ mod windows_entry {
 
     /// Reads the `Run` value called `name` and Windows' switch for it.
     pub fn read(name: &str, exe: &str) -> Registration {
+        read_at(RUN, APPROVED, name, exe)
+    }
+
+    /// [`read`] with the two keys under `HKCU` given: the tests read a key
+    /// of their own, never the real `Run` key.
+    pub fn read_at(run: &str, approved: &str, name: &str, exe: &str) -> Registration {
         let approved = CURRENT_USER
-            .open(APPROVED)
+            .open(approved)
             .and_then(|key| key.get_value(name))
             .ok()
             .map(|value| value.to_vec());
         let command = CURRENT_USER
-            .open(RUN)
+            .open(run)
             .and_then(|key| key.get_string(name))
             .ok();
         classify(command.as_deref(), approved.as_deref(), exe, |path| {
@@ -349,12 +355,33 @@ fn read_registration(host: &dyn Host) -> Result<Registration, String> {
 /// a copied exe).
 #[cfg(windows)]
 fn installed_folder(host: &dyn Host) -> Option<String> {
+    installed_folder_of(host.flavor())
+}
+
+#[cfg(windows)]
+fn installed_folder_of(flavor: crate::host::Flavor) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let folder = exe.parent()?.display().to_string();
-    windows_entry::recorded_install_folders(host.flavor().product_name())
+    windows_entry::recorded_install_folders(flavor.product_name())
         .iter()
         .any(|recorded| same_folder(recorded, &folder))
         .then_some(folder)
+}
+
+/// Whether the running executable is the installed copy of `flavor`: its
+/// folder is one an installer recorded for the product (the rule
+/// [`reconcile_at_launch`] writes the entry by). A build folder, a copied
+/// exe and every system but Windows answer false. Reads the registry only.
+pub fn is_installed_copy(flavor: crate::host::Flavor) -> bool {
+    #[cfg(windows)]
+    {
+        installed_folder_of(flavor).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = flavor;
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -719,24 +746,31 @@ mod tests {
         assert!(host.calls().is_empty());
     }
 
-    /// Writes a throwaway entry and switch under a test name, reads them back
-    /// through the real registry read, and removes them.
+    /// Writes a throwaway entry and switch under a key of the test's own
+    /// (`HKCU\Software\ScribeTest\<pid>-core`, never the real `Run` key, which
+    /// Windows would act on at the next sign-in), reads them back through the
+    /// registry read, and removes the key.
     #[cfg(windows)]
     #[test]
     fn the_registry_read_sees_the_entry_and_windows_switch() {
         use windows_registry::{Type, CURRENT_USER};
 
-        let name = format!("ScribeAutostartTest-{}", std::process::id());
-        let run = CURRENT_USER.create(windows_entry::RUN).unwrap();
-        let approved = CURRENT_USER.create(windows_entry::APPROVED).unwrap();
-        run.set_string(&name, format!("{EXE} --minimized")).unwrap();
-        approved.set_bytes(&name, Type::Bytes, &OFF).unwrap();
+        let root = format!(r"Software\ScribeTest\{}-core", std::process::id());
+        let run_path = format!(r"{root}\Run");
+        let approved_path = format!(r"{root}\Approved");
+        let read = |name: &str| windows_entry::read_at(&run_path, &approved_path, name, EXE);
+        let name = "Scribe Test";
+        let run = CURRENT_USER.create(&run_path).unwrap();
+        let approved = CURRENT_USER.create(&approved_path).unwrap();
+        run.set_string(name, format!("{EXE} --minimized")).unwrap();
+        approved.set_bytes(name, Type::Bytes, &OFF).unwrap();
 
-        let both = windows_entry::read(&name, EXE);
-        let _ = run.remove_value(&name);
-        let switch_only = windows_entry::read(&name, EXE);
-        let _ = approved.remove_value(&name);
-        let neither = windows_entry::read(&name, EXE);
+        let both = read(name);
+        let _ = run.remove_value(name);
+        let switch_only = read(name);
+        let _ = approved.remove_value(name);
+        let neither = read(name);
+        let _ = CURRENT_USER.remove_tree(&root);
 
         assert_eq!(both, reg(Kind::Current, false));
         assert_eq!(switch_only, reg(Kind::Missing, false));

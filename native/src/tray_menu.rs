@@ -128,11 +128,12 @@ fn open(host: &NativeHost, route: Option<&str>) {
     }
 }
 
-/// Sets "Launch at startup" to what the user ticked, as the switch in
-/// Settings does; when that fails, the tick goes back to the stored value.
-/// Before the switch the native shell never writes the sign-in entry
-/// (`NativeHost::set_launch_at_login` refuses), so ticking it on always
-/// goes back; ticking it off stores "off" only where no entry needs removing.
+/// Sets "Launch at startup" to what the user ticked, through the function
+/// the General page's switch calls (`settings_store::set_launch_at_startup`);
+/// when that fails, the tick goes back to the stored value. Only the
+/// installed copy writes the sign-in entry (`host::sign_in_for_this_copy`);
+/// in any other copy `NativeHost::set_launch_at_login` refuses, so ticking
+/// it on goes back.
 fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHandle<()>> {
     let spawned = std::thread::Builder::new()
         .name("launch-at-startup".into())

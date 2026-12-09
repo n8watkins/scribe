@@ -20,7 +20,10 @@ use scribe_core::{
     paths::Paths,
     settings::AppSettings,
 };
+#[cfg(windows)]
+use scribe_desktop::autostart::Entry;
 use scribe_desktop::{
+    autostart::SignInEntry,
     hotkeys::{HotKey, HotkeyService},
     notify::Sender,
 };
@@ -78,9 +81,9 @@ impl WindowPort for NoWindow {
     fn quit(&self) {}
 }
 
-/// Why a stubbed call refuses, said the same way everywhere.
-const SIGN_IN_STUB: &str =
-    "The native shell does not read or write the sign-in entry before it replaces Scribe.";
+/// Why a copy that is not the installed Scribe refuses to write the sign-in
+/// entry, said the same way everywhere.
+pub const SIGN_IN_REFUSED: &str = "This copy of the native shell is not the installed Scribe, so it does not change the startup entry.";
 const HOTKEYS_OFF: &str =
     "Global hotkeys are off in this copy of the native shell (start it with --hotkeys).";
 
@@ -93,6 +96,9 @@ pub struct NativeHost {
     window: Box<dyn WindowPort>,
     /// None unless the shell was started with `--hotkeys`.
     hotkeys: Option<HotkeyService>,
+    /// The sign-in entry: refused unless [`NativeHost::with_sign_in`] gave
+    /// one ([`sign_in_for_this_copy`] in the shell).
+    sign_in: SignInEntry,
     /// The engine, for what reaches the shell from outside it (a hotkey, a
     /// second launch). Filled by `engine::start`.
     cell: CoreCell,
@@ -135,6 +141,7 @@ impl NativeHost {
             state,
             window,
             hotkeys,
+            sign_in: SignInEntry::refused(SIGN_IN_REFUSED),
             cell,
             exit_code: AtomicI32::new(0),
             exit_asked: AtomicBool::new(false),
@@ -185,18 +192,43 @@ impl NativeHost {
         Sender::new(&format!("{}.native", self.flavor.identifier()), false)
     }
 
-    /// Stub: whether the system starts this app at sign-in. Always "no"
-    /// before the switch: the entry named after this flavor belongs to the
-    /// installed Scribe, and reporting it as this copy's would be wrong.
-    fn launch_at_login_stub(&self) -> Result<bool, String> {
-        Ok(false)
+    /// The host with `sign_in` as its sign-in entry, in place of the refused
+    /// one every host starts with.
+    pub fn with_sign_in(mut self, sign_in: SignInEntry) -> Self {
+        self.sign_in = sign_in;
+        self
     }
 
-    /// Stub: writing or removing the sign-in entry. Refused before the
-    /// switch: it would point the installed Scribe's entry at this copy.
-    fn set_launch_at_login_stub(&self, _enabled: bool) -> Result<(), String> {
-        Err(SIGN_IN_STUB.to_string())
+    /// Whether this copy may read and write its sign-in entry (it is the
+    /// installed Scribe).
+    pub fn sign_in_allowed(&self) -> bool {
+        self.sign_in.is_allowed()
     }
+}
+
+/// The sign-in entry this copy may keep: on Windows, when this exe is the
+/// installed copy of its flavor (an installer recorded its folder, the rule
+/// `autostart::reconcile_at_launch` writes by), the real `Run` value named
+/// after the product, the one the Tauri app writes, starting this exe with
+/// the sign-in flag. Anywhere else (a build folder, a copied exe, a CI
+/// runner's artifact, every other system) a refused one, so a test copy
+/// never points the installed Scribe's entry at itself.
+pub fn sign_in_for_this_copy(flavor: Flavor) -> SignInEntry {
+    #[cfg(windows)]
+    if scribe_core::autostart::is_installed_copy(flavor) {
+        let entry = Entry::for_this_app(
+            flavor.product_name(),
+            &[scribe_core::autostart::SIGN_IN_FLAG],
+        );
+        match entry {
+            Ok(entry) => {
+                return SignInEntry::new(entry, scribe_desktop::autostart::UserRunKeys::system());
+            }
+            Err(error) => log::warn!("This copy's path could not be read. {error}"),
+        }
+    }
+    let _ = flavor;
+    SignInEntry::refused(SIGN_IN_REFUSED)
 }
 
 impl Host for NativeHost {
@@ -292,12 +324,22 @@ impl Host for NativeHost {
             .is_some_and(|service| service.is_registered(shortcut))
     }
 
+    /// Real in the installed copy: whether the entry starts this exe and
+    /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {
-        self.launch_at_login_stub()
+        self.sign_in.is_enabled().map_err(|error| error.to_string())
     }
 
+    /// Real in the installed copy: writes this exe's entry, or removes it
+    /// when it starts this exe (another program's is left alone). Any other
+    /// copy refuses with [`SIGN_IN_REFUSED`].
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
-        self.set_launch_at_login_stub(enabled)
+        let result = if enabled {
+            self.sign_in.enable()
+        } else {
+            self.sign_in.disable()
+        };
+        result.map_err(|error| error.to_string())
     }
 }
 
@@ -368,18 +410,67 @@ mod tests {
         assert_eq!(host.exit_code(), Some(0));
     }
 
+    /// A host is given no sign-in entry unless the shell hands it one, and
+    /// a copy that is not the installed Scribe (every test, every build
+    /// folder, every system but an installed Windows copy) gets a refused one.
     #[test]
-    fn the_sign_in_entry_is_never_written_before_the_switch() {
-        let host = host();
+    fn a_copy_that_is_not_installed_never_writes_the_sign_in_entry() {
+        let built = sign_in_for_this_copy(Flavor::Stable);
+        assert!(!built.is_allowed());
+        for host in [host(), host().with_sign_in(built)] {
+            assert!(!host.sign_in_allowed());
+            assert_eq!(host.launch_at_login(), Ok(false));
+            assert_eq!(
+                host.set_launch_at_login(true),
+                Err(SIGN_IN_REFUSED.to_string())
+            );
+            assert_eq!(
+                host.set_launch_at_login(false),
+                Err(SIGN_IN_REFUSED.to_string())
+            );
+            assert_eq!(host.launch_at_login(), Ok(false));
+        }
+    }
+
+    /// The installed copy's host reads and writes the entry the Tauri app
+    /// wrote (here a fake registry, never the real one): turning it on over
+    /// the Tauri app's entry leaves one value, pointing at this exe, quoted
+    /// for the spaces in its path; turning it off removes it.
+    #[test]
+    fn the_installed_copys_host_keeps_the_tauri_apps_entry() {
+        use scribe_desktop::autostart::{Entry, MemoryRunKeys, SignInEntry};
+
+        let keys = MemoryRunKeys::with_startup_list();
+        let tauri = r"C:\Users\A User\AppData\Local\Scribe\Scribe.exe --minimized";
+        keys.put_command("Scribe", tauri);
+        let exe = r"C:\Program Files\Scribe\scribe-native.exe";
+        let host = host().with_sign_in(SignInEntry::new(
+            Entry::new(
+                Flavor::Stable.product_name(),
+                exe,
+                &[scribe_core::autostart::SIGN_IN_FLAG],
+            ),
+            keys.clone(),
+        ));
+        assert!(host.sign_in_allowed());
+        // Another program's entry is not this copy's, and "off" leaves it.
         assert_eq!(host.launch_at_login(), Ok(false));
+        assert_eq!(host.set_launch_at_login(false), Ok(()));
         assert_eq!(
-            host.set_launch_at_login(true),
-            Err(SIGN_IN_STUB.to_string())
+            keys.commands().get("Scribe").map(String::as_str),
+            Some(tauri)
         );
+
+        assert_eq!(host.set_launch_at_login(true), Ok(()));
+        assert_eq!(keys.commands().len(), 1);
         assert_eq!(
-            host.set_launch_at_login(false),
-            Err(SIGN_IN_STUB.to_string())
+            keys.commands()["Scribe"],
+            r#""C:\Program Files\Scribe\scribe-native.exe" --minimized"#
         );
+        assert_eq!(host.launch_at_login(), Ok(true));
+
+        assert_eq!(host.set_launch_at_login(false), Ok(()));
+        assert!(keys.commands().is_empty());
         assert_eq!(host.launch_at_login(), Ok(false));
     }
 

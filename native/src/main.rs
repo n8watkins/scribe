@@ -19,7 +19,7 @@ use scribe_native::{
     args::{self, Args},
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
-    host::{APP_VERSION, NativeHost, WindowPort, built_flavor},
+    host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
     instance_identifier, pill_window,
     proof::ProofScreen,
     shutdown::EngineShutdown,
@@ -122,8 +122,10 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         Screen::Main(window) => Box::new(window.port()),
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
+    // The sign-in entry is this copy's to keep only when it is the
+    // installed Scribe; any other copy gets a refused one.
     let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
-        Ok(host) => Arc::new(host),
+        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor))),
         Err(error) => {
             log::error!("The host could not start: {error}");
             return 1;
@@ -183,7 +185,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     }
 
     // Started by a sign-in entry: wait out of sight, as the Tauri app does.
-    // (This shell writes no such entry; the flag is honored for parity.)
+    // (Only the installed copy writes that entry, `host::sign_in_for_this_copy`.)
     if autostart::launched_at_sign_in(&args.rest) {
         log::info!("Started at sign-in; the window stays hidden");
     } else if let Err(error) = match &screen {
