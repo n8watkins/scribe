@@ -22,11 +22,11 @@
 //! - they disagree, or the detector can't run: transcribe, then type the
 //!   text unless it is only the speech model's known words for silence
 //!   ([`is_silence_phrase`]); if it is, "Nothing heard" and the audio kept.
-//!   When the detector heard a voice the gate missed (quiet speech), only
-//!   the classic silence phrases ("you", "Thank you.", "Thanks for
-//!   watching!") are held back; when the gate passed and the detector heard
-//!   no voice (a click, noise), hesitation sounds the model writes for noise
-//!   ("Oh.", "Uh.", "Okay.") are held back too.
+//!   When the detector heard a voice the gate missed (quiet speech), or
+//!   couldn't run, only the classic silence phrases ("you", "Thank you.",
+//!   "Thanks for watching!") are held back; when the gate passed and the
+//!   detector heard no voice (a click, noise), hesitation sounds the model
+//!   writes for noise ("Oh.", "Uh.", "Okay.") are held back too.
 //!
 //! So nothing the old gate let through is skipped untranscribed, quiet
 //! speech the old gate missed is now transcribed, and a key click alone
@@ -53,10 +53,14 @@ pub enum Verdict {
     /// The detector heard a voice the loudness gate missed (quiet speech):
     /// transcribe, but don't type the classic silence phrases.
     QuietVoice,
-    /// The gate passed but the detector heard no voice, or couldn't run (a
-    /// click, noise): transcribe, but don't type the model's words for
-    /// silence or noise.
+    /// The gate passed but the detector heard no voice (a click, noise):
+    /// transcribe, but don't type the model's words for silence or noise.
     NoVoiceHeard,
+    /// The gate passed and the detector couldn't run (not bundled, failed,
+    /// too slow): transcribe, and hold back only the classic silence
+    /// phrases. Short words like "Okay." or "So" are typed, as they were
+    /// before the detector existed: without it nothing says they were noise.
+    Unchecked,
 }
 
 impl Verdict {
@@ -67,10 +71,12 @@ impl Verdict {
             (Some(true), true) => Verdict::Speech,
             (Some(false), false) => Verdict::NoSpeech,
             // Without the detector, the old gate alone decides what to skip,
-            // as before; what it passes is checked for silence words.
+            // as before; what it passes is checked for the classic silence
+            // phrases only.
             (None, false) => Verdict::NoSpeech,
+            (None, true) => Verdict::Unchecked,
             (Some(true), false) => Verdict::QuietVoice,
-            (Some(false) | None, true) => Verdict::NoVoiceHeard,
+            (Some(false), true) => Verdict::NoVoiceHeard,
         }
     }
 
@@ -79,7 +85,7 @@ impl Verdict {
     pub fn holds_back(self, text: &str) -> bool {
         match self {
             Verdict::Speech | Verdict::NoSpeech => false,
-            Verdict::QuietVoice => is_silence_phrase(text, false),
+            Verdict::QuietVoice | Verdict::Unchecked => is_silence_phrase(text, false),
             Verdict::NoVoiceHeard => is_silence_phrase(text, true),
         }
     }
@@ -169,33 +175,66 @@ impl VoiceDetector for SileroVad {
     }
 }
 
+/// Runs `command` to the end, or kills it after `timeout`. Its output is read
+/// on its own threads while it runs: a pipe holds only a few KB (about 4 KB on
+/// Windows), so a tool that prints more than that before exiting (a long
+/// dictation's segment lines) would otherwise block on a full pipe until the
+/// time limit killed it.
 fn run_with_timeout(
     mut command: Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    use std::process::Stdio;
+    use std::{io::Read, process::Stdio};
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("could not start the voice detector: {error}"))?;
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> Option<std::thread::JoinHandle<Vec<u8>>> {
+        let mut pipe = pipe?;
+        std::thread::Builder::new()
+            .name("scribe-vad-output".to_string())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                bytes
+            })
+            .ok()
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let collect = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        reader
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    };
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
+                // The readers are not waited for: a process the tool started
+                // could still hold the pipes open. They end when it does.
+                drop((stdout, stderr));
                 return Err(format!("the voice detector took longer than {timeout:?}"));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(error) => return Err(format!("the voice detector: {error}")),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop((stdout, stderr));
+                return Err(format!("the voice detector: {error}"));
+            }
         }
-    }
-    child
-        .wait_with_output()
-        .map_err(|error| format!("the voice detector's output: {error}"))
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: collect(stdout),
+        stderr: collect(stderr),
+    })
 }
 
 /// The total length of the speech segments the tool printed, as
@@ -296,8 +335,122 @@ mod tests {
             Verdict::QuietVoice
         );
         // No detector: the gate decides what to skip, as before.
-        assert_eq!(Verdict::from_signals(None, true), Verdict::NoVoiceHeard);
+        assert_eq!(Verdict::from_signals(None, true), Verdict::Unchecked);
         assert_eq!(Verdict::from_signals(None, false), Verdict::NoSpeech);
+    }
+
+    /// Without the detector nothing says a short word was noise, so only
+    /// the classic silence phrases are held back; "Okay." and "So" are typed.
+    #[test]
+    fn without_the_detector_only_classic_silence_phrases_are_held_back() {
+        let verdict = Verdict::from_signals(None, true);
+        for text in ["you", "Thank you.", "Thanks for watching!", "♪♪"] {
+            assert!(verdict.holds_back(text), "{text:?}");
+        }
+        for text in [
+            "Okay.",
+            "So",
+            "Thanks.",
+            "Bye.",
+            "Oh.",
+            "Um.",
+            "Hello there.",
+        ] {
+            assert!(!verdict.holds_back(text), "{text:?}");
+        }
+    }
+
+    /// A stand-in tool that prints `bytes` of output and exits.
+    fn printing_tool(dir: &Path, bytes: usize) -> Command {
+        let line = "Speech segment 0: start = 1.00, end = 2.00\n";
+        let mut text = String::from("Detected many speech segments:\n");
+        while text.len() < bytes {
+            text.push_str(line);
+        }
+        let file = dir.join("output.txt");
+        std::fs::write(&file, &text).unwrap();
+        if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.arg("/C").arg("type").arg(&file);
+            command
+        } else {
+            let mut command = Command::new("cat");
+            command.arg(&file);
+            command
+        }
+    }
+
+    /// A long dictation prints a line per speech segment: far more than a
+    /// pipe holds. The output is read while the tool runs, so it finishes.
+    #[test]
+    fn a_tool_that_prints_far_more_than_a_pipe_holds_finishes_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let output = run_with_timeout(
+            printing_tool(dir.path(), 512 * 1024),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.len() >= 512 * 1024);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let speech = parse_segments(&String::from_utf8_lossy(&output.stdout)).unwrap();
+        // Over 12,000 segments of 10 ms each: every line was read.
+        assert!(speech > Duration::from_secs(120), "{speech:?}");
+    }
+
+    /// A tool that runs past the limit is killed and counts as not run: it
+    /// never gets to finish its work.
+    #[test]
+    fn a_tool_that_runs_too_long_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("finished");
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.arg("/C").arg(format!(
+                "ping -n 4 127.0.0.1 >nul & echo done> \"{}\"",
+                marker.display()
+            ));
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("sleep 3; echo done > '{}'", marker.display()));
+            command
+        };
+        command.current_dir(dir.path());
+        let started = Instant::now();
+        let error = run_with_timeout(command, Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("took longer than"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "returned at the limit, not when the tool ended ({:?})",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!marker.exists(), "the tool was killed before it finished");
+    }
+
+    #[test]
+    fn a_tool_that_cannot_start_or_fails_is_an_error() {
+        let error = run_with_timeout(
+            Command::new("scribe-no-such-voice-tool"),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(error.contains("could not start"), "{error}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let vad = SileroVad::new(
+            if cfg!(windows) {
+                PathBuf::from("cmd")
+            } else {
+                PathBuf::from("false")
+            },
+            dir.path().join("model.bin"),
+        );
+        assert!(vad.speech(&dir.path().join("a.wav")).is_err());
     }
 
     #[test]
