@@ -52,8 +52,8 @@ thread_local! {
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
-/// The seam of the headless tests: where the next press or move
-/// the pill handles took place the pill handles (physical screen pixels).
+/// The seam of the headless tests: says where the next press or move the
+/// pill handles took place (physical screen pixels).
 #[cfg(not(windows))]
 pub fn set_pointer(at: (i32, i32)) {
     POINTER.with(|p| p.set(at));
@@ -249,13 +249,13 @@ impl Controller {
         self.model.view()
     }
 
-    /// Whether the window is on screen.
     /// Where the pill's top left corner is, in physical screen pixels.
     pub fn position(&self) -> (i32, i32) {
         let bounds = self.bounds();
         (bounds.x, bounds.y)
     }
 
+    /// Whether the window is on screen.
     pub fn shown(&self) -> bool {
         self.shown
     }
