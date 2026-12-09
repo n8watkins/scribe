@@ -11,7 +11,7 @@ import {
   useUpdateSnapshot,
 } from "./lib/updates";
 import { deriveCustomThemeVars } from "./lib/customTheme";
-import { transcribedAnywayMessage } from "./lib/nothingHeard";
+import { stackToasts, transcribedAnywayMessage } from "./lib/nothingHeard";
 import { Download, Eraser, Mic, Minus, Square, X } from "lucide-react";
 import {
   cancelRecording,
@@ -299,18 +299,7 @@ function App() {
 
   const pushToast = useCallback((notice: Omit<ToastNotice, "id">) => {
     const id = (toastIdRef.current += 1);
-    setToasts((prev) =>
-      [
-        // A newer notice with the same action replaces the older one: the
-        // action works on the latest thing ("Transcribe anyway" on the last
-        // recording), so two buttons would do the same.
-        ...prev.filter(
-          (existing) =>
-            !notice.action || existing.action?.label !== notice.action.label,
-        ),
-        { ...notice, id },
-      ].slice(-MAX_TOASTS),
-    );
+    setToasts((prev) => stackToasts(prev, { ...notice, id }, MAX_TOASTS));
     // A notice with a button stays until it is used or dismissed: five
     // seconds is too short to reach it, by mouse or by keyboard.
     if (notice.action) {

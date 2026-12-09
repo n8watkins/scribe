@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
   Cloud,
@@ -63,26 +64,54 @@ function localDayBound(date: string, dayOffset: number): string | undefined {
 
 /// The last recording that ended "Nothing heard": Scribe keeps its audio, so a
 /// quiet word judged "nothing" can still be transcribed. The text is kept as
-/// a dictation's is: in History when it is on, else for Paste last only.
+/// a dictation's is: in History when it is on, else for Paste last only. A
+/// note's recording shows in Notes (`notes`), a dictation's in History. It
+/// reloads on every dictation that ends or "Nothing heard", since with
+/// History off nothing on the page changes then.
 export function NothingHeardRow({
   historyEnabled,
+  notes,
   onTranscribed,
   refreshKey,
 }: {
   historyEnabled: boolean;
+  notes: boolean;
   onTranscribed: () => void;
   refreshKey: number;
 }) {
   const [kept, setKept] = useState<NothingHeardRecording | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [heard, setHeard] = useState(0);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const reload = () => setHeard((count) => count + 1);
+    for (const name of ["scribe:dictation-empty", "scribe:dictation-transcribed"]) {
+      void Promise.resolve()
+        .then(() => listen(name, reload))
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
+  }, []);
 
   useEffect(() => {
     let current = true;
     nothingHeardRecording()
       .then((recording) => {
         if (current) {
-          setKept(recording);
+          setKept(recording && recording.isNote === notes ? recording : null);
         }
       })
       .catch(() => {
@@ -93,7 +122,7 @@ export function NothingHeardRow({
     return () => {
       current = false;
     };
-  }, [refreshKey, notice]);
+  }, [refreshKey, notice, heard, notes]);
 
   if (!kept && !notice) {
     return null;
@@ -624,13 +653,12 @@ export function HistoryView({
             {syncNotice}
           </p>
         ) : null}
-        {!notesOnly ? (
-          <NothingHeardRow
-            historyEnabled={settings.historyEnabled}
-            onTranscribed={() => void loadHistory(0)}
-            refreshKey={total}
-          />
-        ) : null}
+        <NothingHeardRow
+          historyEnabled={settings.historyEnabled}
+          notes={notesOnly}
+          onTranscribed={() => void loadHistory(0)}
+          refreshKey={total}
+        />
       </article>
 
       <article className="panel-card span-2">

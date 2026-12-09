@@ -270,6 +270,21 @@ describe("App and the kept \"Nothing heard\" recording", () => {
     expect(screen.getByText("Saved to History: “a quiet word”")).toBeInTheDocument();
   });
 
+  it("is not pushed out by later notices", async () => {
+    await renderApp();
+    await nothingHeard(true);
+    for (const message of ["First later notice.", "Second later notice."]) {
+      await act(async () => {
+        mocks.handlers.get("scribe:microphone-off")?.({
+          payload: { reason: "blocked", message },
+        });
+      });
+    }
+    expect(transcribeButtons()).toHaveLength(1);
+    expect(screen.getByText("Second later notice.")).toBeInTheDocument();
+    expect(screen.queryByText("First later notice.")).toBeNull();
+  });
+
   it("a newer kept recording replaces the older notice: one button", async () => {
     await renderApp();
     await nothingHeard(true);

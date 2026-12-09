@@ -2,9 +2,17 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { nothingHeardRecordingMock, transcribeNothingHeardMock } = vi.hoisted(() => ({
+const { nothingHeardRecordingMock, transcribeNothingHeardMock, handlers } = vi.hoisted(() => ({
   nothingHeardRecordingMock: vi.fn(),
   transcribeNothingHeardMock: vi.fn(),
+  handlers: new Map<string, () => void>(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((name: string, handler: () => void) => {
+    handlers.set(name, handler);
+    return Promise.resolve(() => handlers.delete(name));
+  }),
 }));
 
 vi.mock("../backend", async (importOriginal) => {
@@ -35,10 +43,11 @@ function result(text: string, isNote = false) {
   };
 }
 
-async function renderRow(historyEnabled = true, onTranscribed = vi.fn()) {
+async function renderRow(historyEnabled = true, onTranscribed = vi.fn(), notes = false) {
   render(
     <NothingHeardRow
       historyEnabled={historyEnabled}
+      notes={notes}
       onTranscribed={onTranscribed}
       refreshKey={0}
     />,
@@ -50,11 +59,46 @@ async function renderRow(historyEnabled = true, onTranscribed = vi.fn()) {
 beforeEach(() => {
   nothingHeardRecordingMock.mockReset();
   transcribeNothingHeardMock.mockReset();
+  handlers.clear();
 });
 
 afterEach(cleanup);
 
 describe("NothingHeardRow", () => {
+  it("appears when a recording is kept later, with nothing else on the page changing", async () => {
+    nothingHeardRecordingMock.mockResolvedValue(null);
+    await renderRow(false);
+    expect(screen.queryByRole("button", { name: "Transcribe anyway" })).toBeNull();
+
+    nothingHeardRecordingMock.mockResolvedValue(kept);
+    await act(async () => {
+      handlers.get("scribe:dictation-empty")?.();
+    });
+    expect(screen.getByRole("button", { name: "Transcribe anyway" })).toBeInTheDocument();
+
+    // The next dictation ended and the recording kept for this run went.
+    nothingHeardRecordingMock.mockResolvedValue(null);
+    await act(async () => {
+      handlers.get("scribe:dictation-transcribed")?.();
+    });
+    expect(screen.queryByRole("button", { name: "Transcribe anyway" })).toBeNull();
+  });
+
+  it("shows a note's recording in Notes, and a dictation's in History", async () => {
+    nothingHeardRecordingMock.mockResolvedValue({ ...kept, isNote: true });
+    await renderRow(true, vi.fn(), false);
+    expect(screen.queryByRole("button", { name: "Transcribe anyway" })).toBeNull();
+    cleanup();
+
+    await renderRow(true, vi.fn(), true);
+    expect(screen.getByRole("button", { name: "Transcribe anyway" })).toBeInTheDocument();
+    cleanup();
+
+    nothingHeardRecordingMock.mockResolvedValue(kept);
+    await renderRow(true, vi.fn(), true);
+    expect(screen.queryByRole("button", { name: "Transcribe anyway" })).toBeNull();
+  });
+
   it("shows nothing when no recording is kept", async () => {
     nothingHeardRecordingMock.mockResolvedValue(null);
     await renderRow();
