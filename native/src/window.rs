@@ -57,8 +57,18 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    hotkeys::{
+        HotkeysController, WeakHotkeys,
+        engine::{CoreHotkeys, HotkeysEngine},
+        fixtures::FixtureHotkeys,
+    },
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
+    },
+    words::{
+        WeakWords, WordsController,
+        engine::{CoreWords, WordsEngine},
+        fixtures::FixtureWords,
     },
     your_data::{
         WeakYourData, YourDataController,
@@ -92,6 +102,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `general-flip <setting key> on|off`; for the Appearance page
 /// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
+/// Hotkeys page `hotkeys-fail <message>` (its next command fails),
+/// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
+/// `hotkeys-local-ai on|off` (Transform selection registered); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
@@ -110,6 +123,12 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Words engine ([`FixtureWords`]) writes each command
+/// it hears. Its requests are `words <…>` (`pages::words::proof_request`).
+pub const WORDS_CALLS_FILE: &str = "words-calls.txt";
+/// Where a proof run's Hotkeys engine ([`FixtureHotkeys`]) writes each
+/// command it hears; it never registers a hotkey.
+pub const HOTKEYS_CALLS_FILE: &str = "hotkeys-calls.txt";
 /// Where a proof run's Dictation page engine ([`FixtureDictation`]) writes
 /// each command it hears; its requests are `dictation-page …`
 /// (`pages::dictation_page::fixtures::request`).
@@ -426,12 +445,30 @@ struct Inner {
     dictation_page_fixture: RefCell<Option<Arc<FixtureDictation>>>,
     /// A proof run's General fixture, for its requests.
     general_fixture: RefCell<Option<Arc<FixtureGeneral>>>,
+    /// The Words page's controller while the page is open (`pages::words`),
+    /// and the same for the engine's events.
+    words: RefCell<Option<WordsController>>,
+    words_events: Arc<Mutex<Option<WeakWords>>>,
+    /// An engine a test gives the Words page instead of the real one.
+    words_source: RefCell<Option<Arc<dyn WordsEngine>>>,
+    /// A proof run's Words engine, which its requests drive; kept while the
+    /// page is closed, so a scene stays chosen.
+    words_fixture: RefCell<Option<Arc<FixtureWords>>>,
+    /// The window's one Words engine thread, which every opening of the page
+    /// shares (so an earlier opening's saves land first), and a save refused
+    /// after its page closed, for the next opening.
+    words_worker: pages::words::WordsWorker,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same four for the Hotkeys page (`pages::hotkeys`).
+    hotkeys: RefCell<Option<HotkeysController>>,
+    hotkeys_events: Arc<Mutex<Option<WeakHotkeys>>>,
+    hotkeys_source: RefCell<Option<Arc<dyn HotkeysEngine>>>,
+    hotkeys_fixture: RefCell<Option<Arc<FixtureHotkeys>>>,
     /// The same three for the Your data page (`pages::your_data`), and a
     /// proof run's fixture engine for it, which its requests drive.
     your_data: RefCell<Option<YourDataController>>,
@@ -506,10 +543,19 @@ impl MainWindow {
             dictation_page_source: RefCell::new(None),
             dictation_page_fixture: RefCell::new(None),
             general_fixture: RefCell::new(None),
+            words: RefCell::new(None),
+            words_events: Arc::default(),
+            words_source: RefCell::new(None),
+            words_fixture: RefCell::new(None),
+            words_worker: Default::default(),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            hotkeys: RefCell::new(None),
+            hotkeys_events: Arc::default(),
+            hotkeys_source: RefCell::new(None),
+            hotkeys_fixture: RefCell::new(None),
             your_data: RefCell::new(None),
             your_data_events: Arc::default(),
             your_data_source: RefCell::new(None),
@@ -547,6 +593,18 @@ impl MainWindow {
                 page.on_event(event);
             }
         });
+        // So does Words.
+        let words = inner.words_events.clone();
+        state.on_event(move |event| {
+            let open = words
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakWords::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
         // So does Appearance.
         let appearance = inner.appearance_events.clone();
         state.on_event(move |event| {
@@ -555,6 +613,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Hotkeys.
+        let hotkeys = inner.hotkeys_events.clone();
+        state.on_event(move |event| {
+            let open = hotkeys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakHotkeys::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -786,6 +856,17 @@ impl MainWindow {
         self.inner.general.borrow().clone()
     }
 
+    /// The Words page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_words(&self, engine: Arc<dyn WordsEngine>) {
+        *self.inner.words_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Words page's controller while the page is open.
+    pub fn words(&self) -> Option<WordsController> {
+        self.inner.words.borrow().clone()
+    }
+
     /// The Appearance page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
@@ -806,6 +887,17 @@ impl MainWindow {
     /// The Microphone page's controller while the page is open.
     pub fn microphone(&self) -> Option<MicrophoneController> {
         self.inner.microphone.borrow().clone()
+    }
+
+    /// The Hotkeys page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_hotkeys(&self, engine: Arc<dyn HotkeysEngine>) {
+        *self.inner.hotkeys_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Hotkeys page's controller while the page is open.
+    pub fn hotkeys(&self) -> Option<HotkeysController> {
+        self.inner.hotkeys.borrow().clone()
     }
 
     /// The Dictation page runs on `engine` from its next opening on (a
@@ -900,6 +992,10 @@ impl Inner {
         if let Some(screens) = self.updates.borrow().as_ref() {
             screens.focus_check();
         }
+        // Words reads replacements.txt again, as today's page does on focus.
+        if let Some(words) = self.words.borrow().as_ref() {
+            words.refresh_replacements();
+        }
     }
 
     /// The window came to the front: "Launch at startup" follows a change
@@ -923,8 +1019,10 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         self.sync_microphone(ui);
         let wanted = self.page.get() == Page::History;
@@ -1018,6 +1116,55 @@ impl Inner {
         }
     }
 
+    /// The same for Hotkeys. Dropping it while a row records registers the
+    /// hotkeys again (`pages::hotkeys`).
+    fn sync_hotkeys(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Hotkeys;
+        let open = self.hotkeys.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.hotkeys_engine() else {
+                log::warn!("The Hotkeys page has no engine yet");
+                return;
+            };
+            let controller = HotkeysController::new(engine);
+            pages::hotkeys::show::bind(ui, &controller);
+            *self
+                .hotkeys_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.hotkeys.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_hotkeys();
+        }
+    }
+
+    fn drop_hotkeys(&self) {
+        self.hotkeys.borrow_mut().take();
+        *self
+            .hotkeys_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Hotkeys page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn hotkeys_engine(&self) -> Option<Arc<dyn HotkeysEngine>> {
+        if let Some(engine) = self.hotkeys_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = Arc::new(FixtureHotkeys::new(Some(
+                requests.with_file_name(HOTKEYS_CALLS_FILE),
+            )));
+            *self.hotkeys_fixture.borrow_mut() = Some(fixture.clone());
+            *self.hotkeys_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreHotkeys(self.core()?)))
+    }
+
     /// The same for Your data.
     fn sync_your_data(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::YourData;
@@ -1043,10 +1190,46 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
+        self.drop_hotkeys();
         self.drop_your_data();
         self.drop_microphone();
+    }
+
+    /// The same for Words: built when it opens, dropped when it closes,
+    /// with what was typed and not saved saved then.
+    fn sync_words(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Words;
+        let open = self.words.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.words_engine() else {
+                log::warn!("The Words page has no engine yet");
+                return;
+            };
+            let controller = WordsController::keeping(engine, self.words_worker.clone());
+            pages::words::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .words_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.words.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_words();
+        }
+    }
+
+    fn drop_words(&self) {
+        let controller = self.words.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.close();
+        }
+        *self
+            .words_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn drop_appearance(&self) {
@@ -1055,6 +1238,34 @@ impl Inner {
             .appearance_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Words page runs on: a test's engine, a proof run's fixture
+    /// (made once, kept while the page is closed), or the real engine once
+    /// it runs.
+    fn words_engine(&self) -> Option<Arc<dyn WordsEngine>> {
+        if let Some(engine) = self.words_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.words_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreWords(self.core()?)))
+    }
+
+    /// A proof run's Words engine, made on first use.
+    fn words_fixture(&self) -> Option<Arc<FixtureWords>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.words_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureWords::new(Some(
+                        requests.with_file_name(WORDS_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_your_data(&self) {
@@ -1994,6 +2205,17 @@ impl Inner {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
                 },
+                ("hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai", words) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.hotkeys_engine();
+                    if let Some(fixture) = self.hotkeys_fixture.borrow().as_ref() {
+                        match verb {
+                            "hotkeys-fail" => fixture.fail_next(&words.join(" ")),
+                            "hotkeys-refuse" => fixture.refuse(&words.join(" ")),
+                            _ => fixture.set_local_ai(words.first() == Some(&"on")),
+                        }
+                    }
+                }
                 ("appearance-custom", [background, surface, accent, text, muted]) => {
                     // The fixture is made here if the page has not opened.
                     let _ = self.appearance_engine();
@@ -2034,6 +2256,26 @@ impl Inner {
                             if let Some(ui) = self.window.borrow().as_ref() {
                                 self.sync_pages(ui);
                             }
+                        }
+                    }
+                }
+                // The Words page's fixture (`pages::words::proof_request`);
+                // a scene opens the page afresh on it.
+                ("words", args) => {
+                    let Some(fixture) = self.words_fixture() else {
+                        continue;
+                    };
+                    let page = self.words.borrow().clone();
+                    if let Some(scene) = pages::words::proof_request(&fixture, page.as_ref(), args)
+                    {
+                        if page.is_some() {
+                            self.drop_words();
+                            if let Some(ui) = self.window.borrow().as_ref() {
+                                self.sync_pages(ui);
+                            }
+                        }
+                        if let Some(page) = self.words.borrow().as_ref() {
+                            page.stage(&scene);
                         }
                     }
                 }
@@ -2194,14 +2436,19 @@ fn watch_window_events(ui: &ScribeWindow) {
     let weak = ui.as_weak();
     let mut modifiers = ModifiersState::empty();
     ui.window().on_winit_window_event(move |_, event| {
+        // The Hotkeys page names keys by their place and ends a recording
+        // on a press elsewhere.
+        pages::hotkeys::show::observe(event);
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| {
                 inner.focus_check();
                 inner.follow_startup_switch();
             }),
+            // While the Hotkeys page records, Ctrl+K is a key to record.
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
+                    && !pages::hotkeys::show::recording()
                     && modifiers.control_key()
                     && !modifiers.alt_key()
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("k") || c == "\u{b}") =>
