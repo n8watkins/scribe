@@ -59,7 +59,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | First run | web UI only | Same | Not started | No wizard; Home prompts "Download a model" (`SETTINGS-MAP.md`). |
 | History page (tabs, search, date filter, sort, expand, combine, row actions, clip playback) | web UI only | Same | Built (Stage 4, the pathfinder) | `views/pages.tsx` (`HistoryPage`), `views/History.tsx`, `components/transcript.tsx`, `views/history.css`; Slint `native/ui/pages/history.slint`, `native/src/pages/history*` on the real engine (`CoreHistory`), proven on the fixture engine (`docs/NATIVE-PHASE3.md`, "Stage 4, History"; every behavior and how it compares is in "History, behavior by behavior" below). Today's page has no in-app editor (editing is "Open in external editor") and no date grouping. Slint differences: "Sync to GitHub" on the Notes tab is left out until the shell's GitHub credential is its own (`native/README.md`, "Known gaps"); clips play through the shell's own player on the engine's sound library (the engine plays only its cues); the date fields take the arrow keys, Delete and the calendar, not typed digits; the combine preview keeps the keyboard inside it; dates are always the en-US form. |
 | Transcribe a file page | web UI only | Same | Not started | `views/Transcribe.tsx`. |
-| Dictation page (recording, silence, live, GPU) | web UI only | Differs | Not started | `views/Audio.tsx`; GPU section is meaningful on Windows only. |
+| Dictation page (after you dictate, floating pill) | web UI only | Differs | Built (Stage 4, one pass) | `views/pages.tsx` (`DictationPage`), `components/OutputSettings.tsx` (`OutputSettingRows`), `views/Settings.tsx` (`PillSettings`); the recording, silence and live transcription settings are on the Microphone page and GPU acceleration on Models and language (`views/Audio.tsx`, `MicrophoneView` and `GpuSettings`). Differs: the clipboard-history sentence per OS, and the paste permission rows on macOS and Wayland (row above, not needed in Slint). Slint `native/ui/pages/dictation_page.slint`, `native/src/pages/dictation_page*` on the real engine (`CoreDictation`, today's `patch_settings`), named `dictation_page` because `native/scripts/dictation.ps1` is Stage 2's real dictation. Proven headless and on a Windows runner (`native/scripts/dictation_page.ps1`: every proof check passed, and all 50 boxes of four states within one device pixel of today's at 100%, 125% and 150%, the worst 0.09 px at 100% and 1.0 px at 150%, the Pill style field's left edge; the pull request's last report gives each scale's worst box); the words under each setting are checked headless only, since the proof's UI Automation client cannot read a description. Every behavior and how it compares is in "Dictation, behavior by behavior" below. |
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
@@ -266,6 +266,39 @@ Built in one pass (2026-12-09); the Windows proof and the comparison with today'
 | A copy without global hotkeys (today's app always has them) | Native only: in a copy started without `--hotkeys` (`Host::hotkeys_enabled` false) the button is off and the card says "Started without --hotkeys: this copy takes no hotkeys."; the page never asks the engine to load. The engine itself starts no key watcher in such a copy (#253), whatever path saves hotkeys | unit, headless, pictures (`no-hotkeys`) |
 | Tab through the page in today's order (the three "More" links, then the button), Shift+Tab back | Done | headless |
 | The page is found by the settings search | Not in today's index (no entry points at Developer) | |
+
+## Dictation, behavior by behavior
+
+Every behavior of today's Dictation page (`DictationPage` in `views/pages.tsx`, `OutputSettingRows` in `components/OutputSettings.tsx`, `PillSettings` in `views/Settings.tsx`, the save in `persistSettings` of `App.tsx`, `App.css`), and what the native page does.
+"Proof" names where it is checked: `D`, `K`, `M`, `L` are the Windows proof's groups (`native/scripts/dictation_page.ps1`), "headless" is `native/tests/dictation_page.rs`, "unit" is `native/src/pages/dictation_page/tests.rs`, "pictures" is `native/tests/dictation_page_pictures.rs` (Midnight and Daylight, the theme today's app names Pewter, drawn in Inter on Linux).
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Two cards one under the other, "After you dictate" and "Floating pill", 8 px apart (6 px in Compact) | Done | pictures, L |
+| The Compact window's tighter cards and rows | Done (the kit's `Card` and `SettingRow` take `compact`) | pictures (`compact`), L at 150% |
+| After dictation: Insert at cursor, Copy only, Save only, each option its label's width; the words under it for the chosen one, two of them naming the Paste last transcript hotkey (`formatHotkey`) | Done | D after-mouse, headless, unit |
+| The options are buttons with "pressed" for a screen reader | Different: the kit's segmented control is one Tab stop with the arrow keys inside (`native/ui/kit/README.md`), so the options are tabs of a tab list with "selected"; the arrow keys take the focus to the option they choose, so Tab and Shift+Tab then leave the control | K tab-order, D after-keys, headless (Right then Tab, Left then Shift+Tab) |
+| Insert method, shown only with Insert at cursor: a 250 px drop-down of three ways, its words for the chosen one, the paste-and-restore words ending with the Windows clipboard-history sentence | Done | D method-mouse, D method-keys, headless, unit |
+| Copy only and Save only leave the paste method alone; copy-and-paste reads as "Paste, leaves it on the clipboard" whatever the stored paste method | Done (`outputSettingsFor`, `insertMethodOf`) | unit |
+| Show floating pill switch | Done | D pill, headless |
+| Pill style: Dot, Waveform, Waveform and text; with the pill off it stays usable and says "Not shown while Show floating pill is off." | Done | D pill, headless, pictures (`pill-off`) |
+| The note under Pill style is read by a screen reader (`role="note"`) | Done (the kit's `SpokenLabel`, from Your data #237): said as a text | headless |
+| A change shows at once and saves only the fields that changed (`changedSettings`, `patch_settings`) | Done | headless (each control reaches the engine with today's patch), unit |
+| Every control waits while a save runs | Done | unit |
+| A refused save puts the control back and shows the error line with Refresh; the line stays until the next save | Done | D error, headless, unit, pictures (`error`) |
+| A refused save puts back only the keys it tried to change | Different: the page puts back all four of its fields as they were before the save; with no other change in between the result is the same | unit |
+| The page shows the stored settings from its first frame (the window has them already) | Different: the page draws the defaults until its first read of the settings finishes, a frame or two | not checked |
+| The error line's place | Different: on the page, above the cards, as General's; today's sits under the top bar for every page and stays when you leave Dictation | pictures |
+| Refresh reads the settings again | Done (it reads the settings; today's reloads everything the window shows) | D error, headless |
+| A change made elsewhere (the Paste last transcript hotkey, another window) moves the controls and the words | Done (the engine's `SettingsChanged`) | headless, unit |
+| Paste permission rows (macOS Accessibility, the Wayland portal) | Not needed: Windows only | |
+| The tray's "Settings" item and the route `settings` open this page | Done (`nav::route_to_page`) | headless |
+| The drop-downs' open list picks a row with one click, and takes the arrow keys and Enter | Done; the kit's list let its key handler swallow the first click and never took the keyboard, fixed for every drop-down (`native/ui/kit/select.slint`) | D method-mouse, D method-keys, D pill, headless |
+| A drop-down (a native `select`) takes type-ahead letters and Home and End, its open list's rows are selectable options to a screen reader, Tab with the list open closes it and moves on, and a click outside closes it | Not built in the kit's `DropDown`: no type-ahead, no Home or End, the rows are not exposed as selectable, Tab with the list open does nothing, and a click outside closes the list without resetting its `popup-shown` state | not checked |
+| Each setting found by the settings search (Ctrl+K) | Opens Dictation and says the setting, but does not scroll to it or flash it | not checked |
+| Tab through the page in order | Done | K tab-order, headless |
+| A control Tab reaches below the fold is scrolled into view | Not built, as on General; it does not arise here, since the page fits without scrolling at the smallest window (820 x 540, Compact cards), the error line included | not checked |
+| A save made just before the page or the window closes is still saved | Done (a queued save holds the engine, not the page) | unit |
 
 ## Known gaps
 
