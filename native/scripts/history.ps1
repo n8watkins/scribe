@@ -443,6 +443,8 @@ function Run-Proofs {
 
 # ---- the look ------------------------------------------------------------------
 $LOOK_SCENES = @("empty", "filled", "search", "search-none", "open", "combine", "delete")
+# The exact boxes Run-Look compares on the filled page ($exactNative there).
+$HISTORY_BOX_COUNT = 17
 function Look-Scene($h, [string]$scene) {
   Request "page Home"
   Request "history $(if ($scene -eq 'empty') { 'empty' } else { 'filled' })"
@@ -459,9 +461,11 @@ function Look-Scene($h, [string]$scene) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "history"
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
+  # The 125 percent baseline pictures History too (--only-history), so its
+  # pictures are expected at every scale.
+  $todayDir = Today-Pictures "history" $pct -AllScales
+  if (-not $todayDir) { return }
+  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
   Start-Shell "look" $Scale
   $h = Wait-Window; Start-Sleep -Seconds 4
   Request "size $Width $Height"
@@ -525,24 +529,21 @@ function Run-Look {
           secondRow = @($(if ($rowsNow.Count -gt 1) { $rowsNow[1] }), $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] }))
           previous = @((Btn $h "Previous"), $g.previous)
         }
-        $pair.boxes = [ordered]@{}; $worst = 0.0; $unmeasured = @()
+        # UI Automation's device pixels, from the client area's corner, in
+        # logical pixels for Compare-Boxes.
+        $uiaNative = [ordered]@{}; $uiaToday = [ordered]@{}
         foreach ($k in $parts.Keys) {
-          $e = $parts[$k][0]; $t = $parts[$k][1]
-          if (-not $e -or -not $t) { $unmeasured += $k; continue }
-          $r = $e.Current.BoundingRectangle
-          $n = @(($r.X - $c.x), ($r.Y - $c.y), ($r.X - $c.x + $r.Width), ($r.Y - $c.y + $r.Height))
-          $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-          $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-          # The search's text input is the field's text line, not today's
-          # 28 px input box: only its left and right edges are compared.
-          $edges = if ($k -eq "searchInput") { @(0, 2) } else { @(0, 1, 2, 3) }
-          foreach ($i in $edges) { $worst = [math]::Max($worst, [math]::Abs($apart[$i])) }
-          $pair.boxes[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
+          $e = $parts[$k][0]
+          $uiaNative[$k] = if ($e) { $r = $e.Current.BoundingRectangle; @((($r.X - $c.x) / $fac), (($r.Y - $c.y) / $fac), ($r.Width / $fac), ($r.Height / $fac)) } else { $null }
+          $uiaToday[$k] = $parts[$k][1]
         }
-        $pair.boxesWorst = $worst; $pair.boxesUnmeasured = $unmeasured
+        # The search's text input is the field's text line, not today's
+        # 28 px input box: only its left and right edges are compared.
+        $uia = Compare-Boxes $uiaNative $uiaToday $fac $Height @{ searchInput = @(0, 2) }
+        $pair.boxes = $uia.parts; $pair.boxesWorst = $uia.worstDevicePx; $pair.boxesUnmeasured = @($uia.unmeasured)
         # UI Automation gives the native boxes in whole pixels, so these are
         # only good to about a pixel; the exact ones follow.
-        $report.look["uiaBoxes$pct"] = [ordered]@{ worstDevicePx = $worst; unmeasured = $unmeasured; parts = $pair.boxes }
+        $report.look["uiaBoxes$pct"] = $uia
         # The same page's boxes as Slint lays them out (logical floats), in
         # the shell's own font at this scale and window size
         # (`tests/history_pictures.rs`, `SCRIBE_HISTORY_FONT=system`).
@@ -550,26 +551,25 @@ function Run-Look {
         if ($NativeGeometry -and (Test-Path $geoFile)) {
           $ng = Get-Content -Raw $geoFile | ConvertFrom-Json
           $search = $null; foreach ($p in $ng.PSObject.Properties) { if ($p.Name -like "SearchField*" -and $p.Value[0] -gt 190) { $search = $p.Value } }
-          $exact = [ordered]@{
-            tabStrip = @($ng.'Tabs 0', $g.tabs); tab = @($ng.'Dictations (Tab)', $g.tab); toolbarCard = @($ng.'Panel 0', $g.toolbar)
-            searchField = @($search, $g.search); clearAll = @($ng.'Clear all (Button)', $g.clear); settings = @($ng.'Settings (Button)', $g.settings)
-            from = @($ng.'DateFilter 0', $g.filters[0]); to = @($ng.'DateFilter 1', $g.filters[1]); sort = @($ng.'SortField 0', $g.filters[2])
-            sortSelect = @($ng.'Sort transcripts (Combobox)', $g.sortSelect); combine = @($ng.'Combine (0) (Button)', $g.combine)
-            archiveCard = @($ng.'Panel 1', $g.archive); selectAll = @($ng.'SelectAll 0', $g.selectAll); list = @($ng.'Transcript archive (List)', $g.list)
-            firstRow = @($ng.'row 0', $(if ($g.rows) { $g.rows[0] })); secondRow = @($ng.'row 1', $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] }))
-            previous = @($ng.'Previous (Button)', $g.previous)
+          $exactNative = [ordered]@{
+            tabStrip = $ng.'Tabs 0'; tab = $ng.'Dictations (Tab)'; toolbarCard = $ng.'Panel 0'
+            searchField = $search; clearAll = $ng.'Clear all (Button)'; settings = $ng.'Settings (Button)'
+            from = $ng.'DateFilter 0'; to = $ng.'DateFilter 1'; sort = $ng.'SortField 0'
+            sortSelect = $ng.'Sort transcripts (Combobox)'; combine = $ng.'Combine (0) (Button)'
+            archiveCard = $ng.'Panel 1'; selectAll = $ng.'SelectAll 0'; list = $ng.'Transcript archive (List)'
+            firstRow = $ng.'row 0'; secondRow = $ng.'row 1'
+            previous = $ng.'Previous (Button)'
           }
-          $eb = [ordered]@{}; $eworst = 0.0; $emissing = @()
-          foreach ($k in $exact.Keys) {
-            $nb2 = $exact[$k][0]; $t = $exact[$k][1]
-            if (-not $nb2 -or -not $t) { $emissing += $k; continue }
-            $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
-            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-            $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            foreach ($a in $apart) { $eworst = [math]::Max($eworst, [math]::Abs($a)) }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
+          $exactToday = [ordered]@{
+            tabStrip = $g.tabs; tab = $g.tab; toolbarCard = $g.toolbar
+            searchField = $g.search; clearAll = $g.clear; settings = $g.settings
+            from = $(if ($g.filters) { $g.filters[0] }); to = $(if ($g.filters -and $g.filters.Count -gt 1) { $g.filters[1] }); sort = $(if ($g.filters -and $g.filters.Count -gt 2) { $g.filters[2] })
+            sortSelect = $g.sortSelect; combine = $g.combine
+            archiveCard = $g.archive; selectAll = $g.selectAll; list = $g.list
+            firstRow = $(if ($g.rows) { $g.rows[0] }); secondRow = $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] })
+            previous = $g.previous
           }
-          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; unmeasured = $emissing; parts = $eb }
+          $report.look["boxes$pct"] = Compare-Boxes $exactNative $exactToday $fac $Height
         }
       }
       $nb.Dispose()
@@ -582,9 +582,9 @@ function Run-Look {
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
   Check "L" "history-look-$pct" "The History page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 14)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $boxes = $report.look["boxes$pct"]
-  $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-  Check "L" "history-boxes-$pct" "Every measured box of the filled page within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { $boxes.worstDevicePx }) device px; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
+  # The exact boxes of the filled page: all 17 compared, none unmeasured,
+  # none more than a device pixel (and rounding) from today's.
+  Box-Check "history-boxes-$pct" "Every measured box of the filled page within one device pixel of today's, at $pct%" $report.look["boxes$pct"] $HISTORY_BOX_COUNT
   Stop-Shell
 }
 
