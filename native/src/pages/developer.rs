@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use engine::DeveloperEngine;
 use model::DeveloperModel;
+use scribe_core::error::CommandError;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -58,6 +59,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `job`; a panic in it is logged and stops only that job, so the
+/// page's thread goes on with the next one (the Hotkeys page's own).
+fn contained<R>(what: &str, job: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(result) => Some(result),
+        Err(_) => {
+            log::error!("A Developer page job ({what}) panicked; the page goes on");
+            None
+        }
+    }
+}
+
 impl DeveloperController {
     pub fn new(engine: Arc<dyn DeveloperEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
@@ -67,7 +80,7 @@ impl DeveloperController {
             .name("developer".into())
             .spawn(move || {
                 for job in receive {
-                    job();
+                    contained("a queued job", job);
                 }
             });
         if let Err(error) = spawned {
@@ -109,16 +122,17 @@ impl DeveloperController {
     /// Runs `call` on the page's engine thread, after what was asked before.
     /// The job holds the engine, so the call reaches it even when the page
     /// closes before its turn (a load the user asked for is never dropped);
-    /// only showing its answer needs the page.
+    /// only showing its answer needs the page. A call that panics shows
+    /// `None`, so the page never waits on it for good.
     fn run<T: Send + 'static>(
         &self,
         call: impl FnOnce(&dyn DeveloperEngine) -> T + Send + 'static,
-        show: impl FnOnce(&DeveloperController, T) + Send + 'static,
+        show: impl FnOnce(&DeveloperController, Option<T>) + Send + 'static,
     ) {
         let engine = self.inner.engine.clone();
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         let sent = lock(&self.inner.jobs).send(Box::new(move || {
-            let answer = call(engine.as_ref());
+            let answer = contained("an engine call", || call(engine.as_ref()));
             if let Some(inner) = weak.upgrade() {
                 show(&DeveloperController { inner }, answer);
             }
@@ -133,7 +147,7 @@ impl DeveloperController {
         let (done, wait) = mpsc::channel::<()>();
         self.run(
             |_| (),
-            move |_, ()| {
+            move |_, _| {
                 let _ = done.send(());
             },
         );
@@ -145,11 +159,15 @@ impl DeveloperController {
     pub fn start(&self) {
         self.run(
             |engine| (engine.dev_flavor(), engine.hotkeys_enabled()),
-            |this, (dev, hotkeys)| {
-                this.change(|m| {
-                    m.dev_flavor = dev;
-                    m.hotkeys_off = !hotkeys;
-                })
+            |this, answer| {
+                // A call that panicked leaves the page as it opened: no
+                // hotkeys card.
+                if let Some((dev, hotkeys)) = answer {
+                    this.change(|m| {
+                        m.dev_flavor = dev;
+                        m.hotkeys_off = !hotkeys;
+                    });
+                }
             },
         );
     }
@@ -167,7 +185,15 @@ impl DeveloperController {
                 }
                 answer
             },
-            |this, answer| this.change(|m| m.loaded(answer)),
+            |this, answer| {
+                let answer = answer.unwrap_or_else(|| {
+                    Err(CommandError::new(
+                        "developer_load_failed",
+                        "The production hotkeys could not be loaded. The log says why.",
+                    ))
+                });
+                this.change(|m| m.loaded(answer));
+            },
         );
     }
 }

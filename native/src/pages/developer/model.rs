@@ -12,23 +12,9 @@ use scribe_core::error::CommandError;
 /// Today's notice after the production binds loaded.
 pub const LOADED: &str = "Loaded your production binds. Quit stable Scribe to avoid conflicts.";
 
-/// Today's `commandErrorMessage` for this command: its friendly text for the
-/// one code it can return that has one (the data folder), else the message,
-/// else the code.
+/// Today's `commandErrorMessage` for this command.
 pub fn error_text(error: &CommandError) -> String {
-    if error.code == "app_data_dir_unavailable" {
-        return "Scribe could not locate its app data folder. Check Windows profile permissions and restart."
-            .to_string();
-    }
-    if error.code == "app_database_error" {
-        return "Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder."
-            .to_string();
-    }
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// The notice after a load that saved the production binds but could not

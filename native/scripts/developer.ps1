@@ -207,19 +207,28 @@ function Run-Proofs {
     Shot-Client $h "no-hotkeys" | ForEach-Object { $_.Dispose() }
     # What would load were the button on: a click on it, and the keyboard,
     # which must pass it by (the three More links, then out of the page).
+    # The mark: the loads heard before the click. After it, the page's own
+    # engine thread is asked to run everything queued (`developer-idle`), so
+    # a load the click had queued is in the journal before it is read.
+    $mark = Times "load production defaults"
     if ($b) { Click-El $b; Mouse-Away }
+    [void](Answer)
+    Request "developer-idle"
+    $idle = $false
+    try { [void](Wait-Until "the Developer page's engine thread to run every job queued before" { if ((Answer) -eq "idle") { $true } } 20); $idle = $true } catch {}
+    $after = (Times "load production defaults") - $mark
+    $quiet = $idle -and $after -eq 0
     Click-El (Entry $h "Developer"); Mouse-Away
     $stops = Tab-Path $h 5
     $skipped = -not ($stops | Where-Object { $_ -eq "Button '$DV_LOAD'" })
     $asked = Heard "hotkeys enabled"
-    $quiet = (Times "load production defaults") -eq 0
     $noLine = -not (Has-Text $h $DV_LOADED)
     Check-All "no-hotkeys" "Without --hotkeys the button is off, the card says why, and nothing loads" ([ordered]@{
       "the page asked whether this copy takes hotkeys" = $asked
       "the card says '$DV_OFF'" = $said
       "the '$DV_LOAD' button is there and disabled" = @([bool]$off, "found: $([bool]$b), enabled: $(Enabled $b)")
       "Tab passes the button by" = @([bool]$skipped, "Tab went $($stops -join ' > ')")
-      "a click reached no load" = @([bool]$quiet, "loads heard: $(Times 'load production defaults')")
+      "a click reached no load" = @([bool]$quiet, "the page's thread ran its queue: $idle; loads after the mark: $after (before it: $mark)")
       "no success line" = $noLine
     }) "" "D"
   }
@@ -441,23 +450,32 @@ $DV_BOX_COUNT = 0; foreach ($k in $DV_BOX_TABLE.Keys) { $DV_BOX_COUNT += $DV_BOX
 # a size's left edge and a "More" link's left and right are where the
 # words before them end, which today's hinted Segoe UI and Slint's text
 # measure differently; their other edges are compared.
-$DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3) }
-$DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9)"
+# Where today's hotkeys row name wraps to a second line and the kit's
+# SettingRow cuts it with an ellipsis instead (Compact, 960 px; today's row
+# more than 10 CSS px taller than the native one), that row and the button
+# centered in it are compared on their left and right edges only: the
+# wrap moves their top and bottom, not their sides.
+# TODO(the kit fix for SettingRow wrap): drop this rule once the kit wraps
+# a row's name; every edge is compared again by itself when the rows match.
+$DV_WRAP_EDGES = { param($box, $nb, $tb) if ($script:DV_WRAP -gt 10) { @(0, 2) } else { @(0, 1, 2, 3) } }
+$DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3); "rows 2" = $DV_WRAP_EDGES; "load" = $DV_WRAP_EDGES }
+$DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9); rows 2 and load: top and bottom left out while today's row name wraps (the kit's SettingRow cuts it)"
 # Boxes the kit, not this page, puts elsewhere than today's (kit matters,
 # reported, not changed in a page's pull request), each excused only while
 # its measured cause holds, so any other difference still fails:
-#   - today's hotkeys row name wraps to a second line where the kit's
-#     SettingRow cuts it with an ellipsis (Compact, 960 px): that row, the
-#     button centered in it and the row's More, while today's row is more
-#     than 10 CSS px taller than the native one;
+#   - the hotkeys row's More while today's row name wraps (above): the wrap
+#     moves its top and bottom, the only edges a More has compared;
 #   - the kit's FlowText draws a "More" link 1 CSS px below today's (its
 #     words drawn as low, run 48273292190: ink rows 153..164 against
 #     152..163 at 100%): a More whose top and bottom are both 0.5 to 1.5
 #     CSS px below today's.
+# TODO(the kit fix for More links): drop the second excuse once FlowText
+# puts the link on today's line; TODO(the kit fix for SettingRow wrap):
+# drop the first once the kit wraps a row's name.
 $DV_EXCUSE = {
   param($box, $nb, $tb)
-  if ($script:DV_WRAP -gt 10 -and $box -in @("rows 2", "load", "mores 2")) {
-    return "today's hotkeys row name wraps to a second line ($([math]::Round($script:DV_WRAP, 2)) CSS px taller row) where the kit's SettingRow cuts it with an ellipsis: a kit matter"
+  if ($script:DV_WRAP -gt 10 -and $box -eq "mores 2") {
+    return "today's hotkeys row name wraps to a second line ($([math]::Round($script:DV_WRAP, 2)) CSS px taller row) where the kit's SettingRow cuts it with an ellipsis, which moves this More's top and bottom: a kit matter"
   }
   if ($box -like "mores *" -and $nb -and $tb) {
     $top = $nb[1] - $tb[1]; $bottom = ($nb[1] + $nb[3]) - ($tb[1] + $tb[3])

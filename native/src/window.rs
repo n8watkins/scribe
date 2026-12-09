@@ -97,9 +97,10 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the Developer
 /// page `developer-fail <message>`, `developer-unregistered <count>`,
-/// `developer-hotkeys on|off`, `developer-flavor dev|stable` and
-/// `developer-load`. Read and
-/// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
+/// `developer-hotkeys on|off`, `developer-flavor dev|stable`,
+/// `developer-load` and `developer-idle`. Read and
+/// deleted by the shell. A dialog's answer, and `developer-idle`'s, is
+/// written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, its
 /// History engine [`FixtureHistory`], never a real history, and its General
 /// engine [`FixtureGeneral`], never the real settings.
@@ -2069,7 +2070,10 @@ impl Inner {
                 // The Developer page's fixture: its next load refused or
                 // leaving binds unregistered, and, from the page's next
                 // opening, the build's flavor and whether the copy takes
-                // hotkeys; `developer-load` presses the open page's button.
+                // hotkeys; `developer-load` presses the open page's button;
+                // `developer-idle` answers "idle" once the open page's engine
+                // thread has run every job asked of it before (a load a click
+                // queued is in the journal by then).
                 ("developer-fail", words) if !words.is_empty() => {
                     if let Some(fixture) = self.developer_fixture() {
                         fixture.fail_next(&words.join(" "));
@@ -2092,6 +2096,13 @@ impl Inner {
                 }
                 ("developer-load", []) => match self.developer.borrow().clone() {
                     Some(page) => page.load_production_defaults(),
+                    None => log::warn!("Proof run: the Developer page is not open"),
+                },
+                ("developer-idle", []) => match self.developer.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
                     None => log::warn!("Proof run: the Developer page is not open"),
                 },
                 ("dialog", [kind]) => {

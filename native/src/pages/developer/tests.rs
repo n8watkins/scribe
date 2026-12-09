@@ -174,3 +174,39 @@ fn a_load_asked_for_reaches_the_engine_after_the_page_closed() {
             .any(|c| c == "load production defaults")
     });
 }
+
+/// An engine whose first load panics; every later one loads.
+struct PanicsOnce(std::sync::atomic::AtomicBool);
+
+impl super::engine::DeveloperEngine for PanicsOnce {
+    fn dev_flavor(&self) -> bool {
+        true
+    }
+    fn hotkeys_enabled(&self) -> bool {
+        true
+    }
+    fn load_production_defaults(&self) -> Result<usize, CommandError> {
+        if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            panic!("an invented failure inside the load");
+        }
+        Ok(0)
+    }
+}
+
+#[test]
+fn a_load_that_panics_ends_its_wait_and_the_page_goes_on() {
+    let page = DeveloperController::new(Arc::new(PanicsOnce(Default::default())));
+    page.start();
+    wait_for("the flavor", || page.model().dev_flavor);
+    page.load_production_defaults();
+    // The button does not say "Loading..." for good: the load failed.
+    wait_for("the panicked load to end", || !page.model().loading);
+    assert!(
+        matches!(page.model().notice, Some(Notice::Failed(_))),
+        "{:?}",
+        page.model().notice
+    );
+    // The page's thread lives on: the next load runs and says so.
+    page.load_production_defaults();
+    wait_for("the next load", || page.model().notice == done(LOADED));
+}

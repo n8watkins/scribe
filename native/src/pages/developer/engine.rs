@@ -22,7 +22,8 @@ pub trait DeveloperEngine: Send + Sync + 'static {
     fn hotkeys_enabled(&self) -> bool;
     /// `load_production_hotkey_defaults`: the production binds in place of
     /// the stored ones, saved. The answer is how many binds with a key could
-    /// not be registered.
+    /// not be registered: none in a copy that takes no global hotkeys, which
+    /// registers nothing on purpose (otherwise every keyed bind would count).
     fn load_production_defaults(&self) -> Result<usize, CommandError>;
 }
 
@@ -41,6 +42,9 @@ impl DeveloperEngine for CoreDeveloper {
     fn load_production_defaults(&self) -> Result<usize, CommandError> {
         let status =
             scribe_core::hotkeys::store_default_set(&self.0, AppSettings::default().hotkeys)?;
+        if !self.hotkeys_enabled() {
+            return Ok(0);
+        }
         Ok(status
             .bindings
             .iter()
