@@ -18,7 +18,7 @@
 // today's bar in the frame's 10 px gutter, as General's does.
 import {
     Theme, IconName, Icon, Card, SettingRow, SettingBlock, SectionHeading, Toggle, TextField,
-    Editor, InlineNotice, NoticeKind, Button, ButtonKind, ScrollArea, Label, WrapLabel, Badge,
+    Editor, InlineNotice, NoticeKind, Button, ButtonKind, ScrollArea, Label, WrapLabel, SpokenLabel, Badge,
     BadgeKind, StatusDot, DotKind, Kbd,
 } from "../kit/kit.slint";
 
@@ -82,11 +82,9 @@ export global LocalAiData {
 }
 
 // Muted text a screen reader reads, as it reads today's paragraphs (the
-// kit's labels are left out of the accessibility tree).
-component Said inherits WrapLabel {
+// kit's plain labels are left out of the accessibility tree).
+component Said inherits SpokenLabel {
     color: Theme.p.text-muted;
-    accessible-role: text;
-    accessible-label: self.text;
 }
 
 // `.llm-status-card code`: a block of its own line, 1 x 5 px of padding,
@@ -165,10 +163,12 @@ component ConnectionCard {
                     y: (parent.height - self.height) / 2;
                     kind: LocalAiData.head == LocalAiHead.connected ? DotKind.success : DotKind.neutral;
                 }
-                if LocalAiData.head != LocalAiHead.idle: Badge {
-                    y: (parent.height - self.height) / 2;
-                    text: LocalAiData.head == LocalAiHead.connected ? "Connected" : "Not running";
-                    kind: LocalAiData.head == LocalAiHead.connected ? BadgeKind.ready : BadgeKind.error;
+                if LocalAiData.head != LocalAiHead.idle: VerticalLayout {
+                    alignment: center;
+                    Badge {
+                        text: LocalAiData.head == LocalAiHead.connected ? "Connected" : "Not running";
+                        kind: LocalAiData.head == LocalAiHead.connected ? BadgeKind.ready : BadgeKind.error;
+                    }
                 }
             }
             Button {
@@ -192,11 +192,7 @@ component ConnectionCard {
                 cross-axis-alignment: start;
                 spacing-horizontal: 6px;
                 spacing-vertical: 6px;
-                // Its height said again: the flexbox measures a line by the
-                // badges' preferred height (15 px), not their fixed one.
                 for pill in LocalAiData.pills: Badge {
-                    min-height: self.height;
-                    preferred-height: self.height;
                     text: pill.id;
                     kind: pill.selected ? BadgeKind.selected : BadgeKind.preserve;
                 }

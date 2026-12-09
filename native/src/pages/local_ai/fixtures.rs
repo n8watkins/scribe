@@ -5,7 +5,9 @@
 //! touches no other app. A proof run (`--frame-proof`) gets it instead of
 //! the real engine; every command it hears is written, one per line, to its
 //! journal (`local-ai-calls.txt` in the data folder). The journal and the
-//! log name a prompt or an instruction by its length only.
+//! log name a prompt or an instruction by its length only, and an address
+//! by its scheme, host and length (a password or key can be in the rest).
+//! As the engine's, a transform is refused while Local AI is off.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -18,6 +20,30 @@ use super::engine::{LocalAiEngine, LocalAiSettings, Patch, Probe};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+type Gate = (Mutex<bool>, Condvar);
+
+fn release(gate: &Gate) {
+    *lock(&gate.0) = false;
+    gate.1.notify_all();
+}
+
+/// Waits while `gate` is held, for at most 20 seconds.
+fn wait_while(gate: &Gate) {
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut held = lock(&gate.0);
+    while *held {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        held = gate
+            .1
+            .wait_timeout(held, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
 }
 
 /// The models the fixture's server lists (the same as today's capture's,
@@ -108,6 +134,8 @@ pub struct FixtureLocalAi {
     /// While set, "Test connection" and Transform selection wait (a slow
     /// server), until [`FixtureLocalAi::release`] or 20 seconds.
     held: (Mutex<bool>, Condvar),
+    /// While set, saves wait the same way (a slow database).
+    saves_held: (Mutex<bool>, Condvar),
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
 }
@@ -120,6 +148,7 @@ impl FixtureLocalAi {
             fail_next: Mutex::new(None),
             transform_fails: Mutex::new(None),
             held: (Mutex::new(false), Condvar::new()),
+            saves_held: (Mutex::new(false), Condvar::new()),
             calls: Mutex::new(Vec::new()),
             journal,
         }
@@ -156,25 +185,20 @@ impl FixtureLocalAi {
     }
 
     pub fn release(&self) {
-        *lock(&self.held.0) = false;
-        self.held.1.notify_all();
+        release(&self.held);
+    }
+
+    /// Saves are slow: each waits until [`FixtureLocalAi::release_saves`].
+    pub fn hold_saves(&self) {
+        *lock(&self.saves_held.0) = true;
+    }
+
+    pub fn release_saves(&self) {
+        release(&self.saves_held);
     }
 
     fn wait_while_held(&self) {
-        let until = Instant::now() + Duration::from_secs(20);
-        let mut held = lock(&self.held.0);
-        while *held {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            held = self
-                .held
-                .1
-                .wait_timeout(held, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+        wait_while(&self.held);
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -207,11 +231,27 @@ impl FixtureLocalAi {
     }
 }
 
-/// How a patch is written in the journal: a prompt by its length only.
+/// How an address is written in the journal: its scheme and host only,
+/// and its length. Never the rest: a user name and password before the
+/// host, or a key in the path or the query, can be in it.
+pub fn redact_address(address: &str) -> String {
+    let address = address.trim();
+    let length = address.chars().count();
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return format!("({length} characters)");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}://{host} ({length} characters)")
+}
+
+/// How a patch is written in the journal: a prompt by its length only, an
+/// address by its scheme, host and length ([`redact_address`]).
 pub fn describe(patch: &Patch) -> String {
     match patch {
         Patch::Enabled(on) => format!("patch {}={on}", patch.key()),
-        Patch::Endpoint(text) | Patch::Model(text) => format!("patch {}={text}", patch.key()),
+        Patch::Endpoint(text) => format!("patch {} {}", patch.key(), redact_address(text)),
+        Patch::Model(text) => format!("patch {}={text}", patch.key()),
         Patch::Prompt(text) => format!(
             "patch {} ({} characters)",
             patch.key(),
@@ -229,6 +269,7 @@ impl LocalAiEngine for FixtureLocalAi {
 
     fn patch(&self, patch: &Patch) -> Result<LocalAiSettings, CommandError> {
         self.record(describe(patch));
+        wait_while(&self.saves_held);
         self.refusal()?;
         let mut settings = lock(&self.settings);
         let next = scribe_core::settings_store::merge_patch(&settings, &patch.to_map())?;
@@ -238,7 +279,7 @@ impl LocalAiEngine for FixtureLocalAi {
     }
 
     fn status(&self, endpoint: &str) -> Probe {
-        self.record(format!("status {endpoint}"));
+        self.record(format!("status {}", redact_address(endpoint)));
         self.wait_while_held();
         let endpoint = endpoint.trim().trim_end_matches('/').to_string();
         let down = |error: String| Probe {
@@ -271,10 +312,16 @@ impl LocalAiEngine for FixtureLocalAi {
     }
 
     fn transform(&self, instruction: &str) -> Result<String, CommandError> {
+        // The stored address it would send to, as the engine reads it at
+        // this moment.
+        let address = redact_address(&lock(&self.settings).notes_analysis_endpoint);
         self.record(format!(
-            "transform ({} characters)",
+            "transform ({} characters) at {address}",
             instruction.chars().count()
         ));
+        // As the engine's: nothing is sent while Local AI is off
+        // (`selection_transform::ensure_enabled`).
+        scribe_core::selection_transform::ensure_enabled(&lock(&self.settings))?;
         self.wait_while_held();
         match lock(&self.transform_fails).take() {
             Some(message) => Err(CommandError::new("selection_transform_failed", message)),

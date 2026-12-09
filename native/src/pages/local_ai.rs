@@ -10,15 +10,17 @@
 //! - `show`: the model handed to Slint (`ui/pages/local_ai.slint`) and the
 //!   controls wired back.
 //!
-//! [`LocalAiController`] holds the model. Settings calls run on one thread
-//! of its own, in order, so the interface never waits on the database.
-//! "Test connection" and Transform selection reach the network (and, for a
-//! transform, another app), so each runs on a thread of its own, bounded by
-//! the engine's timeouts (5 seconds for the model list, 30 for a
-//! transform): a server that is down, slow or answers nonsense never holds
-//! up the window or the page's saves. Leaving the page drops what such a
-//! call answers; a transform already started still finishes in the other
-//! app, as today's does when its page is left.
+//! [`LocalAiController`] holds the model. Settings calls run in order on
+//! one thread the window keeps for every opening of the page ([`Kept`]),
+//! so the interface never waits on the database. "Test connection" and
+//! Transform selection reach the network (and, for a transform, another
+//! app), so each runs on a thread of its own, bounded by the engine's
+//! timeouts: 5 seconds for the model list; for a transform, 30 for the
+//! answer, after up to 5 more to ask the server which model is loaded when
+//! the Model field is empty. A server that is down, slow or answers
+//! nonsense never holds up the window or the page's saves. Leaving the
+//! page drops what such a call answers; a transform already started still
+//! finishes in the other app, as today's does when its page is left.
 //!
 //! The window builds a controller when Local AI opens and drops it when the
 //! page or the window closes; what was typed in a field and not saved is
@@ -46,13 +48,51 @@ type Job = Box<dyn FnOnce() + Send>;
 
 /// A save refused after its page had closed, shown on the error line when
 /// Local AI opens next, so a lost change is never silent.
-pub type LeftBehind = Arc<Mutex<Option<String>>>;
+type LeftBehind = Arc<Mutex<Option<String>>>;
+
+/// What outlives one opening of Local AI, kept by the window: the one
+/// settings thread every opening sends its saves to, in order (a save
+/// queued as a page closed runs before the next page reads the settings),
+/// and a save refused after its page closed.
+#[derive(Clone)]
+pub struct Kept {
+    jobs: Arc<Mutex<mpsc::Sender<Job>>>,
+    left: LeftBehind,
+}
+
+impl Kept {
+    /// Starts the settings thread; it ends when the last clone goes, after
+    /// the jobs already sent.
+    pub fn new() -> Self {
+        let (send, receive) = mpsc::channel::<Job>();
+        let spawned = std::thread::Builder::new()
+            .name("local-ai".into())
+            .spawn(move || {
+                for job in receive {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("The Local AI page's thread could not start: {error}");
+        }
+        Self {
+            jobs: Arc::new(Mutex::new(send)),
+            left: LeftBehind::default(),
+        }
+    }
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 struct Inner {
     engine: Arc<dyn LocalAiEngine>,
     model: Mutex<LocalAiModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Arc<Mutex<mpsc::Sender<Job>>>,
     /// Calls running on threads of their own ([`LocalAiController::aside`]).
     aside: Arc<AtomicUsize>,
     left: LeftBehind,
@@ -78,42 +118,31 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The log line of a refused save: the setting and the engine's reason,
-/// never the value (a prompt, an address typed).
+/// The log line of a refused save: the setting and the error's code only.
+/// Never the value, and never the engine's message, which can quote it (an
+/// address typed, a server's answer).
 fn log_refusal(patch: &Patch, error: &CommandError, closed: bool) {
     let when = if closed { " after Local AI closed" } else { "" };
-    log::warn!("Could not save {}{when}. {}", patch.key(), error.message);
+    log::warn!("Could not save {}{when} ({})", patch.key(), error.code);
 }
 
 impl LocalAiController {
+    /// A page with a settings thread of its own (tests).
     pub fn new(engine: Arc<dyn LocalAiEngine>) -> Self {
-        Self::keeping(engine, LeftBehind::default())
+        Self::keeping(engine, &Kept::new())
     }
 
-    /// The page, with `left` carrying a save refused after an earlier page
-    /// closed (the window keeps one for every opening of Local AI).
-    pub fn keeping(engine: Arc<dyn LocalAiEngine>, left: LeftBehind) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
-        // The page's one settings thread; it ends when the controller goes,
-        // after the jobs already sent.
-        let spawned = std::thread::Builder::new()
-            .name("local-ai".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("The Local AI page's thread could not start: {error}");
-        }
+    /// The page on the window's settings thread, with a save refused after
+    /// an earlier page closed ([`Kept`]).
+    pub fn keeping(engine: Arc<dyn LocalAiEngine>, kept: &Kept) -> Self {
         Self {
             inner: Arc::new(Inner {
                 engine,
                 model: Mutex::new(LocalAiModel::default()),
                 changed: Mutex::new(None),
-                jobs: Mutex::new(send),
+                jobs: kept.jobs.clone(),
                 aside: Arc::default(),
-                left,
+                left: kept.left.clone(),
             }),
         }
     }
@@ -176,9 +205,15 @@ impl LocalAiController {
     /// or another app, so neither the interface nor the page's saves wait
     /// on it (today's commands run on a blocking worker each). The answer
     /// reaches the page only while it is open: leaving cancels it.
+    ///
+    /// With `after_saves`, the thread starts once the settings thread has
+    /// run every save asked for before, so a call that reads the stored
+    /// settings (a transform reads the address and the model) never runs
+    /// on the ones a field's save was replacing.
     fn aside<T: 'static>(
         &self,
-        name: &str,
+        name: &'static str,
+        after_saves: bool,
         call: impl FnOnce(&dyn LocalAiEngine) -> T + Send + 'static,
         then: impl FnOnce(&LocalAiController, T) + Send + 'static,
     ) {
@@ -186,19 +221,26 @@ impl LocalAiController {
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         let running = self.inner.aside.clone();
         running.fetch_add(1, Ordering::SeqCst);
-        let counted = running.clone();
-        let spawned = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let answer = call(engine.as_ref());
-                if let Some(inner) = weak.upgrade() {
-                    then(&LocalAiController { inner }, answer);
-                }
-                counted.fetch_sub(1, Ordering::SeqCst);
-            });
-        if let Err(error) = spawned {
-            running.fetch_sub(1, Ordering::SeqCst);
-            log::warn!("The Local AI page could not start {name}: {error}");
+        let start = move || {
+            let counted = running.clone();
+            let spawned = std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    let answer = call(engine.as_ref());
+                    if let Some(inner) = weak.upgrade() {
+                        then(&LocalAiController { inner }, answer);
+                    }
+                    counted.fetch_sub(1, Ordering::SeqCst);
+                });
+            if let Err(error) = spawned {
+                running.fetch_sub(1, Ordering::SeqCst);
+                log::warn!("The Local AI page could not start {name}: {error}");
+            }
+        };
+        if after_saves {
+            self.send(Box::new(start));
+        } else {
+            start();
         }
     }
 
@@ -237,7 +279,7 @@ impl LocalAiController {
                 match answer {
                     Ok(settings) => this.change(|m| m.follow(settings)),
                     Err(error) => {
-                        log::warn!("Local AI could not read the settings: {}", error.message);
+                        log::warn!("Local AI could not read the settings ({})", error.code);
                         this.change(|m| m.error = Some(error_text(&error)));
                     }
                 }
@@ -306,6 +348,7 @@ impl LocalAiController {
         };
         self.aside(
             "local-ai-test",
+            false,
             move |engine| engine.status(&endpoint),
             |this, probe| this.change(|m| m.tested(probe)),
         );
@@ -319,12 +362,16 @@ impl LocalAiController {
     }
 
     /// The Transform selection button, or Ctrl+Enter in the instruction.
+    /// It starts after the saves asked for before it (a field left by the
+    /// click that pressed the button), since the engine reads the stored
+    /// address and model.
     pub fn transform(&self) {
         let Some(instruction) = self.change(LocalAiModel::start_transform) else {
             return;
         };
         self.aside(
             "local-ai-transform",
+            true,
             move |engine| {
                 let answer = engine.transform(&instruction);
                 if let Err(error) = &answer {

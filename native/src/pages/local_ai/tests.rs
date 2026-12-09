@@ -1,12 +1,15 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use scribe_core::{error::CommandError, events::CoreEvent, settings::AppSettings};
 
 use super::engine::{LocalAiEngine, LocalAiSettings, Patch, Probe};
-use super::fixtures::{DOWN_ERROR, FixtureLocalAi, MODELS, Server, app_settings, describe};
+use super::fixtures::{
+    DOWN_ERROR, FixtureLocalAi, MODELS, Server, app_settings, describe, redact_address,
+};
 use super::model::{Field, LocalAiModel, Test, format_hotkey};
-use super::{LeftBehind, LocalAiController};
+use super::{Kept, LocalAiController};
 
 /// Waits for `ready`, at most 10 seconds.
 fn until(what: &str, ready: impl Fn() -> bool) {
@@ -196,12 +199,78 @@ fn the_fixture_keeps_prompts_and_instructions_out_of_its_journal() {
     );
     let engine = FixtureLocalAi::new(None);
     engine.transform("make it rhyme").unwrap();
-    assert!(
-        engine
-            .calls()
-            .contains(&"transform (13 characters)".to_string())
-    );
+    assert!(engine.calls().contains(
+        &"transform (13 characters) at http://127.0.0.1:1234 (24 characters)".to_string()
+    ));
     assert!(!engine.calls().iter().any(|c| c.contains("rhyme")));
+}
+
+#[test]
+fn the_fixture_journals_an_address_by_its_scheme_and_host_only() {
+    let address = "https://ada:hunter2@llm.example:8443/v1?key=sk-invented";
+    let line = describe(&Patch::Endpoint(address.into()));
+    assert_eq!(
+        line,
+        "patch notesAnalysisEndpoint https://llm.example:8443 (55 characters)"
+    );
+    assert_eq!(redact_address("localhost:1234"), "(14 characters)");
+    let engine = FixtureLocalAi::new(None);
+    engine.status(address);
+    for secret in ["ada", "hunter2", "sk-invented", "/v1"] {
+        assert!(
+            !engine.calls().iter().any(|c| c.contains(secret)),
+            "{secret} in {:?}",
+            engine.calls()
+        );
+    }
+}
+
+#[test]
+fn the_fixture_refuses_a_transform_while_local_ai_is_off() {
+    let engine = FixtureLocalAi::new(None);
+    engine.set_scene(&super::fixtures::scene("off").unwrap());
+    let error = engine.transform("shorter").unwrap_err();
+    assert_eq!(error.code, "local_ai_off");
+    assert_eq!(
+        error.message,
+        "Turn on Local AI in Settings to use Transform selection."
+    );
+}
+
+#[test]
+fn a_transform_runs_after_the_saves_asked_for_before_it() {
+    // The address is left (its save queued) and the button pressed at
+    // once: the transform reads the stored settings, so it must not start
+    // before that save is stored.
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let page = opened(&engine);
+    engine.hold_saves();
+    page.edit(Field::Endpoint, "http://localhost:11434/v1");
+    page.leave(Field::Endpoint);
+    page.instruction_typed("shorter");
+    page.transform();
+    // While the save waits, the transform must not start. A transform that
+    // does not come cannot be waited for, so this gives it 300 ms to show:
+    // a transform that ran first is journaled in microseconds.
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        assert!(
+            !engine.calls().iter().any(|c| c.starts_with("transform")),
+            "the transform started before the save was stored"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.release_saves();
+    page.wait_idle();
+    let transform = engine
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("transform"))
+        .expect("a transform");
+    assert_eq!(
+        transform,
+        "transform (7 characters) at http://localhost:11434 (25 characters)"
+    );
 }
 
 #[test]
@@ -271,15 +340,15 @@ fn saves_queued_when_the_page_closes_still_reach_the_engine() {
 #[test]
 fn a_save_refused_after_the_page_closed_shows_when_it_opens_again() {
     let engine = Arc::new(FixtureLocalAi::new(None));
-    let left = LeftBehind::default();
-    let page = LocalAiController::keeping(engine.clone(), left.clone());
+    let kept = Kept::new();
+    let page = LocalAiController::keeping(engine.clone(), &kept);
     page.start();
     page.wait_idle();
     page.edit(Field::Endpoint, "nonsense");
     page.close();
     drop(page);
-    until("the refusal", || left.lock().unwrap().is_some());
-    let page = LocalAiController::keeping(engine.clone(), left);
+    until("the refusal", || kept.left.lock().unwrap().is_some());
+    let page = LocalAiController::keeping(engine.clone(), &kept);
     page.start();
     page.wait_idle();
     assert_eq!(
@@ -320,7 +389,7 @@ fn test_connection_reports_each_kind_of_server() {
     assert!(
         engine
             .calls()
-            .contains(&"status http://127.0.0.1:1234/v1".to_string())
+            .contains(&"status http://127.0.0.1:1234 (24 characters)".to_string())
     );
 }
 
@@ -362,15 +431,57 @@ fn a_slow_server_holds_up_neither_the_saves_nor_the_page() {
 fn leaving_the_page_drops_a_slow_answer() {
     let engine = Arc::new(FixtureLocalAi::new(None));
     let page = opened(&engine);
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let counted = drawn.clone();
+    page.on_change(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
     engine.hold();
     page.test();
+    let before = drawn.load(Ordering::SeqCst);
+    let running = page.inner.aside.clone();
     let weak = page.downgrade();
     drop(page);
     assert!(weak.upgrade().is_none(), "the page is gone at once");
     engine.release();
-    until("the probe ran", || {
-        engine.calls().iter().any(|c| c.starts_with("status"))
+    until("the probe's thread ended", || {
+        running.load(Ordering::SeqCst) == 0
     });
+    assert!(engine.calls().iter().any(|c| c.starts_with("status")));
+    assert_eq!(
+        drawn.load(Ordering::SeqCst),
+        before,
+        "the answer was drawn on a page that was gone"
+    );
+}
+
+#[test]
+fn every_opening_shares_the_windows_one_settings_thread() {
+    // A save queued as one page closes runs before the next page reads the
+    // settings: one thread, in order.
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let kept = Kept::new();
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    page.wait_idle();
+    engine.hold_saves();
+    page.edit(Field::Model, "llama3");
+    page.close();
+    drop(page);
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    // The new page's read waits behind the save: as with the transform
+    // above, it gets 300 ms to show that it does not.
+    let reads = || engine.calls().iter().filter(|c| *c == "settings").count();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        assert_eq!(reads(), 1, "the new page read before the save was stored");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.release_saves();
+    page.wait_idle();
+    assert_eq!(reads(), 2);
+    assert_eq!(page.model().settings.model, "llama3");
 }
 
 #[test]
@@ -389,7 +500,8 @@ fn transform_selection_sends_the_trimmed_instruction_and_says_why_it_failed() {
     assert!(
         engine
             .calls()
-            .contains(&"transform (15 characters)".to_string())
+            .iter()
+            .any(|c| c.starts_with("transform (15 characters)"))
     );
     assert_eq!(page.model().transform_error, None);
     // The instruction stays, as today's.

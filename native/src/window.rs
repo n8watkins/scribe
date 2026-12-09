@@ -52,15 +52,15 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
+    local_ai::{
+        Kept as LocalAiKept, LocalAiController, WeakLocalAi,
+        engine::{CoreLocalAi, LocalAiEngine},
+        fixtures::FixtureLocalAi,
+    },
     your_data::{
         WeakYourData, YourDataController,
         engine::{CoreYourData, YourDataEngine},
         fixtures::FixtureYourData,
-    },
-    local_ai::{
-        LeftBehind as LocalAiLeft, LocalAiController, WeakLocalAi,
-        engine::{CoreLocalAi, LocalAiEngine},
-        fixtures::FixtureLocalAi,
     },
 };
 use crate::settings_search::{self, Entry};
@@ -416,12 +416,13 @@ struct Inner {
     your_data_events: Arc<Mutex<Option<WeakYourData>>>,
     your_data_source: RefCell<Option<Arc<dyn YourDataEngine>>>,
     your_data_fixture: RefCell<Option<Arc<FixtureYourData>>>,
-    /// The same three for the Local AI page (`pages::local_ai`), and a save
+    /// The same three for the Local AI page (`pages::local_ai`), and what
+    /// outlives one opening of it: its one settings thread, and a save
     /// refused after the page closed, shown when it opens next.
     local_ai: RefCell<Option<LocalAiController>>,
     local_ai_events: Arc<Mutex<Option<WeakLocalAi>>>,
     local_ai_source: RefCell<Option<Arc<dyn LocalAiEngine>>>,
-    local_ai_left: LocalAiLeft,
+    local_ai_kept: LocalAiKept,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -488,7 +489,7 @@ impl MainWindow {
             local_ai: RefCell::new(None),
             local_ai_events: Arc::default(),
             local_ai_source: RefCell::new(None),
-            local_ai_left: LocalAiLeft::default(),
+            local_ai_kept: LocalAiKept::new(),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -956,7 +957,7 @@ impl Inner {
                 log::warn!("The Local AI page has no engine yet");
                 return;
             };
-            let controller = LocalAiController::keeping(engine, self.local_ai_left.clone());
+            let controller = LocalAiController::keeping(engine, &self.local_ai_kept);
             pages::local_ai::show::bind(ui, &controller);
             *self
                 .local_ai_events

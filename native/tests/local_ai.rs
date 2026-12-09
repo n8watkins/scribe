@@ -269,9 +269,9 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     press(&ui, Key::Tab);
     pump(&main);
     assert!(
-        engine
-            .calls()
-            .contains(&"patch notesAnalysisEndpoint=http://127.0.0.1:1234/v1/".to_string()),
+        engine.calls().contains(
+            &"patch notesAnalysisEndpoint http://127.0.0.1:1234 (25 characters)".to_string()
+        ),
         "{:?}",
         engine.calls()
     );
