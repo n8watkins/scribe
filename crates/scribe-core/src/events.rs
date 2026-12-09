@@ -202,6 +202,7 @@ mod tests {
             disconnected: false,
             // Engine-side only: never part of the payload.
             digital_silence: true,
+            forced: true,
             start_cue_played: false,
         }
     }
@@ -477,6 +478,7 @@ mod tests {
             (
                 CoreEvent::DictationEmpty(DictationEmptyPayload {
                     message: "Nothing heard.".into(),
+                    recoverable: false,
                 }),
                 "scribe:dictation-empty",
                 json!({"message": "Nothing heard."}),

@@ -130,8 +130,10 @@ impl Core {
     /// In order: the status file says Scribe is idle (so a reader is not
     /// stranded on Recording), the dictation-state server closes its streams
     /// and removes its discovery file, and the speech engine process stops.
-    /// Safe to call more than once.
+    /// A "Nothing heard" recording kept for this run only (History or audio
+    /// saving is off) is removed too. Safe to call more than once.
     pub fn shutdown(&self) {
+        crate::nothing_heard::forget_this_run(self.backend().dirs());
         shutdown_in_order(
             self.0.host.as_ref(),
             self.0
