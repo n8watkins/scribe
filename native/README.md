@@ -134,6 +134,15 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
 - An update's setup is never started.
   If the engine ever hands one over, the shell logs an error and exits with a failure.
 
+## Showing an error on a page
+
+Show every refused command (a `CommandError`) through `friendly_error::friendly_message` (`src/friendly_error.rs`), wherever today's page calls `commandErrorMessage`.
+It gives the friendly text of the error's code (the 21 codes `backend.ts` maps, in their Windows wording), else the engine's message, else the code.
+Do not write a page-local version or show `error.message` yourself, and do not copy the texts: they live once in `FRIENDLY`.
+A test reads `app/src/backend.ts` and fails if its map and `FRIENDLY` differ.
+Where today's page shows a raw message on purpose (not through `commandErrorMessage`), keep it raw and say so in `docs/PARITY.md`.
+Log the error's code, not its message.
+
 ## Build and test
 
 Run every build and test through `devguard slot -- <command>` on the owner's PC.
