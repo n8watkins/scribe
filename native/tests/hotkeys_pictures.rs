@@ -200,7 +200,114 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
+    // The default page's boxes at 100, 125 and 150 percent, at the window
+    // sizes the Windows look compares, for `scripts/hotkeys.ps1 -Look`.
+    if let Some(folder) = std::env::var_os("SCRIBE_HOTKEYS_PICTURES").map(PathBuf::from) {
+        for (scale, w, h) in [
+            (1.0f32, 1120u32, 760u32),
+            (1.25, 1120, 760),
+            (1.5, 960, 660),
+        ] {
+            let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+            let engine = Arc::new(FixtureHotkeys::new(None));
+            main.use_hotkeys(engine);
+            main.open_without_focus().unwrap();
+            let window = windows.borrow_mut().pop().expect("the window's adapter");
+            let ui = main.window().unwrap();
+            let t = ui.global::<Theme>();
+            t.set_name(ThemeName::Midnight);
+            // `SCRIBE_HOTKEYS_FONT=system`: the shell's own font (Segoe UI
+            // on Windows), for the boxes beside today's real app;
+            // otherwise the bundled Inter.
+            if std::env::var("SCRIBE_HOTKEYS_FONT").map_or(true, |f| f != "system") {
+                t.set_font_family("Inter".into());
+                t.set_ascent(1984.0 / 2048.0);
+                t.set_descent(494.0 / 2048.0);
+                t.set_static_weights(false);
+                t.set_mono_family("DejaVu Sans Mono".into());
+                t.set_mono_ascent(1901.0 / 2048.0);
+                t.set_mono_descent(483.0 / 2048.0);
+            }
+            window.dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            let size = (
+                (w as f32 * scale).round() as u32,
+                (h as f32 * scale).round() as u32,
+            );
+            window.set_size(PhysicalSize::new(size.0, size.1));
+            main.navigate(Page::Hotkeys);
+            let page = main.hotkeys().expect("the page opened");
+            advance(Duration::from_millis(50));
+            page.wait_idle();
+            show::show(&ui, &page.model());
+            advance(Duration::from_secs(1));
+            render(&window, size);
+            show::show(&ui, &page.model());
+            // After the window took its size (which sets the scale).
+            t.set_device_scale(scale);
+            advance(Duration::from_secs(1));
+            write_geometry(
+                &ui,
+                &folder.join(format!(
+                    "default-geometry-{}.json",
+                    (scale * 100.0).round() as u32
+                )),
+            );
+            main.close();
+            advance(Duration::from_millis(50));
+        }
+    }
     pictures
+}
+
+/// Where the page's parts are (logical px), by what a screen reader calls
+/// them and the order they come in, for the comparison with today's
+/// geometry: `<label> (<Role>) <n>`.
+fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
+    use i_slint_backend_testing::ElementHandle;
+    let mut found = serde_json::Map::new();
+    let mut put = |key: String, e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
+    };
+    for label in [
+        "Reset to defaults",
+        "Refresh",
+        "Hold to talk",
+        "Toggle dictation",
+        "Paste last transcript",
+        "Open Scribe",
+        "Discard recording",
+        "Transform selection",
+        "Act on key press or release",
+    ] {
+        for (n, e) in ElementHandle::find_by_accessible_label(ui, label).enumerate() {
+            let role = e
+                .accessible_role()
+                .map(|r| format!("{r:?}"))
+                .unwrap_or_default();
+            put(format!("{label} ({role}) {n}"), &e);
+        }
+    }
+    // The shortcut buttons are named "<row>: <shortcut>. Click to change."
+    for label in [
+        "Hold to talk",
+        "Toggle dictation",
+        "Paste last transcript",
+        "Open Scribe",
+        "Discard recording",
+        "Transform selection",
+    ] {
+        for e in ElementHandle::find_by_element_type_name(ui, "BindKey") {
+            let name = e.accessible_label().unwrap_or_default();
+            if name.starts_with(&format!("{label}: ")) {
+                put(format!("{label} (shortcut)"), &e);
+            }
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

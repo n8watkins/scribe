@@ -387,7 +387,7 @@ async function captureYourData(dir) {
 //   <out>/hotkeys/<scene>-<theme>.png   default-midnight, default-daylight;
 //   <out>/hotkeys/geometry.json         where the page's parts are, in CSS
 //                                       pixels, by scene.
-// Not passed at 125 percent (today-baseline.ps1).
+// Passed at every scale, 125 percent beside --only-history (today-baseline.ps1).
 await capturePage("hotkeys", HOTKEYS, captureHotkeys);
 
 async function captureHotkeys(dir) {
