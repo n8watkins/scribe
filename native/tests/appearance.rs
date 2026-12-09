@@ -43,6 +43,25 @@ fn pump(main: &MainWindow) {
     }
 }
 
+/// Pumps until the page is not saving and `done` holds, at most 20 times.
+/// A preset's save is queued by a timer at the end of a pump, so it can
+/// still be running on the engine thread when the next line runs; an event
+/// that arrives while the card saves is not followed (by design), so a test
+/// waits for the state it needs instead of counting pumps.
+fn pump_until(main: &MainWindow, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..20 {
+        pump(main);
+        if done()
+            && main
+                .appearance()
+                .is_some_and(|page| page.model().saving == 0)
+        {
+            return;
+        }
+    }
+    panic!("gave up waiting for {what}");
+}
+
 fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
     ElementHandle::find_by_accessible_label(ui, label).find(|e| e.accessible_role() == Some(role))
 }
@@ -386,8 +405,9 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     };
     let before = compact(&engine);
     click(&radio(&ui, "Compact 960 x 660"));
-    pump(&main);
-    pump(&main);
+    pump_until(&main, "the preset's size to be saved", || {
+        compact(&engine) == before + 1
+    });
     assert_eq!(compact(&engine), before + 1);
     // The fixture writes the call down as the save starts; the save then
     // stores, announces and reads the settings back before it ends. Let it

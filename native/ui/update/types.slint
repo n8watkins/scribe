@@ -58,6 +58,9 @@ export struct PanelState {
     status: string,
     // The new version's notes, when an update is available and has some.
     notes: [NoteLine],
+    // How many links the notes have (with one, the box is no Tab stop of
+    // its own: see `NotesBox.stop-with-links`).
+    notes-links: int,
     // "Checks automatically  - last checked 12:03:41".
     poll: string,
     action: UpdateAction,
