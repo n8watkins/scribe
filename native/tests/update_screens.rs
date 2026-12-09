@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use scribe_native::update_ui::UpdateProofWindow;
+use scribe_native::update_ui::{NoteLinks, UpdateProofWindow};
 use scribe_native::update_view::fixtures::{self, scene_named};
 use scribe_native::update_view::show;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -75,6 +75,11 @@ fn window(name: &str) -> (UpdateProofWindow, Log) {
     record_switch!(on_toggle_auto_check, "auto-check");
     record_switch!(on_toggle_auto_install, "auto-install");
     record_switch!(on_toggle_beta, "beta");
+    {
+        let log = log.clone();
+        ui.global::<NoteLinks>()
+            .on_open(move |url| log.borrow_mut().push(format!("open {url}")));
+    }
     show(&ui, &scene.model);
     ui.window().set_size(slint::PhysicalSize::new(960, 680));
     ui.show().unwrap();
@@ -116,10 +121,18 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     named(&ui, "Release notes", AccessibleRole::Groupbox);
     named(&ui, "Updates", AccessibleRole::Groupbox);
 
-    // Tab order is reading order: the notes (they scroll), Install, Check for
-    // updates, View releases, then the switches. Enter and Space activate.
+    // Tab order is reading order: the notes (they scroll), the link in
+    // them, Install, Check for updates, View releases, then the switches.
+    // Enter and Space activate.
     let activations = [
         (vec![Key::Tab], None), // the notes box: nothing to activate
+        (
+            vec![Key::Tab],
+            Some((
+                "open https://github.com/n8watkins/scribe/releases",
+                Key::Return,
+            )),
+        ),
         (vec![Key::Tab], Some(("install", Key::Return))),
         (vec![Key::Tab], Some(("check", Key::Return))),
         (vec![Key::Tab], Some(("releases", Key::Return))),
@@ -132,6 +145,21 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
         if let Some((what, _)) = expect {
             press(&ui, Key::Return);
             assert_eq!(take(&log), [what], "Enter on {what}");
+            if what.starts_with("open ") {
+                // The focused link was scrolled into the box's view (it is
+                // the last line of notes taller than the box), and Space
+                // presses it too.
+                let link = named(&ui, "release", AccessibleRole::Button);
+                let notes = named(&ui, "Release notes", AccessibleRole::Groupbox);
+                let (l, n) = (link.absolute_position(), notes.absolute_position());
+                assert!(
+                    l.y >= n.y && l.y + link.size().height <= n.y + notes.size().height,
+                    "the focused link is in view: {l:?} in {n:?} {:?}",
+                    notes.size()
+                );
+                press(&ui, " ");
+                assert_eq!(take(&log), [what], "Space on the link");
+            }
         } else {
             press(&ui, Key::Return);
             assert!(take(&log).is_empty(), "Enter on the notes does nothing");
@@ -157,6 +185,49 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     );
     press(&ui, Key::Escape);
     assert!(take(&log).is_empty(), "Escape does nothing here");
+    ui.hide().unwrap();
+
+    // ---- links in the notes: buttons a screen reader names, the mouse and
+    // the keyboard open ---------------------------------------------------------------
+    let (ui, log) = window("panel-notes-rich");
+    let page = named(&ui, "release page", AccessibleRole::Button);
+    assert_eq!(
+        page.accessible_description().as_deref(),
+        Some("https://github.com/n8watkins/scribe/releases"),
+        "the address is the description (today's `title`)"
+    );
+    named(&ui, "GitHub", AccessibleRole::Button);
+    click(&ui, middle(&page));
+    assert_eq!(
+        take(&log),
+        ["open https://github.com/n8watkins/scribe/releases"]
+    );
+    let github = named(&ui, "GitHub", AccessibleRole::Button);
+    click(&ui, middle(&github));
+    assert_eq!(take(&log), ["open https://github.com/n8watkins/scribe"]);
+    // A screen reader's "click" too.
+    page.invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        take(&log),
+        ["open https://github.com/n8watkins/scribe/releases"]
+    );
+    // Text around a link is not a link: a click on plain words does nothing.
+    let notes = named(&ui, "Release notes", AccessibleRole::Groupbox);
+    click(
+        &ui,
+        LogicalPosition::new(
+            notes.absolute_position().x + 40.0,
+            notes.absolute_position().y + 20.0,
+        ),
+    );
+    assert!(take(&log).is_empty(), "a heading is not a link");
+    // Each line of notes reads as one text.
+    named(
+        &ui,
+        "Get beta versions in General lets you try the next version early, and Check now asks at once.",
+        AccessibleRole::Text,
+    );
     ui.hide().unwrap();
 
     // Space on a button works as Enter does.

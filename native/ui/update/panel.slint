@@ -141,6 +141,9 @@ export component UpdatesPanel {
     // The Compact window's tighter card (General, `@media (max-height:
     // 660px)`).
     in property <bool> compact;
+    // How tall the notes box grows before it scrolls (today's 180 px); the
+    // notes' box-by-box proof lets it hold all of them.
+    in property <length> notes-limit: 180px;
     // The card's height at its width, for a parent that lays it out by hand.
     out property <length> content-height: card.preferred-height;
     preferred-height: root.content-height;
@@ -182,6 +185,7 @@ export component UpdatesPanel {
                     padding-top: 10px;
                     NotesBox {
                         lines: root.state.notes;
+                        limit: root.notes-limit;
                         label: "Release notes";
                     }
                 }

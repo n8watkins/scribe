@@ -22,8 +22,8 @@ fn notes_are_headings_paragraphs_and_bullets() {
         notes,
         vec![
             Note::Heading("Features".into()),
-            Note::Bullet("First bold and code.".into()),
-            Note::Bullet("Second continued here now.".into()),
+            Note::Bullet("First **bold** and `code`.".into()),
+            Note::Bullet("Second continued [here](https://github.com/x/y) now.".into()),
             Note::Paragraph("A paragraph over two lines.".into()),
             Note::Heading("Fixed".into()),
             Note::Bullet("star bullet".into()),
@@ -48,6 +48,205 @@ fn text_outside_a_list_is_plain_and_html_is_never_markup() {
     // A link that is not https stays as written.
     assert_eq!(strip_inline("[c](http://x.y)"), "[c](http://x.y)");
     assert_eq!(strip_inline("**unclosed"), "**unclosed");
+}
+
+fn text(s: &str) -> Inline {
+    Inline {
+        kind: InlineKind::Text,
+        text: s.into(),
+        url: String::new(),
+    }
+}
+fn strong(s: &str) -> Inline {
+    Inline {
+        kind: InlineKind::Strong,
+        text: s.into(),
+        url: String::new(),
+    }
+}
+fn code(s: &str) -> Inline {
+    Inline {
+        kind: InlineKind::Code,
+        text: s.into(),
+        url: String::new(),
+    }
+}
+fn link(s: &str, url: &str) -> Inline {
+    Inline {
+        kind: InlineKind::Link,
+        text: s.into(),
+        url: url.into(),
+    }
+}
+
+#[test]
+fn inline_marks_are_bold_code_and_https_links() {
+    assert_eq!(
+        parse_inline(
+            "Use **Get beta** with `Install`, see [the page](https://github.com/n8watkins/scribe/releases)."
+        ),
+        vec![
+            text("Use "),
+            strong("Get beta"),
+            text(" with "),
+            code("Install"),
+            text(", see "),
+            link("the page", "https://github.com/n8watkins/scribe/releases"),
+            text("."),
+        ]
+    );
+    // Marks next to each other, at both ends.
+    assert_eq!(
+        parse_inline("**a**`b`[c](https://d)"),
+        vec![strong("a"), code("b"), link("c", "https://d")]
+    );
+    assert_eq!(parse_inline(""), vec![]);
+}
+
+/// Text that looks like markup but is not, exactly as `parseInline`'s
+/// pattern leaves it (`app/src/lib/releaseNotes.ts`).
+#[test]
+fn malformed_marks_stay_as_written() {
+    for written in [
+        "**unclosed",
+        "unopened**",
+        "****",
+        "a ** b",
+        "2 * 3 * 4",
+        "*single*",
+        "`unclosed",
+        "``",
+        "[no address]",
+        "[text](http://example.com)",
+        "[text](https://)",
+        "[text](https://a b)",
+        "[text] (https://example.com)",
+        "[](https://example.com)",
+        "[text](https://example.com",
+        "<b>html</b> & <script>x</script>",
+        "_under_ ~strike~ # not a heading",
+    ] {
+        assert_eq!(parse_inline(written), vec![text(written)], "{written}");
+        assert_eq!(
+            strip_inline(written),
+            written.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+    }
+}
+
+#[test]
+fn marks_do_not_nest_and_the_first_from_the_left_wins() {
+    // Inside bold, a code mark is text, as in today's.
+    assert_eq!(parse_inline("**a `b` c**"), vec![strong("a `b` c")]);
+    // Bold may not hold a star: the pattern finds the next pair instead,
+    // here the space between two pairs (checked against `parseInline`).
+    assert_eq!(
+        parse_inline("**a*b** **c**"),
+        vec![text("**a*b"), strong(" "), text("c**")]
+    );
+    // `***x**`: the bold starts at the second star.
+    assert_eq!(parse_inline("***x**"), vec![text("*"), strong("x")]);
+    // Code wins over the bold that starts inside it.
+    assert_eq!(parse_inline("`**x**`"), vec![code("**x**")]);
+    // A label may hold `[` (not `]`), and the address ends at `)`.
+    assert_eq!(
+        parse_inline("[a [b](https://x.y/z)"),
+        vec![link("a [b", "https://x.y/z")]
+    );
+    assert_eq!(
+        parse_inline("[a](https://x.y/(z))"),
+        vec![link("a", "https://x.y/(z"), text(")")]
+    );
+    // Not https, then a real link after it.
+    assert_eq!(
+        parse_inline("[x](http://a) [y](https://b)"),
+        vec![text("[x](http://a) "), link("y", "https://b")]
+    );
+    // Unicode around the marks.
+    assert_eq!(
+        parse_inline("Été **ünï** `çø`"),
+        vec![text("Été "), strong("ünï"), text(" "), code("çø")]
+    );
+}
+
+fn word_texts(line: &str) -> Vec<String> {
+    words(&parse_inline(line), false)
+        .iter()
+        .map(|w| {
+            w.runs
+                .iter()
+                .map(|r| format!("{}{}", r.text, if r.space { "_" } else { "" }))
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+#[test]
+fn lines_break_after_spaces_and_hyphens_but_not_inside_marks_glued_to_text() {
+    assert_eq!(word_texts("one two"), vec!["one_", "two"]);
+    // White space collapses, and none is kept at either end.
+    assert_eq!(word_texts("  one \t two  "), vec!["one_", "two"]);
+    // After a hyphen before a letter, not before a digit.
+    assert_eq!(word_texts("built-in v-3"), vec!["built-", "in_", "v-3"]);
+    // Punctuation stays with the mark before it.
+    assert_eq!(word_texts("**bold**, `x`."), vec!["bold|,_", "x|."]);
+    // A space inside bold or code is the mark's own.
+    assert_eq!(word_texts("**a b** c"), vec!["a_", "b|_", "c"]);
+    assert_eq!(word_texts("`a b`"), vec!["a_", "b"]);
+}
+
+#[test]
+fn a_link_is_one_word_with_its_own_text() {
+    let w = words(
+        &parse_inline("see [the  release page](https://x.y) now"),
+        false,
+    );
+    let link = w
+        .iter()
+        .flat_map(|w| &w.runs)
+        .find(|r| r.kind == InlineKind::Link)
+        .expect("a link run");
+    assert_eq!(link.text, "the release page");
+    assert_eq!(link.url, "https://x.y");
+    assert!(!link.space);
+    // Nothing else in the line is underlined, and its words are whole.
+    let texts: Vec<String> = w.iter().map(Word::text).collect();
+    assert_eq!(texts, vec!["see", "the release page", "now"]);
+}
+
+#[test]
+fn a_code_piece_over_two_words_has_one_left_and_one_right_edge() {
+    let w = words(&parse_inline("run `cargo test lib` now"), false);
+    let code: Vec<&Run> = w
+        .iter()
+        .flat_map(|w| &w.runs)
+        .filter(|r| r.kind == InlineKind::Code)
+        .collect();
+    assert_eq!(code.len(), 3);
+    assert!(code[0].opens && !code[0].closes);
+    assert!(!code[1].opens && !code[1].closes);
+    assert!(!code[2].opens && code[2].closes);
+    assert_eq!(
+        code.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        vec!["cargo", "test", "lib"]
+    );
+}
+
+#[test]
+fn a_heading_is_in_capitals() {
+    let w = words(&parse_inline("Bug `fixes`"), true);
+    assert_eq!(w[0].runs[0].text, "BUG");
+    assert_eq!(w[1].runs[0].text, "FIXES");
+}
+
+#[test]
+fn a_long_unbroken_word_is_one_word() {
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    assert_eq!(
+        word_texts(&format!("sum {hash} ok")),
+        vec!["sum_".to_string(), format!("{hash}_"), "ok".into()]
+    );
 }
 
 #[test]

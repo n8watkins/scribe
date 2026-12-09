@@ -57,7 +57,7 @@ use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
 use crate::ui::{
     CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName, NavEntry, NavGroup,
-    ScribeWindow, SearchHit, Theme, ThemeName,
+    NoteLinks, ScribeWindow, SearchHit, Theme, ThemeName,
 };
 use crate::update_view::fixtures::{self, FixtureEngine};
 use crate::update_view::{self, CoreUpdates, UpdateEngine, UpdateScreens};
@@ -1325,10 +1325,17 @@ impl Inner {
                 screens.set_setting(update_view::UpdateSetting::AutoInstall, on);
             }
         });
-        let s = screens;
+        let s = screens.clone();
         slots.on_toggle_beta(move |on| {
             if let Some(screens) = s() {
                 screens.set_setting(update_view::UpdateSetting::Beta, on);
+            }
+        });
+        // A link in release notes (the Updates card, the update screen).
+        let s = screens;
+        ui.global::<NoteLinks>().on_open(move |url| {
+            if let Some(screens) = s() {
+                screens.open_note_link(&url);
             }
         });
         // The update screen's background drags the window, as the title

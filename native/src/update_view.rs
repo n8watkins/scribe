@@ -37,10 +37,10 @@ use scribe_core::events::CoreEvent;
 use scribe_core::updates::{self, ManualReason, UpdateActivity, UpdateCheckResult, UpdateSnapshot};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::ui::{FrameSlots, ScribeWindow};
+use crate::ui::{FrameSlots, NoteLinks, ScribeWindow};
 use crate::update_ui::{
-    BannerState, NoteKind, NoteLine, OverlayPhase, OverlayState, PanelState, UpdateAction,
-    UpdateProofWindow,
+    BannerState, NoteKind, NoteLine, NoteRun, NoteRunKind, NoteWord, OverlayPhase, OverlayState,
+    PanelState, UpdateAction, UpdateProofWindow,
 };
 
 /// The bundled CHANGELOG, as the web view bundles it (`releaseNotes.ts`), so
@@ -53,7 +53,8 @@ pub const RELEASES_URL: &str = "https://github.com/n8watkins/scribe/releases";
 // ---- release notes ------------------------------------------------------------
 
 /// One block of release notes, ready to show: a heading, a paragraph, or one
-/// bullet of a list (`parseNotes`).
+/// bullet of a list (`parseNotes`), each with its line's text as written:
+/// its inline marks are read by [`parse_inline`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     Heading(String),
@@ -63,9 +64,9 @@ pub enum Note {
 
 /// Splits release notes into headings, paragraphs and bullets
 /// (`parseNotes`). Indented lines continue the bullet above them; anything
-/// else is plain text, so nothing in the notes is ever treated as markup.
-/// The inline pieces (`**bold**`, `` `code` ``, `[link](https://...)`) are
-/// reduced to their text (`strip_inline`).
+/// else is plain text, so nothing in the notes is ever treated as HTML. The
+/// inline pieces (`**bold**`, `` `code` ``, `[link](https://...)`) stay in
+/// the text, for [`parse_inline`].
 pub fn parse_notes(markdown: &str) -> Vec<Note> {
     let mut blocks: Vec<Note> = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
@@ -73,13 +74,13 @@ pub fn parse_notes(markdown: &str) -> Vec<Note> {
 
     fn flush_paragraph(blocks: &mut Vec<Note>, paragraph: &mut Vec<String>) {
         if !paragraph.is_empty() {
-            blocks.push(Note::Paragraph(strip_inline(&paragraph.join(" "))));
+            blocks.push(Note::Paragraph(paragraph.join(" ")));
             paragraph.clear();
         }
     }
     fn flush_list(blocks: &mut Vec<Note>, list: &mut Option<Vec<String>>) {
         if let Some(items) = list.take() {
-            blocks.extend(items.iter().map(|item| Note::Bullet(strip_inline(item))));
+            blocks.extend(items.into_iter().map(Note::Bullet));
         }
     }
 
@@ -98,7 +99,7 @@ pub fn parse_notes(markdown: &str) -> Vec<Note> {
         if let Some(heading) = heading_text(trimmed) {
             flush_paragraph(&mut blocks, &mut paragraph);
             flush_list(&mut blocks, &mut list);
-            blocks.push(Note::Heading(strip_inline(&heading)));
+            blocks.push(Note::Heading(heading));
         } else if let Some(item) = bullet.filter(|_| !starts_with_two_blanks(line)) {
             flush_paragraph(&mut blocks, &mut paragraph);
             list.get_or_insert_with(Vec::new).push(item);
@@ -137,49 +138,254 @@ fn heading_text(trimmed: &str) -> Option<String> {
     (!inner.is_empty() && !inner.contains('*')).then(|| inner.trim().to_string())
 }
 
-/// The text of one line with its inline pieces reduced to their words:
-/// `**bold**` and `` `code` `` lose their marks, `[text](https://url)` keeps
-/// its text (`parseInline`, shown in one style).
-pub fn strip_inline(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some((piece, tail)) = take_piece(rest) {
-            out.push_str(piece);
-            rest = tail;
-        } else {
-            let mut chars = rest.chars();
-            if let Some(c) = chars.next() {
-                out.push(c);
-            }
-            rest = chars.as_str();
-        }
-    }
-    out
+/// What an inline piece of a line is (`NotesInline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineKind {
+    Text,
+    Strong,
+    Code,
+    Link,
 }
 
-/// The text of the inline piece `text` starts with, and what follows it.
-fn take_piece(text: &str) -> Option<(&str, &str)> {
+/// One inline piece of a line: plain text, `**bold**`, `` `code` `` or
+/// `[a link](https://...)` with its address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inline {
+    pub kind: InlineKind,
+    pub text: String,
+    /// The link's address; empty for the other kinds.
+    pub url: String,
+}
+
+impl Inline {
+    fn new(kind: InlineKind, text: &str) -> Self {
+        Self {
+            kind,
+            text: text.to_string(),
+            url: String::new(),
+        }
+    }
+}
+
+/// Splits one line into text, **bold**, `code` and [links](https://...), as
+/// `parseInline` does with its pattern
+/// `` \*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^)\s]+)\) ``: the
+/// first match from the left wins, marks do not nest, and anything that does
+/// not match (an unclosed mark, a link that is not https) stays as written.
+pub fn parse_inline(text: &str) -> Vec<Inline> {
+    let mut pieces = Vec::new();
+    let mut plain = 0;
+    let mut at = 0;
+    while at < text.len() {
+        if let Some((piece, len)) = inline_at(&text[at..]) {
+            if at > plain {
+                pieces.push(Inline::new(InlineKind::Text, &text[plain..at]));
+            }
+            pieces.push(piece);
+            at += len;
+            plain = at;
+        } else {
+            at += text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if plain < text.len() {
+        pieces.push(Inline::new(InlineKind::Text, &text[plain..]));
+    }
+    pieces
+}
+
+/// The inline piece `text` starts with and how many bytes it takes, or
+/// `None` when no mark starts there.
+fn inline_at(text: &str) -> Option<(Inline, usize)> {
     if let Some(body) = text.strip_prefix("**") {
+        // `\*\*([^*]+)\*\*`
         let end = body.find('*')?;
-        let inner = &body[..end];
-        return (!inner.is_empty() && body[end..].starts_with("**"))
-            .then(|| (inner, &body[end + 2..]));
+        return (end > 0 && body[end..].starts_with("**"))
+            .then(|| (Inline::new(InlineKind::Strong, &body[..end]), end + 4));
     }
     if let Some(body) = text.strip_prefix('`') {
+        // `` `([^`]+)` ``
         let end = body.find('`')?;
-        return (end > 0).then(|| (&body[..end], &body[end + 1..]));
+        return (end > 0).then(|| (Inline::new(InlineKind::Code, &body[..end]), end + 2));
     }
     if let Some(body) = text.strip_prefix('[') {
+        // `\[([^\]]+)\]\((https:\/\/[^)\s]+)\)`
         let close = body.find(']')?;
         let label = &body[..close];
-        let url_part = body[close + 1..].strip_prefix("(https://")?;
-        let end = url_part.find(')')?;
-        let url = &url_part[..end];
-        return (!label.is_empty() && !label.contains('[') && !url.contains(char::is_whitespace))
-            .then(|| (label, &url_part[end + 1..]));
+        let rest = body[close + 1..].strip_prefix("(https://")?;
+        let end = rest
+            .find(|c: char| c == ')' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        if label.is_empty() || end == 0 || !rest[end..].starts_with(')') {
+            return None;
+        }
+        let url = format!("https://{}", &rest[..end]);
+        // `[` + label + `](` + `https://` + address + `)`
+        let len = 1 + close + 2 + "https://".len() + end + 1;
+        return Some((
+            Inline {
+                kind: InlineKind::Link,
+                text: label.to_string(),
+                url,
+            },
+            len,
+        ));
     }
     None
+}
+
+/// The text of one line with its inline pieces reduced to their words, white
+/// space collapsed as the browser shows it: what a screen reader reads.
+pub fn strip_inline(text: &str) -> String {
+    let joined: String = parse_inline(text).into_iter().map(|p| p.text).collect();
+    collapse(&joined)
+}
+
+/// Runs of white space as one space, none at either end (`white-space:
+/// normal`).
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A part of an inline piece inside one [`Word`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub kind: InlineKind,
+    /// The run's text; a link's whole text.
+    pub text: String,
+    /// A space follows the text, in the run's own style (inside a code
+    /// chip, it is the chip's).
+    pub space: bool,
+    pub url: String,
+    /// The piece starts in this run (a code chip's left edge).
+    pub opens: bool,
+    /// The piece ends in this run (a code chip's right edge).
+    pub closes: bool,
+}
+
+/// What lies between two places a line may break, as the browser breaks
+/// lines (Unicode line breaking: after a space, after a hyphen before a
+/// letter, around a link's button), with the space that follows it. A word
+/// never breaks inside unless it is wider than a whole line (`overflow-wrap:
+/// anywhere`), which the screens decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub runs: Vec<Run>,
+}
+
+impl Word {
+    /// The word's text, its runs joined, without the space after it.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (i, run) in self.runs.iter().enumerate() {
+            text.push_str(&run.text);
+            if run.space && i + 1 < self.runs.len() {
+                text.push(' ');
+            }
+        }
+        text
+    }
+}
+
+/// The object replacement character, which stands for a link's button (an
+/// atomic inline) in the text the breaks are found in, as Chromium does.
+const OBJECT: char = '\u{FFFC}';
+
+/// A line's inline pieces as words, white space collapsed. `uppercase`
+/// capitalizes them (a heading's `text-transform`).
+pub fn words(pieces: &[Inline], uppercase: bool) -> Vec<Word> {
+    let case = |s: &str| {
+        if uppercase {
+            s.to_uppercase()
+        } else {
+            s.to_string()
+        }
+    };
+    // The line's characters, each with the piece it belongs to, spaces
+    // collapsed across pieces; a link is one character.
+    let mut chars: Vec<(char, usize)> = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        if piece.kind == InlineKind::Link {
+            chars.push((OBJECT, index));
+            continue;
+        }
+        for c in case(&piece.text).chars() {
+            if c.is_whitespace() {
+                if chars.last().is_some_and(|(last, _)| *last != ' ') {
+                    chars.push((' ', index));
+                }
+            } else {
+                chars.push((c, index));
+            }
+        }
+    }
+    while chars.last().is_some_and(|(c, _)| *c == ' ') {
+        chars.pop();
+    }
+    let flat: String = chars.iter().map(|(c, _)| *c).collect();
+    // Where the breaks may go, as character positions.
+    let mut breaks: Vec<usize> = Vec::new();
+    let mut byte = 0;
+    let mut position = 0;
+    for (at, _) in unicode_linebreak::linebreaks(&flat) {
+        while byte < at {
+            byte += flat[byte..].chars().next().map_or(1, char::len_utf8);
+            position += 1;
+        }
+        if position > 0 && position < chars.len() {
+            breaks.push(position);
+        }
+    }
+    breaks.push(chars.len());
+    // Each piece's first and last character, for the code chip's edges.
+    let first = |index: usize| chars.iter().position(|(_, i)| *i == index);
+    let last = |index: usize| chars.iter().rposition(|(_, i)| *i == index);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for end in breaks {
+        if end <= start {
+            continue;
+        }
+        let mut runs: Vec<Run> = Vec::new();
+        let mut at = start;
+        while at < end {
+            let index = chars[at].1;
+            let mut stop = at;
+            while stop < end && chars[stop].1 == index {
+                stop += 1;
+            }
+            let piece = &pieces[index];
+            let text = if piece.kind == InlineKind::Link {
+                // The button's own text, then the space after it, which
+                // belongs to the text that follows (never underlined).
+                runs.push(Run {
+                    kind: InlineKind::Link,
+                    text: case(&collapse(&piece.text)),
+                    space: false,
+                    url: piece.url.clone(),
+                    opens: true,
+                    closes: true,
+                });
+                at += 1;
+                continue;
+            } else {
+                chars[at..stop].iter().map(|(c, _)| *c).collect::<String>()
+            };
+            let space = text.ends_with(' ');
+            runs.push(Run {
+                kind: piece.kind,
+                text: text.trim_end_matches(' ').to_string(),
+                space,
+                url: String::new(),
+                opens: first(index) == Some(at),
+                closes: last(index) == Some(stop - 1),
+            });
+            at = stop;
+        }
+        out.push(Word { runs });
+        start = end;
+    }
+    out
 }
 
 /// "0.10.2" to "0.10"; "0.9.1-42" to "0.9" (`shortVersion`).
@@ -1066,6 +1272,20 @@ impl UpdateScreens {
         self.open_release(RELEASES_URL);
     }
 
+    /// A link in the release notes: opened in the default browser through
+    /// the same command as the release page (an address on Scribe's GitHub
+    /// only). Today's says nothing when it cannot (`.catch(() => {})`), so
+    /// this only logs.
+    pub fn open_note_link(&self, url: &str) {
+        let engine = self.inner.engine.clone();
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            if let Err(error) = engine.open_release_page(&url) {
+                log::warn!("A release notes link did not open: {}", error.message);
+            }
+        });
+    }
+
     fn open_release(&self, url: &str) {
         let this = self.clone();
         let url = url.to_string();
@@ -1132,25 +1352,65 @@ impl UpdateScreens {
 
 // ---- onto the screens ----------------------------------------------------------
 
+/// A note's words for Slint.
+fn note_words(text: &str, uppercase: bool) -> ModelRc<NoteWord> {
+    let words = words(&parse_inline(text), uppercase);
+    let count = words.len();
+    ModelRc::new(VecModel::from(
+        words
+            .into_iter()
+            .enumerate()
+            .map(|(i, word)| NoteWord {
+                text: word.text().into(),
+                link: word.runs.iter().any(|r| r.kind == InlineKind::Link),
+                runs: ModelRc::new(VecModel::from(
+                    word.runs
+                        .into_iter()
+                        .map(|run| NoteRun {
+                            kind: match run.kind {
+                                InlineKind::Text => NoteRunKind::Plain,
+                                InlineKind::Strong => NoteRunKind::Strong,
+                                InlineKind::Code => NoteRunKind::Code,
+                                InlineKind::Link => NoteRunKind::Link,
+                            },
+                            text: run.text.into(),
+                            space: run.space,
+                            url: run.url.into(),
+                            opens: run.opens,
+                            closes: run.closes,
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+                last: i + 1 == count,
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
 fn lines(notes: &[Note]) -> ModelRc<NoteLine> {
     ModelRc::new(VecModel::from(
         notes
             .iter()
-            .map(|note| match note {
-                Note::Heading(text) => NoteLine {
-                    kind: NoteKind::Heading,
-                    // `text-transform: uppercase`, which Slint has no
-                    // property for.
-                    text: text.to_uppercase().into(),
-                },
-                Note::Paragraph(text) => NoteLine {
-                    kind: NoteKind::Paragraph,
-                    text: text.as_str().into(),
-                },
-                Note::Bullet(text) => NoteLine {
-                    kind: NoteKind::Bullet,
-                    text: text.as_str().into(),
-                },
+            .map(|note| {
+                let (kind, text) = match note {
+                    Note::Heading(text) => (NoteKind::Heading, text),
+                    Note::Paragraph(text) => (NoteKind::Paragraph, text),
+                    Note::Bullet(text) => (NoteKind::Bullet, text),
+                };
+                // A heading's `text-transform: uppercase`, which Slint has
+                // no property for.
+                let uppercase = kind == NoteKind::Heading;
+                let plain = strip_inline(text);
+                NoteLine {
+                    kind,
+                    text: if uppercase {
+                        plain.to_uppercase()
+                    } else {
+                        plain
+                    }
+                    .into(),
+                    words: note_words(text, uppercase),
+                }
             })
             .collect::<Vec<_>>(),
     ))
@@ -1297,6 +1557,9 @@ pub fn bind(ui: &UpdateProofWindow, screens: &UpdateScreens) {
     ui.on_dismiss_whats_new(move || s.dismiss_whats_new());
     let s = screens.clone();
     ui.on_dismiss_overlay(move || s.dismiss_overlay());
+    let s = screens.clone();
+    ui.global::<NoteLinks>()
+        .on_open(move |url| s.open_note_link(&url));
 }
 
 pub mod fixtures;
