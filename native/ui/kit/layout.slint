@@ -118,8 +118,12 @@ export component FlowText {
         x: 0;
         y: 0;
         width: root.width;
+        height: root.lines-height;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
+        // Lines one under the other: the default (`stretch`) spread them
+        // over the row's whole height, as on Local AI's Compact window.
+        cross-axis-line-alignment: start;
         // `Label` measures its words exactly (see there).
         for word in root.words: Label {
             min-width: self.preferred-width;
