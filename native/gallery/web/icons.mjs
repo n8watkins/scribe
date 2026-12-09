@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Dictation (Stage 4).
   "panel-top",
+  // Home (Stage 4).
+  "arrow-up-right",
   // Appearance (Stage 4).
   "maximize-2",
   // Your data (Stage 4).
