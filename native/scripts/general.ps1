@@ -132,8 +132,8 @@ function Offer-Update($h) {
 function Update-Count([string]$call) { @(Update-Calls | Where-Object { $_ -eq $call }).Count }
 # Waits until the window's picture stops changing: two grabs of its client
 # area, 150 ms apart, the same to the pixel.
-# A picture that never settles is noted, and the scene is pictured as it is.
-# True when it settled.
+# A picture that never settles is noted, the scene is pictured as it is, and
+# the look's verdict fails on it. True when it settled.
 function Wait-Still($h, [string]$what, [int]$seconds = 5) {
   $c = Client $h
   $until = (Get-Date).AddSeconds($seconds)
@@ -467,7 +467,9 @@ function Run-Look {
   $report.look["general$pct"] = $pairs
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; $still = if (-not $p.settled) { " (pictured still changing: it had not settled after 5 s)" } else { "" }; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)$still" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") + $still } }) -join "; "
-  Check "L" "general-look-$pct" "The General page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  # A picture taken while the window was still changing is not a measurement.
+  $unsettled = @($pairs | Where-Object { -not $_.settled })
+  Check "L" "general-look-$pct" "The General page beside today's, at $pct%, each picture taken once the window had settled" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10 -and $unsettled.Count -eq 0)) "share of pixels more than 24 of 255 apart in a channel, per region: $said$(if ($unsettled.Count) { '; not settled: ' + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ') })"
   $worst = 0.0; $bad = @(); $lines = @()
   foreach ($scene in $LOOK_SCENES) {
     $b = $report.look["boxes-$scene-$pct"]
