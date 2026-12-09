@@ -45,13 +45,78 @@ fn main() {
     );
     println!("cargo:rustc-env=SCRIBE_NATIVE_FLAVOR={flavor}");
 
+    // The names in the exe's version information, read from the Tauri
+    // configs today's exe is built from, so the two cannot drift. Both
+    // flavors' are exported for `tests/exe_names.rs`, which checks them
+    // against the names the shell runs under.
+    let names = ExeNames::read(&manifest_dir.join("../app/src-tauri"));
+    println!(
+        "cargo:rustc-env=SCRIBE_NATIVE_EXE_PRODUCT_STABLE={}",
+        names.stable
+    );
+    println!(
+        "cargo:rustc-env=SCRIBE_NATIVE_EXE_PRODUCT_DEV={}",
+        names.dev
+    );
+    println!(
+        "cargo:rustc-env=SCRIBE_NATIVE_EXE_PUBLISHER={}",
+        names.publisher
+    );
+
     // The Windows exe's own resources and C runtime, as tauri-build gives
     // the Tauri app's `Scribe.exe`, so the installer, the updater and
     // Windows see the same product. The shell's exe only: the tests and the
     // proof programs (`src/bin`) are left as they were.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        windows_exe(&manifest_dir, &version, &flavor);
+        windows_exe(&manifest_dir, &version, &flavor, &names);
     }
+}
+
+/// The product names and the publisher today's exe carries: tauri.conf.json's
+/// `productName` (stable) and `bundle.publisher`, and
+/// tauri.dev-flavor.conf.json's `productName` (Dev).
+struct ExeNames {
+    stable: String,
+    dev: String,
+    publisher: String,
+}
+
+impl ExeNames {
+    fn read(tauri_dir: &Path) -> Self {
+        let conf = read_json(&tauri_dir.join("tauri.conf.json"));
+        let dev_conf = read_json(&tauri_dir.join("tauri.dev-flavor.conf.json"));
+        Self {
+            stable: json_string(&conf, &["productName"], "tauri.conf.json"),
+            dev: json_string(&dev_conf, &["productName"], "tauri.dev-flavor.conf.json"),
+            publisher: json_string(&conf, &["bundle", "publisher"], "tauri.conf.json"),
+        }
+    }
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("{} is JSON: {error}", path.display()))
+}
+
+/// A string at `keys` that is plain text (it goes into a resource script
+/// between quotes).
+fn json_string(value: &serde_json::Value, keys: &[&str], file: &str) -> String {
+    let text = keys
+        .iter()
+        .try_fold(value, |value, key| value.get(key))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("{file} has no string {}", keys.join(".")));
+    assert!(
+        !text.trim().is_empty()
+            && !text.contains(['"', '\\'])
+            && !text.chars().any(char::is_control),
+        "{file}'s {} `{text}` is not a plain name",
+        keys.join(".")
+    );
+    text.to_string()
 }
 
 /// The shell's binary, the one exe the resources and the C runtime rule
@@ -77,7 +142,7 @@ const SHELL_BIN: &str = "scribe-native";
 /// awareness v2 (winit asks for it at run time too, which the manifest makes
 /// a no-op) and an explicit `asInvoker`, which is what an x64 exe with no
 /// requested level runs as.
-fn windows_exe(manifest_dir: &Path, version: &str, flavor: &str) {
+fn windows_exe(manifest_dir: &Path, version: &str, flavor: &str, names: &ExeNames) {
     let icon = manifest_dir.join("../app/src-tauri/icons/icon.ico");
     let manifest = manifest_dir.join("windows/scribe.exe.manifest");
     println!("cargo:rerun-if-changed={}", icon.display());
@@ -89,11 +154,10 @@ fn windows_exe(manifest_dir: &Path, version: &str, flavor: &str) {
         .canonicalize()
         .unwrap_or_else(|error| panic!("{} exists: {error}", manifest.display()));
 
-    // tauri.conf.json's and tauri.dev-flavor.conf.json's names.
     let product = if flavor == "stable" {
-        "Scribe"
+        &names.stable
     } else {
-        "Scribe Dev"
+        &names.dev
     };
     let [major, minor, patch, build] = numeric_version(version);
     let rc = format!(
@@ -127,7 +191,7 @@ END
 32512 ICON "{icon}"
 1 24 "{manifest}"
 "#,
-        company = PUBLISHER,
+        company = names.publisher,
         icon = rc_path(&icon),
         manifest = rc_path(&manifest),
     );
@@ -160,9 +224,6 @@ END
         }
     }
 }
-
-/// `bundle.publisher` in tauri.conf.json: the CompanyName of today's exe.
-const PUBLISHER: &str = "n8builds.dev";
 
 /// A version's four numbers as tauri-build writes them
 /// (`to_winres_version`): major, minor, patch, and the build metadata when
