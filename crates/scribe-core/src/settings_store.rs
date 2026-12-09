@@ -318,6 +318,19 @@ fn enforce_retention_change(
     previous: &AppSettings,
     settings: &AppSettings,
 ) -> Result<(), CommandError> {
+    // The kept "Nothing heard" recording first: these touch only files, so a
+    // database error below can't skip them. History or "Save audio clips"
+    // turned off: a saved recording is kept for this run only from now on.
+    // A changed window: a saved recording past it goes, as History rows do.
+    if (previous.history_enabled && !settings.history_enabled)
+        || (previous.save_audio_clips && !settings.save_audio_clips)
+    {
+        crate::nothing_heard::follow_settings(state.dirs(), settings);
+    }
+    if previous.history_retention_days != settings.history_retention_days {
+        crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    }
+
     if previous.history_retention_days != settings.history_retention_days
         || (!previous.history_enabled && settings.history_enabled)
     {
@@ -863,6 +876,120 @@ mod tests {
         assert!(!exists(&state, &old_note));
         assert!(exists(&state, &new_note));
         assert!(exists(&state, &new_dictation));
+    }
+
+    /// Turning History or "Save audio clips" off takes a saved "Nothing
+    /// heard" recording off the app's data: it lasts this run only.
+    #[test]
+    fn turning_history_off_keeps_the_nothing_heard_recording_for_this_run_only() {
+        use crate::nothing_heard::{keep, last, Keeping, KeptRecording};
+        let root = tempfile::tempdir().unwrap();
+        let host = host_in(root.path());
+        let state = state_in(root.path());
+        let previous = AppSettings::default();
+        assert!(previous.history_enabled && previous.save_audio_clips);
+        state.db().unwrap().save_settings(&previous).unwrap();
+        let wav = root.path().join("a.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        assert!(keep(
+            state.dirs(),
+            Keeping::Saved,
+            &wav,
+            &KeptRecording {
+                recorded_at: chrono::Utc::now(),
+                duration_ms: 1,
+                is_note: false,
+            },
+        ));
+
+        let off = AppSettings {
+            history_enabled: false,
+            ..previous.clone()
+        };
+        apply_settings_change_in(&state, &host, &FakeEffects::default(), &previous, off).unwrap();
+
+        let (audio, _) = last(state.dirs()).expect("still there for this run");
+        assert!(audio.starts_with(&state.dirs().cache_dir), "{audio:?}");
+    }
+
+    fn keep_saved(state: &BackendState, root: &Path, days_old: i64) {
+        use crate::nothing_heard::{keep, Keeping, KeptRecording};
+        let wav = root.join("kept.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        assert!(keep(
+            state.dirs(),
+            Keeping::Saved,
+            &wav,
+            &KeptRecording {
+                recorded_at: chrono::Utc::now() - chrono::Duration::days(days_old),
+                duration_ms: 1,
+                is_note: false,
+            },
+        ));
+    }
+
+    /// Shortening the History window removes a saved "Nothing heard"
+    /// recording now past it, at once, as it does History rows.
+    #[test]
+    fn a_shorter_window_expires_the_saved_nothing_heard_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host_in(root.path());
+        let state = state_in(root.path());
+        let previous = AppSettings {
+            history_retention_days: Some(30),
+            ..AppSettings::default()
+        };
+        state.db().unwrap().save_settings(&previous).unwrap();
+        keep_saved(&state, root.path(), 20);
+
+        let shorter = AppSettings {
+            history_retention_days: Some(7),
+            ..previous.clone()
+        };
+        apply_settings_change_in(&state, &host, &FakeEffects::default(), &previous, shorter)
+            .unwrap();
+
+        assert!(crate::nothing_heard::last(state.dirs()).is_none());
+    }
+
+    /// A database error while History rows are trimmed can't skip the kept
+    /// recording's own rules: it is still moved to this run only and still
+    /// expired.
+    #[test]
+    fn a_database_error_in_the_trim_still_moves_and_expires_the_kept_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        keep_saved(&state, root.path(), 20);
+        let poisoner = state.clone();
+        let _ = std::thread::spawn(move || {
+            let _db = poisoner.db().unwrap();
+            panic!("poison the database lock");
+        })
+        .join();
+        assert!(state.db().is_err());
+
+        let previous = AppSettings {
+            history_retention_days: Some(30),
+            ..AppSettings::default()
+        };
+        let off = AppSettings {
+            history_enabled: false,
+            ..previous.clone()
+        };
+        assert!(enforce_retention_change(&state, &previous, &off).is_ok());
+        let (audio, _) = crate::nothing_heard::last(state.dirs()).expect("moved");
+        assert!(audio.starts_with(&state.dirs().cache_dir));
+
+        // Saved again, then the window shortened: the trim fails, the
+        // recording still goes.
+        crate::nothing_heard::forget(state.dirs());
+        keep_saved(&state, root.path(), 20);
+        let shorter = AppSettings {
+            history_retention_days: Some(7),
+            ..previous.clone()
+        };
+        assert!(enforce_retention_change(&state, &previous, &shorter).is_err());
+        assert!(crate::nothing_heard::last(state.dirs()).is_none());
     }
 
     #[test]
