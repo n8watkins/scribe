@@ -222,7 +222,7 @@ fn the_general_page_works_on_the_fixture_engines() {
     let mut offer = scribe_native::update_view::UpdateModel::new();
     offer.set_snapshot(fixtures::engine_state("available").expect("available"));
     assert!(
-        scribe_native::update_view::panel_state(&offer.panel()).notes_links,
+        scribe_native::update_view::panel_state(&offer.panel()).notes_links > 0,
         "the fixture's notes hold a link (\"release\")"
     );
 

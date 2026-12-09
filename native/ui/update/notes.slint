@@ -9,18 +9,29 @@ import { ReleaseNotes } from "flow.slint";
 // 12 x 14 px of padding, at most `limit` tall (180 px), the rest
 // scrolled behind today's scroll bar. When it scrolls it is one Tab stop
 // and the arrow keys, Page Up, Page Down, Home and End scroll it, as a
-// scrollable region does in the browser; as there, it is no Tab stop of its
-// own when its notes hold a link (Tab reaches the links instead).
+// scrollable region does in the browser. Its links are Tab stops after it.
+// With `stop-with-links` off (the General page's card), the box is no Tab
+// stop of its own when its notes hold a link, as a scrolling region in
+// Chromium is a stop only when nothing inside it takes the focus; Tab then
+// reaches the links, each scrolled into view.
 export component NotesBox {
     in property <[NoteLine]> lines;
-    // Some line holds a link (the full-window screen leaves it off: it
-    // gives the box the focus itself).
-    in property <bool> links;
     in property <length> limit: 180px;
     in property <string> label: "Release notes";
+    // How many links the notes have, for `focus-first` and `focus-last`.
+    in property <int> links;
+    // The box stays a Tab stop when its notes hold links (the full-window
+    // screen, which walks its own stops round with `focus-first` and
+    // `focus-last`).
+    in property <bool> stop-with-links: true;
     property <length> inner: notes.preferred-height + 24px;
     property <bool> scrolls: root.inner + 2 * Theme.hairline > root.limit;
     property <length> step: 40px;
+    // Which link `focus-link-asked` gives the focus to.
+    property <int> focus-link: -1;
+    property <int> focus-link-asked;
+    // The box itself is a Tab stop.
+    property <bool> box-stop: root.scrolls && (root.stop-with-links || root.links == 0);
     min-height: min(root.inner + 2 * Theme.hairline, root.limit);
     preferred-height: self.min-height;
     max-height: self.min-height;
@@ -28,9 +39,24 @@ export component NotesBox {
     accessible-label: root.label;
     forward-focus: stop;
 
-    // Takes the focus when it is a Tab stop (it scrolls); else nothing.
-    public function focus-if-scrolling() {
-        if root.scrolls {
+    // Its first Tab stop takes the focus: the box when it is one, else
+    // the first link; with neither, nothing.
+    public function focus-first() {
+        if root.box-stop {
+            stop.focus();
+        } else if root.links > 0 {
+            root.focus-link = 0;
+            root.focus-link-asked += 1;
+        }
+    }
+
+    // Its last Tab stop takes the focus: the last link, else the box when
+    // it is one; with neither, nothing.
+    public function focus-last() {
+        if root.links > 0 {
+            root.focus-link = root.links - 1;
+            root.focus-link-asked += 1;
+        } else if root.box-stop {
             stop.focus();
         }
     }
@@ -43,7 +69,7 @@ export component NotesBox {
     }
     stop := Pressable {
         enabled: root.scrolls;
-        tab-stop: root.scrolls && !root.links;
+        tab-stop: root.box-stop;
         width: 100%;
         height: 100%;
         key(event) => {
@@ -90,6 +116,8 @@ export component NotesBox {
             // All of its height, so the lines are never squeezed to fit the
             // visible part.
             height: self.preferred-height;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-link-asked;
             // A link took the focus: scrolled into view, with the room its
             // focus ring needs.
             reveal(y, height) => {

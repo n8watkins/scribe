@@ -15,7 +15,8 @@ export enum NoteRunKind { plain, strong, code, link }
 // A part of an inline piece inside one word: its text, whether a space in
 // its own style follows it (a link's text never has one), the link's
 // address, and whether the piece starts and ends here (a code chip's two
-// edges).
+// edges). `link-index`: a link's place among the notes' links (their Tab
+// order, which the full-window screen walks), -1 for every other run.
 export struct NoteRun {
     kind: NoteRunKind,
     text: string,
@@ -23,13 +24,17 @@ export struct NoteRun {
     url: string,
     opens: bool,
     closes: bool,
+    link-index: int,
 }
 
 // What lies between two places a line may break (`update_view::words`).
-// `text`: its runs as one text (a word wider than a line wraps as one);
-// `last`: the line's last word, which no space follows.
+// `text`: its runs as one text; `chars`: its runs cut into one run per
+// character, each in its run's style, which a word wider than a whole line
+// wraps (`Word::characters`; empty for a word with a link); `last`: the
+// line's last word, which no space follows.
 export struct NoteWord {
     runs: [NoteRun],
+    chars: [NoteRun],
     text: string,
     last: bool,
     // It holds a link, which never wraps inside (a button).
@@ -53,9 +58,9 @@ export struct PanelState {
     status: string,
     // The new version's notes, when an update is available and has some.
     notes: [NoteLine],
-    // Some line of the notes holds a link (the box is then no Tab stop of
-    // its own: see `NotesBox.links`).
-    notes-links: bool,
+    // How many links the notes have (with one, the box is no Tab stop of
+    // its own: see `NotesBox.stop-with-links`).
+    notes-links: int,
     // "Checks automatically  - last checked 12:03:41".
     poll: string,
     action: UpdateAction,
@@ -97,6 +102,8 @@ export struct OverlayState {
     // "What's new in v1.2.3", over the notes; empty when there are none.
     notes-title: string,
     notes: [NoteLine],
+    // How many links the notes have (each a Tab stop of the screen).
+    links: int,
     hint: string,
 }
 

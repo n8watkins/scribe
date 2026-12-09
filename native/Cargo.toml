@@ -71,6 +71,10 @@ arboard = "3.4"
 # Unicode line breaking, as the browser breaks today's notes; the version
 # Slint already builds with.
 unicode-linebreak = "0.1.5"
+# A word wider than a whole line is drawn character by character
+# (`Word::characters`), one user-perceived character (a grapheme) at a time,
+# so an accent or an emoji is never split; the version already in the tree.
+unicode-segmentation = "1.13"
 # Pinned to the version of the owner's other Slint apps (Pulse, Traybay), on
 # the winit backend with the software renderer only: no Skia (Traybay's D41).
 slint = { version = "=1.19.1", default-features = false, features = [
