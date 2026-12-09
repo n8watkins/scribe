@@ -316,9 +316,11 @@ async function captureAppearance(dir) {
 
 // With --microphone, the Microphone page in each scene the native proof
 // pictures (native/scripts/microphone.ps1 -Look; the files are listed at the
-// top). A failure here is written to <out>/microphone/capture-error.txt and
-// does not fail the capture of the frame and the other pages; the Microphone
-// look fails on the missing pictures instead.
+// top). A failure here is written to <out>/microphone/capture-failed.txt
+// (native/README.md, item 22) and does not fail the capture of the frame and
+// the other pages; the Microphone look fails on the missing pictures instead.
+// It also runs with --only-history: the 125 percent baseline pictures this
+// page too, so its look compares the boxes at 125 percent.
 if (MICROPHONE) {
   const dir = path.join(OUT, "microphone");
   mkdirSync(dir, { recursive: true });
@@ -326,7 +328,7 @@ if (MICROPHONE) {
     await captureMicrophone(dir);
   } catch (error) {
     console.error(`today's Microphone page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   }
 }
 

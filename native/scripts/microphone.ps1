@@ -457,7 +457,7 @@ function Run-Look {
         $tb.Dispose()
       } else {
         # frame-capture.mjs writes why it could not capture the page.
-        $why = Join-Path $todayDir "capture-error.txt"
+        $why = Join-Path $todayDir "capture-failed.txt"
         $pair.missing = "no picture of today's $scene in $theme$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
       }
       # The page's boxes as Slint lays them out in the shell's own font at
