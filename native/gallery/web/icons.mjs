@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Appearance (Stage 4).
   "maximize-2",
+  // GitHub backup (Stage 4).
+  "git-branch", "cloud-off",
 ];
 
 mkdirSync(out, { recursive: true });

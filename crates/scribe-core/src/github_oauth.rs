@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backend::BackendState;
+use crate::core::Core;
 use crate::error::CommandError;
 use crate::host::Host;
 use crate::settings::AppSettings;
@@ -685,6 +686,90 @@ pub fn reset_backup_settings(
     Ok(settings)
 }
 
+// --- the GitHub backup page's actions ------------------------------------------
+//
+// What the page's buttons do, shared by the Tauri commands
+// (`app/src-tauri/src/commands/sync.rs`) and the native page
+// (`native/src/pages/github_backup`). Each call blocks (keychain, database or
+// network); callers run it off their interface thread. The token is looked up
+// under the Core's flavor, the app's identifier, as everywhere else.
+
+/// Whether this build can connect, whether a token is stored, and the login
+/// and repository from the settings (`github_status`).
+pub fn status(core: &Core) -> Result<GithubStatus, CommandError> {
+    let settings = core.backend().db()?.get_settings()?;
+    Ok(GithubStatus {
+        configured: is_configured(),
+        // A stored access token is the source of truth for "connected"; the
+        // login is just for display.
+        connected: has_stored_token(core.flavor().identifier()),
+        username: settings.github_account_login,
+        repo: settings.github_repo,
+    })
+}
+
+/// Step 1 of the device flow (`github_device_start`): asks GitHub for a
+/// device and user code, opens the verification page in the browser
+/// (best-effort, through the host's checked opener), and registers the
+/// attempt so it can be cancelled. Does not wait for the user.
+pub fn start_device_flow(core: &Core) -> Result<GithubDeviceStart, CommandError> {
+    let device = request_device_code()?;
+    open_verification_page(core.host().as_ref(), &device.verification_uri);
+    core.backend()
+        .github_device_flows()
+        .start(&device.device_code);
+    Ok(GithubDeviceStart {
+        device_code: device.device_code,
+        user_code: device.user_code,
+        verification_uri: device.verification_uri,
+        expires_in_secs: device.expires_in,
+        interval_secs: device.interval,
+    })
+}
+
+/// Step 2 of the device flow (`github_device_poll`): polls until the user
+/// authorizes (or the code expires, is denied or the attempt is cancelled),
+/// stores the credential in the keychain, records the connected login
+/// (best-effort) in the settings and returns them. Long-running.
+pub fn finish_device_flow(
+    core: &Core,
+    device_code: &str,
+    interval: u64,
+) -> Result<AppSettings, CommandError> {
+    let flows = core.backend().github_device_flows();
+    let cancelled = flows.get(device_code).ok_or_else(|| {
+        CommandError::new(
+            "github_auth_cancelled",
+            "This GitHub sign-in attempt is no longer active.",
+        )
+    })?;
+    let service = core.flavor().identifier();
+    let polled = poll_for_token(device_code, interval, cancelled.as_ref()).and_then(|credential| {
+        ensure_attempt_active(cancelled.as_ref())?;
+        store_credential(service, &credential)
+    });
+    flows.finish(device_code);
+    polled?;
+
+    // The login is for display only: an empty one is fine.
+    let login = fetch_login(service).unwrap_or_default();
+    save_connected_login(core.backend(), core.host().as_ref(), login)
+}
+
+/// Cancels an active device flow (`github_device_cancel`), so its token is
+/// never stored even if the user authorizes afterwards.
+pub fn cancel_device_flow(core: &Core, device_code: &str) {
+    core.backend().github_device_flows().cancel(device_code);
+}
+
+/// Clears the stored token and resets the backup settings
+/// (`github_disconnect`): both backup toggles off, the login and repository
+/// cleared, so a later reconnect starts clean. Returns the settings.
+pub fn disconnect(core: &Core) -> Result<AppSettings, CommandError> {
+    sign_out(core.flavor().identifier())?;
+    reset_backup_settings(core.backend(), core.host().as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,6 +1224,32 @@ mod tests {
         let error = refresh_credential_at(&base, "Iv123", "ghr_bad", 5_000).unwrap_err();
         assert_eq!(error.code, "github_unauthorized");
         handle.join().unwrap();
+    }
+
+    /// A sign-in that was never started, or was cancelled, ends before any
+    /// network call or keychain access, in the words the page shows.
+    #[test]
+    fn finishing_a_cancelled_or_unknown_sign_in_stores_nothing() {
+        let test = crate::core::test_core::TestCore::new();
+        let core = &test.core;
+        let unknown = finish_device_flow(core, "never-started", 1).unwrap_err();
+        assert_eq!(unknown.code, "github_auth_cancelled");
+        assert_eq!(
+            unknown.message,
+            "This GitHub sign-in attempt is no longer active."
+        );
+
+        let cancelled = core.backend().github_device_flows().start("invented-code");
+        cancel_device_flow(core, "invented-code");
+        assert!(cancelled.load(Ordering::SeqCst), "the poll is told to stop");
+        let error = finish_device_flow(core, "invented-code", 1).unwrap_err();
+        assert_eq!(error.code, "github_auth_cancelled");
+        assert!(core
+            .backend()
+            .github_device_flows()
+            .get("invented-code")
+            .is_none());
+        test.core.shutdown();
     }
 
     #[test]

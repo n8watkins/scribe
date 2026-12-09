@@ -241,6 +241,20 @@ pub fn collect_sync_attempt(core: &Core) -> SyncAttempt {
     )
 }
 
+/// "Sync now" (`github_sync_now`, and the native GitHub backup page): pushes
+/// the notes and, when "Back up all transcripts" is on, every dictation, so a
+/// user who enabled only that backup is not met with a no-op. Serialized
+/// against the debounce worker (the same daily file is never written twice
+/// at once) and recorded as a manual attempt whatever its outcome. Blocking.
+pub fn sync_now(core: &Core) -> Result<SyncReport, CommandError> {
+    // Held for the whole sync; recovers from a poisoned lock (the guarded
+    // value is `()`).
+    let _guard = core.backend().github_sync_lock();
+    let attempt = collect_sync_attempt(core);
+    record_sync_attempt(core, SyncSource::Manual, &attempt);
+    attempt.into_result()
+}
+
 /// Saves the outcome of a sync attempt as the GitHub backup activity.
 pub fn record_sync_attempt(core: &Core, source: SyncSource, attempt: &SyncAttempt) {
     record_attempt(core.backend(), source, attempt);
