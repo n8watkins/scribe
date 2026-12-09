@@ -175,11 +175,16 @@ export component InlineNotice {
     in property <NoticeKind> kind: NoticeKind.error;
     in property <string> text;
     in property <IconName> icon: root.kind == NoticeKind.error ? IconName.circle-alert : IconName.info;
+    // A live region: a screen reader reads the notice when it appears (a
+    // page shows it with `visible`) or its text changes; at once for an
+    // error (a refused save), after what it is reading otherwise.
+    in property <AccessibleLiveness> live: root.kind == NoticeKind.error ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
     property <bool> error: root.kind == NoticeKind.error;
     min-height: root.error ? 0px : 38px;
     preferred-width: 300px;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
+    accessible-live-region: root.live;
 
     Rectangle {
         border-width: Theme.hairline;

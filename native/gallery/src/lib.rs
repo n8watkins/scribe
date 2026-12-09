@@ -27,7 +27,7 @@ mod ui {
     slint::include_modules!();
 }
 
-pub use ui::{CustomColors, ThemeName};
+pub use ui::{CustomColors, KitProbe, ThemeName};
 
 /// The themes of today's window, and the custom theme with the colors the
 /// pictures use.
@@ -194,6 +194,10 @@ pub const SPECIMENS: &[Specimen] = &[
     Specimen {
         control: "setting-row",
         states: &["rest"],
+    },
+    Specimen {
+        control: "flow-text",
+        states: &["wrapped", "strong"],
     },
     Specimen {
         control: "card",
@@ -578,6 +582,40 @@ pub fn render_cell(
     let rgb = render(&window, width, height);
     ui.hide().map_err(|e| e.to_string())?;
     Ok(Picture { width, height, rgb })
+}
+
+/// The kit's behavior tests' window (`KitProbe` in `ui/gallery.slint`),
+/// showing in Midnight in the bundled fonts on the headless platform, and
+/// the window to send it keys.
+pub fn kit_probe() -> Result<(KitProbe, Rc<MinimalSoftwareWindow>), String> {
+    let windows = headless()?;
+    let ui = KitProbe::new().map_err(|e| e.to_string())?;
+    let window = windows
+        .borrow_mut()
+        .pop()
+        .ok_or("the probe has no window")?;
+    let theme = ui.global::<ui::Theme>();
+    theme.set_name(ThemeName::Midnight);
+    let fonts = Fonts::default();
+    theme.set_font_family(fonts.ui.family.as_str().into());
+    theme.set_ascent(fonts.ui.ascent);
+    theme.set_descent(fonts.ui.descent);
+    theme.set_mono_family(fonts.mono.family.as_str().into());
+    theme.set_mono_ascent(fonts.mono.ascent);
+    theme.set_mono_descent(fonts.mono.descent);
+    theme.set_device_scale(1.0);
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.set_size(PhysicalSize::new(640, 400));
+    ui.show().map_err(|e| e.to_string())?;
+    render(&window, 640, 400);
+    Ok((ui, window))
+}
+
+/// Runs what is due on the probe's thread (timers, `changed` handlers) and
+/// draws the probe's window, as the event loop would after a change.
+pub fn settle(window: &MinimalSoftwareWindow) {
+    advance(Duration::from_millis(16));
+    render(window, 640, 400);
 }
 
 /// The opaque tokens of a theme as `#rrggbb`, by their CSS names; for the
