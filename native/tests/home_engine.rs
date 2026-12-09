@@ -28,10 +28,19 @@ use scribe_native::{
     state::ShellState,
 };
 
+/// Says what runs, straight to stderr past the test harness's capture: a
+/// call that brings the process down (a crash in a system library on a CI
+/// runner) leaves no captured output, but these lines stay.
+fn step(what: &str) {
+    use std::io::Write as _;
+    let _ = std::io::stderr().write_all(format!("home_engine: {what}\n").as_bytes());
+}
+
 /// `call`'s answer, on a thread of its own, or a failure when it has not
 /// answered by a deadline far past any real answer: a call that takes a
 /// lock it holds never answers.
 fn answers<T: Send + 'static>(what: &str, call: impl FnOnce() -> T + Send + 'static) -> T {
+    step(what);
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = send.send(call());
@@ -54,6 +63,7 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
         )
         .unwrap(),
     );
+    step("the engine starts");
     let core = engine::start(host).expect("the engine starts");
     let page = Arc::new(CoreHome(core.clone()));
     let call = |what: &'static str| {
@@ -156,6 +166,7 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
         let home = HomeController::new(engine);
         home.start();
         home.wait_idle();
+        step("the page opened");
         let opened = home.model();
         home.on_event(&CoreEvent::AppState(AppStateSnapshot {
             status: AppStatus::Idle,
@@ -176,7 +187,9 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
     });
     assert_eq!(shown, "true None true true None");
 
+    step("the engine shuts down");
     drop(page);
     let shutdown = EngineShutdown::new(move || core.shutdown());
     let _ = shutdown.run("test");
+    step("done");
 }
