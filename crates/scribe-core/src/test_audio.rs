@@ -278,14 +278,20 @@ fn word_next_to(clip_path: &Path, extension: &str) -> Option<String> {
         .filter(|word| !word.is_empty())
 }
 
-/// Plays `clip` into `send` in real time, then a working or muted
-/// microphone's quiet ([`Clip::after_clip`]), until `stop` fires or closes,
-/// or `send` reports the receiver is gone. A clip with [`Clip::unplug`]
-/// instead goes away once it has played: `stream_error` is called for
-/// [`Unplug::Error`], and either way nothing more is sent until the stop.
-/// Runs on the capture thread.
+/// Plays `clip` into `send` in real time from `started` (when the stream
+/// started), then a working or muted microphone's quiet
+/// ([`Clip::after_clip`]), until `stop` fires or closes, or `send` reports
+/// the receiver is gone. A clip with [`Clip::unplug`] instead goes away once
+/// it has played: `stream_error` is called for [`Unplug::Error`], and either
+/// way nothing more is sent until the stop. Runs on the capture thread.
+///
+/// Like a microphone, whose hardware keeps time whatever the threads do, it
+/// delivers all the audio due before the stop: a capture thread that a busy
+/// machine left waiting sends what it owes when the stop comes, so a
+/// recording always holds as much audio as the time it was open.
 pub fn play(
     clip: &Clip,
+    started: Instant,
     stop: &Receiver<()>,
     mut send: impl FnMut(Vec<f32>) -> bool,
     stream_error: impl FnOnce(),
@@ -294,14 +300,25 @@ pub fn play(
     let mut chunks = clip.samples.chunks(chunk_len);
     let mut finished = false;
     let muted = clip.samples.is_empty() || crate::mic_check::is_digital_silence(&clip.samples);
-    let started = Instant::now();
+    // When the stop was seen, if it came while chunks were still owed.
+    let mut stopped_at = None;
     for index in 1_u32.. {
         // Each chunk goes out once the audio it holds would have been heard,
         // paced from the start so the clip never drifts.
         let due = started + CHUNK * index;
-        match stop.recv_timeout(due.saturating_duration_since(Instant::now())) {
-            Err(RecvTimeoutError::Timeout) => {}
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+        match stopped_at {
+            Some(stopped) if due > stopped => return,
+            Some(_) => {}
+            None => match stop.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                    let now = Instant::now();
+                    if due > now {
+                        return;
+                    }
+                    stopped_at = Some(now);
+                }
+            },
         }
         let samples = match chunks.next() {
             Some(chunk) => chunk.to_vec(),
@@ -316,7 +333,9 @@ pub fn play(
                         stream_error();
                     }
                     // Hold the stream open, silent, until the recording stops.
-                    let _ = stop.recv();
+                    if stopped_at.is_none() {
+                        let _ = stop.recv();
+                    }
                     return;
                 }
                 Clip::after_clip(muted, chunk_len, index)
@@ -437,11 +456,14 @@ mod tests {
         assert!(error.message.contains("does-not-exist.wav"));
     }
 
+    /// What the stand-in sends when the stop comes with its fifth chunk: those
+    /// five, and on a busy machine any further chunk already due by then.
     fn played_until_five_chunks(clip: &Clip) -> Vec<Vec<f32>> {
         let (stop_tx, stop_rx) = bounded::<()>(1);
         let mut received = Vec::new();
         play(
             clip,
+            Instant::now(),
             &stop_rx,
             |samples| {
                 received.push(samples);
@@ -489,6 +511,7 @@ mod tests {
             });
             play(
                 &clip,
+                Instant::now(),
                 &stop_rx,
                 |_| {
                     sent += 1;
@@ -527,10 +550,10 @@ mod tests {
         let clip = clip((1..=25).map(|value| value as f32).collect(), "count.wav");
         let received = played_until_five_chunks(&clip);
 
-        assert_eq!(received.len(), 5);
+        assert!(received.len() >= 5, "{} chunks", received.len());
         let played: Vec<f32> = received[..3].concat();
         assert_eq!(played, clip.samples);
-        for quiet in &received[3..] {
+        for quiet in &received[3..5] {
             assert_eq!(quiet.len(), 10);
             assert!(quiet.iter().all(|sample| sample.abs() <= 1e-4));
             assert!(!crate::mic_check::is_digital_silence(quiet));
@@ -567,6 +590,7 @@ mod tests {
         let mut sends = 0;
         play(
             &clip,
+            Instant::now(),
             &stop_rx,
             |_| {
                 sends += 1;
@@ -575,5 +599,51 @@ mod tests {
             || {},
         );
         assert_eq!(sends, 1);
+    }
+
+    /// A busy machine runs the capture thread late, here only once the stop
+    /// has come, 95 ms after the stream started: the audio due before the
+    /// stop still goes out, in order, as a microphone's would. (It used to
+    /// send nothing, so a quick double press recorded under the 300 ms
+    /// minimum and a muted microphone went unannounced.)
+    #[test]
+    fn a_capture_thread_run_late_still_sends_the_audio_due_before_the_stop() {
+        let clip = clip((1..=200).map(|value| value as f32).collect(), "late.wav");
+        let (stop_tx, stop_rx) = bounded::<()>(1);
+        stop_tx.send(()).unwrap();
+        let mut received = Vec::new();
+        play(
+            &clip,
+            Instant::now() - Duration::from_millis(95),
+            &stop_rx,
+            |samples| {
+                received.push(samples);
+                true
+            },
+            || panic!("no stream error"),
+        );
+        assert!(received.len() >= 9, "{} chunks", received.len());
+        let played = received.concat();
+        assert_eq!(played, clip.samples[..played.len()]);
+    }
+
+    /// A stop that comes before any audio is due sends nothing.
+    #[test]
+    fn a_stop_before_the_first_chunk_sends_nothing() {
+        let clip = clip(vec![0.5; 100], "early.wav");
+        let (stop_tx, stop_rx) = bounded::<()>(1);
+        stop_tx.send(()).unwrap();
+        let mut sends = 0;
+        play(
+            &clip,
+            Instant::now() + Duration::from_secs(1),
+            &stop_rx,
+            |_| {
+                sends += 1;
+                true
+            },
+            || {},
+        );
+        assert_eq!(sends, 0);
     }
 }
