@@ -46,11 +46,25 @@
 //   <out>/home/capture-failed.txt     why, when it failed (the rest of the
 //                                     capture goes on).
 //
+// With --your-data, also the Your data page in Midnight and Daylight, fed
+// the answers the native page's fixture engine gives, in each state the
+// native proof pictures at this window size (native/scripts/your_data.ps1
+// -Look; your_data-scenes.mjs):
+//
+//   <out>/your_data/<scene>-<theme>.png  default, history-off, error,
+//                                        exported, restore, restore-replace,
+//                                        clear;
+//   <out>/your_data/geometry.json        where the page's parts are, in CSS
+//                                        pixels, per scene;
+//   <out>/your_data/capture-failed.txt   why, when it failed (the rest of
+//                                        the capture goes on).
+//
 // Not with --only-history.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance] [--home]
+//          [--history <file> [--only-history]] [--appearance] [--your-data]
+//          [--home]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +72,7 @@ import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
+import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -74,6 +89,8 @@ const ONLY_HISTORY = args.includes("--only-history");
 const APPEARANCE = args.includes("--appearance");
 // The Home page's scenes (native/tests/home_pictures.rs).
 const HOME = args.includes("--home");
+// The Your data page's scenes (native/scripts/your_data.ps1 -Look).
+const YOUR_DATA = args.includes("--your-data");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -110,7 +127,7 @@ for (const theme of ONLY_HISTORY ? [] : THEMES) {
   const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
   const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
   script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-  await page.reload();
+  await reload();
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
   await page.evaluate(() => document.fonts.ready);
   // No pointer over the window: nothing hovered.
@@ -209,7 +226,7 @@ if (UPDATE_STATES && !ONLY_HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, updateState: states[scene.state], whatsNew: scene.whatsNew };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       const ready = scene.name === "topbar" ? ".whats-new-banner" : ".update-overlay-card";
       await page.locator(ready).first().waitFor({ timeout: 15000 });
@@ -264,7 +281,7 @@ if (HISTORY) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, historyTranscripts };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await page.reload();
+      await reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stage(page, scene, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
@@ -338,6 +355,23 @@ if (HOME && !ONLY_HISTORY) {
   }
 }
 
+// With --your-data (described at the top), gated and contained as
+// Appearance's: a failure here is written to
+// <out>/your_data/capture-failed.txt and does not fail the capture of the
+// frame and the other pages; the Your data look (native/scripts/your_data.ps1
+// -Look) fails on it. Not under --only-history (the 125 percent capture,
+// whose look the page skips).
+if (YOUR_DATA && !ONLY_HISTORY) {
+  const dir = path.join(OUT, "your_data");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureYourData(dir);
+  } catch (error) {
+    console.error(`today's Your data page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
 async function captureHome(dir) {
   const homeGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
@@ -359,5 +393,28 @@ async function captureHome(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(homeGeometry, null, 2));
+}
+
+async function captureYourData(dir) {
+  const yourDataGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of YOUR_DATA_SCENES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${YOUR_DATA_MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await yourDataStage(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") yourDataGeometry[scene] = await yourDataGeometryOf(page);
+      console.log(`today's Your data, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 await browser.close().catch(() => {});
