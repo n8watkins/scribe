@@ -728,8 +728,9 @@ What the comparisons found and this pull request fixed: the list's rows centered
 
 Pull request #223.
 Stage 3's three slots (`native/ui/frame/slots.slint`) now hold Stage 5's components, fed by the real engine (`CoreUpdates`, started in `main.rs` through `MainWindow::start_updates`): the "What's new" line beside the page's name, an "Update v…" button first in the top bar (opens General; today's `title` is its accessible description), and the full-window screen over everything.
-The screen keeps the keyboard: it takes the focus from the page when it appears and again when its phase changes, Tab and Shift+Tab stay on its one stop (Continue on a failure, the notes box while it scrolls; since "Rich release notes", they walk the links in the notes too), Escape does nothing, and Ctrl+K does not reach the search; when it goes, the window takes the focus back.
+The screen keeps the keyboard: it takes the focus from the page when it appears and again when its phase changes, Tab and Shift+Tab stay on its one stop (Continue on a failure, the notes box while it scrolls), Escape does nothing, and Ctrl+K does not reach the search; when it goes, the window takes the focus back.
 The failure screen no longer focuses Continue by itself: today's does not, and one Tab reaches it.
+(Since pull request #241, Tab and Shift+Tab walk the screen's stops, the links in the notes included: "Rich release notes", "Review fixes".)
 The window coming to the front asks the engine for a check, as today's `focus` event does.
 The update screens are now in `shell.slint`'s compile unit (`build.rs`), so the frame and the proof window share one set of generated types.
 A proof run (`--frame-proof`) gets `FixtureEngine` instead of the real engine: no network, its state set by requests (`update <state>`, `whats-new on|off`), every command it hears written to `update-calls.txt`.
@@ -821,10 +822,14 @@ The release notes in the Updates card (General and on its own) and on the full-w
 | Scene | Runs | 100% | 125% | 150% |
 | --- | --- | --- | --- | --- |
 | `panel-available` (the Stage 5 notes) | 82 | all within 0.47 device px | 0.59 | 0.70 |
-| `panel-notes-rich` | 40 | 35 within 0.50; 5 differ (below) | 35 within 0.63 | 35 within 0.75 |
+| `panel-notes-rich` | 103 | 72 within 0.78; 31 differ (below) | 72 within 0.98 | 65 within 0.89 |
+| `panel-notes-long` | 126 | 70 within 0.50; 56 differ (below) | 70 within 0.63 | 70 within 0.75 |
 | `panel-notes-paragraph` | 82 | 72 within 0.45; 10 differ (below) | 72 within 0.57 | 72 within 0.68 |
 
-Every line of notes and the box are within 0.5 device px, but for the long word below.
+Measured again for pull request #241, after the review fixes: a long word is listed one character at a time, so `panel-notes-rich` has 103 runs (its 64-character checksum is 64 of them) where it had 40, and `panel-notes-long` is new.
+Every line of notes and the box are within 0.5 device px, but for the long words below.
+What differs: the runs after a long word on its line (the long-word tail: 5 in the rich scene, and in the long scene "and", the bold name and the words after it, which sit one or two lines lower), the plain checksum's and the bold name's characters (up to 2.1 device px at 100 percent, 3.1 at 150, below), and the paragraph's asterisk line (below).
+The code checksum's characters are all within 1 device px.
 Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 125 percent, the paragraph at 150).
 
 ### Differences left
@@ -833,16 +838,20 @@ Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 
   Since the review fixes below the word is drawn one character at a time in its own style, but it is still one item of the line's flow, so the next word still cannot start on its last line.
   It needs an unbroken word of about 45 characters or more at today's width; the notes of every release so far have none.
   Accepted difference (2026-12-08): closing it would mean laying out such a word's characters in the line's own flow, a redesign that is not worth it for notes that never have one.
+- **A long word's characters are shaped one by one.** Kerning between them is lost, so in Inter the plain checksum's characters drift up to 2.1 device px from today's along a line (3.1 at 150 percent) and the bold name's up to 1.6 (2.3); the monospace code checksum has no kerning and stays within 1 device px.
+  The line breaks inside the word are today's in the pictures; a word so close to a line's width that the drift changes where it breaks has not been seen.
+  A long word in a script that joins its letters or reorders them (Arabic, Hebrew, Devanagari and the other Indic scripts) loses that: each character is drawn alone, left to right. Notes in those scripts have no words that long so far.
 - **Contextual forms across words.** Inter draws an asterisk between digits wider in a line shaped as a whole ("2 * 3 * 4"); the native flow shapes each word alone, so the words after it on that line sit 1.5 to 2.6 device px to the left.
   Only that line of the paragraph fixture shows it, and only in Inter: Segoe UI, the shell's font on Windows (Regular, Semibold and Bold), has `calt` and `rclt` lookups, but none of them names the asterisk (read from the font files' GSUB tables, the same reading finds the asterisk in Inter's), so on Windows this difference does not occur.
 - A space between two words is the line's own (a regular space), also inside bold (today's: a bold space, about 0.1 px wider).
 - A code piece broken across two lines keeps its chip's trailing space at the end of the first line (today's drops it).
+- A word past 256 characters (`update_view::LONG_CAP`) wraps as one plain text, without its bold or code style, so such a token does not build an element per character.
 - A link wider than a whole line stays one line and runs past the line's end (today's button wraps its text); no link in the notes so far is half that long.
 - A link's address is its accessible description (today's `title`); no tooltip shows it on hover.
 
 ### Review fixes (2026-12-08)
 
-An independent review of pull request #228 found six problems; one pull request fixed them all.
+An independent review of pull request #228 found six problems, and a review of the fix found ten more; pull request #241 fixes them all.
 
 - **A link could leave the repository.** Both shells' release page command checked only that an address started with `https://github.com/n8watkins/scribe/`, so `https://github.com/n8watkins/scribe/../../other/repo` passed and the browser opened `github.com/other/repo`.
   The rule is now one function both shells call, `scribe_desktop::open::release_link`: the address is parsed as the browser parses it (the `url` crate, WHATWG), must be https on `github.com` with no user information and no port but https's own, must not hold `%2e`, `%2f`, `%5c` or a backslash, and its resolved path must be under `/n8watkins/scribe/`; the resolved address is what opens.
@@ -851,9 +860,14 @@ An independent review of pull request #228 found six problems; one pull request 
   It now lets the window's own Tab order walk the screen's stops (the notes box while it scrolls, each link, Continue) and sends the walk round at either end through two empty focus guards around the screen; from the trap itself, Tab goes to the first stop and Shift+Tab to the last.
   Each link has its number among the notes' links, so the screen can focus the first or the last one.
   Notes that did not change are handed to the screens as the same Slint model: before, every state change (a download's percent) rebuilt every line, and a focused link lost the focus.
-  `tests/update_trap.rs` walks the screen in the main window over General and fails on the old trap and without the model kept.
+  On Windows Shift+Tab arrives as a Tab with Shift held (winit never sends `Key.Backtab`), so the trap reads both; new notes within a phase (a focused link is gone) give the focus back to the trap.
+  `tests/update_trap.rs` walks the screen in the main window over General, with Shift held as Windows sends it, and fails on the old trap, without the model kept, without the Shift reading and without the notes rule.
+  The other `Key.Backtab` checks in `native/ui` (the dialogs' traps, the combine preview) already cover Shift: the dialogs toggle between two buttons or keep one, so the direction does not matter, and History reads `event.modifiers.shift`.
 - **A code or bold piece longer than a line lost its style.** The long word is now laid out one character (grapheme) at a time, each drawn as a run of its own style, so a `code` checksum keeps its chip (one left edge, one right edge) and a long bold name its weight.
   The characters are measured at 64 times their size, so the per-character rounding adds up to under a pixel a line and the plain checksum breaks where it broke before.
+  Each character draws its slice of the chip with its left edge rounded down and its right edge up to a whole device pixel, so the slices meet and the chip's top and bottom borders show no gap at 100, 125 and 150 percent (looked at zoomed in the pictures at each scale).
+  The space after the word hangs at the end of its line, so its last character is never wrapped alone by it.
+  Only a word of at least 20 characters (`LONG_FROM`; a shorter one always fits the narrowest notes) and at most 256 (`LONG_CAP`) gets its characters; a word past the cap wraps as one plain text, so a 2,000-character token builds a few elements, not thousands (`tests/update_screens.rs`).
   New scene `panel-notes-long` (a backticked 64-character checksum and a long bold name), in every theme.
 - **A no-break space was a break.** See "How it is built" above.
 - **A fixture link the real engine refused** (`https://github.com/n8watkins/scribe`) is now a page the rule accepts, and a unit test runs every fixture link through the real rule.
@@ -863,6 +877,6 @@ An independent review of pull request #228 found six problems; one pull request 
 ### Not checked
 
 - Windows: the notes in Segoe UI and Consolas were not measured beside today's in WebView2. The two new scenes were looked at in Segoe UI and Consolas in real windows on the runner (`scribe-update-proof`, artifact `native-proofs-update-windows`, Midnight and Daylight): bold, the code chips (one chip over "Check now"), the underlined links and the paragraph draw as in Inter, and the long-word tail shows as described above. Beside today's on Linux (`update-compare.mjs`, Inter) the paragraph has the same lines as today's, and the rich scene has one line more (the long-word tail), which fills the 180 px box so it scrolls where today's does not. Nothing was run on the owner's PC (a proof there takes focus).
-- The review fixes: the long `code` and bold words and the trap's walk were not looked at on Windows (Segoe UI, Consolas, real keys), and `notes-boxes.mjs` was not run again, so the table above is from before them (the plain checksum is now drawn one character at a time; its line breaks did not move in the golden pictures).
+- The review fixes: the long `code` and bold words and the trap's walk were not looked at on Windows (Segoe UI, Consolas, real keys); the table above was measured again in Inter on Linux.
 - Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation: no Windows job reads a note link through UI Automation (the frame proof's trees list the window's buttons, not the notes'), and Stage 5 found a button's description empty there, so the link's address may not reach a screen reader as its description.
 - The Tauri change (`display: inline`) in the About page's release history: the same `.release-notes` rule applies there; it was checked in the Updates card only.

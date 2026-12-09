@@ -373,6 +373,44 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     );
     ui.hide().unwrap();
 
+    // ---- a long word is drawn character by character, up to a cap --------------------------------------
+    // The long scene's checksum and bold name are one item per character;
+    // a 2,000-character token is one wrapping text, not thousands of items.
+    let count = |ui: &UpdateProofWindow, what: &str| {
+        ElementHandle::find_by_element_type_name(ui, what).count()
+    };
+    let (ui, _) = window("panel-notes-long");
+    // The card at today's width, where both words are wider than a line.
+    ui.window().set_size(slint::PhysicalSize::new(465, 680));
+    slint::platform::update_timers_and_animations();
+    let per_char = count(&ui, "NoteRunView");
+    assert!(
+        per_char >= 64 + 51,
+        "the checksum and the bold name are drawn per character: {per_char} runs"
+    );
+    ui.hide().unwrap();
+    let mut huge = scribe_native::update_view::UpdateModel::new();
+    huge.set_snapshot(fixtures::offering(
+        fixtures::NEWER,
+        Some(&format!("A token: {} ends here.", "ab".repeat(1000))),
+    ));
+    let ui = UpdateProofWindow::new().unwrap();
+    show(&ui, &huge);
+    ui.window().set_size(slint::PhysicalSize::new(960, 680));
+    ui.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(
+        count(&ui, "NoteRunView") < 40,
+        "a few runs, not thousands: {}",
+        count(&ui, "NoteRunView")
+    );
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "NoteWordItem::plain-wrap").count(),
+        1,
+        "the token wraps as one plain text"
+    );
+    ui.hide().unwrap();
+
     // ---- every state has a name and no scene is empty ------------------------------------------------
     for scene in fixtures::scenes() {
         let ui = UpdateProofWindow::new().unwrap();

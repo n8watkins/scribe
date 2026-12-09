@@ -307,14 +307,22 @@ impl Word {
     /// anywhere`), so a long `code` piece keeps its chip and a long bold
     /// piece its weight. A code piece keeps one left edge (on its first
     /// character) and one right edge (on its last), and the space after a
-    /// run stays on its last character.
+    /// run inside the word stays on its last character; the space after
+    /// the whole word hangs at the end of its line, as in the browser, so
+    /// no character carries it (it would take room, and could wrap the
+    /// last character alone).
     pub fn characters(&self) -> Vec<Run> {
         use unicode_segmentation::UnicodeSegmentation as _;
         let mut out = Vec::new();
-        for run in &self.runs {
+        let last_run = self.runs.len().saturating_sub(1);
+        for (r, run) in self.runs.iter().enumerate() {
+            let hangs = r == last_run;
             let pieces: Vec<&str> = run.text.graphemes(true).collect();
             if pieces.is_empty() || run.kind == InlineKind::Link {
-                out.push(run.clone());
+                out.push(Run {
+                    space: run.space && !hangs,
+                    ..run.clone()
+                });
                 continue;
             }
             let last = pieces.len() - 1;
@@ -322,7 +330,7 @@ impl Word {
                 out.push(Run {
                     kind: run.kind,
                     text: piece.to_string(),
-                    space: run.space && i == last,
+                    space: run.space && i == last && !hangs,
                     url: run.url.clone(),
                     opens: run.opens && i == 0,
                     closes: run.closes && i == last,
@@ -1396,6 +1404,15 @@ impl UpdateScreens {
 
 // ---- onto the screens ----------------------------------------------------------
 
+/// The fewest characters a word needs before it can be wider than a line
+/// of notes: the narrowest notes are about 300 px wide, and no 13 px
+/// character is wider than 13 px, so a shorter word always fits. A shorter
+/// word that somehow did not would wrap as one plain text.
+pub const LONG_FROM: usize = 20;
+/// The most characters a long word is drawn one by one in its own style
+/// (each about eight elements); a longer one wraps as one plain text.
+pub const LONG_CAP: usize = 256;
+
 /// One run for Slint; a link gets the next of the notes' link numbers
 /// (`links`), the place it has in their Tab order, and every other run -1.
 fn note_run(run: Run, links: &mut i32) -> NoteRun {
@@ -1433,8 +1450,15 @@ fn note_words(text: &str, uppercase: bool, links: &mut i32) -> ModelRc<NoteWord>
             .map(|(i, word)| {
                 let link = word.runs.iter().any(|r| r.kind == InlineKind::Link);
                 // A word with a link never wraps inside (its button is one
-                // piece), so it needs no characters.
-                let characters = if link {
+                // piece), so it needs no characters; nor does a word too
+                // short to be wider than a line. A word past the cap wraps
+                // as one plain text (`flow.slint`), so a 2,000-character
+                // token does not build thousands of elements.
+                let graphemes = {
+                    use unicode_segmentation::UnicodeSegmentation as _;
+                    word.text().graphemes(true).count()
+                };
+                let characters = if link || !(LONG_FROM..=LONG_CAP).contains(&graphemes) {
                     Vec::new()
                 } else {
                     word.characters()

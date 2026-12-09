@@ -6,7 +6,7 @@
 //! platform; one test, so the testing backend is set up on one thread only.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::ElementHandle;
 use scribe_core::events::CoreEvent;
@@ -38,6 +38,19 @@ fn press(ui: &Ui, text: impl Into<slint::SharedString>) {
     slint::platform::update_timers_and_animations();
 }
 
+/// Shift+Tab as Windows sends it: Tab with Shift held (winit never sends
+/// `Key::Backtab`).
+fn shift_tab(ui: &Ui) {
+    let shift: slint::SharedString = Key::Shift.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    press(ui, Key::Tab);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    slint::platform::update_timers_and_animations();
+}
+
 /// An automatic install downloading, `percent` done, with `notes` on its
 /// screen.
 fn installing_at(notes: &str, percent: f64) -> UpdateSnapshot {
@@ -62,18 +75,30 @@ fn build(ui: &Ui) {
     let _ = ElementHandle::find_by_accessible_label(ui, "").count();
 }
 
-/// Every command the engine heard, once the threads the screens start
-/// for them have run.
-fn calls(engine: &FixtureEngine) -> Vec<String> {
-    std::thread::sleep(Duration::from_millis(60));
-    engine.calls()
+/// Every command the engine heard once it has heard at least `count` (the
+/// screens send each on a thread of their own), or after two seconds.
+fn calls(engine: &FixtureEngine, count: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let all = engine.calls();
+        if all.len() >= count || Instant::now() >= deadline {
+            return all;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The engine heard `what` since the last look (`seen`), and nothing else;
-/// an empty `what`: nothing at all.
+/// an empty `what`: nothing at all (given a moment for a stray command to
+/// arrive, which a wait for a count cannot do).
 #[track_caller]
 fn heard(engine: &FixtureEngine, seen: &mut usize, what: &str) {
-    let all = calls(engine);
+    let all = if what.is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+        engine.calls()
+    } else {
+        calls(engine, *seen + 1)
+    };
     let new = all[*seen..].to_vec();
     *seen = all.len();
     let expected: Vec<String> = [what]
@@ -130,38 +155,43 @@ fn tab_walks_the_full_window_screen_and_stays_inside_it() {
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, &format!("open {RELEASES}"));
-    // Back: the box, then round to the last link.
-    press(&ui, Key::Backtab);
+    // Back (Shift+Tab as Windows sends it, and as `Key::Backtab`): the
+    // box, then round to the last link.
+    shift_tab(&ui);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, "");
-    press(&ui, Key::Backtab);
+    shift_tab(&ui);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, &format!("open {README}"));
     press(&ui, Key::Backtab);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, &format!("open {RELEASES}"));
-    // Many Tabs either way never reach the page behind.
+    // Many Tabs either way stay on the screen's three stops: from "release
+    // page", 7 forward and 10 back land on "release page" again.
     for _ in 0..7 {
         press(&ui, Key::Tab);
     }
-    for _ in 0..11 {
+    for _ in 0..5 {
         press(&ui, Key::Backtab);
     }
+    for _ in 0..5 {
+        shift_tab(&ui);
+    }
     press(&ui, Key::Escape);
-    assert!(
-        calls(&engine)
-            .iter()
-            .all(|c| !matches!(c.as_str(), "install" | "check")),
-        "Tab never reached the Updates card behind the screen: {:?}",
-        engine.calls()
-    );
+    press(&ui, Key::Return);
+    heard(&engine, &mut seen, &format!("open {RELEASES}"));
     assert_eq!(ui.get_page_title(), "General");
 
-    // ---- one link in notes that do not scroll: the link is the one stop ----
+    // ---- new notes while a link has the focus: the link is gone, the
+    // screen takes the focus back, and the walk starts on the new notes
+    // (never the page behind). One link in notes that do not scroll: the
+    // link is the one stop. ----
     offer(installing(&format!(
         "See the [release page]({RELEASES}) for the details."
     )));
-    seen = engine.calls().len();
+    press(&ui, Key::Return);
+    press(&ui, " ");
+    heard(&engine, &mut seen, "");
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, &format!("open {RELEASES}"));
@@ -177,6 +207,12 @@ fn tab_walks_the_full_window_screen_and_stays_inside_it() {
     offer(installing(fixtures::RICH_NOTES));
     seen = engine.calls().len();
     press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    heard(&engine, &mut seen, &format!("open {README}"));
+    // The same with Shift+Tab as Windows sends it.
+    offer(fixtures::engine_state("idle").expect("idle"));
+    offer(installing(fixtures::RICH_NOTES));
+    shift_tab(&ui);
     press(&ui, Key::Return);
     heard(&engine, &mut seen, &format!("open {README}"));
 

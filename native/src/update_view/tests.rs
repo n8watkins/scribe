@@ -308,11 +308,15 @@ fn a_long_words_characters_keep_their_style_and_edges() {
     assert!(!chars[63].opens && chars[63].closes);
     assert_eq!(chars[64].kind, InlineKind::Text);
     assert_eq!(chars[64].text, ",");
-    assert!(
-        chars[64].space,
-        "the space after the word stays on its last character"
-    );
-    assert!(chars[..64].iter().all(|r| !r.space));
+    // The space after the whole word hangs: no character carries it, so
+    // the last one cannot be wrapped alone by it.
+    assert!(chars.iter().all(|r| !r.space));
+    // A space inside the word (between two of its runs) stays on the last
+    // character before it.
+    let w = words(&parse_inline("`a b`"), false);
+    assert_eq!(w.len(), 2);
+    let first = w[0].characters();
+    assert!(first.last().is_some_and(|r| r.text == "a" && !r.space));
     assert_eq!(
         chars.iter().map(|r| r.text.as_str()).collect::<String>(),
         format!("{hash},")
@@ -327,6 +331,25 @@ fn a_long_words_characters_keep_their_style_and_edges() {
         vec!["a", "b\u{301}", "c", "👍🏽"]
     );
     assert!(chars.iter().all(|r| r.kind == InlineKind::Strong));
+}
+
+/// A long word gets its characters only when it can be wider than a line
+/// and is not past the cap: a 2,000-character token wraps as one plain
+/// text instead of building thousands of elements.
+#[test]
+fn only_words_that_can_be_long_get_their_characters() {
+    let chars_of = |text: &str| {
+        let model = note_words(text, false, &mut 0);
+        let word = slint::Model::row_data(&model, 0).expect("a word");
+        slint::Model::row_count(&word.chars)
+    };
+    assert_eq!(chars_of("short"), 0);
+    assert_eq!(chars_of(&"x".repeat(LONG_FROM - 1)), 0);
+    assert_eq!(chars_of(&"x".repeat(LONG_FROM)), LONG_FROM);
+    assert_eq!(chars_of(&format!("`{}`", "a".repeat(64))), 64);
+    assert_eq!(chars_of(&"x".repeat(LONG_CAP)), LONG_CAP);
+    assert_eq!(chars_of(&"x".repeat(LONG_CAP + 1)), 0);
+    assert_eq!(chars_of(&"x".repeat(2000)), 0);
 }
 
 #[test]

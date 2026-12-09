@@ -18,7 +18,7 @@
 // main window. Each slot is empty and takes no room while it has nothing
 // to show.
 import { Button, ButtonKind, IconName } from "../kit/kit.slint";
-import { BannerState, OverlayState, OverlayPhase, PanelState } from "../update/types.slint";
+import { BannerState, NoteLine, OverlayState, OverlayPhase, PanelState } from "../update/types.slint";
 import { WhatsNewBanner } from "../update/banner.slint";
 import { UpdateOverlay as UpdateScreen } from "../update/overlay.slint";
 
@@ -118,17 +118,25 @@ export component UpdateOverlay {
         changed phase => {
             self.focus();
         }
+        // New notes within a phase are new lines and links: a link that had
+        // the focus is gone, so the scope takes it back. (Notes that did not
+        // change keep their model, `update_view::lines`, and their focus.)
+        property <[NoteLine]> notes: FrameSlots.overlay-state.notes;
+        changed notes => {
+            self.focus();
+        }
         // From the scope itself, Tab goes to the screen's first stop and
         // Shift+Tab to its last; from a stop, the window's own Tab order
         // walks the stops, and the two guards around the screen send it
-        // round when it walks off either end.
+        // round when it walks off either end. On Windows, Shift+Tab arrives
+        // as a Tab with Shift held, not as `Key.Backtab`.
         capture-key-pressed(event) => {
-            if self.has-focus && event.text == Key.Tab {
-                screen.focus-first();
-                return accept;
-            }
-            if self.has-focus && event.text == Key.Backtab {
-                screen.focus-last();
+            if self.has-focus && (event.text == Key.Tab || event.text == Key.Backtab) {
+                if event.text == Key.Backtab || event.modifiers.shift {
+                    screen.focus-last();
+                } else {
+                    screen.focus-first();
+                }
                 return accept;
             }
             if event.text == Key.Escape {

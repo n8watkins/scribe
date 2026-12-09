@@ -154,6 +154,18 @@ component NoteRunView {
     property <length> space-width: root.run.space ? space.space : 0px;
     // Where the browser puts the line's baseline in its box; the run's own
     // text sits on it.
+    // A long word's character draws its slice of the chip with its edges
+    // on whole device pixels, the left one rounded down and the right one
+    // up, so neighboring slices meet or overlap and the chip's top and
+    // bottom borders show no gap (`NoteCharItem`).
+    in property <bool> snap;
+    property <length> abs-x: self.absolute-position.x;
+    property <length> chip-left: root.snap
+        ? floor(root.abs-x * Theme.device-scale / 1px) * 1px / Theme.device-scale - root.abs-x
+        : 0px;
+    property <length> chip-right: root.snap
+        ? ceil((root.abs-x + root.width) * Theme.device-scale / 1px) * 1px / Theme.device-scale - root.abs-x
+        : root.width;
     property <length> baseline: Theme.css-baseline(root.size, root.line);
     property <length> ascent-px: round(root.font-size * root.ascent / 1px) * 1px;
     property <length> descent-px: round(root.font-size * root.descent / 1px) * 1px;
@@ -184,9 +196,9 @@ component NoteRunView {
     // around the baseline, then the padding and the border. An edge the
     // piece does not have is cut off.
     if root.code: Rectangle {
-        x: 0;
+        x: root.chip-left;
         y: root.baseline - root.ascent-px - 1px - Theme.hairline;
-        width: root.width;
+        width: root.chip-right - root.chip-left;
         height: root.ascent-px + root.descent-px + 2px + 2 * Theme.hairline;
         clip: !(root.run.opens && root.run.closes);
         Rectangle {
@@ -277,6 +289,7 @@ component NoteCharItem {
             letter-spacing: root.letter-spacing;
             line: root.line;
             scale: 64;
+            snap: true;
         }
     }
 }
@@ -312,7 +325,14 @@ component NoteWordItem {
     property <length> line: root.size * root.line-height;
     property <length> natural: row.preferred-width - (root.word.last ? 0px : root.gap);
     property <bool> long: !root.word.link && root.natural > root.avail + 0.01px;
-    property <length> wrapped: max(1, floor(wrap.preferred-height / root.k / root.line + 0.5)) * root.line;
+    // A long word is drawn character by character when it has its
+    // characters (`NoteWord.chars`), else as one plain text that wraps
+    // anywhere (a word past the cap of `update_view::LONG_CAP`).
+    property <bool> by-char: root.long && root.word.chars.length > 0;
+    property <bool> plain: root.long && root.word.chars.length == 0;
+    property <length> wrapped: root.by-char
+        ? max(1, floor(wrap.preferred-height / root.k / root.line + 0.5)) * root.line
+        : max(1, floor(plain-wrap.preferred-height / root.line + 0.01)) * root.line;
     property <length> box: root.long ? root.avail : root.natural;
     min-width: root.box * root.k;
     preferred-width: root.box * root.k;
@@ -354,7 +374,7 @@ component NoteWordItem {
         // A long word's characters, wrapping at the line's width; made only
         // for a long word.
         wrap := FlexboxLayout {
-            visible: root.long;
+            visible: root.by-char;
             x: 0;
             y: 0;
             width: root.avail * root.k;
@@ -363,7 +383,7 @@ component NoteWordItem {
             padding: 0px;
             alignment: start;
             cross-axis-alignment: start;
-            for run in root.long ? root.word.chars : []: NoteCharItem {
+            for run in root.by-char ? root.word.chars : []: NoteCharItem {
                 run: run;
                 size: root.size;
                 weight: root.weight;
@@ -372,6 +392,26 @@ component NoteWordItem {
                 line: root.line;
                 k: root.k;
             }
+        }
+        plain-wrap := Text {
+            visible: root.plain;
+            x: 0;
+            y: Theme.baseline-shift(root.size, root.line);
+            width: root.avail;
+            height: root.wrapped + root.line * 0.25;
+            text: root.plain ? root.word.text : "";
+            font-family: Theme.font-family;
+            font-size: root.size;
+            font-weight: root.weight;
+            color: root.color;
+            stroke: Theme.text-stroke > 0 && root.weight < 600 ? root.color : transparent;
+            stroke-width: Theme.text-stroke;
+            stroke-style: center;
+            letter-spacing: root.letter-spacing;
+            vertical-alignment: top;
+            line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
+            wrap: char-wrap;
+            accessible-role: none;
         }
     }
 }
