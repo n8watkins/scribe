@@ -235,38 +235,40 @@ function Run-Proofs {
     Check "G" "error" "A refused save puts the switch back and shows the error line; Refresh reads the settings; the next save clears the line" (Verdict ($heard -and $back -and $said -and $reread -and $stays -and $f.name -eq "Refresh" -and $rereadKey -and $cleared)) "a click on Launch at startup asked for the save: $heard; refused, the switch went back off: $back and the line said '$ERROR_TEXT': $said; a click on Refresh read the settings again: $reread (the line stays, as today's: $stays); Shift+Tab from the first switch reached $(Short $f) and Enter read them again: $rereadKey; the next save (Sounds) cleared the line: $cleared"
   }
 
-  Try-Check "U" "updates-mouse" "The Updates card's buttons and switch by mouse reach the update engine" {
+  # Install is pressed last in each Updates check, in a shell of its own: the
+  # fixture engine only records it and its state never moves on, so the
+  # button stays busy (disabled, out of the Tab order) for the rest of that
+  # shell's run, as today's does while an install runs.
+  Try-Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" {
     Fresh-General $h
     Request "update available"; Start-Sleep -Milliseconds 500
     Shot-Client $h "general-update" | ForEach-Object { $_.Dispose() }
+    $f1 = Tab-To $h "Check for updates"; Press Enter; $check = Heard-Update "check"
+    $f2 = Tab-To $h "View releases"; Press Space; $open = Heard-Update "open $RELEASES"
+    $f3 = Tab-To $h "Install updates automatically"; $was = Is-On (Switch-El $h "Install updates automatically")
+    Press Space; $set = Heard-Update "set autoInstallUpdates $((-not $was).ToString().ToLower())"
+    Press Space; $setBack = Heard-Update "set autoInstallUpdates $($was.ToString().ToLower())"
+    $f4 = Tab-To $h "Install v0.20.0"; Press Enter; $install = Heard-Update "install"
+    $busy = Within "the install button to wait" { -not (Btn $h "Install v0.20.0") -or -not (Btn $h "Install v0.20.0").Current.IsEnabled } 5
+    Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Enter on $(Short $f1): $check; Space on $(Short $f2): $open; Space twice on $(Short $f3) (was $was): $set, $setBack; Enter on $(Short $f4): $install, and the button then waits for the install: $busy"
+  }
+  Stop-Shell
+
+  Try-Check "U" "updates-mouse" "The Updates card's buttons and switch by mouse reach the update engine" {
+    Start-Shell "general-mouse"
+    $h = Wait-Window; Start-Sleep -Seconds 3
+    Request "size 1120 760"
+    [void](Bring-Front $h)
+    Fresh-General $h
+    Request "update available"; Start-Sleep -Milliseconds 500
     Click-El (Btn $h "Check for updates"); $check = Heard-Update "check"
     Click-El (Btn $h "View releases"); $open = Heard-Update "open $RELEASES"
     $auto = Switch-El $h "Automatically check for updates"; $was = Is-On $auto
     Click-El $auto; $set = Heard-Update "set autoUpdateCheckEnabled $((-not $was).ToString().ToLower())"
     Click-El (Switch-El $h "Automatically check for updates"); $setBack = Heard-Update "set autoUpdateCheckEnabled $($was.ToString().ToLower())"
-    # Install last: the fixture engine only records it.
     Click-El (Btn $h "Install v0.20.0"); $install = Heard-Update "install"
     Mouse-Away
     Check "U" "updates-mouse" "The Updates card's buttons and switch by mouse reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Check for updates: $check; View releases opened the releases page: $open; Automatically check for updates (was $was) set and set back: $set, $setBack; Install v0.20.0: $install"
-  }
-
-  Try-Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" {
-    Fresh-General $h
-    Request "update available"; Start-Sleep -Milliseconds 500
-    $checks = @(Update-Calls | Where-Object { $_ -eq "check" }).Count
-    $opens = @(Update-Calls | Where-Object { $_ -eq "open $RELEASES" }).Count
-    $installs = @(Update-Calls | Where-Object { $_ -eq "install" }).Count
-    $f1 = Tab-To $h "Check for updates"; Press Enter; $check = Heard-Update "check" ($checks + 1)
-    $f2 = Tab-To $h "View releases"; Press Space; $open = Heard-Update "open $RELEASES" ($opens + 1)
-    $f3 = Tab-To $h "Install updates automatically"; $was = Is-On (Switch-El $h "Install updates automatically")
-    Press Space; $set = Heard-Update "set autoInstallUpdates $((-not $was).ToString().ToLower())"
-    Press Space; $setBack = Heard-Update "set autoInstallUpdates $($was.ToString().ToLower())"
-    # The offer again, as the engine states it (a check of its own may have
-    # moved the card on), then Install by Enter.
-    Request "update available"; Start-Sleep -Milliseconds 500
-    $f4 = Tab-To $h "Install v0.20.0"; Press Enter; $install = Heard-Update "install" ($installs + 1)
-    Request "update idle"
-    Check "U" "updates-keyboard" "The Updates card's buttons and switches by keyboard reach the update engine" (Verdict ($check -and $open -and $set -and $setBack -and $install)) "Enter on $(Short $f1): $check; Space on $(Short $f2): $open; Space twice on $(Short $f3) (was $was): $set, $setBack; Enter on $(Short $f4): $install"
   }
   Stop-Shell
 }
