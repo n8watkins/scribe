@@ -128,11 +128,12 @@ fn open(host: &NativeHost, route: Option<&str>) {
     }
 }
 
-/// Sets "Launch at startup" to what the user ticked, as the switch in
-/// Settings does; when that fails, the tick goes back to the stored value.
-/// Before the switch the native shell never writes the sign-in entry
-/// (`NativeHost::set_launch_at_login` refuses), so ticking it on always
-/// goes back; ticking it off stores "off" only where no entry needs removing.
+/// Sets "Launch at startup" to what the user ticked, through the function
+/// the General page's switch calls (`settings_store::set_launch_at_startup`);
+/// when that fails, the tick goes back to the stored value. Only the
+/// installed copy, run plainly, writes the sign-in entry (`host::sign_in_for`);
+/// in any other copy `NativeHost::set_launch_at_login` refuses, so ticking
+/// it on goes back.
 fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHandle<()>> {
     let spawned = std::thread::Builder::new()
         .name("launch-at-startup".into())
@@ -152,6 +153,37 @@ fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHa
             None
         }
     }
+}
+
+/// Copies Windows' Startup apps switch into "Launch at startup" (and so the
+/// tray's tick and General's switch), as the Tauri tray does before its menu
+/// opens and its window does when it comes to the front
+/// (`settings_store::sync_launch_at_startup`, which never writes the entry).
+/// Only when `allowed`: this copy keeps the sign-in entry
+/// (`NativeHost::sign_in_allowed`, decided once at start, also kept in
+/// `ShellState::sign_in_allowed` for the window). Any other copy never
+/// reads the entry; then, or with no engine yet, it returns `None` without
+/// starting anything. The read runs on a thread of its own, returned so a
+/// test can wait for it.
+pub fn follow_windows_switch(
+    core: Option<Core>,
+    allowed: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    if !allowed {
+        return None;
+    }
+    let core = core?;
+    std::thread::Builder::new()
+        .name("launch-at-startup".into())
+        .spawn(move || {
+            if let Err(error) = settings_store::sync_launch_at_startup(&core) {
+                log::warn!(
+                    "Could not follow Windows' Startup apps switch. {}",
+                    error.message
+                );
+            }
+        })
+        .ok()
 }
 
 #[cfg(test)]

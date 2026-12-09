@@ -4,6 +4,7 @@
 //! that it changed.
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use scribe_core::{app_state::AppStatus, events::CoreEvent};
@@ -66,11 +67,25 @@ pub struct ShellState {
     view: Mutex<View>,
     changed: Mutex<Vec<Changed>>,
     listeners: Mutex<Vec<Listener>>,
+    /// Whether this copy keeps the sign-in entry, decided once at start
+    /// (`NativeHost::with_sign_in`), so the window can tell without asking
+    /// the system again.
+    sign_in_allowed: AtomicBool,
 }
 
 impl ShellState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether this copy keeps the sign-in entry (and so may re-read
+    /// Windows' Startup apps switch).
+    pub fn sign_in_allowed(&self) -> bool {
+        self.sign_in_allowed.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_sign_in_allowed(&self, allowed: bool) {
+        self.sign_in_allowed.store(allowed, Ordering::SeqCst);
     }
 
     /// The state right now.

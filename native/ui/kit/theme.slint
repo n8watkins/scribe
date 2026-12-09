@@ -452,6 +452,12 @@ export global Theme {
     out property <color> scrim: rgba(2, 6, 14, 0.66);
     // The toast keeps a dark face in every theme (`.toast-notice`).
     out property <color> toast-bg: rgba(7, 11, 20, 0.94);
+    // Its pastel words, by tone (`.toast-notice`, `.success`, `.error`),
+    // and its buttons' face under the mouse or the keyboard.
+    out property <color> toast-info: #dbeafe;
+    out property <color> toast-success: #bbf7d0;
+    out property <color> toast-error: #fecaca;
+    out property <color> toast-lift: rgba(255, 255, 255, 0.08);
 
     // The card face (`.panel-card` and the others): the gradient over the
     // elevated base. Widgets draw it as two layers, as CSS does.
