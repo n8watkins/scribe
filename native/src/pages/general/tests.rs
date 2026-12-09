@@ -162,6 +162,8 @@ struct Announcing {
     page: Mutex<Option<WeakGeneral>>,
     after_read: Pause,
     after_set: Pause,
+    /// The next save is refused, storing and announcing nothing.
+    refuse_next: Mutex<bool>,
 }
 
 impl Announcing {
@@ -198,6 +200,9 @@ impl GeneralEngine for Announcing {
         Ok(read)
     }
     fn set(&self, switch: Switch, on: bool) -> Result<GeneralSettings, CommandError> {
+        if std::mem::take(&mut *self.refuse_next.lock().unwrap()) {
+            return Err(CommandError::new("db", "The settings could not be saved."));
+        }
         let answer = self.save(switch, on);
         self.after_set.here();
         Ok(answer)
@@ -237,4 +242,25 @@ fn a_saves_older_answer_does_not_undo_another_windows_change() {
     assert!(!page.model().saving);
     assert_eq!(page.model().settings, engine.stored());
     assert_eq!(page.model().settings.launch_at_startup, !before);
+}
+
+/// A flip made before the page's first read lands drops that read; when
+/// the save is refused and no event came, the page reads again rather than
+/// keep showing the defaults.
+#[test]
+fn a_refused_save_reads_again_when_it_dropped_the_first_read() {
+    let (engine, page) = Announcing::page();
+    let developer = !GeneralSettings::default().developer;
+    engine.settings.lock().unwrap().developer_settings_enabled = developer;
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    *engine.refuse_next.lock().unwrap() = true;
+    page.flip(Switch::Sounds, !page.model().settings.sounds);
+    go.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    assert!(page.model().error.is_some());
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().settings.developer, developer);
 }

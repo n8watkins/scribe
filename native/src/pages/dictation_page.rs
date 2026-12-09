@@ -134,18 +134,30 @@ impl DictationController {
         let _ = wait.recv_timeout(Duration::from_secs(20));
     }
 
-    /// The page opened, or Refresh: the stored settings.
+    /// The page opened, or Refresh: the stored settings, unless a settings
+    /// event came while they were read (it is newer: `pages::settings_sync`).
     pub fn start(&self) {
-        self.run(|this| match this.inner.engine.settings() {
-            Ok(settings) => this.edit(|m| m.follow(settings)),
+        self.run(|this| {
+            let asked = this.model_heard();
+            this.read(asked);
+        });
+    }
+
+    fn model_heard(&self) -> u64 {
+        lock(&self.inner.model).heard()
+    }
+
+    fn read(&self, asked: u64) {
+        match self.inner.engine.settings() {
+            Ok(settings) => self.edit(|m| m.loaded(settings, asked)),
             Err(error) => {
                 log::warn!(
                     "The Dictation page could not read the settings: {}",
                     error.message
                 );
-                this.edit(|m| m.error = Some(error_text(&error)));
+                self.edit(|m| m.error = Some(error_text(&error)));
             }
-        });
+        }
     }
 
     /// The user changed a control.
@@ -167,7 +179,15 @@ impl DictationController {
                 log::warn!("Could not change {}. {}", keys.join(", "), error.message);
             }
             if let Some(inner) = weak.upgrade() {
-                DictationController { inner }.edit(|m| m.saved(save, answer));
+                let page = DictationController { inner };
+                let again = page.edit(|m| {
+                    m.saved(save, answer);
+                    m.read_again()
+                });
+                if again {
+                    // On the page's thread already: read now.
+                    page.read(page.model_heard());
+                }
             }
         }));
         if sent.is_err() {

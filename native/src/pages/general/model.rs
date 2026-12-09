@@ -101,6 +101,13 @@ impl GeneralModel {
         self.sync.heard()
     }
 
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while it ran, it was refused and no event came,
+    /// `pages::settings_sync`).
+    pub fn read_again(&mut self) -> bool {
+        !self.saving && self.sync.read_again()
+    }
+
     /// A read of the stored settings (the page opened, Refresh), asked for
     /// when [`Self::heard`] was `asked`: an event heard since is newer and
     /// stays; so does a running save.

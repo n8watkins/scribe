@@ -388,6 +388,8 @@ struct Announcing {
     page: Mutex<Option<WeakYourData>>,
     after_read: Pause,
     after_set: Pause,
+    /// The next save is refused, storing and announcing nothing.
+    refuse_next: Mutex<bool>,
 }
 
 impl Announcing {
@@ -398,6 +400,7 @@ impl Announcing {
             page: Mutex::default(),
             after_read: Pause::default(),
             after_set: Pause::default(),
+            refuse_next: Mutex::default(),
         });
         let page = YourDataController::new(engine.clone());
         *engine.page.lock().unwrap() = Some(page.downgrade());
@@ -430,6 +433,9 @@ impl YourDataEngine for Announcing {
         Ok(read)
     }
     fn set(&self, change: Change) -> Result<DataSettings, CommandError> {
+        if std::mem::take(&mut *self.refuse_next.lock().unwrap()) {
+            return Err(CommandError::new("db", "The settings could not be saved."));
+        }
         let answer = self.save(change);
         self.after_set.here();
         Ok(answer)
@@ -524,4 +530,25 @@ fn a_saves_older_answer_does_not_undo_another_windows_change() {
     assert!(!page.model().saving);
     assert_eq!(page.model().settings, engine.stored());
     assert_eq!(page.model().settings.save_clips, !before);
+}
+
+/// A setting changed before the page's first read lands drops that read;
+/// when the save is refused and no event came, the page reads again rather
+/// than keep showing the defaults.
+#[test]
+fn a_refused_save_reads_again_when_it_dropped_the_first_read() {
+    let (engine, page) = Announcing::page();
+    let clips = !DataSettings::default().save_clips;
+    engine.settings.lock().unwrap().save_audio_clips = clips;
+    let (stop, go) = engine.after_read.arm();
+    page.refresh();
+    stopped(&stop);
+    *engine.refuse_next.lock().unwrap() = true;
+    page.set(Change::KeepHistory(!page.model().settings.keep_history));
+    go.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    assert!(page.model().error.is_some());
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().settings.save_clips, clips);
 }

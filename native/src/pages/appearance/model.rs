@@ -182,13 +182,9 @@ impl Field {
     }
 
     /// The change that stores `value` in this field.
-    pub fn change(self, settings: &AppearanceSettings, value: String) -> Change {
+    pub fn change(self, value: String) -> Change {
         match self {
-            Field::Custom(color) => {
-                let mut custom = settings.custom.clone();
-                color.set(&mut custom, value);
-                Change::Custom(custom)
-            }
+            Field::Custom(color) => Change::Custom(color, value),
             Field::Pill(color) => Change::Pill(color, value),
         }
     }
@@ -297,7 +293,9 @@ impl AppearanceModel {
         }
         let undo = match &change {
             Change::Theme(_) => Change::Theme(self.settings.theme.clone()),
-            Change::Custom(_) => Change::Custom(self.settings.custom.clone()),
+            Change::Custom(color, _) => {
+                Change::Custom(*color, color.get(&self.settings.custom).to_string())
+            }
             Change::Pill(color, _) => Change::Pill(*color, self.settings.pill(*color).to_string()),
         };
         self.error = None;
@@ -322,15 +320,13 @@ impl AppearanceModel {
     pub fn edit(&mut self, field: Field, text: &str) -> Option<Save> {
         self.drafts[field.index()] = Some(text.to_string());
         let value = color_of(text)?;
-        let change = field.change(&self.settings, value);
-        self.start(change)
+        self.start(field.change(value))
     }
 
     /// A swatch of a color field's palette was picked.
     pub fn pick_color(&mut self, field: Field, value: String) -> Option<Save> {
         self.drafts[field.index()] = None;
-        let change = field.change(&self.settings, value);
-        self.start(change)
+        self.start(field.change(value))
     }
 
     /// The save's answer: the stored settings, or the refusal. When the
@@ -370,6 +366,13 @@ impl AppearanceModel {
     /// The number a read of the settings is asked with (see `loaded`).
     pub fn heard(&self) -> u64 {
         self.sync.heard()
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while the saves ran, the last was refused and no
+    /// event came, `pages::settings_sync`).
+    pub fn read_again(&mut self) -> bool {
+        self.saving == 0 && self.sync.read_again()
     }
 
     /// A read of the stored settings (the page opened, Refresh, the reload

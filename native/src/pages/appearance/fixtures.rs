@@ -127,9 +127,23 @@ impl AppearanceEngine for FixtureAppearance {
     }
 
     fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
-        self.record(format!("set {}", change.describe()))?;
+        // As the real engine: the patch is made from the stored settings,
+        // which stay held until the save is announced.
         let mut settings = lock(&self.settings);
-        let merged = settings_store::merge_patch(&settings, &change.patch())?;
+        let merged = settings_store::merge_patch(&settings, &change.patch(&settings))?;
+        // The journal names a custom color save by all five colors it
+        // stores, as the proofs read it.
+        let call = match change {
+            Change::Custom(..) => {
+                let c = &merged.custom_theme;
+                format!(
+                    "set customTheme={} {} {} {} {}",
+                    c.background, c.surface, c.accent, c.text, c.text_muted
+                )
+            }
+            _ => format!("set {}", change.describe()),
+        };
+        self.record(call)?;
         *settings = merged.clone();
         self.announce(&settings);
         Ok(AppearanceSettings::from_settings(&merged))

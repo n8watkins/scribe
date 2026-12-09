@@ -73,9 +73,19 @@ struct Task {
 
 impl Task {
     /// Changes what the page shows, if it is still open.
-    fn change(&self, edit: impl FnOnce(&mut YourDataModel)) {
-        if let Some(inner) = self.page.upgrade() {
-            YourDataController { inner }.change(edit);
+    fn change<R>(&self, edit: impl FnOnce(&mut YourDataModel) -> R) -> Option<R> {
+        self.page
+            .upgrade()
+            .map(|inner| YourDataController { inner }.change(edit))
+    }
+
+    /// Reads the settings and shows them, or the error line when they
+    /// cannot be read (Refresh, and the read made again after a refused
+    /// save).
+    fn refresh(&self) {
+        if let Err(error) = self.reload() {
+            log::warn!("Your data could not read the settings: {}", error.message);
+            self.change(|m| m.error = Some(error_text(&error)));
         }
     }
 
@@ -229,12 +239,7 @@ impl YourDataController {
     /// `refresh` reloads all the window's data; this page shows only its
     /// settings from it. The error lines stay, as today's do.
     pub fn refresh(&self) {
-        self.run(|task| {
-            if let Err(error) = task.reload() {
-                log::warn!("Your data could not read the settings: {}", error.message);
-                task.change(|m| m.error = Some(error_text(&error)));
-            }
-        });
+        self.run(|task| task.refresh());
     }
 
     /// The user changed a setting.
@@ -250,7 +255,13 @@ impl YourDataController {
                 let (key, _) = save.change.patch();
                 log::warn!("Could not change {key}. {}", error.message);
             }
-            task.change(|m| m.saved(save, answer));
+            let again = task.change(|m| {
+                m.saved(save, answer);
+                m.read_again()
+            });
+            if again == Some(true) {
+                task.refresh();
+            }
         });
     }
 
@@ -276,7 +287,9 @@ impl YourDataController {
             return;
         };
         self.run(move |task| match task.engine.copy_text(&path) {
-            Ok(()) => task.change(|m| m.copied(folder)),
+            Ok(()) => {
+                task.change(|m| m.copied(folder));
+            }
             Err(error) => log::warn!(
                 "Could not copy the {} folder's path. {}",
                 folder.key(),

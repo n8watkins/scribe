@@ -173,7 +173,14 @@ impl GeneralController {
                 );
             }
             if let Some(inner) = weak.upgrade() {
-                GeneralController { inner }.change(|m| m.saved(flip, answer));
+                let page = GeneralController { inner };
+                let again = page.change(|m| {
+                    m.saved(flip, answer);
+                    m.read_again()
+                });
+                if again {
+                    page.start();
+                }
             }
         }));
     }

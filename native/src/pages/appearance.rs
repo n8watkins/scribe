@@ -186,7 +186,15 @@ impl AppearanceController {
                     error.message
                 );
             }
-            Box::new(move |this| this.change(|m| m.saved(save, answer)))
+            Box::new(move |this| {
+                let again = this.change(|m| {
+                    m.saved(save, answer);
+                    m.read_again()
+                });
+                if again {
+                    this.start();
+                }
+            })
         });
     }
 
@@ -263,11 +271,15 @@ impl AppearanceController {
                 let heard = page.model().heard();
                 engine.settings().ok().map(|settings| (settings, heard))
             });
+            // One change: the card is never seen done before its reload is
+            // shown.
             Box::new(move |this| {
-                this.change(|m| m.window_saved(answer));
-                if let Some((settings, heard)) = reload {
-                    this.change(|m| m.loaded(settings, heard));
-                }
+                this.change(|m| {
+                    m.window_saved(answer);
+                    if let Some((settings, heard)) = reload {
+                        m.loaded(settings, heard);
+                    }
+                })
             })
         });
     }

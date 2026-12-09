@@ -8,9 +8,10 @@
 //! is stored. A save's answer or a read of the settings, by contrast, is
 //! the stored settings at the moment it was made, and it reaches the page
 //! later, on the page's thread: another window can save in between, and
-//! showing the older answer would undo that window's change on this page
-//! (and a later save from this page that sends more than the one value,
-//! the custom theme's five colors, would then store the old ones again).
+//! showing the older answer would undo that window's change on this page.
+//! (A save that stores more than the one value changed, the custom theme's
+//! five colors, is made from the stored settings under the engine's write
+//! lock for the same reason: `pages::appearance::engine::Change::Custom`.)
 //!
 //! [`SettingsSync`] is the rule each page's model follows:
 //!
@@ -20,13 +21,19 @@
 //!   event is never older than the answer);
 //! - a read (the page opening, Refresh, the reload after an action) is
 //!   shown only if no event was heard since it was asked for, and no save
-//!   is running.
+//!   is running;
+//! - a read dropped only because a save was running is made again when
+//!   that save is refused and no event came meanwhile: otherwise the page
+//!   would keep showing what it had before its first read (the defaults).
 
 /// What a page's model keeps of the settings events it heard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsSync<S> {
     heard: u64,
     newest: Option<S>,
+    /// A read came back while a save ran and was not shown, and nothing
+    /// from the engine has been shown since.
+    dropped: bool,
 }
 
 impl<S> Default for SettingsSync<S> {
@@ -34,6 +41,7 @@ impl<S> Default for SettingsSync<S> {
         Self {
             heard: 0,
             newest: None,
+            dropped: false,
         }
     }
 }
@@ -50,6 +58,8 @@ impl<S> SettingsSync<S> {
     /// for its answer).
     pub fn event(&mut self, settings: S, saving: bool) -> Option<S> {
         self.heard += 1;
+        // The engine's settings are on their way to the page.
+        self.dropped = false;
         if saving {
             self.newest = Some(settings);
             None
@@ -67,14 +77,34 @@ impl<S> SettingsSync<S> {
     /// `None` when it was refused. What to show: the last event heard while
     /// the saves ran, else the answer.
     pub fn answered(&mut self, stored: Option<S>) -> Option<S> {
-        self.newest.take().or(stored)
+        let shown = self.newest.take().or(stored);
+        if shown.is_some() {
+            self.dropped = false;
+        }
+        shown
+    }
+
+    /// Once the last running save was answered: whether a read must be made
+    /// again, as one was dropped while it ran and the save was refused with
+    /// no event since, so nothing the page shows came from the engine.
+    pub fn read_again(&mut self) -> bool {
+        std::mem::take(&mut self.dropped)
     }
 
     /// A read asked for when [`Self::heard`] was `asked`, with whether a
     /// save is running: the settings to show, or `None` when an event came
-    /// since (it is newer) or a save runs (its answer comes next).
-    pub fn read(&self, settings: S, asked: u64, saving: bool) -> Option<S> {
-        (!saving && self.heard == asked).then_some(settings)
+    /// since (it is newer) or a save runs (its answer comes next; if it is
+    /// refused with no event, [`Self::read_again`] says so).
+    pub fn read(&mut self, settings: S, asked: u64, saving: bool) -> Option<S> {
+        if self.heard != asked {
+            return None;
+        }
+        if saving {
+            self.dropped = true;
+            return None;
+        }
+        self.dropped = false;
+        Some(settings)
     }
 }
 
@@ -144,6 +174,29 @@ mod tests {
         sync.event("newer", false);
         assert_eq!(sync.read("read", asked, false), None);
         assert_eq!(sync.read("read", sync.heard(), false), Some("read"));
+    }
+
+    #[test]
+    fn a_read_dropped_for_a_refused_save_is_made_again() {
+        let mut sync = SettingsSync::default();
+        let asked = sync.heard();
+        sync.save_started();
+        assert_eq!(sync.read("read", asked, true), None, "a save runs");
+        // Refused, no event: nothing from the engine was shown.
+        assert_eq!(sync.answered(None), None);
+        assert!(sync.read_again());
+        assert!(!sync.read_again(), "once");
+        // Saved: the answer is the engine's.
+        sync.save_started();
+        assert_eq!(sync.read("read", asked, true), None);
+        assert_eq!(sync.answered(Some("answer")), Some("answer"));
+        assert!(!sync.read_again());
+        // Refused, but an event came: it is the engine's.
+        sync.save_started();
+        assert_eq!(sync.read("read", asked, true), None);
+        sync.event("event", true);
+        assert_eq!(sync.answered(None), Some("event"));
+        assert!(!sync.read_again());
     }
 
     #[test]

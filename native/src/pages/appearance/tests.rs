@@ -18,22 +18,25 @@ fn every_change_names_stored_settings() {
     // merge, and land where the page reads it back.
     let custom = scribe_core::settings::CustomTheme {
         accent: "#123456".into(),
+        text_muted: "#654321".into(),
         ..Default::default()
     };
     let changes = [
         Change::Theme("ocean".into()),
-        Change::Custom(custom.clone()),
+        Change::Custom(CustomColor::Accent, "#123456".into()),
+        Change::Custom(CustomColor::TextMuted, "#654321".into()),
         Change::Pill(PillColor::Normal, "#010203".into()),
         Change::Pill(PillColor::Note, "#040506".into()),
         Change::Pill(PillColor::Background, "#070809".into()),
     ];
     let mut settings = AppSettings::default();
     for change in &changes {
-        settings = scribe_core::settings_store::merge_patch(&settings, &change.patch())
+        settings = scribe_core::settings_store::merge_patch(&settings, &change.patch(&settings))
             .unwrap_or_else(|e| panic!("{}: {}", change.describe(), e.message));
     }
     let read = AppearanceSettings::from_settings(&settings);
     assert_eq!(read.theme, "ocean");
+    // Each custom color keeps the others as stored.
     assert_eq!(read.custom, custom);
     assert_eq!(read.pill_normal, "#010203");
     assert_eq!(read.pill_note, "#040506");
@@ -171,13 +174,11 @@ fn a_color_field_saves_what_it_is_typed_once_it_is_a_color() {
     // Six digits: saved in lower case with the other four colors as they
     // were, and the text stays as typed.
     let save = model.edit(field, "#12AB34").expect("a save");
-    match &save.change {
-        Change::Custom(custom) => {
-            assert_eq!(custom.accent, "#12ab34");
-            assert_eq!(custom.background, model.settings.custom.background);
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        save.change,
+        Change::Custom(CustomColor::Accent, "#12ab34".into())
+    );
+    assert_eq!(model.settings.custom.accent, "#12ab34");
     let view = model.field(field);
     assert_eq!(view.text, "#12AB34");
     assert!(!view.invalid);
@@ -610,4 +611,56 @@ fn a_saves_older_answer_does_not_undo_another_windows_change() {
     let stored = engine.inner.stored();
     assert_eq!(stored.custom_theme.background, "#101010");
     assert_eq!(stored.custom_theme.accent, "#00ff00");
+}
+
+/// A theme picked before the page's first read lands drops that read; when
+/// the save is then refused and no event came, the page reads again rather
+/// than keep showing the defaults.
+#[test]
+fn a_refused_save_reads_again_when_it_dropped_the_first_read() {
+    let (engine, page) = Paused::page();
+    engine.inner.set_settings(AppSettings {
+        theme: "violet".into(),
+        ..AppSettings::default()
+    });
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    // Picked on the defaults the page shows before its read.
+    page.pick_theme("ocean");
+    engine.inner.fail_next("The settings could not be saved.");
+    go.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    assert_eq!(engine.inner.stored().theme, "violet");
+    assert_eq!(page.model().active(), "violet", "the stored theme");
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The settings could not be saved.")
+    );
+}
+
+/// A second custom color picked while the first one's save is out, with
+/// another window saving its own accent in between: the second save keeps
+/// that accent, not the five colors as this page last saw them.
+#[test]
+fn a_custom_color_saved_during_another_keeps_another_windows_colors() {
+    let (engine, page) = Paused::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_change.arm();
+    page.pick_color(Field::Custom(CustomColor::Background), "#101010".into());
+    stopped(&stop);
+    let mut settings = engine.inner.stored();
+    settings.custom_theme.accent = "#00ff00".into();
+    engine.inner.save_elsewhere(settings);
+    // Picked while the first save is still out.
+    page.pick_color(Field::Custom(CustomColor::Surface), "#202020".into());
+    go.send(()).unwrap();
+    page.wait_idle();
+    let stored = engine.inner.stored().custom_theme;
+    assert_eq!(stored.background, "#101010");
+    assert_eq!(stored.surface, "#202020");
+    assert_eq!(stored.accent, "#00ff00", "the other window's accent");
+    assert_eq!(page.model().settings.custom, stored);
 }
