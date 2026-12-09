@@ -1,5 +1,6 @@
 //! The golden pictures of the Dictation page (Stage 4): the whole main
-//! window on Dictation, in Midnight and Pewter, drawn headless by Slint's
+//! window on Dictation, in Midnight and Daylight (named Pewter in today's
+//! app), drawn headless by Slint's
 //! software renderer in the bundled Inter, on the fixture engine, against
 //! `native/tests/dictation_page-goldens/<scene>-<theme>.png`. The same
 //! pattern and tolerance as General's (`tests/general_pictures.rs`): a pixel

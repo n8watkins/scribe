@@ -81,6 +81,13 @@ function Heard([string]$call, [int]$count = 1) {
 function Shows([scriptblock]$test, [int]$seconds = 5) {
   try { [void](Wait-Until "the page to show it" $test $seconds); $true } catch { $false }
 }
+# Waits until the save the fixture just heard has finished on screen: the
+# page disables every control while a save runs, and `Heard` returns when
+# the fixture wrote its line, before the page hears back. A key sent
+# before then goes to a disabled control.
+function Settled($h) {
+  [void](Shows { $pillSwitch = Switch-El $h; $pillSwitch -and $pillSwitch.Current.IsEnabled })
+}
 function Last-Call { $c = @(Calls); if ($c.Count) { $c[-1] } else { "" } }
 function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $e; Click-At $p[0] $p[1] }
 function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
@@ -166,11 +173,11 @@ function Run-Proofs {
 
   Try-Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" {
     Fresh-Page $h
-    Click-El (Option $h "Copy only"); $copy = Heard "set outputMode=copy_clipboard"
+    Click-El (Option $h "Copy only"); $copy = Heard "set outputMode=copy_clipboard"; Settled $h
     $gone = Shows { -not (Combo $h "Insert method") }
     Shot-Client $h "dictation-page-copy" | ForEach-Object { $_.Dispose() }
-    Click-El (Option $h "Save only"); $save = Heard "set outputMode=save_only"
-    Click-El (Option $h "Insert at cursor"); $insert = Heard "set outputMode=auto_paste"
+    Click-El (Option $h "Save only"); $save = Heard "set outputMode=save_only"; Settled $h
+    Click-El (Option $h "Insert at cursor"); $insert = Heard "set outputMode=auto_paste"; Settled $h
     $back = Shows { [bool](Combo $h "Insert method") }
     $ok = $copy -and $gone -and $save -and $insert -and $back
     Check "D" "after-mouse" "After dictation by mouse: Copy only and Save only hide the Insert method row, Insert at cursor brings it back" (Verdict $ok) "Copy only saved: $copy, the Insert method row went: $gone; Save only saved: $save; Insert at cursor saved: $insert and the row came back: $back"
@@ -179,11 +186,17 @@ function Run-Proofs {
   Try-Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" {
     Fresh-Page $h
     Click-El (Option $h "Insert at cursor")
-    Press "Right"; $copy = Heard "set outputMode=copy_clipboard"; $chosen = Shows { Chosen $h "Copy only" }
-    Press "Right"; $save = Heard "set outputMode=save_only"
-    Press "Left"; Press "Left"; $insert = Heard "set outputMode=auto_paste"
+    Press "Right"; $copy = Heard "set outputMode=copy_clipboard"; Settled $h
+    $chosen = Shows { Chosen $h "Copy only" }
+    # The focus went with the choice: Tab leaves the control for the pill's
+    # switch (the Insert method row is gone), Shift+Tab comes back to it.
+    Press "Tab"; $left = Shows { (Focused).name -eq "Show floating pill" }; $f = Focused
+    Press "Tab" @("Shift"); $returned = Shows { (Focused).name -eq "Copy only" }; $g = Focused
+    Press "Right"; $save = Heard "set outputMode=save_only"; Settled $h
+    Press "Left"; $copyAgain = Shows { (Last-Call) -eq "set outputMode=copy_clipboard" }; Settled $h
+    Press "Left"; $insert = Heard "set outputMode=auto_paste"; Settled $h
     $back = Shows { Chosen $h "Insert at cursor" }
-    Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and save it" (Verdict ($copy -and $chosen -and $save -and $insert -and $back)) "Right saved Copy only: $copy (chosen: $chosen); Right again Save only: $save; Left twice back to Insert at cursor: $insert (chosen: $back)"
+    Check "D" "after-keys" "After dictation by keyboard: the arrow keys move the choice and the focus, and save it" (Verdict ($copy -and $chosen -and $left -and $returned -and $save -and $copyAgain -and $insert -and $back)) "Right saved Copy only: $copy (chosen: $chosen); Tab went to $(Short $f): $left; Shift+Tab came back to $(Short $g): $returned; Right saved Save only: $save; Left saved Copy only: $copyAgain; Left again Insert at cursor: $insert (chosen: $back)"
   }
 
   Try-Check "D" "method-mouse" "The insert method's list by mouse: a click opens it, a click on a row picks it" {
@@ -205,7 +218,7 @@ function Run-Proofs {
     $f = Focused
     # Paste and keep differs from the default in the output mode only:
     # today's sends only what changed.
-    Press "Down"; $keep = Heard "set outputMode=copy_and_paste"
+    Press "Down"; $keep = Heard "set outputMode=copy_and_paste"; Settled $h
     Press "Down" @("Alt")
     $open = Shows { [bool](Find-Anywhere $h "Type it out" "ListItem") }
     Press "Down"; Press "Enter"; $typed = Heard "set outputMode=auto_paste pasteMethod=direct_insert"
@@ -216,13 +229,13 @@ function Run-Proofs {
 
   Try-Check "D" "pill" "The pill's switch by mouse and by Space, and its style by the arrow keys and by mouse" {
     Fresh-Page $h
-    Click-El (Switch-El $h); $off = Heard "set showFloatingPill=false"
+    Click-El (Switch-El $h); $off = Heard "set showFloatingPill=false"; Settled $h
     $offShown = Shows { (Toggled (Switch-El $h)) -eq $false }
     Shot-Client $h "dictation-page-pill-off" | ForEach-Object { $_.Dispose() }
     $styleOn = (Combo $h "Pill style").Current.IsEnabled
-    Press "Space"; $on = Heard "set showFloatingPill=true"
+    Press "Space"; $on = Heard "set showFloatingPill=true"; Settled $h
     Press "Tab"; $f = Focused
-    Press "Up"; $wave = Heard "set pillDisplayMode=visualizer"
+    Press "Up"; $wave = Heard "set pillDisplayMode=visualizer"; Settled $h
     $combo = Combo $h "Pill style"
     Click-El $combo; [void](Shows { Find-Anywhere $h "Dot" "ListItem" })
     Pick-Row $h $combo 0 "Dot"; $dot = Heard "set pillDisplayMode=dot"
@@ -236,10 +249,10 @@ function Run-Proofs {
     Request "dictation-page-fail The settings could not be saved."
     Click-El (Option $h "Save only")
     $said = Shows { Has-Text $h "The settings could not be saved." }
-    $back = Shows { Chosen $h "Insert at cursor" }
+    $back = Shows { Chosen $h "Insert at cursor" }; Settled $h
     Shot-Client $h "dictation-page-error" | ForEach-Object { $_.Dispose() }
     $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
-    Click-El (Find-El $h "Refresh" "Button"); $read = Heard "settings" ($reads + 1)
+    Click-El (Find-El $h "Refresh" "Button"); $read = Heard "settings" ($reads + 1); Settled $h
     $kept = Has-Text $h "The settings could not be saved."
     Click-El (Option $h "Copy only"); [void](Heard "set outputMode=copy_clipboard")
     $cleared = Shows { -not (Has-Text $h "The settings could not be saved.") }
@@ -278,6 +291,19 @@ $BOX_COUNT = 50
 $BOX_NAMES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
   "Show floating pill (Groupbox)", "Pill style (Groupbox)", "Segmented 0", "Insert at cursor (Tab)", "Copy only (Tab)", "Save only (Tab)",
   "Insert method (Combobox)", "Pill style (Combobox)", "Show floating pill (Switch)")
+# Whether the page shows the look scene `$scene` (fixtures.rs `scene`): the
+# Dictation page open, its choice, method and switch as the scene sets them.
+function Scene-Shown($h, [string]$scene) {
+  if ((Page-Title $h) -ne "Dictation") { return $false }
+  $pill = Toggled (Switch-El $h)
+  switch ($scene) {
+    "default" { (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Paste, keeps your clipboard" -and $pill -eq $true }
+    "type" { (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Type it out" -and $pill -eq $true }
+    "copy" { (Chosen $h "Copy only") -and -not (Combo $h "Insert method") -and $pill -eq $true }
+    "pill-off" { (Chosen $h "Insert at cursor") -and $pill -eq $false }
+    default { $false }
+  }
+}
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
@@ -309,7 +335,11 @@ function Run-Look {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES) {
       Request "page Home"; Request "dictation-page $scene"; Request "page Dictation"
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
+      [void](Bring-Front $h); Mouse-Away
+      $shown = Shows { Scene-Shown $h $scene } 10
+      if (-not $shown) { Note "the $scene scene did not show in $theme within 10 s; pictured as it was" }
+      # The tree is read before the frame is painted: one frame's margin.
+      Start-Sleep -Milliseconds 200
       $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
       $tf = Join-Path $todayDir "$scene-$theme.png"
       $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
@@ -345,9 +375,9 @@ function Run-Look {
         $sb = [ordered]@{}
         foreach ($k in $BOX_NAMES) {
           $n0 = if ($ng) { $ng.$k } else { $null }; $t = if ($g) { $g.$k } else { $null }
-          # A box neither side has in this scene (the Insert method row under
-          # Copy only) is not a miss.
-          if (-not $n0 -and -not $t -and $ng -and $g) { continue }
+          # The Insert method row's two boxes under Copy only, which neither
+          # side has, are not a miss; any other box missing is.
+          if ($scene -eq "copy" -and $k -in @("Insert method (Groupbox)", "Insert method (Combobox)") -and -not $n0 -and -not $t -and $ng -and $g) { continue }
           if (-not $n0 -or -not $t) { $unmeasured += "$scene $k"; continue }
           $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
           $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))

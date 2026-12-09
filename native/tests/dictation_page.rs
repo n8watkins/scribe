@@ -66,6 +66,19 @@ fn press(ui: &Ui, text: impl Into<slint::SharedString>) {
     slint::platform::update_timers_and_animations();
 }
 
+/// Shift+Tab as Windows sends it: Tab with Shift held, never `Key::Backtab`
+/// (native/README.md, lesson 16).
+fn shift_tab(ui: &Ui) {
+    let shift: slint::SharedString = Key::Shift.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    press(ui, Key::Tab);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    slint::platform::update_timers_and_animations();
+}
+
 fn click(e: &ElementHandle) {
     e.mock_single_click(PointerEventButton::Left);
 }
@@ -136,7 +149,8 @@ fn pill_note(ui: &Ui) -> String {
 fn the_dictation_page_works_on_the_fixture_engine() {
     i_slint_backend_testing::init_integration_test_with_mock_time();
 
-    let main = MainWindow::new(true, Arc::new(ShellState::new()), None);
+    let state = Arc::new(ShellState::new());
+    let main = MainWindow::new(true, state.clone(), None);
     let engine = Arc::new(FixtureDictation::new(None));
     main.use_dictation_page(engine.clone());
     main.open_without_focus().unwrap();
@@ -256,10 +270,42 @@ fn the_dictation_page_works_on_the_fixture_engine() {
     // The segmented control's chosen option takes the focus on a click.
     click(&el(&ui, "Insert at cursor", AccessibleRole::Tab));
     pump(&main);
-    // Right: Copy only; Left: back to Insert at cursor.
+    // Right: Copy only, and the focus goes with it, so Tab leaves the
+    // control for the pill's switch (the Insert method row is gone) instead
+    // of stopping on Copy only; Space there works the switch.
     press(&ui, Key::RightArrow);
     pump(&main);
     assert_eq!(last_call(&engine), "set outputMode=copy_clipboard");
+    assert!(chosen(&ui, "Copy only"));
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(
+        last_call(&engine),
+        "set showFloatingPill=true",
+        "Tab after Right left the control"
+    );
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(last_call(&engine), "set showFloatingPill=false");
+    // Shift+Tab comes back to the chosen option; Left: Insert at cursor.
+    shift_tab(&ui);
+    press(&ui, Key::LeftArrow);
+    pump(&main);
+    assert_eq!(last_call(&engine), "set outputMode=auto_paste");
+    assert!(chosen(&ui, "Insert at cursor"));
+    // The focus went with Left too: Shift+Tab leaves the control backward
+    // (it used to stop on Insert at cursor, with Tab then going on to
+    // Insert method), and Tab comes back to it, where Right works.
+    shift_tab(&ui);
+    press(&ui, Key::Tab);
+    press(&ui, Key::RightArrow);
+    pump(&main);
+    assert_eq!(
+        last_call(&engine),
+        "set outputMode=copy_clipboard",
+        "Shift+Tab after Left left the control"
+    );
     press(&ui, Key::LeftArrow);
     pump(&main);
     assert!(chosen(&ui, "Insert at cursor"));
@@ -328,9 +374,9 @@ fn the_dictation_page_works_on_the_fixture_engine() {
         ..AppSettings::default()
     };
     settings.hotkeys.paste_last_transcript = "Ctrl+Shift+F7".into();
-    main.dictation_page()
-        .unwrap()
-        .on_event(&CoreEvent::SettingsChanged(settings));
+    // Through the shell's state, as the engine's host sends them: the
+    // window hands them to the open page (`dictation_page_events`).
+    state.apply(&CoreEvent::SettingsChanged(settings));
     pump(&main);
     assert!(chosen(&ui, "Copy only"));
     assert_eq!(value(&ui, "Pill style"), "Waveform");
