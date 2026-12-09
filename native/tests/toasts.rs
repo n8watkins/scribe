@@ -439,6 +439,11 @@ fn the_notices_follow_the_engine_and_never_take_the_focus() {
     advance(Duration::from_millis(50));
     assert!(!main.is_open(), "the window closed to the tray");
     drop(ui);
+    // One arrives while the window is closed: kept, to be shown.
+    send(f::recording_error(
+        "recording_failed",
+        "Closed-window error.",
+    ));
     main.open_without_focus().unwrap();
     let ui = main.window().expect("the window opened again");
     slint::platform::update_timers_and_animations();
@@ -446,6 +451,13 @@ fn the_notices_follow_the_engine_and_never_take_the_focus() {
         notice(&ui, "Not saved.").unwrap().accessible_live_region(),
         Some(AccessibleLiveness::Off),
         "a notice already said is said again"
+    );
+    assert_eq!(
+        notice(&ui, "Closed-window error.")
+            .unwrap()
+            .accessible_live_region(),
+        Some(AccessibleLiveness::Off),
+        "a notice kept while the window was closed is read out on opening"
     );
     send(f::output_failed("Paste failed."));
     assert_eq!(
