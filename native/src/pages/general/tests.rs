@@ -64,7 +64,7 @@ fn a_refused_save_puts_the_switch_back_and_says_why_until_the_next_save() {
     assert_eq!(model.settings.launch_at_startup, before);
     assert_eq!(
         model.error.as_deref(),
-        Some("Could not add Scribe to startup.")
+        crate::friendly_error::friendly_text("autostart_failed")
     );
     // Refresh keeps it (today's `refresh` leaves `saveError`).
     model.follow(GeneralSettings::default());
