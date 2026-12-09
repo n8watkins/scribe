@@ -13,7 +13,8 @@
 #                  uninstall must leave.
 #   nsis-closed    the app closed before the update (/S /UPDATE, no /R so
 #                  the data folders can be compared byte for byte before the
-#                  exe opens them), then started as sign-in does (--minimized).
+#                  exe opens them), then started as sign-in does (--minimized)
+#                  and asked to exit (--exit-after-ms): it must leave cleanly.
 #   nsis-running   the Tauri app and its WebView2 still running when the
 #                  setup starts (/S /UPDATE /R /ARGS): the setup stops them,
 #                  the WebView data folder still goes.
@@ -175,12 +176,38 @@ function Check-Answers([string] $exe, [bool] $minimized) {
   if ($oldPanics.Count) { Note "before the native exe started, the log has: $($oldPanics -join ' | ')" }
   $panics = @($text.Substring($at) -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
   Check "its log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
-  # Kept for the uploaded results: Clean-All empties the data folders.
+  Keep-Log
+}
+
+# Kept for the uploaded results: Clean-All empties the data folders.
+function Keep-Log {
+  $log = Join-Path $localData "logs\Scribe.log"
   if (Test-Path $log) {
     $keep = Join-Path $env:RUNNER_TEMP "logs"
     New-Item -ItemType Directory -Force $keep | Out-Null
     Copy-Item $log (Join-Path $keep "$($script:scenario -replace '[^\w.-]+', '-').log") -Force
   }
+}
+
+# The native exe started with --exit-after-ms must leave through its usual
+# exit path (main.rs): the engine stopped, exit code 0, nothing of it left
+# running from the install folder, and no panic in its part of the log.
+function Check-CleanExit([System.Diagnostics.Process] $process, [int] $afterMs, [string] $folder) {
+  $exited = $process.WaitForExit($afterMs + 60000)
+  Check "it exits by itself through its usual exit path (--exit-after-ms $afterMs)" $exited
+  if (-not $exited) { return }
+  Check "its exit code is 0" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+  $log = Join-Path $localData "logs\Scribe.log"
+  $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+  $line = ([regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*')) | Select-Object -Last 1
+  $own = if ($line) { $text.Substring($line.Index) } else { "" }
+  $last = @($own -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 1) -join ""
+  Check "its log says it was asked to exit and exited (0)" ($own.Contains("Exiting after $afterMs ms") -and $own.Contains("The native shell exited (0)")) "(last line: '$($last.Trim())')"
+  $panics = @($own -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
+  Check "its log has no panic up to its exit" ($panics.Count -eq 0) "($($panics -join ' | '))"
+  $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$folder\", "OrdinalIgnoreCase") })
+  Check "nothing is left running from $folder" ($left.Count -eq 0) "(running: $(($left | ForEach-Object { $_.ExecutablePath }) -join ', '))"
+  Keep-Log
 }
 
 function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
@@ -298,13 +325,22 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
     # runs without /R, and the exe is started below as sign-in would.
     Check "the data folders are byte for byte unchanged (but the WebView folder)" ((Data-Print) -eq $dataBefore)
   }
+  # Started here (no /R): with --exit-after-ms, so it also proves its own
+  # clean exit on the real data.
+  $started = $null
+  $exitAfterMs = 20000
   if ($arguments -notmatch '(^|\s)/R(\s|$)') {
     Check "the setup started no Scribe without /R" (@(Get-Process Scribe -ErrorAction SilentlyContinue).Count -eq 0)
-    if ($minimized) { Start-Process $exe -ArgumentList "--minimized" } else { Start-Process $exe }
+    $startArgs = @("--exit-after-ms", "$exitAfterMs")
+    if ($minimized) { $startArgs = @("--minimized") + $startArgs }
+    $started = Start-Process $exe -ArgumentList $startArgs -PassThru
+    # Taken at once, so the exit code can be read after the process ends.
+    [void]$started.Handle
   }
   Check "no Tauri Scribe process is left" (@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "Scribe.exe" -and $_.ExecutablePath -and (Get-FileHash $_.ExecutablePath).Hash -ne $nativeHash }).Count -eq 0)
 
   Check-Answers $exe $minimized
+  if ($started) { Check-CleanExit $started $exitAfterMs $defaultDir }
 
   Uninstall-Nsis $defaultDir
   $after = Footprint $defaultDir

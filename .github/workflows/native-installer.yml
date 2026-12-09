@@ -153,24 +153,98 @@ jobs:
 
       # The shared hooks file gained three `!ifmacrodef SCRIBE_NATIVE_*`
       # blocks. Today's Tauri build defines none of those macros, so
-      # `!ifmacrodef` drops them and its installer is as before. Checked
-      # exactly: the branch's file without those blocks (comments aside) is
-      # main's, and nothing the Tauri build reads defines such a macro.
-      # (makensis /PPO cannot do this: it only echoes the script's
-      # `!addplugindir`, then aborts on the first nsis_tauri_utils call.)
-      - name: Today's installer script is unchanged by the hooks edit
+      # `!ifmacrodef` drops them and its installer is as before. Proved on the
+      # installer script `tauri bundle` just generated, with its include of
+      # the native hooks pointed once at main's hooks file and once at this
+      # branch's (what today's Tauri build includes):
+      # 1. compiled by Tauri's own makensis as Tauri runs it, the two setups
+      #    are byte for byte the same (SHA-256), and differ from the native
+      #    setup (so the hooks do reach the output);
+      # 2. preprocessed (makensis /PPO), the two scripts are the same;
+      # 3. the branch's file without those blocks (comments aside) is
+      #    main's, and nothing the Tauri build reads defines such a macro.
+      # /PPO does not run the script's `!addplugindir`, so Tauri's plugins are
+      # copied into this runner's makensis plugin folder first.
+      - name: Today's installer is unchanged by the hooks edit
         shell: pwsh
         run: |
-          $nsi = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64\installer.nsi"
+          $failures = [System.Collections.Generic.List[string]]::new()
+          $nsiDir = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64"
+          $nsi = Join-Path $nsiDir "installer.nsi"
           if (-not (Test-Path $nsi)) { throw "No generated installer.nsi at $nsi" }
           $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
-          if (-not (Get-Content $nsi -Raw).Contains($nativeHooks)) { throw "installer.nsi does not include $nativeHooks" }
-          $main = git show origin/main:app/src-tauri/installer-hooks.nsh 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            git fetch --no-tags --depth 1 origin main
-            $main = git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh
+          $branchHooks = (Resolve-Path app/src-tauri/installer-hooks.nsh).Path
+          $text = [IO.File]::ReadAllText($nsi)
+          $include = "!include `"$nativeHooks`""
+          if (-not $text.Contains($include)) { throw "installer.nsi has no line $include" }
+          git fetch --no-tags --depth 1 origin main
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch main" }
+          $main = git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh
+          if ($LASTEXITCODE -ne 0) { throw "Could not read main's hooks file" }
+          $check = "$env:RUNNER_TEMP\hooks-check"
+          New-Item -ItemType Directory -Force "$check\main" | Out-Null
+          $mainHooks = "$check\main\installer-hooks.nsh"
+          Set-Content $mainHooks $main -Encoding utf8NoBOM
+          $variants = [ordered]@{ main = $mainHooks; branch = $branchHooks }
+
+          $nsis = "$env:LOCALAPPDATA\tauri\NSIS"
+          $makensis = "$nsis\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "No makensis.exe at $makensis" }
+          Copy-Item "$nsis\Plugins\x86-unicode\additional\*.dll" "$nsis\Plugins\x86-unicode\" -Force
+          $bom = [System.Text.UTF8Encoding]::new($true)
+          $hash = @{}
+          $ppo = @{}
+          foreach ($name in $variants.Keys) {
+            $script = Join-Path $nsiDir "installer-$name.nsi"
+            [IO.File]::WriteAllText($script, $text.Replace($include, "!include `"$($variants[$name])`""), $bom)
+            Push-Location $nsiDir
+            try {
+              Remove-Item nsis-output.exe -ErrorAction SilentlyContinue
+              # As the Tauri bundler runs it (tauri-bundler, nsis.rs).
+              $out = & $makensis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 $script 2>&1
+              if ($LASTEXITCODE -ne 0) {
+                $out | Write-Host
+                $failures.Add("makensis could not compile the installer with $name's hooks")
+              } else {
+                Move-Item nsis-output.exe "$check\$name-setup.exe" -Force
+                $hash[$name] = (Get-FileHash "$check\$name-setup.exe" -Algorithm SHA256).Hash
+                Write-Host "Compiled with $name's hooks: SHA-256 $($hash[$name]), $((Get-Item "$check\$name-setup.exe").Length) bytes"
+              }
+              $pp = & $makensis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 /PPO $script 2> "$check\$name-ppo.err"
+              $ppCode = $LASTEXITCODE
+            } finally { Pop-Location }
+            $pp | Set-Content "$check\$name-ppo.nsi" -Encoding utf8NoBOM
+            if ($ppCode -ne 0) {
+              Get-Content "$check\$name-ppo.err" | Write-Host
+              @($pp) | Select-Object -Last 15 | Write-Host
+              $failures.Add("makensis /PPO failed with $name's hooks (exit code $ppCode)")
+              continue
+            }
+            # Comments and blank lines aside; the file names are the only
+            # text that differs by design.
+            $ppo[$name] = @($pp | ForEach-Object { "$_".Trim().Replace($variants[$name], "<hooks>").Replace("installer-$name.nsi", "<script>") } |
+              Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") })
           }
-          $branch = Get-Content app/src-tauri/installer-hooks.nsh
+          if ($hash.Count -eq 2) {
+            if ($hash.main -ne $hash.branch) {
+              $failures.Add("Compiled with main's hooks and with this branch's, the setups differ ($($hash.main) and $($hash.branch))")
+            } else {
+              Write-Host "makensis with main's and with this branch's hooks: the two setups are byte for byte the same (SHA-256 $($hash.main))."
+            }
+            $native = (Get-FileHash (Get-ChildItem "$env:RUNNER_TEMP\candidate" -Filter "*-setup.exe")[0].FullName -Algorithm SHA256).Hash
+            if ($native -eq $hash.main) { $failures.Add("The native setup equals the one with main's hooks, so the comparison proves nothing") }
+          }
+          if ($ppo.Count -eq 2) {
+            $diff = Compare-Object $ppo.main $ppo.branch -SyncWindow 0
+            if ($diff) {
+              $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+              $failures.Add("makensis /PPO: the preprocessed scripts differ with main's and this branch's hooks")
+            } else {
+              Write-Host "makensis /PPO with main's and with this branch's hooks: the preprocessed scripts are the same ($($ppo.main.Count) code lines)."
+            }
+          }
+
+          $branch = Get-Content $branchHooks
           function Code-Lines($lines) { @($lines | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_.Trim() -and -not $_.TrimStart().StartsWith(";") }) }
           $kept = [System.Collections.Generic.List[string]]::new()
           $blocks = 0
@@ -185,16 +259,20 @@ jobs:
             }
             $kept.Add($code[$i])
           }
-          if ($blocks -ne 3) { throw "Expected three SCRIBE_NATIVE_* blocks, found $blocks" }
+          if ($blocks -ne 3) { $failures.Add("Expected three SCRIBE_NATIVE_* blocks, found $blocks") }
           # Once the blocks are on main, later edits to the hooks are their own.
+          $textSame = $true
           if (-not ($main -match '!ifmacrodef SCRIBE_NATIVE_')) {
             $diff = Compare-Object (Code-Lines $main) $kept -SyncWindow 0
-            if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; throw "Without its SCRIBE_NATIVE_* blocks, the hooks file is not main's" }
+            if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; $textSame = $false; $failures.Add("Without its SCRIBE_NATIVE_* blocks, the hooks file is not main's") }
           }
           $defined = @(Get-ChildItem app/src-tauri -Recurse -File -Include *.nsh, *.nsi, *.json -Exclude node_modules |
             Select-String -Pattern '!macro\s+SCRIBE_NATIVE_|"SCRIBE_NATIVE_')
-          if ($defined) { $defined | Out-String | Write-Host; throw "The Tauri build defines a SCRIBE_NATIVE_* macro" }
-          Write-Host "Without its $blocks SCRIBE_NATIVE_* blocks the hooks file is main's ($($kept.Count) code lines); the Tauri build defines none."
+          if ($defined) { $defined | Out-String | Write-Host; $failures.Add("The Tauri build defines a SCRIBE_NATIVE_* macro") }
+          if ($blocks -eq 3 -and $textSame -and -not $defined) {
+            Write-Host "Without its $blocks SCRIBE_NATIVE_* blocks the hooks file is main's ($($kept.Count) code lines); the Tauri build defines none."
+          }
+          if ($failures.Count) { throw "$($failures.Count) check(s) failed: $($failures -join '; ')" }
 
       # Runs even when the script comparison above fails, so one run
       # reports both.
@@ -234,5 +312,6 @@ jobs:
             ${{ runner.temp }}/candidate/*
             ${{ runner.temp }}/native-bundle/tauri.conf.json
             ${{ runner.temp }}/native-bundle/target/release/nsis/x64/installer.nsi
+            ${{ runner.temp }}/hooks-check/*-ppo.*
           if-no-files-found: warn
           retention-days: 14

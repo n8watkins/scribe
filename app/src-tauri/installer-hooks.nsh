@@ -49,8 +49,8 @@
 ; the native build's hooks file (native/installer/hooks.nsh) defines before it
 ; includes this one. The Tauri build defines none, so `!ifmacrodef` drops the
 ; lines and its installer compiles exactly as before
-; (.github/workflows/native-installer.yml checks this file minus those blocks
-; is main's).
+; (.github/workflows/native-installer.yml compiles the installer with this
+; file and with main's and compares the two setups byte for byte).
 !macro NSIS_HOOK_POSTINSTALL
   DeleteRegKey HKCU "Software\${SCRIBE_OLD_MANUFACTURER}\${PRODUCTNAME}"
   DeleteRegKey /ifempty HKCU "Software\${SCRIBE_OLD_MANUFACTURER}"
