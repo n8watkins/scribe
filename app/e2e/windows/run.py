@@ -21,6 +21,7 @@ import argparse
 import base64
 import ctypes
 import json
+import math
 import os
 import random
 import re
@@ -819,6 +820,24 @@ def log_text() -> str:
         except OSError:
             pass
     return "\n".join(parts)
+
+
+# Logged when a dictation ends with nothing heard: no voice in the recording
+# (crates/scribe-core/src/dictation.rs, before any speech model runs), or the
+# model's text came back empty.
+NOTHING_HEARD_LOGS = (
+    "No voice in session",
+    "Transcription empty",
+    "the model wrote only its words for silence",
+)
+# The last "Nothing heard" recording, kept for Transcribe anyway
+# (crates/scribe-core/src/nothing_heard.rs).
+NOTHING_HEARD_AUDIO = DATA_DIR / "nothing-heard" / "last.wav"
+
+
+def nothing_heard_count() -> int:
+    text = log_text()
+    return sum(text.count(marker) for marker in NOTHING_HEARD_LOGS)
 
 
 CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
@@ -2462,6 +2481,71 @@ class Run:
                 press("discardDictation")
             self.name_microphone(None)
 
+    def nothing_said(self) -> None:
+        """The owner's report: a working microphone, nothing said, the key
+        pressed twice. The speech model would type "Thank you." for that;
+        Scribe must type nothing, save nothing, say "Nothing heard" quietly
+        (no microphone-off message: the microphone is fine), and keep the
+        recording for Transcribe anyway."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before saying nothing")
+        rate, frames = 16_000, bytearray()
+        state = 0x12345678
+
+        def sample() -> float:
+            nonlocal state
+            state ^= (state << 13) & 0xFFFFFFFF
+            state ^= state >> 17
+            state ^= (state << 5) & 0xFFFFFFFF
+            return state / 0xFFFFFFFF * 2.0 - 1.0
+
+        def room(seconds: float) -> None:
+            for _ in range(int(rate * seconds)):
+                frames.extend(int(sample() * 30).to_bytes(2, "little", signed=True))
+
+        def key_click() -> None:
+            length = int(rate * 0.04)
+            for index in range(length):
+                value = sample() * 0.6 * math.exp(-index / length * 12.0)
+                frames.extend(int(value * 32767).to_bytes(2, "little", signed=True))
+
+        room(0.15)
+        key_click()
+        room(2.5)
+        key_click()
+        room(0.2)
+        path = self.work / "nothing-said.wav"
+        with wave.open(str(path), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(rate)
+            writer.writeframes(bytes(frames))
+        shutil.copyfile(path, self.clip_path)
+        previous, count, played = last_transcript(), transcript_count(), clips_finished()
+        mic_off, heard = len(log_lines(MIC_OFF_LOG)), nothing_heard_count()
+        NOTHING_HEARD_AUDIO.unlink(missing_ok=True)
+        try:
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            press("toggleDictation")
+            # The clicks pass the loudness gate and the voice detector hears no
+            # voice: the model runs, and its words for silence are not typed.
+            wait_until("Scribe to say nothing was heard", lambda: nothing_heard_count() > heard, 60)
+            wait_idle(30)
+            check(log_lines("Speech check: detector Some(false)"), "The voice detector did not run on the dictation")
+            check(NOTHING_HEARD_AUDIO.is_file(), "The recording was not kept for Transcribe anyway")
+            stays(
+                "nothing transcribed when nothing was said",
+                lambda: status() in ("Idle", "Ready") and transcript_count() == count,
+            )
+        finally:
+            if status() in BUSY:
+                press("discardDictation")
+        check((last_transcript() or {}).get("id") == (previous or {}).get("id"), "A transcript was saved")
+        check(target.text == "", f"Something was typed: {target.text!r}")
+        check(len(log_lines(MIC_OFF_LOG)) == mic_off, "Scribe said the microphone was off")
+
     def microphone_unplugged_mid_dictation(self) -> None:
         """The microphone is unplugged while recording: the recording ends at
         once with the error cue and a "lost your microphone" notification,
@@ -2572,7 +2656,7 @@ class Run:
         def dictate(game: Target) -> None:
             shutil.copyfile(self.faint_noise_clip(), self.clip_path)
             count, played = transcript_count(), clips_finished()
-            empties = log_text().count("Transcription empty")
+            empties = nothing_heard_count()
             self.mark("start the dictation")
             start()
             wait_recording()
@@ -2582,7 +2666,7 @@ class Run:
             self.mark("stop sent")
             wait_until(
                 "Scribe to hear nothing and go back to Idle",
-                lambda: log_text().count("Transcription empty") > empties,
+                lambda: nothing_heard_count() > empties,
                 30,
             )
             wait_idle()
@@ -2748,14 +2832,14 @@ class Run:
         target = self.targets["A"]
         self.prepare(target, "clipboard before a click on the pill")
         shutil.copyfile(self.faint_noise_clip(), self.clip_path)
-        empties = log_text().count("Transcription empty")
+        empties = nothing_heard_count()
         press("toggleDictation")
         wait_recording()
         pill = wait_until("the pill to show", self.pill_window, 10)
         style = ex_style(pill)
         check(not style & WS_EX_TRANSPARENT, f"The pill lets clicks through over a normal window ({ex_style_names(style)})")
         click(*self.pill_center(pill))
-        wait_until("the click to stop the dictation", lambda: log_text().count("Transcription empty") > empties, 15)
+        wait_until("the click to stop the dictation", lambda: nothing_heard_count() > empties, 15)
         wait_idle()
 
     def pill_drag_over_a_window_moves_it(self) -> None:
@@ -3708,6 +3792,7 @@ class Run:
                     ("Leading digital silence then speech is transcribed as usual", self.leading_silence_then_speech),
                     ("A learned microphone's mute switch: the recording ends by itself at the press", self.mute_switch_at_the_press),
                     ("A microphone unplugged mid-dictation: ends at once, what was said is kept", self.microphone_unplugged_mid_dictation),
+                    ("Nothing said with a working microphone: nothing typed, the recording kept", self.nothing_said),
                     ("Over a full-screen game: an empty toggle never takes the foreground", self.empty_toggle_keeps_the_game_in_front),
                     ("Over a full-screen game: a dictation that pastes never takes the foreground", self.pasted_dictation_keeps_the_game_in_front),
                     ("Over a full-screen game: the fallback microphone never takes the foreground", self.microphone_fallback_keeps_the_game_in_front),

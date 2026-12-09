@@ -12,6 +12,7 @@ export enum IconName {
     palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
     archive, layers, list-checks, square-check-big, settings, save,
     maximize,
+    hard-drive, upload, file-json,
     wand,
 }
 
@@ -75,6 +76,9 @@ export component Icon {
         : root.name == IconName.settings ? @image-url("icons/settings.svg")
         : root.name == IconName.save ? @image-url("icons/save.svg")
         : root.name == IconName.maximize ? @image-url("icons/maximize-2.svg")
+        : root.name == IconName.hard-drive ? @image-url("icons/hard-drive.svg")
+        : root.name == IconName.upload ? @image-url("icons/upload.svg")
+        : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
         : root.name == IconName.wand ? @image-url("icons/wand-2.svg")
         : @image-url("icons/circle-check.svg");
     }
@@ -184,6 +188,13 @@ export component WrapLabel {
         max-lines: root.max-lines;
         accessible-role: none;
     }
+}
+
+// A `WrapLabel` said to a screen reader as a text of its own: for a note
+// that no control's name or description carries (a setting's amber note).
+export component SpokenLabel inherits WrapLabel {
+    accessible-role: text;
+    accessible-label: root.text;
 }
 
 // The ring Chromium draws for `:focus-visible` on a control the CSS leaves
