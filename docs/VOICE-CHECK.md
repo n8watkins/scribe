@@ -7,8 +7,24 @@ The code is `crates/scribe-core/src/voice.rs` (the decision), `crates/scribe-cor
 ## The rule
 
 Scribe never deletes a recording because it judged it empty.
-A recording that ends "Nothing heard" is kept (the last one, replaced by the next) and "Transcribe anyway" on the notice or in History turns it into text in History.
+A recording that ends "Nothing heard" is kept (the last one, replaced by the next) and "Transcribe anyway" on the notice or in History transcribes it.
 Only a recording of exact digital silence (a muted microphone) is not kept: nothing could have been said.
+If it cannot be kept (a disk error), it is quarantined in `failed/` like a failed transcription, and the notice offers no "Transcribe anyway".
+
+## Where the kept recording lives
+
+It follows the privacy settings (`nothing_heard.rs`):
+
+| Settings | Where | When it goes |
+| --- | --- | --- |
+| History and "Save audio clips" both on | `<app data>/nothing-heard/` | replaced by the next one, after "Transcribe anyway", on "Clear history", at startup once older than the History retention window, or when either setting is turned off (it then lasts this run only) |
+| History or "Save audio clips" off | `<app cache>/nothing-heard/` (the app's temp area), this run only | when the next dictation ends, when Scribe exits, at startup at once (so never after a restart or a crash), and on "Clear history" |
+
+"Clear notes" forgets it when it was a note.
+The "Nothing heard" notice with "Transcribe anyway" stays until it is used or dismissed, and it shows even when in-app notifications are off or right after a lost microphone: it is the only way, besides History, to get those words back.
+
+"Transcribe anyway" never pastes (the user is in Scribe's window, or long past where they meant to type).
+Its text is kept the way a dictation's text is: in History when History is on; with History off, only in the Last Transcript Buffer (Paste last, Copy last), as with any dictation, and the notice says so; a note goes to Notes either way.
 
 ## The decision
 
@@ -22,11 +38,14 @@ Two signals, over the whole recording once it ended, on the 16 kHz WAV the speec
 | speech | passes | transcribed and typed, as always |
 | no speech | fails | not transcribed; "Nothing heard", recording kept |
 | speech | fails (quiet speech) | transcribed; typed unless the text is only a classic silence phrase ("you", "Thank you.", "Thanks for watching!", music notes) |
-| no speech, or can't run | passes (a click, noise) | transcribed; typed unless the text is only a silence phrase or a noise word ("Oh.", "Uh.", "Okay.", "So", "Thanks.") |
+| no speech | passes (a click, noise) | transcribed; typed unless the text is only a silence phrase or a noise word ("Oh.", "Uh.", "Okay.", "So", "Thanks.") |
+| can't run | passes | transcribed; typed unless the text is only a classic silence phrase (short words like "Okay." and "So" are typed, as before the detector) |
+| can't run | fails | not transcribed; "Nothing heard", recording kept (as the old gate did, but kept) |
 
 Text that is held back is not typed or saved, and the recording is kept for "Transcribe anyway".
 Nothing the old gate let through is skipped untranscribed, so the detector can only stop a paste, never a transcription.
-Without the detector (not bundled, failed, or slower than 10 s), the gate decides as before and the silence-word check still applies.
+Without the detector (not bundled, failed, or slower than 10 s), the gate decides as before and only the classic silence phrases are held back: without the detector nothing says a short word was noise.
+The detector's output is read while it runs, so a long dictation (thousands of segment lines) never fills a pipe and stalls it into the time limit.
 
 ## Cost
 

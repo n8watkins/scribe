@@ -7,6 +7,9 @@
 //! - [`sweep_orphan_clips`] deletes clips no transcript points at.
 //! - Temp recordings, "open in editor" copies and failed recordings are
 //!   cleaned up by age, at startup and when the user clears history.
+//! - The last "Nothing heard" recording goes at startup when it was kept for
+//!   the last run only or is past the History retention window, and when the
+//!   user clears history (`crate::nothing_heard`).
 //!
 //! Everything here is best-effort: a file that can't be removed is logged and
 //! skipped, never an error that blocks startup.

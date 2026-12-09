@@ -281,6 +281,14 @@ jobs:
               exit 1
             fi
           done
+          # The voice detector needs its model beside the tool, and the model
+          # its license note (MIT).
+          for name in models/ggml-silero-v5.1.2.bin models/README.md; do
+            if ! grep -q "/$name\$" <<< "$contents"; then
+              echo "The .deb is missing $name" >&2
+              exit 1
+            fi
+          done
           # The end-to-end test input (the e2e-audio feature) must never ship.
           mapfile -t exes < <(find target/release -maxdepth 1 -type f -perm -u+x)
           if [ "${#exes[@]}" -eq 0 ]; then

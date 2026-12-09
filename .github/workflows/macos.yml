@@ -295,6 +295,14 @@ jobs:
             fi
             codesign --verify --strict --verbose=2 "$app/Contents/Resources/bin/macos/$name"
           done
+          # The voice detector needs its model beside the tool, and the model
+          # its license note (MIT).
+          for name in models/ggml-silero-v5.1.2.bin models/README.md; do
+            if [ ! -s "$app/Contents/Resources/$name" ]; then
+              echo "The app is missing Resources/$name" >&2
+              exit 1
+            fi
+          done
           # The keys from app/src-tauri/Info.plist must reach the bundle:
           # without NSMicrophoneUsageDescription macOS ends the app the first
           # time it opens the microphone.
