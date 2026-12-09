@@ -38,6 +38,7 @@ import type { ViewActions } from "../types";
 import { EmptyState, InlineError } from "../components/feedback";
 import { ConfirmDialog } from "../components/modal";
 import { deleteTranscriptMessage } from "../lib/deleteConfirm";
+import { transcribedAnywayMessage } from "../lib/nothingHeard";
 import { TranscriptRow } from "../components/transcript";
 import "./history.css";
 
@@ -61,11 +62,14 @@ function localDayBound(date: string, dayOffset: number): string | undefined {
 }
 
 /// The last recording that ended "Nothing heard": Scribe keeps its audio, so a
-/// quiet word judged "nothing" can still be transcribed and saved here.
-function NothingHeardRow({
+/// quiet word judged "nothing" can still be transcribed. The text is kept as
+/// a dictation's is: in History when it is on, else for Paste last only.
+export function NothingHeardRow({
+  historyEnabled,
   onTranscribed,
   refreshKey,
 }: {
+  historyEnabled: boolean;
   onTranscribed: () => void;
   refreshKey: number;
 }) {
@@ -113,7 +117,11 @@ function NothingHeardRow({
                 .then((result) => {
                   setNotice(
                     result
-                      ? "Transcribed and saved to History."
+                      ? transcribedAnywayMessage(
+                          result.transcript.text,
+                          result.transcript.isNote,
+                          historyEnabled,
+                        )
                       : "Still nothing heard in that recording.",
                   );
                   onTranscribed();
@@ -618,6 +626,7 @@ export function HistoryView({
         ) : null}
         {!notesOnly ? (
           <NothingHeardRow
+            historyEnabled={settings.historyEnabled}
             onTranscribed={() => void loadHistory(0)}
             refreshKey={total}
           />

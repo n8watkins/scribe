@@ -1,11 +1,27 @@
-import { AlertCircle, CheckCircle2, Info, RefreshCw } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, RefreshCw, X } from "lucide-react";
 import type { ToastNotice } from "../types";
 
-export function Toast({ notice }: { notice: ToastNotice }) {
+/**
+ * One notice. A notice with an action ("Transcribe anyway") also has a
+ * dismiss button and stays until one of them is used (or Escape is pressed
+ * inside it); using the action dismisses it.
+ */
+export function Toast({
+  notice,
+  onDismiss,
+}: {
+  notice: ToastNotice;
+  onDismiss?: () => void;
+}) {
   return (
     <div
       className={`toast-notice ${notice.tone}`}
       role={notice.tone === "error" ? "alert" : "status"}
+      onKeyDown={(event) => {
+        if (notice.action && event.key === "Escape") {
+          onDismiss?.();
+        }
+      }}
     >
       {notice.tone === "error" ? (
         <AlertCircle aria-hidden="true" size={16} />
@@ -14,9 +30,27 @@ export function Toast({ notice }: { notice: ToastNotice }) {
       )}
       <span>{notice.message}</span>
       {notice.action ? (
-        <button type="button" className="toast-action" onClick={notice.action.run}>
-          {notice.action.label}
-        </button>
+        <>
+          <button
+            type="button"
+            className="toast-action"
+            onClick={() => {
+              notice.action?.run();
+              onDismiss?.();
+            }}
+          >
+            {notice.action.label}
+          </button>
+          <button
+            type="button"
+            className="toast-dismiss"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => onDismiss?.()}
+          >
+            <X aria-hidden="true" size={14} />
+          </button>
+        </>
       ) : null}
     </div>
   );
