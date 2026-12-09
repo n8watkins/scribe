@@ -385,11 +385,18 @@ fn saves_queued_when_the_page_closes_still_arrive() {
 #[test]
 fn a_refused_save_rolls_back_and_says_why() {
     let page = Page::new();
+    // The GPU probe answers on its own thread while the save is on its way
+    // (it did on Windows' runner): the failure is still the save's.
+    page.engine.hold("probe");
     let p = page.open();
-    page.engine.fail_next("Could not save the settings.");
+    page.engine.hold("set");
     p.set(Change::Language("de".into()));
     assert_eq!(p.model().settings.language, "de", "shown at once");
     assert!(p.model().saving);
+    page.engine.fail_next("Could not save the settings.");
+    page.engine.release("probe");
+    until(&p, "the probe", |m| !m.gpu.probing);
+    page.engine.release("set");
     p.wait_idle();
     let m = p.model();
     assert_eq!(m.settings.language, "en");

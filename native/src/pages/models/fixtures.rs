@@ -429,7 +429,19 @@ impl FixtureModels {
         self.send(CoreEvent::SettingsChanged(settings));
     }
 
+    /// Writes down `call`; the next command `fail_next` named fails.
     fn record(&self, call: String) -> Result<(), CommandError> {
+        self.note(call);
+        match lock(&self.fail_next).take() {
+            Some(message) => Err(CommandError::new("fixture_failure", message)),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes down `call` of a command that cannot fail (the GPU probe,
+    /// which runs on a thread of its own when the page opens): it leaves
+    /// `fail_next` for the command it was meant for.
+    fn note(&self, call: String) {
         log::info!("Fixture models engine: {call}");
         if let Some(path) = &self.journal {
             let written = std::fs::OpenOptions::new()
@@ -445,10 +457,6 @@ impl FixtureModels {
             }
         }
         lock(&self.calls).push(call);
-        match lock(&self.fail_next).take() {
-            Some(message) => Err(CommandError::new("fixture_failure", message)),
-            None => Ok(()),
-        }
     }
 
     fn info(&self, id: &str) -> Result<ModelInfo, CommandError> {
@@ -563,6 +571,7 @@ impl ModelsEngine for FixtureModels {
     }
 
     fn change(&self, change: &Change) -> Result<ModelsSettings, CommandError> {
+        self.gates.pass("set");
         self.record(format!("set {}", change.describe()))?;
         let stored = {
             let mut settings = lock(&self.settings);
@@ -688,7 +697,7 @@ impl ModelsEngine for FixtureModels {
 
     fn probe_gpu(&self) -> GpuProbe {
         self.gates.pass("probe");
-        let _ = self.record("probe".into());
+        self.note("probe".into());
         lock(&self.gpu).clone()
     }
 
