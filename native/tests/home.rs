@@ -289,8 +289,27 @@ fn the_home_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(ui.get_page_title(), "Models & language");
     home(&main);
-    button(&ui, "Turn on Live transcription").invoke_accessible_default_action();
+    // The keyboard's place survives a change of what the page shows (its
+    // lists are updated in place): Shift+Tab from Insert is "Turn on Live
+    // transcription"; an event comes and the read after it changes another
+    // cell; Enter still reaches the link.
+    click(&button(&ui, "Copy to clipboard"));
     pump(&main);
+    shift_tab(&ui);
+    shift_tab(&ui);
+    fixture.edit(|s| s.settings.vocabulary_prompt = "Scribe ".repeat(10));
+    state.apply(&status(AppStatus::Idle));
+    pump(&main);
+    button(&ui, "Custom words: 69 / 450");
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        fixture
+            .calls()
+            .contains(&"set incrementalTranscriptionEnabled".to_string()),
+        "{:?}",
+        fixture.calls()
+    );
     assert!(fixture.state().settings.incremental_transcription_enabled);
     button(&ui, "Live transcription: On");
 

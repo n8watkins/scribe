@@ -277,6 +277,36 @@ fn events_move_the_page() {
 }
 
 #[test]
+fn a_burst_of_events_reads_the_dashboard_once_without_a_thread_each() {
+    use scribe_core::app_state::AppStateSnapshot;
+    use scribe_core::events::CoreEvent;
+    let fixture = Arc::new(FixtureHome::new(None));
+    let engine: Arc<dyn HomeEngine> = fixture.clone();
+    // Far longer than the burst takes, so it lands inside one wait.
+    let page = HomeController::with(engine, utc(), Duration::from_secs(1));
+    page.start();
+    page.wait_idle();
+    let reads = || fixture.calls().iter().filter(|c| *c == "dashboard").count();
+    let before = reads();
+    let idle = CoreEvent::AppState(AppStateSnapshot {
+        status: AppStatus::Idle,
+        error: None,
+        updated_at: chrono::Utc::now(),
+    });
+    for _ in 0..200 {
+        page.on_event(&idle);
+    }
+    assert_eq!(
+        *super::lock(&page.inner.running.0),
+        0,
+        "no thread waits for each event"
+    );
+    // Waits out the debounce (no fixed time).
+    page.wait_idle();
+    assert_eq!(reads(), before + 1, "{:?}", fixture.calls());
+}
+
+#[test]
 fn a_changed_binding_reads_the_hotkeys_again() {
     use scribe_core::events::CoreEvent;
     let fixture = Arc::new(FixtureHome::new(None));

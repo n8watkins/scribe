@@ -30,7 +30,6 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -55,13 +54,95 @@ struct Inner {
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
     debounce: Duration,
-    /// The latest refresh asked for; an older waiting one is dropped.
-    round: AtomicU64,
+    /// The one thread that waits out the debounce.
+    debouncer: Arc<Debouncer>,
     /// Threads of the page's own still running (`wait_idle`).
     running: Arc<(Mutex<usize>, Condvar)>,
     /// What the hotkey list was last read for: the bindings and the Local
     /// AI switch (`useHotkeyHealth`'s dependencies).
     hotkeys_for: Mutex<Option<String>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The debouncer's thread ends (it may be the thread dropping this).
+        lock(&self.debouncer.state).closed = true;
+        self.debouncer.signal.notify_all();
+    }
+}
+
+/// When the dashboard is read again: each event moves the time on, as
+/// today's `scheduleRefresh` clears its timer and sets a new one. One
+/// thread per page waits for it.
+#[derive(Default)]
+struct Debouncer {
+    state: Mutex<Due>,
+    signal: Condvar,
+}
+
+#[derive(Default)]
+struct Due {
+    at: Option<Instant>,
+    /// The time came and the refresh is being asked for (`wait_idle`).
+    firing: bool,
+    /// The page is gone: the thread ends.
+    closed: bool,
+}
+
+impl Debouncer {
+    /// The thread: waits for the time, then reads the dashboard through
+    /// the page, while the page is open.
+    fn run(&self, page: Weak<Inner>) {
+        let mut due = lock(&self.state);
+        loop {
+            if due.closed {
+                return;
+            }
+            let Some(at) = due.at else {
+                due = self
+                    .signal
+                    .wait(due)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let now = Instant::now();
+            if now < at {
+                due = self
+                    .signal
+                    .wait_timeout(due, at - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                continue;
+            }
+            due.at = None;
+            due.firing = true;
+            drop(due);
+            if let Some(inner) = page.upgrade() {
+                HomeController { inner }.refresh();
+            }
+            due = lock(&self.state);
+            due.firing = false;
+            self.signal.notify_all();
+        }
+    }
+
+    /// Moves the time to `wait` from now.
+    fn push(&self, wait: Duration) {
+        lock(&self.state).at = Some(Instant::now() + wait);
+        self.signal.notify_all();
+    }
+
+    /// Waits until no refresh is waiting or being asked for, or `deadline`.
+    fn wait_quiet(&self, deadline: Instant) {
+        let mut due = lock(&self.state);
+        while (due.at.is_some() || due.firing) && !due.closed && Instant::now() < deadline {
+            due = self
+                .signal
+                .wait_timeout(due, deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -120,18 +201,37 @@ impl HomeController {
         if let Err(error) = spawned {
             log::warn!("The Home page's thread could not start: {error}");
         }
-        Self {
-            inner: Arc::new(Inner {
+        let inner = Arc::new_cyclic(|page: &Weak<Inner>| {
+            let debouncer = Arc::<Debouncer>::default();
+            // The page's one debounce thread; it ends when the controller
+            // goes. Without it, events read the dashboard at once.
+            let debounce = if debounce.is_zero() {
+                debounce
+            } else {
+                let (thread, page) = (debouncer.clone(), page.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("home-debounce".into())
+                    .spawn(move || thread.run(page));
+                match spawned {
+                    Ok(_) => debounce,
+                    Err(error) => {
+                        log::warn!("The Home page's debounce thread could not start: {error}");
+                        Duration::ZERO
+                    }
+                }
+            };
+            Inner {
                 engine,
                 model: Mutex::new(HomeModel::new(zone)),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
                 debounce,
-                round: AtomicU64::new(0),
+                debouncer,
                 running: Arc::default(),
                 hotkeys_for: Mutex::new(None),
-            }),
-        }
+            }
+        });
+        Self { inner }
     }
 
     /// A handle that does not keep the page alive.
@@ -208,11 +308,13 @@ impl HomeController {
         }
     }
 
-    /// Waits until every job and thread asked for so far has run, and what
-    /// they asked for in turn (tests and proofs).
+    /// Waits until every job and thread asked for so far has run, a refresh
+    /// an event asked for included, and what they asked for in turn (tests
+    /// and proofs).
     pub fn wait_idle(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         for _ in 0..4 {
+            self.inner.debouncer.wait_quiet(deadline);
             let (done, wait) = mpsc::channel::<()>();
             self.queue(move |_, _| {
                 let _ = done.send(());
@@ -242,7 +344,7 @@ impl HomeController {
                 }),
                 Err(error) => log::warn!(
                     "Home could not read the speech engine's state: {}",
-                    error.message
+                    error.code
                 ),
             }
             match engine.replacements() {
@@ -264,14 +366,14 @@ impl HomeController {
             match engine.dashboard() {
                 Ok(dashboard) => page.change(|m| m.follow(dashboard)),
                 Err(error) => {
-                    log::warn!("Home could not read the dashboard: {}", error.message);
+                    log::warn!("Home could not read the dashboard: {}", error.code);
                     page.change(|m| m.error = Some(error_text(&error)));
                 }
             }
             // Failures keep what was shown (today's `.catch(() => null)`).
             match engine.models() {
                 Ok(models) => page.change(|m| m.models = Some(models)),
-                Err(error) => log::warn!("Home could not list the models: {}", error.message),
+                Err(error) => log::warn!("Home could not list the models: {}", error.code),
             }
         });
         self.aside("microphones", |engine, page| match engine.microphones() {
@@ -283,27 +385,18 @@ impl HomeController {
 
     /// Reads the dashboard again once the events stop for a moment.
     fn schedule_refresh(&self) {
-        let round = self.inner.round.fetch_add(1, Ordering::SeqCst) + 1;
         if self.inner.debounce.is_zero() {
             self.refresh();
-            return;
+        } else {
+            self.inner.debouncer.push(self.inner.debounce);
         }
-        let wait = self.inner.debounce;
-        self.aside("refresh", move |_, page| {
-            std::thread::sleep(wait);
-            if let Some(page) = page.upgrade()
-                && page.inner.round.load(Ordering::SeqCst) == round
-            {
-                page.refresh();
-            }
-        });
     }
 
     fn read_hotkeys(&self) {
         self.queue(|engine, page| match engine.hotkeys() {
             Ok(health) => page.change(|m| m.hotkeys = health),
             // Left to the Hotkeys page, which reports them in full.
-            Err(error) => log::warn!("Home could not read the hotkeys: {}", error.message),
+            Err(error) => log::warn!("Home could not read the hotkeys: {}", error.code),
         });
     }
 
@@ -384,7 +477,7 @@ impl HomeController {
         self.queue(move |engine, page| {
             let answer = engine.fix(&save.fix);
             if let Err(error) = &answer {
-                log::warn!("Could not save {}. {}", save.fix.describe(), error.message);
+                log::warn!("Could not save {}: {}", save.fix.describe(), error.code);
             }
             page.change(|m| m.saved(save, answer));
         });
