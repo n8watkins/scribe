@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
     pages::local_ai::fixtures::{DOWN_ERROR, FixtureLocalAi, Server},
@@ -349,10 +349,16 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     pump(&main);
     until("the third transform", || count(&engine, "transform") == 3);
     pump(&main);
-    assert!(says(
-        &ui,
-        "No text was selected. Highlight some text in the other app first, then transform it."
-    ));
+    let refused =
+        "No text was selected. Highlight some text in the other app first, then transform it.";
+    assert!(says(&ui, refused));
+    // Read out when it appears, as today's `role="alert"`.
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, refused)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+            .and_then(|e| e.accessible_live_region()),
+        Some(AccessibleLiveness::Assertive)
+    );
     // A slow server: the button says so and waits; the window answers.
     engine.hold();
     click(&button(&ui, "Test connection"));
