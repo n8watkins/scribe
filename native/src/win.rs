@@ -660,3 +660,36 @@ pub fn primary_monitor() -> Option<Rect> {
     let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     monitor_rect(monitor)
 }
+
+/// A window, by its handle, as the owner of a system dialog (Words' file
+/// picker), so the dialog sits over it and the window waits under it.
+pub struct DialogParent(pub Hwnd);
+
+impl slint::winit_030::winit::raw_window_handle::HasWindowHandle for DialogParent {
+    fn window_handle(
+        &self,
+    ) -> Result<
+        slint::winit_030::winit::raw_window_handle::WindowHandle<'_>,
+        slint::winit_030::winit::raw_window_handle::HandleError,
+    > {
+        use slint::winit_030::winit::raw_window_handle::{
+            HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle,
+        };
+        let hwnd = std::num::NonZeroIsize::new(self.0.0).ok_or(HandleError::Unavailable)?;
+        let raw = RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
+        // SAFETY: the handle is the main window's, which outlives the
+        // dialog's call (a closing window ends the dialog it owns first).
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl slint::winit_030::winit::raw_window_handle::HasDisplayHandle for DialogParent {
+    fn display_handle(
+        &self,
+    ) -> Result<
+        slint::winit_030::winit::raw_window_handle::DisplayHandle<'_>,
+        slint::winit_030::winit::raw_window_handle::HandleError,
+    > {
+        Ok(slint::winit_030::winit::raw_window_handle::DisplayHandle::windows())
+    }
+}

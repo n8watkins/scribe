@@ -16,6 +16,8 @@ import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
+import { WordsPage, FormatDialog, WordsData, WordsRow, WordsParagraph } from "words.slint";
+export { WordsData, WordsRow, WordsParagraph }
 import { AppearancePage, AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField } from "appearance.slint";
 export { AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField }
 import { HotkeysPage, HotkeysData, HotkeyRow } from "hotkeys.slint";
@@ -28,7 +30,7 @@ import { DeveloperPage, DeveloperData } from "developer.slint";
 export { DeveloperData }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, hotkeys, your-data, dictation, developer }
+export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, dictation, developer }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -47,6 +49,12 @@ export component PageHost {
         compact: root.compact;
     }
     if root.kind == PageKind.general: GeneralPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+    }
+    if root.kind == PageKind.words: WordsPage {
         width: 100%;
         height: 100%;
         compact: root.compact;
@@ -89,6 +97,10 @@ export component PageHost {
 export component PageOverlays {
     in property <PageKind> kind;
     if root.kind == PageKind.history && HistoryData.combine-open: CombinePreview {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.words && WordsData.format-open: FormatDialog {
         width: 100%;
         height: 100%;
     }
