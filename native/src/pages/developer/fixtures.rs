@@ -6,7 +6,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use scribe_core::error::CommandError;
@@ -19,6 +19,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct FixtureDeveloper {
     dev: AtomicBool,
+    hotkeys: AtomicBool,
+    /// How many binds the next loads leave unregistered.
+    unregistered: AtomicUsize,
     /// The next load fails with this message.
     fail_next: Mutex<Option<String>>,
     /// While set, a load waits until [`Self::release`] (a test of the busy
@@ -34,6 +37,8 @@ impl FixtureDeveloper {
     pub fn new(journal: Option<PathBuf>) -> Self {
         Self {
             dev: AtomicBool::new(true),
+            hotkeys: AtomicBool::new(true),
+            unregistered: AtomicUsize::new(0),
             fail_next: Mutex::new(None),
             held: Mutex::new(false),
             released: Condvar::new(),
@@ -45,6 +50,17 @@ impl FixtureDeveloper {
     /// Whether the build is Scribe Dev, from the page's next opening on.
     pub fn set_dev(&self, dev: bool) {
         self.dev.store(dev, Ordering::SeqCst);
+    }
+
+    /// Whether this copy takes global hotkeys, from the page's next opening
+    /// on.
+    pub fn set_hotkeys(&self, enabled: bool) {
+        self.hotkeys.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Loads leave `count` binds unregistered.
+    pub fn set_unregistered(&self, count: usize) {
+        self.unregistered.store(count, Ordering::SeqCst);
     }
 
     /// The next load fails with `message`.
@@ -91,7 +107,12 @@ impl DeveloperEngine for FixtureDeveloper {
         self.dev.load(Ordering::SeqCst)
     }
 
-    fn load_production_defaults(&self) -> Result<(), CommandError> {
+    fn hotkeys_enabled(&self) -> bool {
+        self.record("hotkeys enabled");
+        self.hotkeys.load(Ordering::SeqCst)
+    }
+
+    fn load_production_defaults(&self) -> Result<usize, CommandError> {
         let mut held = lock(&self.held);
         while *held {
             held = self
@@ -103,7 +124,7 @@ impl DeveloperEngine for FixtureDeveloper {
         self.record("load production defaults");
         match lock(&self.fail_next).take() {
             Some(message) => Err(CommandError::new("fixture_failure", message)),
-            None => Ok(()),
+            None => Ok(self.unregistered.load(Ordering::SeqCst)),
         }
     }
 }

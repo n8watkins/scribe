@@ -8,7 +8,9 @@
 //!
 //! Scenes: `default` (Scribe Dev, both cards, 1120 x 760), `loaded` (after
 //! "Load production defaults": today's line under the button, and every
-//! "More" opened), `stable` (a stable build: the resolution card alone, in
+//! "More" opened), `refused` (a load refused: its words in the error line),
+//! `no-hotkeys` (a copy started without `--hotkeys`: the button off and the
+//! line saying why), `stable` (a stable build: the resolution card alone, in
 //! the first column), `compact` (960 x 660, the Compact window's tighter
 //! cards) and `narrow` (860 x 660: one column).
 //!
@@ -39,9 +41,11 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 5] = [
+const SCENES: [(&str, (u32, u32)); 7] = [
     ("default", (1120, 760)),
     ("loaded", (1120, 760)),
+    ("refused", (1120, 760)),
+    ("no-hotkeys", (1120, 760)),
     ("stable", (1120, 760)),
     ("compact", (960, 660)),
     ("narrow", (860, 660)),
@@ -138,6 +142,7 @@ fn draw_all() -> Vec<(String, Picture)> {
             let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
             let engine = Arc::new(FixtureDeveloper::new(None));
             engine.set_dev(scene != "stable");
+            engine.set_hotkeys(scene != "no-hotkeys");
             main.use_developer(engine.clone());
             main.apply_settings(&AppSettings {
                 developer_settings_enabled: true,
@@ -168,14 +173,21 @@ fn draw_all() -> Vec<(String, Picture)> {
             if scene == "loaded" {
                 page.load_production_defaults();
                 settle();
-                let mores: Vec<ElementHandle> =
-                    ElementHandle::find_by_accessible_label(&ui, "More")
-                        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-                        .collect();
-                assert_eq!(mores.len(), 3, "three More links");
-                for more in mores {
-                    more.invoke_accessible_default_action();
+                for row in [
+                    "Content size (CSS px)",
+                    "Outer window (physical px)",
+                    "Load my production defaults",
+                ] {
+                    ElementHandle::find_by_accessible_label(&ui, &format!("More about {row}"))
+                        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                        .unwrap_or_else(|| panic!("the More about {row} link"))
+                        .invoke_accessible_default_action();
                 }
+                settle();
+            }
+            if scene == "refused" {
+                engine.fail_next("The settings could not be saved.");
+                page.load_production_defaults();
                 settle();
             }
             render(&window, size);

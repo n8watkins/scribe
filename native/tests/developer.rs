@@ -6,8 +6,10 @@
 //! keyboard (Tab, Shift+Tab, Enter, Space), "Load production defaults"
 //! reaches the engine by mouse, by keyboard and by a screen reader, says
 //! "Loading..." and waits while it runs, and shows today's line after it
-//! (the success sentence, or the refusal's words), a stable build shows no
-//! "Developer hotkeys" card, and the page's state goes when the page closes.
+//! (the success sentence, the count of binds it could not register, or the
+//! refusal's words), a copy without global hotkeys says so and never loads,
+//! a stable build shows no "Developer hotkeys" card, and the page's state
+//! goes when the page closes.
 //! One test, so the testing backend is set up once.
 
 use std::sync::Arc;
@@ -79,10 +81,17 @@ fn description(ui: &Ui, row: &str) -> String {
         .to_string()
 }
 
+/// A row's "More" link, by its name ("More about <row>", today's
+/// `aria-label`).
+fn more(row: &str) -> String {
+    format!("More about {row}")
+}
+
 /// The "More" links still showing.
 fn mores(ui: &Ui) -> usize {
-    ElementHandle::find_by_accessible_label(ui, "More")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    [CONTENT, OUTER, HOTKEYS]
+        .iter()
+        .filter(|row| with_role(ui, &more(row), AccessibleRole::Button).is_some())
         .count()
 }
 
@@ -122,6 +131,10 @@ const OUTER_SAYS: &str = "The whole window in physical pixels.";
 const OUTER_MORE: &str = "The whole window in physical pixels. Including the frame.";
 const HOTKEYS_SAYS: &str = "Use your real shortcuts in Scribe Dev.";
 const HOTKEYS_MORE: &str = "Use your real shortcuts in Scribe Dev. Scribe Dev starts with Ctrl+Shift binds so it can run next to Scribe.";
+
+const HOTKEYS_OFF: &str = "Started without --hotkeys: this copy takes no hotkeys.";
+const UNREGISTERED_2: &str =
+    "Saved your production binds, but 2 binds could not be registered. The Hotkeys page says why.";
 
 fn loads(engine: &FixtureDeveloper) -> usize {
     engine
@@ -165,7 +178,7 @@ fn the_developer_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(main.developer().is_some());
     assert_eq!(ui.get_page_title(), "Developer");
-    assert_eq!(engine.calls(), ["flavor"]);
+    assert_eq!(engine.calls(), ["flavor", "hotkeys enabled"]);
 
     // ---- the two cards and their rows ----
     for card in ["Window resolution", "Developer hotkeys"] {
@@ -209,8 +222,9 @@ fn the_developer_page_works_on_the_fixture_engine() {
     let busy = button(&ui, "Loading...");
     assert_eq!(busy.accessible_enabled(), Some(false), "it waits");
     assert!(with_role(&ui, LOAD, AccessibleRole::Button).is_none());
-    // A second press while it runs asks nothing more.
-    busy.invoke_accessible_default_action();
+    // A second press while it runs (straight to the page, past the
+    // disabled button) asks nothing more.
+    main.developer().unwrap().load_production_defaults();
     engine.release();
     pump(&main);
     assert_eq!(loads(&engine), 1);
@@ -267,7 +281,7 @@ fn the_developer_page_works_on_the_fixture_engine() {
         "Tab passed the More"
     );
     // The last "More" by mouse.
-    button(&ui, "More").mock_single_click(PointerEventButton::Left);
+    button(&ui, &more(HOTKEYS)).mock_single_click(PointerEventButton::Left);
     pump(&main);
     assert_eq!(description(&ui, HOTKEYS), HOTKEYS_MORE);
     assert_eq!(mores(&ui), 0);
@@ -276,6 +290,14 @@ fn the_developer_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(loads(&engine), 5);
     assert!(says(&ui, LOADED));
+    // Binds saved but not registered are not called loaded.
+    engine.set_unregistered(2);
+    button(&ui, LOAD).invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(loads(&engine), 6);
+    assert!(says(&ui, UNREGISTERED_2));
+    assert!(!says(&ui, LOADED));
+    engine.set_unregistered(0);
 
     // ---- the page's state goes with the page ----
     main.navigate(Page::Home);
@@ -298,6 +320,28 @@ fn the_developer_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, LOAD, AccessibleRole::Button).is_none());
     assert_eq!(mores(&ui), 2);
     engine.set_dev(true);
+
+    // ---- a copy without global hotkeys: says so, and never loads ----
+    main.navigate(Page::Home);
+    pump(&main);
+    engine.set_hotkeys(false);
+    main.navigate(Page::Developer);
+    pump(&main);
+    assert!(says(&ui, HOTKEYS_OFF));
+    let off = button(&ui, LOAD);
+    assert_eq!(off.accessible_enabled(), Some(false));
+    off.invoke_accessible_default_action();
+    main.developer().unwrap().load_production_defaults();
+    pump(&main);
+    assert_eq!(loads(&engine), 6, "no load without hotkeys");
+    assert!(!says(&ui, LOADED));
+    main.navigate(Page::Home);
+    pump(&main);
+    engine.set_hotkeys(true);
+    main.navigate(Page::Developer);
+    pump(&main);
+    assert!(!says(&ui, HOTKEYS_OFF));
+    assert_eq!(button(&ui, LOAD).accessible_enabled(), Some(true));
 
     // ---- Developer settings turned off while the page shows: Home ----
     developer_settings(&state, false);

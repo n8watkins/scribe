@@ -7,15 +7,22 @@
 use slint::ComponentHandle;
 
 use super::DeveloperController;
-use super::model::DeveloperModel;
+use super::model::{DeveloperModel, Notice};
 use crate::ui::{DeveloperData, ScribeWindow};
 
 /// Draws `model`.
 pub fn show(ui: &ScribeWindow, model: &DeveloperModel) {
     let data = ui.global::<DeveloperData>();
     data.set_dev_flavor(model.dev_flavor);
+    data.set_hotkeys_off(model.hotkeys_off);
     data.set_loading(model.loading);
-    data.set_notice(model.notice.as_deref().unwrap_or_default().into());
+    let (notice, error) = match &model.notice {
+        None => ("", false),
+        Some(Notice::Done(text)) => (text.as_str(), false),
+        Some(Notice::Failed(text)) => (text.as_str(), true),
+    };
+    data.set_notice(notice.into());
+    data.set_notice_error(error);
 }
 
 /// Wires the open page to `controller`: what it shows follows the model,

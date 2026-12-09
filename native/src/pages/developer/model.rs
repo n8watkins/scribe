@@ -31,23 +31,46 @@ pub fn error_text(error: &CommandError) -> String {
     }
 }
 
+/// The notice after a load that saved the production binds but could not
+/// register `count` of them (another app holds them, or the system refused).
+/// Today's page says [`LOADED`] whatever registered; the native page does
+/// not claim binds it does not hold.
+pub fn unregistered_text(count: usize) -> String {
+    let binds = if count == 1 { "bind" } else { "binds" };
+    format!(
+        "Saved your production binds, but {count} {binds} could not be registered. The Hotkeys page says why."
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The load worked (today's success sentence, or the unregistered one).
+    Done(String),
+    /// The load was refused, in today's words.
+    Failed(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeveloperModel {
     /// Scribe Dev: the "Developer hotkeys" card shows (today's
     /// `isDevFlavor`, false until known).
     pub dev_flavor: bool,
+    /// This copy takes no global hotkeys (the native shell without
+    /// `--hotkeys`): the button is off and the card says why.
+    pub hotkeys_off: bool,
     /// A load is running: the button says "Loading..." and waits.
     pub loading: bool,
     /// The line under the button after the last load, until the next one
     /// starts or the page closes.
-    pub notice: Option<String>,
+    pub notice: Option<Notice>,
 }
 
 impl DeveloperModel {
     /// The button was pressed: `true` when a load is to run (none is
-    /// running), as today's disabled button allows one at a time.
+    /// running), as today's disabled button allows one at a time. A copy
+    /// without hotkeys never loads.
     pub fn load(&mut self) -> bool {
-        if self.loading || !self.dev_flavor {
+        if self.loading || !self.dev_flavor || self.hotkeys_off {
             return false;
         }
         self.loading = true;
@@ -55,12 +78,14 @@ impl DeveloperModel {
         true
     }
 
-    /// The load's answer.
-    pub fn loaded(&mut self, answer: Result<(), CommandError>) {
+    /// The load's answer: how many binds could not be registered, or the
+    /// refusal.
+    pub fn loaded(&mut self, answer: Result<usize, CommandError>) {
         self.loading = false;
         self.notice = Some(match answer {
-            Ok(()) => LOADED.to_string(),
-            Err(error) => error_text(&error),
+            Ok(0) => Notice::Done(LOADED.to_string()),
+            Ok(count) => Notice::Done(unregistered_text(count)),
+            Err(error) => Notice::Failed(error_text(&error)),
         });
     }
 }

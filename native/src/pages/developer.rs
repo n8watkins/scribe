@@ -140,11 +140,17 @@ impl DeveloperController {
         let _ = wait.recv_timeout(Duration::from_secs(20));
     }
 
-    /// The page opened: whether this is Scribe Dev.
+    /// The page opened: whether this is Scribe Dev, and whether this copy
+    /// takes global hotkeys.
     pub fn start(&self) {
         self.run(
-            |engine| engine.dev_flavor(),
-            |this, dev| this.change(|m| m.dev_flavor = dev),
+            |engine| (engine.dev_flavor(), engine.hotkeys_enabled()),
+            |this, (dev, hotkeys)| {
+                this.change(|m| {
+                    m.dev_flavor = dev;
+                    m.hotkeys_off = !hotkeys;
+                })
+            },
         );
     }
 

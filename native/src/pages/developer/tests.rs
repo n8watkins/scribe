@@ -5,7 +5,7 @@ use scribe_core::error::CommandError;
 
 use super::DeveloperController;
 use super::fixtures::FixtureDeveloper;
-use super::model::{DeveloperModel, LOADED, error_text};
+use super::model::{DeveloperModel, LOADED, Notice, error_text, unregistered_text};
 
 /// Waits for `done`, with a deadline.
 fn wait_for(what: &str, done: impl Fn() -> bool) {
@@ -14,6 +14,14 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn done(text: &str) -> Option<Notice> {
+    Some(Notice::Done(text.to_string()))
+}
+
+fn failed(text: &str) -> Option<Notice> {
+    Some(Notice::Failed(text.to_string()))
 }
 
 #[test]
@@ -26,9 +34,9 @@ fn a_load_waits_while_it_runs_and_says_how_it_went() {
     assert!(model.loading);
     // One at a time, as today's disabled button.
     assert!(!model.load());
-    model.loaded(Ok(()));
+    model.loaded(Ok(0));
     assert!(!model.loading);
-    assert_eq!(model.notice.as_deref(), Some(LOADED));
+    assert_eq!(model.notice, done(LOADED));
     // The next load clears the line until its answer.
     assert!(model.load());
     assert_eq!(model.notice, None);
@@ -37,9 +45,26 @@ fn a_load_waits_while_it_runs_and_says_how_it_went() {
         "Ctrl+Alt+V is already assigned to PasteLastTranscript. Choose a different hotkey.",
     )));
     assert_eq!(
-        model.notice.as_deref(),
-        Some("Ctrl+Alt+V is already assigned to PasteLastTranscript. Choose a different hotkey.")
+        model.notice,
+        failed("Ctrl+Alt+V is already assigned to PasteLastTranscript. Choose a different hotkey.")
     );
+}
+
+#[test]
+fn binds_that_could_not_be_registered_are_not_called_loaded() {
+    let mut model = DeveloperModel {
+        dev_flavor: true,
+        ..DeveloperModel::default()
+    };
+    assert!(model.load());
+    model.loaded(Ok(1));
+    assert_eq!(
+        model.notice,
+        done(
+            "Saved your production binds, but 1 bind could not be registered. The Hotkeys page says why."
+        )
+    );
+    assert!(unregistered_text(4).contains("4 binds could not"));
 }
 
 #[test]
@@ -47,6 +72,18 @@ fn a_stable_build_has_no_load() {
     let mut model = DeveloperModel::default();
     assert!(!model.load());
     assert!(!model.loading);
+}
+
+#[test]
+fn a_copy_without_hotkeys_has_no_load() {
+    let mut model = DeveloperModel {
+        dev_flavor: true,
+        hotkeys_off: true,
+        ..DeveloperModel::default()
+    };
+    assert!(!model.load());
+    assert!(!model.loading);
+    assert_eq!(model.notice, None);
 }
 
 #[test]
@@ -72,19 +109,23 @@ fn the_controller_reads_the_flavor_and_loads_through_the_engine() {
     page.start();
     page.wait_idle();
     assert!(page.model().dev_flavor);
+    assert!(!page.model().hotkeys_off);
 
     page.load_production_defaults();
     page.wait_idle();
-    assert_eq!(engine.calls(), ["flavor", "load production defaults"]);
-    assert_eq!(page.model().notice.as_deref(), Some(LOADED));
+    assert_eq!(
+        engine.calls(),
+        ["flavor", "hotkeys enabled", "load production defaults"]
+    );
+    assert_eq!(page.model().notice, done(LOADED));
 
     engine.fail_next("The settings could not be saved.");
     page.load_production_defaults();
     page.wait_idle();
     assert!(!page.model().loading);
     assert_eq!(
-        page.model().notice.as_deref(),
-        Some("The settings could not be saved.")
+        page.model().notice,
+        failed("The settings could not be saved.")
     );
 }
 
@@ -97,7 +138,21 @@ fn a_stable_build_never_reaches_the_engine() {
     page.wait_idle();
     page.load_production_defaults();
     page.wait_idle();
-    assert_eq!(engine.calls(), ["flavor"]);
+    assert_eq!(engine.calls(), ["flavor", "hotkeys enabled"]);
+}
+
+#[test]
+fn a_copy_without_hotkeys_never_loads() {
+    let engine = Arc::new(FixtureDeveloper::new(None));
+    engine.set_hotkeys(false);
+    let page = DeveloperController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    assert!(page.model().hotkeys_off);
+    page.load_production_defaults();
+    page.wait_idle();
+    assert_eq!(engine.calls(), ["flavor", "hotkeys enabled"]);
+    assert_eq!(page.model().notice, None);
 }
 
 #[test]

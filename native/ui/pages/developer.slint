@@ -17,16 +17,23 @@
 // fit, the page scrolls with today's bar in the frame's 10 px gutter.
 import {
     Theme, IconName, Card, SettingRow, Button, ButtonKind, Label, WrapLabel, ScrollArea,
+    InlineNotice, NoticeKind,
 } from "../kit/kit.slint";
 
 export global DeveloperData {
     // Scribe Dev: the "Developer hotkeys" card shows (today's
     // `isDevFlavor`).
     in property <bool> dev-flavor;
+    // This copy takes no global hotkeys (the native shell started without
+    // `--hotkeys`): nothing can be registered, so the button is off and the
+    // card says why.
+    in property <bool> hotkeys-off;
     // A load is running: the button says "Loading..." and waits.
     in property <bool> loading;
-    // The line under the button after a load (today's `defaultsNotice`).
+    // The line under the button after a load (today's `defaultsNotice`),
+    // and whether it is the refusal (drawn as an error).
     in property <string> notice;
+    in property <bool> notice-error;
     callback load-production-defaults();
 }
 
@@ -42,6 +49,7 @@ component MoreSetting inherits SettingRow {
     description: root.opened ? root.words + " " + root.more-words : root.words;
     description-words: root.opened ? [] : root.split;
     more: root.opened ? "" : "More";
+    more-label: "More about " + root.label;
     more-clicked => {
         root.opened = true;
     }
@@ -111,13 +119,21 @@ component HotkeysCard inherits Card {
             icon: IconName.keyboard;
             icon-size: 15px;
             text: DeveloperData.loading ? "Loading..." : "Load production defaults";
-            enabled: !DeveloperData.loading;
+            enabled: !DeveloperData.loading && !DeveloperData.hotkeys-off;
             clicked => {
                 DeveloperData.load-production-defaults();
             }
         }
     }
-    if DeveloperData.notice != "": Hint {
+    if DeveloperData.hotkeys-off: InlineNotice {
+        kind: NoticeKind.empty;
+        text: "Started without --hotkeys: this copy takes no hotkeys.";
+    }
+    if DeveloperData.notice != "" && !DeveloperData.notice-error: Hint {
+        text: DeveloperData.notice;
+    }
+    if DeveloperData.notice != "" && DeveloperData.notice-error: InlineNotice {
+        kind: NoticeKind.error;
         text: DeveloperData.notice;
     }
 }
