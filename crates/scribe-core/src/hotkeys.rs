@@ -1030,6 +1030,36 @@ fn configure_chord_watcher(core: &Core, bindings: Vec<(ModifierChord, HotkeyActi
     }
 }
 
+/// Loads the production (stable-flavor) hotkey defaults: the Dev flavor's
+/// Developer page ("Load production defaults", the
+/// `load_production_hotkey_defaults` command, and the native Developer
+/// page), which switches Scribe Dev back to the real binds when it runs
+/// alone. Swaps the registered set, saves it, and sets `dev_hotkeys_seeded`
+/// so the one-shot Dev seeding never puts the Dev binds back on the next
+/// launch; a refused save registers the previous set again. Blocks on the
+/// database: run it on an engine thread.
+pub fn load_production_defaults(core: &Core) -> Result<HotkeyStatus, CommandError> {
+    let state = core.backend();
+    let _writes = crate::settings_store::lock(state.settings_writes());
+    let mut settings = state.db()?.get_settings()?;
+    let previous_hotkeys = settings.hotkeys.clone();
+    let next_hotkeys = crate::settings::AppSettings::default().hotkeys;
+
+    validate_hotkeys(&next_hotkeys)?;
+    let failures = replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
+
+    settings.hotkeys = next_hotkeys.clone();
+    settings.dev_hotkeys_seeded = true;
+    if let Err(error) = state.db()?.save_settings(&settings) {
+        let _ = replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
+        return Err(error);
+    }
+
+    crate::settings_store::emit_changed(core.host().as_ref(), &settings);
+    emit_registration_failures(core.host().as_ref(), &failures);
+    status(core, &settings.hotkeys)
+}
+
 /// Where each hotkey stands, for the Hotkeys page.
 pub fn status(core: &Core, hotkeys: &HotkeySettings) -> Result<HotkeyStatus, CommandError> {
     Ok(status_in(
@@ -1916,6 +1946,34 @@ mod tests {
                 assert!(action_enabled(action, false), "{action:?} must stay bound");
             }
         }
+    }
+
+    /// "Load production defaults" stores the production binds in place of
+    /// the Dev ones, marks the Dev seeding done, and says the settings
+    /// changed.
+    #[test]
+    fn loading_the_production_defaults_stores_them_and_marks_the_seeding_done() {
+        let test = crate::core::test_core::TestCore::new();
+        {
+            // The database's guard is let go before the command takes it.
+            let db = test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.hotkeys = HotkeySettings::dev_defaults();
+            settings.dev_hotkeys_seeded = false;
+            db.save_settings(&settings).unwrap();
+            assert_ne!(settings.hotkeys, AppSettings::default().hotkeys);
+        }
+
+        load_production_defaults(&test.core).unwrap();
+
+        let stored = test.core.backend().db().unwrap().get_settings().unwrap();
+        assert_eq!(stored.hotkeys, AppSettings::default().hotkeys);
+        assert!(stored.dev_hotkeys_seeded);
+        assert!(test.host.events().iter().any(|event| matches!(
+            event,
+            CoreEvent::SettingsChanged(sent) if sent.hotkeys == AppSettings::default().hotkeys
+        )));
+        test.core.shutdown();
     }
 
     fn recording_host() -> crate::host::RecordingHost {
