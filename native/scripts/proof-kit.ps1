@@ -428,23 +428,29 @@ function Sample([string]$point) {
 # every page lane before them wrote its own and got it wrong in a new way.
 # proof-kit.selftest.ps1 proves the parts that need no window.
 #
-# Every local below starts with `pk` and every loop variable too, so no
-# page's variable can be read or overwritten by them (lesson 2). A script
-# block a page hands in ($test, $excuse, an edge rule) is given what it
-# needs as arguments: read those, not the page's own variables, since it
-# runs inside the helper and sees the helper's parameters first.
+# Every parameter, local and loop variable below starts with `pk` (lesson
+# 2): PowerShell's variables have no case and a script block runs in the
+# scope of the helper that calls it, so a block a page hands in ($test,
+# $excuse, an edge rule) that reads `$Today` or `$h` must find the page's,
+# not a helper's. Call the helpers by position. A block is also given what
+# it needs as arguments: names (name, native box, today's box) for both of
+# Compare-Boxes' blocks, the window for Wait-Shown's.
+#
+# A page script must not define a function with one of these names: a page
+# that does (general.ps1 has its own Tab-To on its branch) replaces the
+# helper for itself.
 
 # Text with `\uXXXX` escapes (a backslash, u and four hex digits) turned
 # into the characters, so a script stays ASCII (lesson 1): "Export" with
 # the escape of 2026 after it gives "Export" and an ellipsis.
-function Named-Text([string]$text) {
-  [regex]::Replace($text, '\\u([0-9A-Fa-f]{4})', { param($pkMatch) [string][char][Convert]::ToInt32($pkMatch.Groups[1].Value, 16) })
+function Named-Text([string]$pkText) {
+  [regex]::Replace($pkText, '\\u([0-9A-Fa-f]{4})',{ param($pkMatch) [string][char][Convert]::ToInt32($pkMatch.Groups[1].Value, 16) })
 }
 
 # Tab (or Shift+Tab) one key at a time, the focus read after each, until the
-# focused element is named $name (lesson 13). Gives every stop on the way,
-# as `Short` says it, the last being $name's; throws with the whole path
-# when $most keys never reach it.
+# focused element is named the name given (lesson 13). Gives every stop on
+# the way, as `Short` says it, the last being the named one's; throws with
+# the whole path when that many keys never reach it.
 function ProofKit-Walk($pkWindow, [string]$pkName, [int]$pkMost, [string[]]$pkMods, [string]$pkHow) {
   $pkPath = New-Object System.Collections.ArrayList
   for ($pkStep = 0; $pkStep -lt $pkMost; $pkStep++) {
@@ -456,71 +462,104 @@ function ProofKit-Walk($pkWindow, [string]$pkName, [int]$pkMost, [string[]]$pkMo
   $pkFront = $pkWindow -and ([W]::GetForegroundWindow() -eq $pkWindow)
   throw "$pkHow never reached '$pkName' in $pkMost keys (the window has the foreground: $pkFront); it went $($pkPath -join ' > ')"
 }
-function Tab-To($h, [string]$name, [int]$most = 50) { ProofKit-Walk $h $name $most @() "Tab" }
-function ShiftTab-To($h, [string]$name, [int]$most = 50) { ProofKit-Walk $h $name $most @("Shift") "Shift+Tab" }
-# $count Tabs, one at a time, and every stop, for a check of the order.
-function Tab-Path($h, [int]$count) {
+function Tab-To($pkWindow, [string]$pkName, [int]$pkMost = 50) { ProofKit-Walk $pkWindow $pkName $pkMost @() "Tab" }
+function ShiftTab-To($pkWindow, [string]$pkName, [int]$pkMost = 50) { ProofKit-Walk $pkWindow $pkName $pkMost @("Shift") "Shift+Tab" }
+# That many Tabs, one at a time, and every stop, for a check of the order.
+function Tab-Path($pkWindow, [int]$pkCount) {
   $pkPath = New-Object System.Collections.ArrayList
-  for ($pkStep = 0; $pkStep -lt $count; $pkStep++) { Press "Tab"; [void]$pkPath.Add((Short (Focused))) }
+  for ($pkStep = 0; $pkStep -lt $pkCount; $pkStep++) { Press "Tab"; [void]$pkPath.Add((Short (Focused))) }
   ,([string[]]$pkPath.ToArray())
 }
 
-# Whether $test (given $h) comes true within $seconds, asked again every
-# 150 ms: read what a change shows only after waiting for it (lesson 19).
-# An exception from $test counts as not yet (an element can go away while
-# it is read).
-function Wait-Shown($h, [scriptblock]$test, [string]$what, [int]$seconds = 10) {
-  $pkEnd = (Get-Date).AddSeconds($seconds)
+# Whether the test (a script block given the window) comes true within the
+# seconds given, asked again every 150 ms: read what a change shows only
+# after waiting for it (lesson 19). The test must give exactly one [bool]
+# (write [bool](...)); anything else stops the wait, as a value leaked into
+# the pipeline would otherwise pass for "shown". An exception counts as not
+# yet (an element can go away while it is read), and the last one is
+# logged; when every attempt threw, the last exception is thrown.
+function Wait-Shown($pkWindow, [scriptblock]$pkTest, [string]$pkWhat, [int]$pkSeconds = 10) {
+  $pkEnd = (Get-Date).AddSeconds($pkSeconds)
+  $pkTries = 0; $pkThrew = 0; $pkLast = $null
   while ($true) {
-    $pkSeen = $false
-    try { $pkSeen = [bool](& $test $h) } catch { $pkSeen = $false }
-    if ($pkSeen) { return $true }
+    $pkTries++
+    $pkGot = $null; $pkFailed = $false
+    try { $pkGot = @(& $pkTest $pkWindow) } catch { $pkFailed = $true; $pkThrew++; $pkLast = $_.Exception }
+    if (-not $pkFailed) {
+      if ($pkGot.Count -ne 1 -or -not ($pkGot[0] -is [bool])) {
+        $pkSaid = if ($pkGot.Count -eq 0) { "nothing" } else { ($pkGot | ForEach-Object { if ($null -eq $_) { "null" } else { $_.GetType().Name } }) -join ", " }
+        throw "Wait-Shown '$pkWhat': the test gave $pkSaid, not one bool; write [bool](...)"
+      }
+      if ($pkGot[0]) { return $true }
+    }
     if ((Get-Date) -ge $pkEnd) { break }
     Start-Sleep -Milliseconds 150
   }
-  Log "not shown within $seconds s: $what"
+  if ($pkThrew -eq $pkTries) { throw "Wait-Shown '$pkWhat': every one of $pkTries attempts threw; the last: $($pkLast.Message)" }
+  Log "not shown within $pkSeconds s: $pkWhat$(if ($pkLast) { " ($pkThrew of $pkTries attempts threw; the last: $($pkLast.Message))" })"
   $false
 }
 
-# A box as four numbers (x, y, width, height), or $null when there is none.
+# A box as four numbers (x, y, width, height); $null when there is none,
+# and the string "non-finite" when a number is missing, not a number, NaN
+# or infinite (such a box is unmeasured, never compared as 0).
 function ProofKit-Box($pkValue) {
   if ($null -eq $pkValue) { return $null }
   $pkList = @($pkValue)
-  if ($pkList.Count -lt 4) { return $null }
-  foreach ($pkOne in $pkList[0..3]) { if ($null -eq $pkOne) { return $null } }
-  ,([double[]]@([double]$pkList[0], [double]$pkList[1], [double]$pkList[2], [double]$pkList[3]))
+  if ($pkList.Count -lt 4) { return "non-finite" }
+  $pkNums = New-Object System.Collections.ArrayList
+  foreach ($pkOne in $pkList[0..3]) {
+    if ($null -eq $pkOne -or $pkOne -is [bool]) { return "non-finite" }
+    $pkNum = 0.0
+    if (-not [double]::TryParse([string]$pkOne, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$pkNum)) { return "non-finite" }
+    if ([double]::IsNaN($pkNum) -or [double]::IsInfinity($pkNum)) { return "non-finite" }
+    [void]$pkNums.Add($pkNum)
+  }
+  ,([double[]]$pkNums.ToArray())
+}
+
+# What a page's excuse says for one box: a reason, or "" for none. Anything
+# but a string or nothing stops the comparison, so a stray value cannot
+# excuse a box without a reason written down.
+function ProofKit-Excuse([scriptblock]$pkBlock, [string]$pkKey, $pkN, $pkT) {
+  $pkGot = @(& $pkBlock $pkKey $pkN $pkT | Where-Object { $null -ne $_ -and "$_" -ne "" })
+  if ($pkGot.Count -eq 0) { return "" }
+  if ($pkGot.Count -ne 1 -or -not ($pkGot[0] -is [string])) { throw "the excuse for '$pkKey' gave $(($pkGot | ForEach-Object { $_.GetType().Name }) -join ', '), not one reason string" }
+  $pkGot[0]
 }
 
 # The native page's boxes against today's, box by box, in device pixels.
 #
-#   $native, $today  dictionaries (ordered or not) from a box's name to its
-#                    box, @(x, y, width, height) in logical (CSS) pixels from
-#                    the window's corner; a missing or $null box is one that
-#                    side does not have. UI Automation's device pixels are
-#                    divided by $fac first.
-#   $fac             the scale (1.5 at 150%).
-#   $height          the window's height in logical pixels.
-#   $edgesFor        for a box whose edges are not all comparable (lessons 9
-#                    and 10), its name to the edges to compare, of 0 left,
-#                    1 top, 2 right, 3 bottom: an array, or a script block
-#                    given (today's box, the native box) that returns one.
-#   $excuse          optional script block given (name, native box, today's
-#                    box) for a box both sides have: a reason string excuses
-#                    the box (it is counted in `excused`, not `compared`),
-#                    $null or "" compares it. Write why in the reason.
+#   native, today   dictionaries (ordered or not) from a box's name to its
+#                   box, @(x, y, width, height) in logical (CSS) pixels from
+#                   the window's corner; a missing or $null box is one that
+#                   side does not have. UI Automation's device pixels are
+#                   divided by the scale first.
+#   scale           1.5 at 150%.
+#   height          the window's height in logical pixels.
+#   edges           for a box whose edges are not all comparable (lessons 9
+#                   and 10), its name to the edges to compare, of 0 left,
+#                   1 top, 2 right, 3 bottom: an array, or a script block
+#                   given (name, native box, today's box) that returns one.
+#   excuse          optional script block given (name, native box, today's
+#                   box; the native box $null when it is missing): a reason
+#                   string excuses the box (listed in `excused` with the
+#                   reason, not counted in `compared`), $null or "" does not.
 #
-# A box today's page has and the native page does not is excused only when
-# today's ends below the window's bottom (Slint leaves a box scrolled out
-# of view out of the tree, lesson 6) or has no width or height (a closed
-# `details`, lesson 24); otherwise it is unmeasured, as is a box only the
-# native page has. Gives an ordered dictionary: worstDevicePx and worstBox
-# (the largest compared edge apart and its box), compared (how many boxes
-# were compared), unmeasured (their names), excused (name and reason each)
-# and parts (per box: native, today and apart in device pixels, and the
-# edges compared; or the reason it was not compared).
-function Compare-Boxes($native, $today, [double]$fac, [double]$height, [hashtable]$edgesFor = @{}, [scriptblock]$excuse = $null) {
+# A box today's page has and the native page does not is excused when
+# today's has no width or height (a closed `details`, lesson 24), when it
+# ends below the window's bottom (Slint leaves what is scrolled out of view
+# out of the tree, lesson 6), or when the excuse gives a reason (lesson 24's
+# boxes under a closed summary); otherwise it is unmeasured, as is a box
+# only the native page has, and a box with a number that is not finite.
+# Gives an ordered dictionary: worstDevicePx and worstBox (the largest
+# compared edge apart and its box), compared (how many boxes were
+# compared), unmeasured (their names), excused (name and reason each) and
+# parts (per box: native, today and apart in device pixels, and the edges
+# compared; or why it was not compared).
+function Compare-Boxes($pkNative, $pkToday, [double]$pkScale, [double]$pkHeight, [hashtable]$pkEdgesFor = @{}, [scriptblock]$pkExcuse = $null) {
   $pkNames = New-Object System.Collections.ArrayList
-  foreach ($pkSide in @($today, $native)) {
+  foreach ($pkSide in @($pkToday, $pkNative)) {
     if ($null -eq $pkSide) { continue }
     if (-not ($pkSide -is [System.Collections.IDictionary])) { throw "Compare-Boxes takes dictionaries of boxes, not $($pkSide.GetType().Name)" }
     foreach ($pkKey in @($pkSide.Keys)) { if (-not $pkNames.Contains([string]$pkKey)) { [void]$pkNames.Add([string]$pkKey) } }
@@ -532,12 +571,19 @@ function Compare-Boxes($native, $today, [double]$fac, [double]$height, [hashtabl
     parts = [ordered]@{}
   }
   foreach ($pkKey in $pkNames) {
-    $pkN = if ($null -ne $native) { ProofKit-Box $native[$pkKey] } else { $null }
-    $pkT = if ($null -ne $today) { ProofKit-Box $today[$pkKey] } else { $null }
+    $pkN = if ($null -ne $pkNative) { ProofKit-Box $pkNative[$pkKey] } else { $null }
+    $pkT = if ($null -ne $pkToday) { ProofKit-Box $pkToday[$pkKey] } else { $null }
+    if ($pkN -is [string] -or $pkT -is [string]) {
+      $pkSaid = if ($pkN -is [string]) { "the native box" } else { "today's box" }
+      [void]$pkResult.unmeasured.Add($pkKey)
+      $pkResult.parts[$pkKey] = [ordered]@{ unmeasured = "$pkSaid has a number that is missing or not finite" }
+      continue
+    }
     if (-not $pkN) {
       $pkWhy = $null
       if ($pkT -and ($pkT[2] -le 0 -or $pkT[3] -le 0)) { $pkWhy = "today's box has no size ($($pkT[2]) x $($pkT[3]))" }
-      elseif ($pkT -and ($pkT[1] + $pkT[3]) -gt $height) { $pkWhy = "today's box ends at $($pkT[1] + $pkT[3]), below the window's bottom at $height, and Slint leaves what is scrolled out of view out of the tree" }
+      elseif ($pkT -and ($pkT[1] + $pkT[3]) -gt $pkHeight) { $pkWhy = "today's box ends at $($pkT[1] + $pkT[3]), below the window's bottom at $pkHeight, and Slint leaves what is scrolled out of view out of the tree" }
+      elseif ($pkT -and $pkExcuse) { $pkWhy = ProofKit-Excuse $pkExcuse $pkKey $null $pkT }
       if ($pkWhy) {
         [void]$pkResult.excused.Add([ordered]@{ box = $pkKey; reason = $pkWhy })
         $pkResult.parts[$pkKey] = [ordered]@{ excused = $pkWhy }
@@ -553,23 +599,23 @@ function Compare-Boxes($native, $today, [double]$fac, [double]$height, [hashtabl
       $pkResult.parts[$pkKey] = [ordered]@{ unmeasured = "today's page has no such box" }
       continue
     }
-    if ($excuse) {
-      $pkWhy = & $excuse $pkKey $pkN $pkT
+    if ($pkExcuse) {
+      $pkWhy = ProofKit-Excuse $pkExcuse $pkKey $pkN $pkT
       if ($pkWhy) {
-        [void]$pkResult.excused.Add([ordered]@{ box = $pkKey; reason = [string]$pkWhy })
-        $pkResult.parts[$pkKey] = [ordered]@{ excused = [string]$pkWhy }
+        [void]$pkResult.excused.Add([ordered]@{ box = $pkKey; reason = $pkWhy })
+        $pkResult.parts[$pkKey] = [ordered]@{ excused = $pkWhy }
         continue
       }
     }
     $pkEdges = @(0, 1, 2, 3)
-    if ($edgesFor.ContainsKey($pkKey)) {
-      $pkRule = $edgesFor[$pkKey]
-      $pkEdges = if ($pkRule -is [scriptblock]) { @(& $pkRule $pkT $pkN) } else { @($pkRule) }
+    if ($pkEdgesFor.ContainsKey($pkKey)) {
+      $pkRule = $pkEdgesFor[$pkKey]
+      $pkEdges = if ($pkRule -is [scriptblock]) { @(& $pkRule $pkKey $pkN $pkT) } else { @($pkRule) }
       if ($pkEdges.Count -eq 0 -or @($pkEdges | Where-Object { $_ -notin @(0, 1, 2, 3) }).Count) { throw "the edges to compare for '$pkKey' are '$($pkEdges -join ',')': give some of 0 (left), 1 (top), 2 (right) and 3 (bottom)" }
       $pkEdges = @($pkEdges | ForEach-Object { [int]$_ } | Sort-Object -Unique)
     }
-    $pkNd = @(($pkN[0] * $fac), ($pkN[1] * $fac), (($pkN[0] + $pkN[2]) * $fac), (($pkN[1] + $pkN[3]) * $fac))
-    $pkTd = @(($pkT[0] * $fac), ($pkT[1] * $fac), (($pkT[0] + $pkT[2]) * $fac), (($pkT[1] + $pkT[3]) * $fac))
+    $pkNd = @(($pkN[0] * $pkScale), ($pkN[1] * $pkScale), (($pkN[0] + $pkN[2]) * $pkScale), (($pkN[1] + $pkN[3]) * $pkScale))
+    $pkTd = @(($pkT[0] * $pkScale), ($pkT[1] * $pkScale), (($pkT[0] + $pkT[2]) * $pkScale), (($pkT[1] + $pkT[3]) * $pkScale))
     $pkApart = @(0..3 | ForEach-Object { [math]::Round($pkNd[$_] - $pkTd[$_], 2) })
     foreach ($pkEdge in $pkEdges) {
       if ([math]::Abs($pkApart[$pkEdge]) -gt $pkResult.worstDevicePx) { $pkResult.worstDevicePx = [math]::Abs($pkApart[$pkEdge]); $pkResult.worstBox = $pkKey }
@@ -584,84 +630,90 @@ function Compare-Boxes($native, $today, [double]$fac, [double]$height, [hashtabl
 }
 
 # One check whose verdict and evidence are built from the same named facts
-# (lesson 5): $facts maps what was checked to a [bool], or to @([bool],
-# "what was seen"). The check passes only when every fact is true, and
-# every fact is written in the evidence, the unmet ones first. A fact that
-# is not a bool stops the check, so nothing can be shown and not counted;
-# $context is written after the facts as not counted.
-function Check-All($id, $title, [System.Collections.Specialized.OrderedDictionary]$facts, [string]$context = "", [string]$proof = "H") {
-  if (-not $facts -or $facts.Count -eq 0) { throw "Check-All '$id' has no facts to decide on" }
+# (lesson 5): the facts map what was checked to a [bool], or to @([bool],
+# "what was seen"), the second a [string]. The check passes only when every
+# fact is true, and every fact is written in the evidence, the unmet ones
+# first. A fact that is anything else stops the check, so nothing can be
+# shown and not counted; the context is written after the facts as not
+# counted. Arguments: id, title, facts, context, proof letter (default H).
+function Check-All($pkId, $pkTitle, [System.Collections.Specialized.OrderedDictionary]$pkFacts, [string]$pkContext = "", [string]$pkProof = "H") {
+  if (-not $pkFacts -or $pkFacts.Count -eq 0) { throw "Check-All '$pkId' has no facts to decide on" }
   $pkSaid = New-Object System.Collections.ArrayList
   $pkUnmet = New-Object System.Collections.ArrayList
-  foreach ($pkKey in @($facts.Keys)) {
-    $pkValue = $facts[$pkKey]; $pkDetail = ""
-    if ($pkValue -is [array] -and $pkValue.Count -eq 2 -and $pkValue[0] -is [bool]) { $pkDetail = " ($($pkValue[1]))"; $pkValue = $pkValue[0] }
+  foreach ($pkKey in @($pkFacts.Keys)) {
+    $pkValue = $pkFacts[$pkKey]; $pkDetail = ""
+    if ($pkValue -is [array] -and $pkValue.Count -eq 2 -and $pkValue[0] -is [bool] -and $pkValue[1] -is [string]) { $pkDetail = " ($($pkValue[1]))"; $pkValue = $pkValue[0] }
     if (-not ($pkValue -is [bool])) {
-      $pkType = if ($null -eq $pkValue) { "null" } else { $pkValue.GetType().Name }
-      throw "Check-All '$id': the fact '$pkKey' is $pkType, not a bool; write [bool](...), or put it in the context"
+      $pkType = if ($null -eq $pkValue) { "null" } elseif ($pkValue -is [array]) { "an array of " + (($pkValue | ForEach-Object { if ($null -eq $_) { "null" } else { $_.GetType().Name } }) -join ", ") } else { $pkValue.GetType().Name }
+      throw "Check-All '$pkId': the fact '$pkKey' is $pkType, not a bool or @(bool, string); write [bool](...), or put it in the context"
     }
     if (-not $pkValue) { [void]$pkUnmet.Add([string]$pkKey) }
     [void]$pkSaid.Add("${pkKey}: $pkValue$pkDetail")
   }
   $pkEvidence = ($pkSaid -join "; ")
   if ($pkUnmet.Count) { $pkEvidence = "not met: $($pkUnmet -join ', '); " + $pkEvidence }
-  if ($context) { $pkEvidence += "; not counted: $context" }
-  Check $proof $id $title (Verdict ($pkUnmet.Count -eq 0)) $pkEvidence
+  if ($pkContext) { $pkEvidence += "; not counted: $pkContext" }
+  Check $pkProof $pkId $pkTitle (Verdict ($pkUnmet.Count -eq 0)) $pkEvidence
 }
 
 # The look's box check on a Compare-Boxes result: it fails when the number
-# of boxes compared is not $expectedCount (lesson 2: a check that compared
-# nothing passes), when any box is unmeasured, or when the worst compared
-# edge is more than $limit device pixels from today's; the boxes are named.
-# A $null result (no boxes were read) fails.
-function Box-Check($id, $title, $result, [int]$expectedCount, [double]$limit = 1.05) {
-  if (-not $result) {
-    Check-All $id $title ([ordered]@{ "boxes were read" = $false }) "" "L"
+# of boxes compared is not the expected count, at least 1 (lesson 2: a
+# check that compared nothing passes), when any box is unmeasured, or when
+# the worst compared edge is more than the limit in device pixels from
+# today's; the boxes are named. A $null result (no boxes were read) fails.
+# Arguments: id, title, the result, the expected count, the limit (1.05).
+function Box-Check($pkId, $pkTitle, $pkResult, [int]$pkExpected, [double]$pkLimit = 1.05) {
+  if ($pkExpected -lt 1) { throw "Box-Check '$pkId' expects $pkExpected boxes: a box check compares at least one" }
+  if (-not $pkResult) {
+    Check-All $pkId $pkTitle ([ordered]@{ "boxes were read" = $false }) "" "L"
     return
   }
-  $pkParts = foreach ($pkKey in @($result.parts.Keys)) {
-    $pkPart = $result.parts[$pkKey]
+  $pkParts =foreach ($pkKey in @($pkResult.parts.Keys)) {
+    $pkPart = $pkResult.parts[$pkKey]
     if ($pkPart.Contains("apart")) {
       $pkOnly = if (@($pkPart.compared).Count -lt 4) { " (edges " + (@($pkPart.compared) -join ",") + ")" } else { "" }
       "$pkKey $($pkPart.apart -join '/')$pkOnly"
     }
   }
-  $pkUnmeasured = @($result.unmeasured | ForEach-Object { "$_ ($($result.parts[$_].unmeasured))" })
-  $pkExcused = @($result.excused | ForEach-Object { "$($_.box) ($($_.reason))" })
+  $pkUnmeasured = @($pkResult.unmeasured | ForEach-Object { "$_ ($($pkResult.parts[$_].unmeasured))" })
+  $pkExcused = @($pkResult.excused | ForEach-Object { "$($_.box) ($($_.reason))" })
   $pkFacts = [ordered]@{}
-  $pkFacts["compared $($result.compared) boxes of the $expectedCount expected"] = ($result.compared -eq $expectedCount)
+  $pkFacts["compared $($pkResult.compared) boxes of the $pkExpected expected"] = ($pkResult.compared -eq $pkExpected)
   $pkFacts["unmeasured: $(if ($pkUnmeasured.Count) { $pkUnmeasured -join ', ' } else { 'none' })"] = ($pkUnmeasured.Count -eq 0)
-  $pkFacts["worst edge $($result.worstDevicePx) device px$(if ($result.worstBox) { ' (' + $result.worstBox + ')' }), at most $limit"] = ([double]$result.worstDevicePx -le $limit)
+  $pkFacts["worst edge $($pkResult.worstDevicePx) device px$(if ($pkResult.worstBox) { ' (' + $pkResult.worstBox + ')' }), at most $pkLimit"] = ([double]$pkResult.worstDevicePx -le $pkLimit)
   $pkContext = "per box, left/top/right/bottom apart in device px: $(@($pkParts) -join '; ')$(if ($pkExcused.Count) { '; excused: ' + ($pkExcused -join ', ') })"
-  Check-All $id $title $pkFacts $pkContext "L"
+  Check-All $pkId $pkTitle $pkFacts $pkContext "L"
 }
 
-# Where today's pictures of $page are at $pct percent (`$Today\<page>`,
-# from gallery/web/frame-capture.mjs), or $null when there are none to
-# compare with: the folder, its geometry.json there and no
-# capture-failed.txt (lessons 22 and 23). At 125 percent, which captures
-# History only, a page whose folder is not there at all gets a note and
-# $null; anything else missing, at any scale, records the page's look and
-# boxes checks as failed with the capture's own reason, and gives $null.
-# -AllScales: the page is captured at 125 percent too (History), so a
-# missing folder there fails as well.
-function Today-Pictures([string]$page, [int]$pct, [switch]$AllScales) {
+# Where today's pictures of a page are at a scale (`$Today\<folder>`, from
+# gallery/web/frame-capture.mjs), or $null when there are none to compare
+# with: the folder, its geometry.json there and no capture-failed.txt
+# (lessons 22 and 23). A page not captured at 125 percent whose folder is
+# not there at all gets a note and $null; anything else missing, at any
+# scale, records the page's look and boxes checks as failed with the
+# capture's own reason, and gives $null.
+#
+# Arguments: the folder's name, the percent, then the look check and the
+# boxes check the page records, each @(id, title), so the failure lands on
+# the same check a good run records. -pkAllScales: today-baseline.ps1
+# passes the page's flag at 125 percent too, so a missing folder fails
+# there as well.
+function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [string[]]$pkBoxes, [switch]$pkAllScales) {
   if (-not $script:Today) { throw "Today-Pictures reads the page script's -Today, which is empty" }
-  $pkDir = Join-Path $script:Today $page
+  if (@($pkLook).Count -ne 2 -or @($pkBoxes).Count -ne 2) { throw "Today-Pictures '$pkFolder': give the look check and the boxes check, each @(id, title)" }
+  $pkDir = Join-Path $script:Today $pkFolder
   $pkFailed = Join-Path $pkDir "capture-failed.txt"
   $pkGeometry = Join-Path $pkDir "geometry.json"
   if ((Test-Path $pkDir) -and -not (Test-Path $pkFailed) -and (Test-Path $pkGeometry)) { return $pkDir }
-  if ($pct -eq 125 -and -not $AllScales -and -not (Test-Path $pkDir)) {
-    Note "no pictures of today's $page page at $pct% ($pkDir): the 125% baseline pictures History only, so it is not compared at this scale"
+  if ($pkPct -eq 125 -and -not $pkAllScales -and -not (Test-Path $pkDir)) {
+    Note "no pictures of today's $pkFolder page at $pkPct% ($pkDir): today-baseline.ps1 does not capture it at 125%, so it is not compared at this scale"
     return $null
   }
   $pkWhy = "the folder has no geometry.json"
   if (-not (Test-Path $pkDir)) { $pkWhy = "frame-capture.mjs wrote no folder (does today-baseline.ps1 pass the page's flag at this scale?)" }
-  if (Test-Path $pkFailed) { $pkWhy = "the capture failed: " + (Get-Content -Raw $pkFailed).Trim() }
+  if (Test-Path $pkFailed) { $pkWhy = "the capture failed twice: " + (Get-Content -Raw $pkFailed).Trim() }
   if ($pkWhy.Length -gt 4000) { $pkWhy = $pkWhy.Substring(0, 4000) + " ..." }
-  $pkId = $page.Replace("_", "-")
-  $pkTitle = $page.Substring(0, 1).ToUpper() + $page.Substring(1).Replace("_", " ")
-  Check "L" "$pkId-look-$pct" "The $pkTitle page beside today's, at $pct%" "fail" "no pictures of today's page in ${pkDir}: $pkWhy"
-  Check "L" "$pkId-boxes-$pct" "The $pkTitle page's boxes against today's, at $pct%" "fail" "no boxes of today's page in ${pkDir}: $pkWhy"
+  Check "L" $pkLook[0] $pkLook[1] "fail" "no pictures of today's page in ${pkDir}: $pkWhy"
+  Check "L" $pkBoxes[0] $pkBoxes[1] "fail" "no boxes of today's page in ${pkDir}: $pkWhy"
   $null
 }

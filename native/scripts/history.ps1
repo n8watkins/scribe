@@ -461,9 +461,11 @@ function Look-Scene($h, [string]$scene) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
+  $lookCheck = @("history-look-$pct", "The History page beside today's, at $pct%")
+  $boxesCheck = @("history-boxes-$pct", "Every measured box of the filled page within one device pixel of today's, at $pct%")
   # The 125 percent baseline pictures History too (--only-history), so its
   # pictures are expected at every scale.
-  $todayDir = Today-Pictures "history" $pct -AllScales
+  $todayDir = Today-Pictures "history" $pct $lookCheck $boxesCheck -pkAllScales
   if (-not $todayDir) { return }
   $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
   Start-Shell "look" $Scale
@@ -581,10 +583,10 @@ function Run-Look {
   $report.look["history$pct"] = $pairs
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "history-look-$pct" "The History page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 14)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  Check "L" $lookCheck[0] $lookCheck[1] (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 14)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
   # The exact boxes of the filled page: all 17 compared, none unmeasured,
   # none more than a device pixel (and rounding) from today's.
-  Box-Check "history-boxes-$pct" "Every measured box of the filled page within one device pixel of today's, at $pct%" $report.look["boxes$pct"] $HISTORY_BOX_COUNT
+  Box-Check $boxesCheck[0] $boxesCheck[1] $report.look["boxes$pct"] $HISTORY_BOX_COUNT
   Stop-Shell
 }
 

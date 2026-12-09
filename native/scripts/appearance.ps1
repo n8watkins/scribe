@@ -264,18 +264,10 @@ function Box-Pairs($n, $g) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "appearance"
-  if (-not (Test-Path (Join-Path $todayDir "geometry.json"))) {
-    if ($pct -eq 125) {
-      # The 125 percent baseline pictures History only (today-baseline.ps1).
-      Note "no pictures of today's Appearance page at $pct% ($todayDir): not compared at this scale"
-      return
-    }
-    # frame-capture.mjs writes why it could not capture the page.
-    $why = Join-Path $todayDir "capture-failed.txt"
-    Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
-    return
-  }
+  # Not captured at 125 percent (today-baseline.ps1): a note there. Missing
+  # or failed pictures at 100 and 150 fail the look and the boxes.
+  $todayDir = Today-Pictures "appearance" $pct @("appearance-look-$pct", "The Appearance page beside today's, at $pct%") @("appearance-boxes-$pct", "Every measured box of the Appearance page within one device pixel of today's, at $pct%")
+  if (-not $todayDir) { return }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
   Start-Shell "look" $Scale

@@ -225,6 +225,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 
 Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.
 The baseline job hashes exactly those into a cache key, captures on a miss (three builds of today's app), and otherwise builds nothing.
+On a miss it hands the pictures to that run's look jobs as an artifact, and caches them only when no page's capture failed twice, so a flaky capture is never kept.
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
 
 To add a page's checks (one page per pull request):
@@ -251,14 +252,22 @@ The fixes below that every page needs are helpers now; call them instead of copy
 
 - `Named-Text <text>`: the text with each `\uXXXX` escape (backslash, u, four hex digits) turned into its character, so a script names "Export" and an ellipsis in ASCII (lesson 1).
 - `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).
-- `Wait-Shown $h { param($h) <test> } <what>`: a bool once what a change shows is there, within 10 seconds (lesson 19).
-- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared, records the edges compared per box (lessons 9 and 10), and excuses a missing native box only when today's ends below the window or has no size, with the reason (lessons 6 and 24).
-- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one, when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
-- `Check-All <id> <title> ([ordered]@{ <fact> = <bool> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
-- `Today-Pictures <page> $pct`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
-- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` and `reload(scenario)` (lessons 21 and 22).
+- `Wait-Shown $h { param($w) [bool](<test>) } <what> [seconds]`: `$true` once what a change shows is there, within 10 seconds by default, else `$false` (lesson 19).
+  The test must give exactly one bool; an exception counts as not yet and the last one is logged, and when every attempt threw, it is thrown.
+- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared and records the edges compared per box (lessons 9 and 10).
+  A box with a number that is missing or not finite is unmeasured.
+  A missing native box is excused when today's ends below the window or has no size, or when the page's excuse gives a reason (lessons 6 and 24); every excuse is listed with its reason.
+  Both script blocks are given (name, native box, today's box).
+- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one (at least 1), when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
+- `Check-All <id> <title> ([ordered]@{ <fact> = <bool or @(bool, string)> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
+- `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
+  Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
+- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario)` (lessons 21 and 22).
+  A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
-Every local in these helpers starts with `pk`, so no page's variable meets them; a script block handed to one gets what it needs as arguments.
+Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Today` or `$h` gets the page's.
+Call the helpers by position.
+Do not define a function with one of these names in a page script: it replaces the helper for that page (General's branch has its own `Tab-To`, which first presses Ctrl+K and Escape and gives the focused element, not the path).
 
 ### Windows PowerShell 5
 

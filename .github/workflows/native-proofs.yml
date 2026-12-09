@@ -168,6 +168,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proof-kit.selftest.ps1
 
+      # The page capture's retry and failure file (today's pictures).
+      - name: Test of the page capture helper
+        run: node --test native/gallery/web/capture-page.test.mjs
+
       - name: Check formatting
         run: cargo fmt --manifest-path native/Cargo.toml --check
 
@@ -487,12 +491,22 @@ jobs:
           name: native-test-outputs
           path: ${{ runner.temp }}/native-test-outputs
 
+      # From the cache on a hit, from this run's artifact when the baseline
+      # job captured them (see that job).
       - name: Restore today's app's pictures
+        if: needs.baseline.outputs.from == 'cache'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: today-baseline
           key: ${{ needs.baseline.outputs.key }}
           fail-on-cache-miss: true
+
+      - name: Today's app's pictures, taken in this run
+        if: needs.baseline.outputs.from == 'artifact'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-today-baseline
+          path: today-baseline
 
       # A page listed before its proof script exists (its golden pictures and
       # tests, which the shell and kit jobs run, come first) has nothing to
@@ -695,8 +709,10 @@ jobs:
   # capture scripts, the fixtures the build job wrote and the runner image, so
   # they are kept in a cache under a key hashed from exactly those
   # (.github/scripts/native-ci.mjs baseline-key). On a hit this job only
-  # looks the key up; on a miss it builds today's app three times and
-  # captures it, then saves the pictures. The look jobs restore them by key.
+  # looks the key up, and the look jobs restore the pictures by key. On a
+  # miss it builds today's app three times and captures it, hands the
+  # pictures to this run's look jobs as an artifact, and caches them only
+  # when no page's capture failed.
   baseline:
     name: Native proofs, today's app's pictures (Windows)
     needs: [changes, build]
@@ -705,6 +721,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       key: ${{ steps.key.outputs.key }}
+      from: ${{ steps.from.outputs.from }}
     env:
       # The Playwright the capture scripts drive WebView2 with: the library
       # only, with the browsers the runner already has.
@@ -780,12 +797,49 @@ jobs:
             -UpdateStates native/target/release/fixtures/update-states.json `
             -HistoryFixtures native/target/release/fixtures/history-fixtures.json
 
-      - name: Keep the pictures
+      # A page whose capture failed twice (gallery/web/capture-page.mjs)
+      # leaves capture-failed.txt. Such pictures are never cached: the key
+      # does not change when a capture flakes, so a cached failure would be
+      # restored by every later run. This run's look jobs still get them
+      # (the artifact below), and that page's look fails with the reason.
+      - name: Find captures that failed
+        id: failed
         if: steps.lookup.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $failed = @(Get-ChildItem today-baseline -Recurse -Filter capture-failed.txt -ErrorAction SilentlyContinue)
+          foreach ($f in $failed) { Write-Host "::warning::$($f.FullName): $((Get-Content -Raw $f.FullName).Split("`n")[0])" }
+          if ($failed.Count) { Write-Host "$($failed.Count) page captures failed: these pictures are not cached, and the next run captures again" }
+          "any=$(if ($failed.Count) { 'true' } else { 'false' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Keep the pictures
+        if: steps.lookup.outputs.cache-hit != 'true' && steps.failed.outputs.any == 'false'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: today-baseline
           key: ${{ steps.key.outputs.key }}
+
+      # Pictures taken in this run reach this run's look jobs as an artifact,
+      # whether or not they were cached: the jobs never depend on a cache
+      # save having worked.
+      - name: Hand this run's pictures to the look jobs
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-today-baseline
+          path: today-baseline/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Where the look jobs find the pictures
+        id: from
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.lookup.outputs.cache-hit }}
+        run: |
+          $from = if ($env:CACHE_HIT -eq "true") { "cache" } else { "artifact" }
+          Write-Host "the look jobs read today's pictures from the $from"
+          "from=$from" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   look:
     name: Native proofs, look (Windows)
@@ -816,12 +870,22 @@ jobs:
           name: native-test-outputs
           path: ${{ runner.temp }}/native-test-outputs
 
+      # From the cache on a hit, from this run's artifact when the baseline
+      # job captured them (see that job).
       - name: Restore today's app's pictures
+        if: needs.baseline.outputs.from == 'cache'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: today-baseline
           key: ${{ needs.baseline.outputs.key }}
           fail-on-cache-miss: true
+
+      - name: Today's app's pictures, taken in this run
+        if: needs.baseline.outputs.from == 'artifact'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-today-baseline
+          path: today-baseline
 
       # The look's folder as the comparison page reads it: today's pictures
       # (web\, frame\today-*) beside the native ones drawn below.

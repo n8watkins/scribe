@@ -36,16 +36,17 @@
 //                                       pixels, and the rows' text styles.
 //
 // Each page is captured through `capturePage` behind its own flag, and a
-// page whose capture fails gets <out>/<page>/capture-failed.txt instead of
+// page whose capture fails twice gets <out>/<page>/capture-failed.txt instead of
 // stopping the others; its -Look then fails and says why.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--appearance]
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
+import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 
@@ -101,23 +102,9 @@ async function reload(scenario) {
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
 }
 
-// One page's capture, into <out>/<name>/: only when its own flag is given,
-// and never with --only-history unless it is History. A failure is written
-// to <out>/<name>/capture-failed.txt, which the page's -Look reports as a
-// failed check (Today-Pictures in native/scripts/proof-kit.ps1), and does
-// not stop the frame's or the other pages' captures (lesson 22).
-async function capturePage(name, flag, fn) {
-  if (!flag || (ONLY_HISTORY && name !== "history")) return;
-  const dir = path.join(OUT, name);
-  mkdirSync(dir, { recursive: true });
-  rmSync(path.join(dir, "capture-failed.txt"), { force: true });
-  try {
-    await fn(dir);
-  } catch (error) {
-    console.error(`today's ${name} page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  }
-}
+// One page's capture into <out>/<name>/, behind its own flag, tried twice,
+// a second failure written to capture-failed.txt (capture-page.mjs).
+const capturePage = (name, flag, fn) => capturePageIn(OUT, name, flag, fn);
 
 const geometry = {};
 for (const theme of ONLY_HISTORY ? [] : THEMES) {
