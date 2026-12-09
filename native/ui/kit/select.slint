@@ -160,7 +160,14 @@ export component DropDown {
                 }
             }
         }
+        // The open list takes the keyboard when it opens, as Chromium's
+        // does. It lies over the rows, so it must not take a click: an
+        // unfocused FocusScope swallows the press that would pick a row.
         FocusScope {
+            focus-on-click: false;
+            init => {
+                self.focus();
+            }
             key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.hovered = min(root.hovered + 1, root.options.length - 1);

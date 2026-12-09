@@ -10,10 +10,11 @@
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
 #                                 screens, the History scenes, the
-#                                 Appearance scenes and the Your data scenes
-#                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History scenes only
-#   (each also the Microphone scenes, frame-capture.mjs --microphone)
+#                                 General, Appearance, Your data and
+#                                 Microphone scenes and the Dictation page's
+#                                 states (gallery/web/frame-capture.mjs)
+#   <Out>\frame\today-125         the History, General and Microphone scenes
+#                                 and the Dictation page's states only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -86,7 +87,7 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
   With-App $exe {
-    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures --microphone @extra
+    node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }
 }
@@ -96,14 +97,15 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance", "--your-data")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page", "--microphone")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance", "--your-data")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page", "--microphone")
 
-# 125%, the History page only, at Standard's 1120 x 760.
+# 125%, the History, General, Dictation and Microphone pages only, at
+# Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page", "--microphone")

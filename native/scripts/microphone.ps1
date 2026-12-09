@@ -178,7 +178,8 @@ function Run-Proofs {
 
   Try-Check "H" "failing" "Devices that cannot be listed: Needs attention, the error line, Refresh lists again" {
     Fresh-Page $h "failing"
-    $said = Has-Text $h $LIST_FAILURE; $off = -not (Enabled (Btn $h "Record test"))
+    $said = try { [void](Wait-Until "the list's error" { Has-Text $h $LIST_FAILURE } 10); $true } catch { $false }
+    $off = -not (Enabled (Btn $h "Record test"))
     Request "microphone ready"
     Click-El (Btn $h "Refresh"); Mouse-Away
     $back = try { [void](Wait-Until "Ready again" { Has-Text $h "Ready" } 10); $true } catch { $false }
@@ -304,7 +305,7 @@ function Run-Proofs {
     $before = Toggled (Control $h "Silence trim")
     Click-El (Control $h "Silence trim"); Mouse-Away
     $said = try { [void](Wait-Until "the error line" { Has-Text $h "The settings could not be saved." } 10); $true } catch { $false }
-    $back = (Toggled (Control $h "Silence trim")) -eq $before
+    $back = try { [void](Wait-Until "the switch back" { (Toggled (Control $h "Silence trim")) -eq $before } 5); $true } catch { $false }
     $reads = Count-Calls "settings"
     Click-El (Btn $h "Refresh"); Mouse-Away
     $again = Heard "settings" ($reads + 1)
@@ -313,9 +314,11 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
     Fresh-Page $h
-    Click-El (Btn $h "Advanced timing"); Mouse-Away; Start-Sleep -Milliseconds 500
-    $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox", "TabItem", "ListItem", "List", "Tab", "ProgressBar") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($nameless.Count -eq 0)) "$(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
+    Click-El (Btn $h "Advanced timing"); Mouse-Away
+    [void](Wait-Until "Advanced timing's fields" { Find-El $h $FIELDS[5] "Edit" } 5)
+    $all = @(All-Els $h)
+    $nameless = @(foreach ($e in $all) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox", "TabItem", "ListItem", "List", "Tab", "ProgressBar") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
+    Check "K" "names" "Every control has a name a screen reader reads" (Verdict ($all.Count -gt 0 -and $nameless.Count -eq 0)) "$($all.Count) elements read; $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' })"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control of the page in today's order" {

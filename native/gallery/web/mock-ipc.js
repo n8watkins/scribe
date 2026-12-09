@@ -227,7 +227,16 @@
     get_app_state: appState,
     get_settings: () => settings,
     update_settings: (a) => Object.assign(settings, a.settings),
-    patch_settings: (a) => Object.assign(settings, a.patch),
+    // `failPatch`: the first save is refused with this message (the native
+    // General page's error scene).
+    patch_settings: (a) => {
+      if (S.failPatch) {
+        const message = S.failPatch;
+        S.failPatch = null;
+        throw { code: "fixture_failure", message };
+      }
+      return Object.assign(settings, a.patch);
+    },
     stop_dictation: () => null,
     get_last_transcript: () => transcripts.find((t) => !t.isNote) || null,
     list_recent_transcripts: (a) => transcripts.slice(0, (a && a.limit) || 8),
@@ -349,19 +358,19 @@
       try {
         if (init && typeof init.body === "string") args = JSON.parse(init.body);
       } catch (e) {}
+      // A refused command answers with Tauri's error reply.
       let result;
-      let failed = false;
+      let answer = "ok";
       try {
         result = await invoke(cmd, args);
-      } catch (error) {
-        // A command's refusal, as Tauri sends it: the error's JSON.
-        result = error;
-        failed = true;
+      } catch (refused) {
+        result = refused;
+        answer = "error";
       }
       (window.__SCRIBE_ANSWERED = window.__SCRIBE_ANSWERED || []).push(cmd);
       return new Response(JSON.stringify(result === undefined ? null : result), {
         status: 200,
-        headers: { "Content-Type": "application/json", "Tauri-Response": failed ? "error" : "ok" },
+        headers: { "Content-Type": "application/json", "Tauri-Response": answer },
       });
     };
   }

@@ -19,10 +19,14 @@ const NAMES = [
   "eraser", "download",
   // History (Stage 4).
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
+  // Dictation (Stage 4).
+  "panel-top",
   // Appearance (Stage 4).
   "maximize-2",
   // Your data (Stage 4).
   "hard-drive", "upload", "file-json",
+  // Hotkeys (Stage 4).
+  "rotate-ccw",
 ];
 
 mkdirSync(out, { recursive: true });
