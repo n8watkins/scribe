@@ -351,6 +351,8 @@ export component SettingBlock {
     in property <string> more;
     // The link's name for a screen reader ("More about <setting>").
     in property <string> more-label: root.more;
+    // What turns the setting off, in amber under the words.
+    in property <string> blocked;
     // The Compact window, as `SettingRow`'s: 5 px above and below, the
     // description 12 px on 1.3 lines.
     in property <bool> compact;
@@ -394,6 +396,18 @@ export component SettingBlock {
                 font-size: root.compact ? 12px : Theme.text-small;
                 line-height: root.compact ? 1.3 : 1.35;
                 color: Theme.p.text-muted;
+            }
+            // `.setting-blocked` under the words, as `SettingRow`'s (Local
+            // AI's "Not used while Use local AI is off.").
+            if root.blocked != "": VerticalLayout {
+                padding-top: 3px;
+                // Today's `role="note"`: read by a screen reader.
+                SpokenLabel {
+                    text: root.blocked;
+                    font-size: Theme.text-button;
+                    line-height: 1.35;
+                    color: Theme.p.warning;
+                }
             }
         }
         @children
