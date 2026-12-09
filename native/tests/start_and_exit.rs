@@ -1,0 +1,143 @@
+//! The order of the shell's start and exit in `src/main.rs`, which no test
+//! can run headless (it needs a window system and ends the process): the
+//! start guard, safe mode, the session watch, the launch update check, the
+//! held second launches and the setup hand-off, each where the Tauri shell
+//! has it (`app/src-tauri/src/lib.rs`, pinned there the same way). What each
+//! step does is tested where it lives: `scribe_desktop::start` (the guard,
+//! safe mode and the session watch, with fakes), `scribe_desktop::instance`
+//! (the launch gate) and `scribe_native::shutdown` (the exit path).
+
+const MAIN: &str = include_str!("../src/main.rs");
+
+/// The body of `fn <name>(`, up to the next top-level `fn`.
+fn body(name: &str) -> &'static str {
+    let start = MAIN
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("main.rs has no fn {name}"));
+    let rest = &MAIN[start + 3..];
+    let end = rest.find("\nfn ").map_or(MAIN.len(), |at| start + 3 + at);
+    &MAIN[start..end]
+}
+
+/// Asserts each step is in `source`, once, in this order.
+fn in_order(source: &str, what: &str, steps: &[&str]) {
+    let mut previous = 0;
+    for step in steps {
+        let at = source
+            .find(step)
+            .unwrap_or_else(|| panic!("{what} no longer has `{step}`"));
+        assert_eq!(
+            source.matches(step).count(),
+            1,
+            "`{step}` appears twice in {what}"
+        );
+        assert!(at >= previous, "`{step}` runs out of order in {what}");
+        previous = at;
+    }
+}
+
+#[test]
+fn the_start_is_counted_right_after_the_single_copy_guard() {
+    in_order(
+        body("main"),
+        "main",
+        &[
+            "data_folder::choose(",
+            "start_logging(",
+            "instance::acquire(",
+            "Acquired::Forwarded",
+            "count_start_and_run_safe_mode(&args, &paths);",
+            "updates::test_fail_start(",
+            "run(&args, &folders, paths)",
+            "drop(single_copy);",
+            "AfterStop::Restart => start_again()",
+        ],
+    );
+}
+
+#[test]
+fn safe_mode_acts_only_with_updates_on() {
+    let count = body("count_start_and_run_safe_mode");
+    in_order(
+        count,
+        "count_start_and_run_safe_mode",
+        &[
+            "if !cfg!(windows)",
+            "START.begin_in(",
+            // Watched from the start: a Restart Manager close before the
+            // host exists ends the process, after it through the host.
+            "START.watch_session_end(",
+            "Some(host) => host.exit(0)",
+            "if !args.updates {",
+            "SafeModeUpdates {",
+            "START.run_safe_mode(",
+            "BeforeStart::ExitForSetup",
+        ],
+    );
+    // The process ends at once after a Restart Manager close with no host
+    // yet, and after safe mode started a setup.
+    let setup = count.find("BeforeStart::ExitForSetup").unwrap();
+    assert!(count[setup..].contains("std::process::exit(0);"));
+    assert_eq!(count.matches("std::process::exit(0);").count(), 2);
+    // The session is watched in one place only.
+    assert!(!MAIN.contains("session::watch_end("));
+}
+
+#[test]
+fn the_run_ends_setup_then_opens_the_gate_then_answers() {
+    let run = body("run");
+    in_order(
+        run,
+        "run",
+        &[
+            "let _ = HOST.set(",
+            "engine::start(host.clone())",
+            "EngineShutdown::new(",
+            "pill_window::start_on(",
+            "open_without_focus()",
+            "if args.updates {",
+            "updates::spawn(&core);",
+            "START.setup_done();",
+            "SECOND_LAUNCHES.open()",
+            "SECOND_LAUNCHES.next_held()",
+            "START.window_answered();",
+            "run_event_loop_until_quit",
+            "updates::exit_requested(&core, asked)",
+            "take_pending_install()",
+            "shutdown.run(if pending.is_some()",
+            "after_engine_stopped(end, pending, args.updates, &START, updates::launch_pending)",
+        ],
+    );
+    // The launch check is the only `updates::spawn`, and it is inside the
+    // `--updates` branch.
+    let spawned = run.find("updates::spawn(&core);").unwrap();
+    let branch = run.find("if args.updates {").unwrap();
+    assert!(run[branch..spawned].lines().count() <= 2);
+    // No plugin fallback in this shell.
+    assert!(!MAIN.contains("set_fallback("));
+}
+
+#[test]
+fn a_second_launch_waits_at_the_gate() {
+    in_order(
+        body("handle_second_launch"),
+        "handle_second_launch",
+        &[
+            "SECOND_LAUNCHES.arrive(launch)",
+            "process_second_launch(launch)",
+        ],
+    );
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_is_recorded_for_diagnostics() {
+    in_order(
+        body("start_logging"),
+        "start_logging",
+        &[
+            "logging::init(config.clone())",
+            "logging::init(config.without_file())",
+            "diagnostics::record_logging_failure(&error);",
+        ],
+    );
+}

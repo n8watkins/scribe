@@ -161,6 +161,58 @@ fn a_second_start_in_the_same_folder_finds_what_the_first_left() {
     core.shutdown();
 }
 
+/// The pre-rebrand migration runs as in the Tauri setup
+/// (`scribe_core::rebrand`), looking for the old folder next to this copy's
+/// data folder, which is inside the folder the shell was given: the old
+/// database, clips and models are carried into this copy's folder, and the
+/// clean-up thread then removes the old folder, as the Tauri app's does: a
+/// folder inside the one the shell was given (`data_folder` refuses a folder
+/// that holds a real pre-rebrand folder).
+#[test]
+fn a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward() {
+    // A database the engine wrote, with a setting changed, as the old one.
+    let earlier = tempfile::tempdir().unwrap();
+    let before = scribe_core::settings::AppSettings::default().minimize_to_tray;
+    {
+        let core = engine::start(host_in(earlier.path(), Flavor::Dev)).expect("the engine starts");
+        let db = core.backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.minimize_to_tray = !before;
+        db.save_settings(&settings).unwrap();
+        drop(db);
+        core.shutdown();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // `data/` is this copy's data folder, so the old Dev folder is its
+    // sibling under the root.
+    let old = root.join("com.natkins.localdictate.dev");
+    std::fs::create_dir_all(old.join("clips")).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = earlier.path().join(format!("data/scribe.sqlite3{suffix}"));
+        if from.exists() {
+            std::fs::copy(&from, old.join(format!("localdictate.sqlite3{suffix}"))).unwrap();
+        }
+    }
+    std::fs::write(old.join("clips/old.wav"), b"clip").unwrap();
+
+    let core = engine::start(host_in(root, Flavor::Dev)).expect("the engine starts");
+    let settings = core.backend().db().unwrap().get_settings().unwrap();
+    assert_eq!(
+        settings.minimize_to_tray, !before,
+        "the old settings came along"
+    );
+    assert_eq!(
+        std::fs::read(root.join("data/clips/old.wav")).unwrap(),
+        b"clip"
+    );
+    assert!(scribe_core::rebrand::migration_complete(&root.join("data")));
+    wait_for("the clean-up to remove the old folder", || !old.exists());
+    assert!(root.join("data/scribe.sqlite3").exists());
+    core.shutdown();
+}
+
 /// A start that fails once the engine runs stops the engine itself: the
 /// caller gets no `Core` to shut down. Here the stored hotkeys are invalid
 /// (two actions on one key), which `hotkeys::setup` refuses before it

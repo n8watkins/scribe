@@ -9,8 +9,14 @@
 //!
 //! - the sign-in entry (`autostart::reconcile_at_launch`);
 //! - the updater (`updates::spawn`, the start counter and safe mode);
-//! - the pre-rebrand data migration, which reads the real data folder;
+//!   `main.rs` runs those around this, the updater's network and setups only
+//!   with `--updates`;
 //! - the global hotkeys, unless the shell was started with `--hotkeys`.
+//!
+//! The pre-rebrand data migration runs as in the Tauri setup
+//! (`scribe_core::rebrand`): it looks for the old folder next to this copy's
+//! data folder, which before the switch is inside the folder the shell was
+//! given (`data_folder` refuses one that holds a real pre-rebrand folder).
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -26,6 +32,7 @@ use scribe_core::{
     host::Host,
     hotkeys,
     note_sync::NoteSyncWorker,
+    rebrand,
     replacements_file::{self, ReplacementStore},
     settings::HotkeySettings,
     speech_engine, state_server, status_file,
@@ -69,6 +76,10 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     let audio_temp_dir = cache_dir.join("recordings");
     std::fs::create_dir_all(&data_dir).map_err(|e| failed("The data folder", e))?;
     std::fs::create_dir_all(&audio_temp_dir).map_err(|e| failed("The recordings folder", e))?;
+    // Carry forward a pre-rebrand install's data, as the Tauri setup does,
+    // before the database opens. Best-effort; never blocks the start.
+    let identifier = host.flavor().identifier();
+    rebrand::migrate_pre_rebrand_data(identifier, &data_dir);
 
     let db = Database::open(data_dir.join("scribe.sqlite3"))
         .map_err(|e| failed("The database", e.message))?;
@@ -127,12 +138,16 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     data_hygiene::sweep_nothing_heard(&backend);
     {
         let cleanup_backend = backend.clone();
+        let pre_rebrand_dir = rebrand::pre_rebrand_data_dir(identifier, &data_dir);
+        let migration_complete = rebrand::migration_complete(&data_dir);
         std::thread::Builder::new()
             .name("data-cleanup".into())
             .spawn(move || {
-                // No pre-rebrand folder: that migration reads the installed
-                // app's data, which this copy never touches.
-                data_hygiene::run_startup_maintenance(&cleanup_backend, None, true)
+                data_hygiene::run_startup_maintenance(
+                    &cleanup_backend,
+                    pre_rebrand_dir,
+                    migration_complete,
+                )
             })
             .map_err(|e| failed("The clean-up thread", e))?;
     }

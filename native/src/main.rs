@@ -9,11 +9,14 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use scribe_core::{autostart, host::Host, remote_command::RemoteCommand, updates};
+use scribe_core::{
+    autostart, diagnostics, host::Host, paths::Paths, remote_command::RemoteCommand, updates,
+};
 use scribe_desktop::{
-    instance::{self, Acquired, SecondLaunch},
+    instance::{self, Acquired, LaunchGate, SecondLaunch},
     logging::{self, LogConfig, LogGuard},
-    session::{self, SessionEnd},
+    notify::Sender,
+    start::{BeforeStart, START, SafeModeToasts, SafeModeUpdates},
 };
 use scribe_native::{
     args::{self, Args},
@@ -22,7 +25,7 @@ use scribe_native::{
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor},
     instance_identifier, pill_window,
     proof::ProofScreen,
-    shutdown::EngineShutdown,
+    shutdown::{AfterStop, EngineShutdown, RunEnd, after_engine_stopped},
     state::ShellState,
     window::{self, MainWindow},
 };
@@ -33,6 +36,12 @@ const EXIT_PANIC: i32 = 101;
 /// The host, for what reaches the shell from outside the event loop: a
 /// second launch (on the guard's thread) and the end of the Windows session.
 static HOST: OnceLock<Arc<NativeHost>> = OnceLock::new();
+
+/// Launches from a later copy that arrive while the shell is still starting
+/// wait here and are acted on once the engine runs and the window exists, as
+/// in the Tauri shell (`scribe_desktop::instance::LaunchGate`): the guard
+/// answers long before either exists.
+static SECOND_LAUNCHES: LaunchGate<SecondLaunch> = LaunchGate::new();
 
 fn main() {
     let mut args = args::parse(std::env::args_os());
@@ -81,11 +90,100 @@ fn main() {
         }
     };
 
-    let code = run(&args, &folders, paths);
+    // Right after the single-copy guard (a launch that only hands its
+    // command line to the running copy never counts) and before anything is
+    // built, as in the Tauri shell.
+    count_start_and_run_safe_mode(&args, &paths);
+    // Test builds only (`test-updates`): the update test job makes a start
+    // crash here to test safe mode (`updates::test_fail_start`).
+    if updates::test_fail_start(APP_VERSION, START.failed_before()) {
+        log::error!("Test: this start crashes on purpose during setup");
+        log::logger().flush();
+        std::process::exit(EXIT_PANIC);
+    }
+
+    let after = run(&args, &folders, paths);
+    // Released before a restart, so the copy started next is the first one.
     drop(single_copy);
+    let code = match after {
+        AfterStop::Exit(code) => code,
+        AfterStop::Restart => start_again(),
+    };
     log::info!("The native shell exited ({code})");
     drop(log);
     std::process::exit(code);
+}
+
+/// The start guard and safe mode (the Tauri shell's
+/// `count_start_and_run_safe_mode`; `scribe_desktop::start`), Windows only,
+/// where Scribe installs updates itself: this start is counted until it is
+/// healthy, in this copy's cache folder, and the end of the Windows session
+/// is watched from here on. After two starts in a row that never got there,
+/// this one installs a newer version and exits for its setup, but only with
+/// `--updates`: a test copy never runs a real setup over the installed
+/// Scribe.
+fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
+    if !cfg!(windows) {
+        return;
+    }
+    let cache_dir = paths.cache_dir();
+    let failed_before = START.begin_in(cache_dir);
+    // A Restart Manager close ends the shell through the usual exit, which
+    // stops the engine; before the host exists nothing runs to stop.
+    if !START.watch_session_end(|| match HOST.get() {
+        Some(host) => host.exit(0),
+        None => {
+            log::logger().flush();
+            std::process::exit(0);
+        }
+    }) {
+        log::warn!("The end of the Windows session cannot be watched");
+    }
+    if !args.updates {
+        if failed_before >= updates::SAFE_MODE_AFTER {
+            log::warn!("Safe mode: off in this copy (start it with --updates); starting normally");
+        }
+        return;
+    }
+    let flavor = built_flavor();
+    let updater = SafeModeUpdates {
+        flavor,
+        app_version: APP_VERSION,
+        cache_dir,
+    };
+    // This shell's own sender, as `NativeHost::notification_sender`: the
+    // host does not exist yet.
+    let toasts = SafeModeToasts {
+        sender: Sender::new(&format!("{}.native", flavor.identifier()), false),
+        name: flavor.display_name(),
+    };
+    if START.run_safe_mode(&updater, &toasts) == BeforeStart::ExitForSetup {
+        // Nothing else runs yet: exit at once, so the copy the setup starts
+        // finds the single-copy guard free.
+        log::logger().flush();
+        std::process::exit(0);
+    }
+}
+
+/// Starts this program again with the same command line, after an update's
+/// setup did not start (the Tauri shell's `app.restart()`), and returns the
+/// exit code for this copy.
+fn start_again() -> i32 {
+    let started = std::env::current_exe().and_then(|program| {
+        std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .spawn()
+    });
+    match started {
+        Ok(_) => {
+            log::info!("Started the shell again");
+            0
+        }
+        Err(error) => {
+            log::error!("The shell could not be started again: {error}");
+            1
+        }
+    }
 }
 
 /// What this copy shows.
@@ -99,12 +197,13 @@ enum Screen {
 /// Everything between the single-copy guard and the process's end: the
 /// window, the engine, the event loop on this, the main thread (the engine
 /// tells the main thread by its name, `docs/CORE-SPLIT.md`), and the exit
-/// path, which always stops the engine.
-fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 {
+/// path, which always stops the engine. A start that fails returns code 1
+/// and stays counted by the start guard.
+fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     let flavor = built_flavor();
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
-        return 1;
+        return AfterStop::Exit(1);
     }
     let state = Arc::new(ShellState::new());
     // The main window, or with `--proof-screen` the Stage 1c proof screen;
@@ -126,7 +225,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         Ok(host) => Arc::new(host),
         Err(error) => {
             log::error!("The host could not start: {error}");
-            return 1;
+            return AfterStop::Exit(1);
         }
     };
     let _ = HOST.set(host.clone());
@@ -138,7 +237,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         Ok(core) => core,
         Err(error) => {
             log::error!("The engine could not start. {error}");
-            return 1;
+            return AfterStop::Exit(1);
         }
     };
     let shutdown = EngineShutdown::new({
@@ -164,23 +263,6 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         let host = host.clone();
         window.on_quit(move || host.exit(0));
     }
-    // An installer closing the app (Restart Manager) ends it through the
-    // usual exit, which stops the engine; a sign-out ends the process itself.
-    if !session::watch_end(|end| {
-        match end {
-            SessionEnd::Session => log::info!("The Windows session ends"),
-            SessionEnd::CloseApp => {
-                log::info!("Windows asks the shell to close (Restart Manager); exiting");
-                if let Some(host) = HOST.get() {
-                    host.exit(0);
-                }
-            }
-        }
-        log::logger().flush();
-    }) && cfg!(windows)
-    {
-        log::warn!("The end of the Windows session cannot be watched");
-    }
 
     // Started by a sign-in entry: wait out of sight, as the Tauri app does.
     // (This shell writes no such entry; the flag is honored for parity.)
@@ -192,7 +274,7 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
     } {
         log::error!("The window could not be shown: {error}");
         shutdown.run("the window could not be shown");
-        return 1;
+        return AfterStop::Exit(1);
     }
 
     // For checks that start the shell with nobody at the keyboard.
@@ -216,21 +298,69 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
         folders.root().display()
     );
 
-    let mut code = loop {
+    // The launch check (and install when "Install updates automatically" is
+    // on), then a check every six hours, as the Tauri setup's
+    // `updates::spawn`. Only with `--updates`: the install is a real setup
+    // run over the installed Scribe. No plugin fallback in this shell.
+    if args.updates {
+        updates::spawn(&core);
+    } else {
+        log::info!("Update checks at launch are off in this copy (start it with --updates)");
+    }
+
+    // Setup is done: the start is healthy once the UI thread runs too.
+    START.setup_done();
+    // Launches that came in while the shell was starting are acted on now,
+    // off the UI thread (a remote command may take a moment), in order; a
+    // launch that arrives meanwhile queues behind them (`LaunchGate`).
+    if SECOND_LAUNCHES.open() {
+        log::info!("Acting on the launches that came in during startup");
+        let drained = std::thread::Builder::new()
+            .name("held-launches".into())
+            .spawn(|| {
+                while let Some(launch) = SECOND_LAUNCHES.next_held() {
+                    process_second_launch(launch);
+                }
+            });
+        if let Err(error) = drained {
+            log::error!("The launches held during startup could not be acted on: {error}");
+        }
+    }
+    // The first thing the event loop runs: the window answers (the start
+    // guard's second half, where the Tauri window's page asks for the update
+    // state), and an exit asked before the loop could run (a Restart Manager
+    // close during the start) ends it at once.
+    let first_turn = slint::Timer::default();
+    {
+        let host = host.clone();
+        first_turn.start(slint::TimerMode::SingleShot, Duration::ZERO, move || {
+            START.window_answered();
+            if host.exit_code().is_some() {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }
+
+    let end = loop {
         // A panic on this thread (a bug in the shell) unwinds out of the
-        // event loop to here, and the engine is still stopped below.
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            slint::run_event_loop_until_quit,
-        ));
+        // event loop to here, and the engine is still stopped below. An exit
+        // asked before the loop ever ran skips it.
+        let ran = if host.exit_code().is_some() {
+            Ok(Ok(()))
+        } else {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                slint::run_event_loop_until_quit,
+            ))
+        };
         match ran {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 log::error!("The event loop ended with an error: {error}");
-                break 1;
+                break RunEnd::Failed(1);
             }
             Err(_) => {
                 log::error!("The UI thread panicked; stopping the engine");
-                break EXIT_PANIC;
+                break RunEnd::Failed(EXIT_PANIC);
             }
         }
         let asked = host.exit_code();
@@ -240,29 +370,21 @@ fn run(args: &Args, folders: &Folders, paths: scribe_core::paths::Paths) -> i32 
             host.clear_exit();
             continue;
         }
-        break asked.unwrap_or(0);
+        break RunEnd::Asked(asked.unwrap_or(0));
     };
+    drop(first_turn);
     drop(exit_timer);
     drop(surfaces);
 
+    // The setup is taken before the engine stops and started only after
+    // (the Tauri shell's `RunEvent::Exit` and `hand_off_to_setup`).
     let pending = core.updates().take_pending_install();
     shutdown.run(if pending.is_some() {
         "an update asked the shell to exit"
     } else {
         "the shell is quitting"
     });
-    if pending.is_some() {
-        // Unreachable while `engine::start` never starts the updater; kept
-        // so a later stage cannot hand a setup to a shell that drops it
-        // without a trace.
-        log::error!(
-            "An update's setup was pending; the native shell installs none before the switch"
-        );
-        if code == 0 {
-            code = 1;
-        }
-    }
-    code
+    after_engine_stopped(end, pending, args.updates, &START, updates::launch_pending)
 }
 
 /// The pill and the tray icon, ended when `run` returns on any path. The
@@ -281,9 +403,17 @@ impl Drop for Surfaces {
 /// What the running copy does when a later copy starts with the same data
 /// folder: a remote command (`toggle` and friends) runs on the engine, a
 /// sign-in launch stays out of sight, anything else brings the window
-/// forward. A launch that arrives before the engine runs is dropped with a
-/// log line.
+/// forward. A launch that arrives before the engine runs and the window
+/// exists waits in [`SECOND_LAUNCHES`] until they do.
 fn handle_second_launch(launch: SecondLaunch) {
+    if let Some(launch) = SECOND_LAUNCHES.arrive(launch) {
+        process_second_launch(launch);
+    }
+}
+
+fn process_second_launch(launch: SecondLaunch) {
+    // Only reached once the engine runs (see SECOND_LAUNCHES); the checks
+    // stay as a guard.
     let Some(host) = HOST.get() else {
         log::warn!("The shell is still starting; ignored a second launch");
         return;
@@ -319,6 +449,9 @@ fn start_logging(paths: &scribe_core::paths::Paths, product_name: &str) -> Optio
         Err(error) => {
             let guard = logging::init(config.without_file()).ok();
             log::error!("The shell is logging to stdout only. {error}");
+            // "Copy diagnostics" says so, rather than showing the previous
+            // session's log as this one's (as in the Tauri shell).
+            diagnostics::record_logging_failure(&error);
             guard
         }
     }

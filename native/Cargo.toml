@@ -44,6 +44,10 @@ path = "src/main.rs"
 # hands-off dictation run on a CI runner (scripts/dictation.ps1). As in the
 # Tauri app, no build anybody runs turns it on.
 e2e-audio = ["scribe-core/e2e-audio"]
+# Test only, as in the Tauri app: the updater reads a feed on the runner and
+# a start can be made to fail on purpose (`updates::test_fail_start`), for
+# testing safe mode. No build anybody runs turns it on.
+test-updates = ["scribe-core/test-updates"]
 # The bundled fonts of the update screens' golden pictures (Stage 5). Only
 # the tests turn it on, through the dev-dependency below.
 update-pictures = []
