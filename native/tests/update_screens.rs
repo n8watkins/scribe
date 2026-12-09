@@ -204,7 +204,10 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
     );
     let github = named(&ui, "GitHub", AccessibleRole::Button);
     click(&ui, middle(&github));
-    assert_eq!(take(&log), ["open https://github.com/n8watkins/scribe"]);
+    assert_eq!(
+        take(&log),
+        ["open https://github.com/n8watkins/scribe/blob/main/README.md"]
+    );
     // A screen reader's "click" too.
     page.invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();

@@ -242,9 +242,24 @@ pub fn strip_inline(text: &str) -> String {
 }
 
 /// Runs of white space as one space, none at either end (`white-space:
-/// normal`).
+/// normal`). White space is CSS's: the space, the tab and the line breaks
+/// ([`collapsible`]); a no-break space and the other Unicode spaces stay as
+/// written, as in the browser.
 fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split(collapsible)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The white space `white-space: normal` collapses (CSS Text: the space,
+/// the tab, the line feed, the carriage return and the form feed). Every
+/// other space is a character of the text: a no-break space (U+00A0), a
+/// narrow one (U+202F) and a figure space (U+2007) keep the words around
+/// them together, as the line breaking rules say ("10\u{a0}MB" never
+/// breaks), where `char::is_whitespace` would have made them break points.
+fn collapsible(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')
 }
 
 /// A part of an inline piece inside one [`Word`].
@@ -285,6 +300,37 @@ impl Word {
         }
         text
     }
+
+    /// The word's runs cut into one run per user-perceived character, each
+    /// in its run's style, for a word wider than a whole line: the screens
+    /// lay these out like words and wrap them anywhere (`overflow-wrap:
+    /// anywhere`), so a long `code` piece keeps its chip and a long bold
+    /// piece its weight. A code piece keeps one left edge (on its first
+    /// character) and one right edge (on its last), and the space after a
+    /// run stays on its last character.
+    pub fn characters(&self) -> Vec<Run> {
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let mut out = Vec::new();
+        for run in &self.runs {
+            let pieces: Vec<&str> = run.text.graphemes(true).collect();
+            if pieces.is_empty() || run.kind == InlineKind::Link {
+                out.push(run.clone());
+                continue;
+            }
+            let last = pieces.len() - 1;
+            for (i, piece) in pieces.into_iter().enumerate() {
+                out.push(Run {
+                    kind: run.kind,
+                    text: piece.to_string(),
+                    space: run.space && i == last,
+                    url: run.url.clone(),
+                    opens: run.opens && i == 0,
+                    closes: run.closes && i == last,
+                });
+            }
+        }
+        out
+    }
 }
 
 /// The object replacement character, which stands for a link's button (an
@@ -310,7 +356,7 @@ pub fn words(pieces: &[Inline], uppercase: bool) -> Vec<Word> {
             continue;
         }
         for c in case(&piece.text).chars() {
-            if c.is_whitespace() {
+            if collapsible(c) {
                 if chars.last().is_some_and(|(last, _)| *last != ' ') {
                     chars.push((' ', index));
                 }
@@ -1350,75 +1396,142 @@ impl UpdateScreens {
 
 // ---- onto the screens ----------------------------------------------------------
 
-/// A note's words for Slint.
-fn note_words(text: &str, uppercase: bool) -> ModelRc<NoteWord> {
+/// One run for Slint; a link gets the next of the notes' link numbers
+/// (`links`), the place it has in their Tab order, and every other run -1.
+fn note_run(run: Run, links: &mut i32) -> NoteRun {
+    let link = run.kind == InlineKind::Link;
+    let link_index = if link {
+        *links += 1;
+        *links - 1
+    } else {
+        -1
+    };
+    NoteRun {
+        kind: match run.kind {
+            InlineKind::Text => NoteRunKind::Plain,
+            InlineKind::Strong => NoteRunKind::Strong,
+            InlineKind::Code => NoteRunKind::Code,
+            InlineKind::Link => NoteRunKind::Link,
+        },
+        text: run.text.into(),
+        space: run.space,
+        url: run.url.into(),
+        opens: run.opens,
+        closes: run.closes,
+        link_index,
+    }
+}
+
+/// A note's words for Slint, its links numbered on from `links`.
+fn note_words(text: &str, uppercase: bool, links: &mut i32) -> ModelRc<NoteWord> {
     let words = words(&parse_inline(text), uppercase);
     let count = words.len();
     ModelRc::new(VecModel::from(
         words
             .into_iter()
             .enumerate()
-            .map(|(i, word)| NoteWord {
-                text: word.text().into(),
-                link: word.runs.iter().any(|r| r.kind == InlineKind::Link),
-                runs: ModelRc::new(VecModel::from(
-                    word.runs
+            .map(|(i, word)| {
+                let link = word.runs.iter().any(|r| r.kind == InlineKind::Link);
+                // A word with a link never wraps inside (its button is one
+                // piece), so it needs no characters.
+                let characters = if link {
+                    Vec::new()
+                } else {
+                    word.characters()
                         .into_iter()
-                        .map(|run| NoteRun {
-                            kind: match run.kind {
-                                InlineKind::Text => NoteRunKind::Plain,
-                                InlineKind::Strong => NoteRunKind::Strong,
-                                InlineKind::Code => NoteRunKind::Code,
-                                InlineKind::Link => NoteRunKind::Link,
-                            },
-                            text: run.text.into(),
-                            space: run.space,
-                            url: run.url.into(),
-                            opens: run.opens,
-                            closes: run.closes,
-                        })
-                        .collect::<Vec<_>>(),
-                )),
-                last: i + 1 == count,
-            })
-            .collect::<Vec<_>>(),
-    ))
-}
-
-fn lines(notes: &[Note]) -> ModelRc<NoteLine> {
-    ModelRc::new(VecModel::from(
-        notes
-            .iter()
-            .map(|note| {
-                let (kind, text) = match note {
-                    Note::Heading(text) => (NoteKind::Heading, text),
-                    Note::Paragraph(text) => (NoteKind::Paragraph, text),
-                    Note::Bullet(text) => (NoteKind::Bullet, text),
+                        .map(|run| note_run(run, &mut -1))
+                        .collect()
                 };
-                // A heading's `text-transform: uppercase`, which Slint has
-                // no property for.
-                let uppercase = kind == NoteKind::Heading;
-                let plain = strip_inline(text);
-                NoteLine {
-                    kind,
-                    text: if uppercase {
-                        plain.to_uppercase()
-                    } else {
-                        plain
-                    }
-                    .into(),
-                    words: note_words(text, uppercase),
+                NoteWord {
+                    text: word.text().into(),
+                    link,
+                    chars: ModelRc::new(VecModel::from(characters)),
+                    runs: ModelRc::new(VecModel::from(
+                        word.runs
+                            .into_iter()
+                            .map(|run| note_run(run, links))
+                            .collect::<Vec<_>>(),
+                    )),
+                    last: i + 1 == count,
                 }
             })
             .collect::<Vec<_>>(),
     ))
 }
 
+/// Notes handed to the screens, their Slint model and how many links they
+/// have.
+type NoteModel = (Vec<Note>, ModelRc<NoteLine>, i32);
+
+thread_local! {
+    /// The notes last handed to the screens, with their Slint model: notes
+    /// that have not changed are handed over as the same model, so the
+    /// screens keep their lines and links (and a focused link its focus)
+    /// when only something else changed, such as a download's percent. A
+    /// new model would make Slint build every line again, and the link
+    /// that had the keyboard focus would lose it.
+    static NOTE_MODELS: std::cell::RefCell<Vec<NoteModel>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The notes for Slint, and how many links they have: the same model as
+/// last time for the same notes (on the interface thread, where the
+/// screens are shown).
+fn lines(notes: &[Note]) -> (ModelRc<NoteLine>, i32) {
+    // The card and the full-window screen can show two sets of notes at
+    // once; a few more are kept for a set that comes back.
+    const KEPT: usize = 4;
+    NOTE_MODELS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(at) = kept.iter().position(|(n, _, _)| n.as_slice() == notes) {
+            let entry = kept.remove(at);
+            let found = (entry.1.clone(), entry.2);
+            kept.push(entry);
+            return found;
+        }
+        let (model, links) = build_lines(notes);
+        if kept.len() == KEPT {
+            kept.remove(0);
+        }
+        kept.push((notes.to_vec(), model.clone(), links));
+        (model, links)
+    })
+}
+
+fn build_lines(notes: &[Note]) -> (ModelRc<NoteLine>, i32) {
+    let mut links = 0;
+    let lines = notes
+        .iter()
+        .map(|note| {
+            let (kind, text) = match note {
+                Note::Heading(text) => (NoteKind::Heading, text),
+                Note::Paragraph(text) => (NoteKind::Paragraph, text),
+                Note::Bullet(text) => (NoteKind::Bullet, text),
+            };
+            // A heading's `text-transform: uppercase`, which Slint has
+            // no property for.
+            let uppercase = kind == NoteKind::Heading;
+            let plain = strip_inline(text);
+            NoteLine {
+                kind,
+                text: if uppercase {
+                    plain.to_uppercase()
+                } else {
+                    plain
+                }
+                .into(),
+                words: note_words(text, uppercase, &mut links),
+            }
+        })
+        .collect::<Vec<_>>();
+    (ModelRc::new(VecModel::from(lines)), links)
+}
+
 /// The card's state for Slint.
 pub fn panel_state(view: &PanelView) -> PanelState {
     PanelState {
         status: view.status.as_str().into(),
-        notes: lines(&view.notes),
+        notes: lines(&view.notes).0,
         poll: view.poll.as_str().into(),
         action: match view.action {
             Action::None => UpdateAction::None,
@@ -1444,6 +1557,7 @@ pub fn panel_state(view: &PanelView) -> PanelState {
 
 /// The full-window screen's state for Slint.
 pub fn overlay_state(view: &OverlayView) -> OverlayState {
+    let (notes, links) = lines(&view.notes);
     OverlayState {
         phase: match view.phase {
             Phase::Preparing => OverlayPhase::Preparing,
@@ -1456,7 +1570,8 @@ pub fn overlay_state(view: &OverlayView) -> OverlayState {
         progress: view.progress,
         indeterminate: view.indeterminate,
         notes_title: view.notes_title.as_str().into(),
-        notes: lines(&view.notes),
+        notes,
+        links,
         hint: view.hint.as_str().into(),
     }
 }

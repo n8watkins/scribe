@@ -8,10 +8,12 @@
 // it (after a space, after a hyphen before a letter, around a link), as
 // `update_view::words` finds those places. Slint's `StyledText` draws the
 // same marks but has no line height, so the notes would lose today's 1.5
-// line spacing. Differences, listed in `docs/PARITY.md`: a heading arrives
-// already in capitals (`text-transform: uppercase`, which Slint has no
-// property for), and a word wider than a whole line keeps its lines to
-// itself (today's goes on after it on its last line).
+// line spacing. A word wider than a whole line wraps anywhere, character by
+// character, each in its own style (a long `code` piece keeps its chip, a
+// long bold piece its weight). Differences, listed in `docs/PARITY.md`: a
+// heading arrives already in capitals (`text-transform: uppercase`, which
+// Slint has no property for), and a word wider than a whole line keeps its
+// lines to itself (today's goes on after it on its last line).
 import { Theme, FocusRing, Pressable } from "../kit/kit.slint";
 import { NoteKind, NoteLine, NoteRun, NoteRunKind, NoteWord } from "types.slint";
 
@@ -63,6 +65,18 @@ component SpaceWidth {
 component NoteLinkButton {
     in property <string> text;
     in property <string> url;
+    // Its place among the notes' links, and the screen's requests for the
+    // focus: each time `focus-asked` counts up, the link numbered
+    // `focus-link` takes the focus (the full-window screen's Tab walk,
+    // `overlay.slint`).
+    in property <int> index: -1;
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
+    changed focus-asked => {
+        if root.index >= 0 && root.index == root.focus-link {
+            press.focus();
+        }
+    }
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.url;
@@ -107,6 +121,13 @@ component NoteRunView {
     in property <brush> color;
     in property <length> letter-spacing;
     in property <length> line;
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
+    // How many times larger than drawn the text is measured: Slint rounds a
+    // text's width up to a whole pixel, so the rounding is a `scale`th of
+    // a pixel. A long word's characters are measured at 64, since one
+    // rounding per character adds up over a line of them.
+    in property <float> scale: 8;
     callback reveal(y: length, height: length);
     property <bool> code: root.run.kind == NoteRunKind.code;
     property <bool> link: root.run.kind == NoteRunKind.link;
@@ -129,7 +150,7 @@ component NoteRunView {
     property <length> trail: root.code && root.run.closes ? root.edge : 0px;
     // An empty text (the space after a mark, which is the next text's)
     // measures as wide as its line's caret, not nothing.
-    property <length> text-width: root.run.text == "" ? 0px : measure.preferred-width / 8;
+    property <length> text-width: root.run.text == "" ? 0px : measure.preferred-width / root.scale;
     property <length> space-width: root.run.space ? space.space : 0px;
     // Where the browser puts the line's baseline in its box; the run's own
     // text sits on it.
@@ -148,9 +169,9 @@ component NoteRunView {
         height: 0px;
         text: root.run.text;
         font-family: root.family;
-        font-size: root.font-size * 8;
+        font-size: root.font-size * root.scale;
         font-weight: root.font-weight;
-        letter-spacing: root.letter-spacing * 8;
+        letter-spacing: root.letter-spacing * root.scale;
         accessible-role: none;
     }
     space := SpaceWidth {
@@ -214,8 +235,48 @@ component NoteRunView {
         height: root.height;
         text: root.run.text;
         url: root.run.url;
+        index: root.run.link-index;
+        focus-link: root.focus-link;
+        focus-asked: root.focus-asked;
         reveal(y, height) => {
             root.reveal(y, height);
+        }
+    }
+}
+
+// One character of a long word (`NoteWordItem`): its run, laid out `k`
+// times larger than it is drawn, as the words are.
+component NoteCharItem {
+    in property <NoteRun> run;
+    in property <length> size;
+    in property <int> weight;
+    in property <brush> color;
+    in property <length> letter-spacing;
+    in property <length> line;
+    in property <float> k: 1;
+    min-width: view.preferred-width * root.k;
+    preferred-width: self.min-width;
+    max-width: self.min-width;
+    min-height: root.line * root.k;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+
+    Rectangle {
+        x: root.x / root.k - root.x;
+        y: root.y / root.k - root.y;
+        width: view.preferred-width;
+        height: root.line;
+        view := NoteRunView {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            run: root.run;
+            size: root.size;
+            weight: root.weight;
+            color: root.color;
+            letter-spacing: root.letter-spacing;
+            line: root.line;
+            scale: 64;
         }
     }
 }
@@ -225,13 +286,16 @@ component NoteRunView {
 // end of a line takes no room, as in the browser); its runs draw the space
 // themselves where they have one, so a bold or a code space keeps its own
 // width. A word wider than `avail` (a whole line) wraps anywhere, as
-// `overflow-wrap: anywhere` does.
+// `overflow-wrap: anywhere` does: its characters (`NoteWord.chars`) are
+// laid out like words with no space between them, each drawn in its run's
+// style, so a long code piece keeps its chip (one left edge where it
+// starts, one right edge where it ends) and a long bold piece its weight.
 //
 // The flow lays its words out `k` times larger than they are drawn: Slint's
 // flexbox (taffy) rounds every box to a whole pixel, which moved words up
 // to half a pixel and wrapped some lines early. Laid out at 8 times, the
 // rounding is a sixteenth of a pixel; the word draws its runs at its place
-// divided by `k`.
+// divided by `k`. A long word's characters are laid out the same way.
 component NoteWordItem {
     in property <NoteWord> word;
     in property <length> avail;
@@ -242,11 +306,13 @@ component NoteWordItem {
     in property <length> letter-spacing;
     in property <float> line-height;
     in property <float> k: 1;
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
     callback reveal(y: length, height: length);
     property <length> line: root.size * root.line-height;
     property <length> natural: row.preferred-width - (root.word.last ? 0px : root.gap);
     property <bool> long: !root.word.link && root.natural > root.avail + 0.01px;
-    property <length> wrapped: floor(wrap.preferred-height / root.line + 0.01) * root.line;
+    property <length> wrapped: max(1, floor(wrap.preferred-height / root.k / root.line + 0.5)) * root.line;
     property <length> box: root.long ? root.avail : root.natural;
     min-width: root.box * root.k;
     preferred-width: root.box * root.k;
@@ -277,31 +343,35 @@ component NoteWordItem {
                     color: root.color;
                     letter-spacing: root.letter-spacing;
                     line: root.line;
+                    focus-link: root.focus-link;
+                    focus-asked: root.focus-asked;
                     reveal(y, height) => {
                         root.reveal(y, height);
                     }
                 }
             }
         }
-        wrap := Text {
+        // A long word's characters, wrapping at the line's width; made only
+        // for a long word.
+        wrap := FlexboxLayout {
             visible: root.long;
             x: 0;
-            y: Theme.baseline-shift(root.size, root.line);
-            width: root.avail;
-            height: root.wrapped + root.line * 0.25;
-            text: root.word.text;
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: root.weight;
-            color: root.color;
-            stroke: Theme.text-stroke > 0 && root.weight < 600 ? root.color : transparent;
-            stroke-width: Theme.text-stroke;
-            stroke-style: center;
-            letter-spacing: root.letter-spacing;
-            vertical-alignment: top;
-            line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
-            wrap: char-wrap;
-            accessible-role: none;
+            y: 0;
+            width: root.avail * root.k;
+            spacing-horizontal: 0px;
+            spacing-vertical: 0px;
+            padding: 0px;
+            alignment: start;
+            cross-axis-alignment: start;
+            for run in root.long ? root.word.chars : []: NoteCharItem {
+                run: run;
+                size: root.size;
+                weight: root.weight;
+                color: root.color;
+                letter-spacing: root.letter-spacing;
+                line: root.line;
+                k: root.k;
+            }
         }
     }
 }
@@ -315,6 +385,8 @@ component NoteFlow {
     in property <brush> color: Theme.p.text-secondary;
     in property <length> letter-spacing;
     in property <float> line-height: 1.5;
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
     callback reveal(y: length, height: length);
     // Any width: the words wrap into it. The height is the flow's lines at
     // that width, each a whole line box (the flexbox lays out at `k` times,
@@ -357,6 +429,8 @@ component NoteFlow {
             letter-spacing: root.letter-spacing;
             line-height: root.line-height;
             k: root.k;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
             reveal(y, height) => {
                 root.reveal(y, height);
             }
@@ -369,6 +443,10 @@ component NoteFlow {
 // more above it.
 export component ReleaseNotes {
     in property <[NoteLine]> lines;
+    // Each time `focus-asked` counts up, the link numbered `focus-link`
+    // takes the focus (`NoteLinkButton`).
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
     // A link in the notes took the focus, at `y` (in the window).
     callback reveal(y: length, height: length);
     property <length> text-size: Theme.text-body;
@@ -389,6 +467,8 @@ export component ReleaseNotes {
                 font-weight: 600;
                 letter-spacing: 12px * 0.04;
                 color: Theme.p.text-muted;
+                focus-link: root.focus-link;
+                focus-asked: root.focus-asked;
                 reveal(y, height) => {
                     root.reveal(y, height);
                 }
@@ -397,6 +477,8 @@ export component ReleaseNotes {
                 words: line.words;
                 text: line.text;
                 font-size: root.text-size;
+                focus-link: root.focus-link;
+                focus-asked: root.focus-asked;
                 reveal(y, height) => {
                     root.reveal(y, height);
                 }
@@ -420,6 +502,8 @@ export component ReleaseNotes {
                     words: line.words;
                     text: line.text;
                     font-size: root.text-size;
+                    focus-link: root.focus-link;
+                    focus-asked: root.focus-asked;
                     reveal(y, height) => {
                         root.reveal(y, height);
                     }
