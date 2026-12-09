@@ -162,6 +162,12 @@ jobs:
             exit 1
           fi
 
+      # The helpers every page proof uses, in Windows PowerShell 5.1 as
+      # the proofs run them, with no window (native/README.md).
+      - name: Self-test of the proof helpers
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proof-kit.selftest.ps1
+
       - name: Check formatting
         run: cargo fmt --manifest-path native/Cargo.toml --check
 

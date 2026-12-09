@@ -232,8 +232,10 @@ To add a page's checks (one page per pull request):
 1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow (any other change to it runs everything).
 2. Name the page's files as above, so a change to them runs only this page; wire it in through the registration files only, and land any kit, frame or Cargo change it needs in an earlier pull request of its own.
 3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
+   Write it with the helpers in "Helpers every page proof uses" below (`Today-Pictures`, `Compare-Boxes`, `Box-Check`, `Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
+   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario)`, and pass the flag in `today-baseline.ps1`.
 6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
 
 ## What Windows does differently (read before writing a page's proof)
@@ -241,6 +243,22 @@ To add a page's checks (one page per pull request):
 The first seven page lanes (#232 Appearance, #233 Microphone, #234 Dictation, #235 General, #236 About, #237 Your data, #238 Words) each failed their Windows proof at least once on something the headless tests cannot see.
 Each lesson below says what the CI log showed, why, and the fix to copy.
 A place is given as `file:line` on the lane's branch at the commit named; once a lane merges, the same code is on main a few lines away.
+
+### Helpers every page proof uses
+
+The fixes below that every page needs are helpers now; call them instead of copying a lane's code.
+`scripts/proof-kit.ps1` has them, after "helpers every page proof uses", and `scripts/proof-kit.selftest.ps1` proves the ones that need no window in the shell job.
+
+- `Named-Text <text>`: the text with each `\uXXXX` escape (backslash, u, four hex digits) turned into its character, so a script names "Export" and an ellipsis in ASCII (lesson 1).
+- `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).
+- `Wait-Shown $h { param($h) <test> } <what>`: a bool once what a change shows is there, within 10 seconds (lesson 19).
+- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared, records the edges compared per box (lessons 9 and 10), and excuses a missing native box only when today's ends below the window or has no size, with the reason (lessons 6 and 24).
+- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one, when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
+- `Check-All <id> <title> ([ordered]@{ <fact> = <bool> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
+- `Today-Pictures <page> $pct`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
+- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` and `reload(scenario)` (lessons 21 and 22).
+
+Every local in these helpers starts with `pk`, so no page's variable meets them; a script block handed to one gets what it needs as arguments.
 
 ### Windows PowerShell 5
 
