@@ -70,12 +70,15 @@ Each of these would act on the installed Scribe or the user's system instead of 
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
 - **Updates** act on the computer only when the shell is started with `--updates` (turned on at the switch): the launch check and its install when "Install updates automatically" is on, the check every six hours (`updates::spawn`), safe mode after two starts in a row that never got healthy (a check, a download and a setup before any window, `scribe_desktop::start::StartRecord::run_safe_mode`), and starting an update's setup at exit (`updates::launch_pending`, then a restart in place if it does not start).
   A test copy must never run a real signed setup over the real install.
-  Without `--updates`, a setup the Updates card's Install button hands over is never started: the shell logs it and exits with a failure.
+  Without `--updates`, the Updates card's Install button is refused before anything is downloaded, and the card says "Installing updates is off in this copy. Start it with --updates to install." (`update_view::CoreUpdates::new`).
+  A setup handed over anyway at exit is never started: the shell logs it and exits with a failure.
   The card's own checks (its button and the check when the window comes to the front, as today's) read the feed either way; they install nothing.
   The start counter itself always runs on Windows (`cache/start-count`, in this copy's folder), as does the watch for the end of the Windows session; with too many failed starts and no `--updates` the shell logs that safe mode is off and starts normally.
   The Tauri app's plugin fallback for a failed native install is not in this shell.
 
-The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
+The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared), but only with `--updates`, because its clean-up deletes a folder (`engine::StartOptions`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
+Without `--updates` that folder is neither read nor deleted.
+Its log lines name the folders by kind ("the old data folder"), never by path; the Tauri app's keep the full paths.
 
 Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
 Nothing in the shell starts a GitHub action.
@@ -436,7 +439,7 @@ Two independent code reviews of the seven pages found these faults more than onc
 |---|---|
 | `--data-dir <folder>` | The folder this copy keeps everything in. Required. |
 | `--hotkeys` | Registers the global hotkeys. |
-| `--updates` | The updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, and starting an update's setup at exit. Off unless given; turned on at the switch. See "What it leaves out before the switch". |
+| `--updates` | The updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, the Updates card's Install, and starting an update's setup at exit; also the pre-rebrand migration, whose clean-up deletes the old folder. Off unless given; turned on at the switch. See "What it leaves out before the switch". |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |

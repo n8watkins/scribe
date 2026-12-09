@@ -1163,7 +1163,10 @@ impl UpdateEngine for CoreUpdates {
         if version.is_empty() || version.len() > 64 {
             return Err(CommandError::new("invalid_version", "Invalid app version."));
         }
-        self.core.backend().db()?.set_whats_new_seen_version(version)
+        self.core
+            .backend()
+            .db()?
+            .set_whats_new_seen_version(version)
     }
 
     fn open_release_page(&self, url: &str) -> Result<(), CommandError> {

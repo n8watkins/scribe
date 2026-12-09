@@ -203,13 +203,17 @@ fn a_pre_rebrand_folder_is_left_alone_by_default() {
     let settings = core.backend().db().unwrap().get_settings().unwrap();
     assert_ne!(settings.minimize_to_tray, flipped, "nothing was carried");
     assert!(!root.join("data/clips/old.wav").exists());
-    assert!(!scribe_core::rebrand::migration_complete(&root.join("data")));
+    assert!(!scribe_core::rebrand::migration_complete(
+        &root.join("data")
+    ));
     core.shutdown();
     assert_eq!(files_under(&old), before, "the old folder is untouched");
     // `engine::start` is the same default.
     let core = engine::start(host_in(root, Flavor::Dev)).expect("the engine starts again");
     core.shutdown();
-    assert!(!scribe_core::rebrand::migration_complete(&root.join("data")));
+    assert!(!scribe_core::rebrand::migration_complete(
+        &root.join("data")
+    ));
     assert_eq!(files_under(&old), before, "the old folder is untouched");
 }
 

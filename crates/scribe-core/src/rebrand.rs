@@ -74,11 +74,7 @@ fn migrating_line(log_paths: LogPaths, old_data_dir: &Path, new_data_dir: &Path)
 
 /// [`migrate_pre_rebrand_data`], with its log lines naming the folders as
 /// `log_paths` says.
-pub fn migrate_pre_rebrand_data_logged(
-    identifier: &str,
-    new_data_dir: &Path,
-    log_paths: LogPaths,
-) {
+pub fn migrate_pre_rebrand_data_logged(identifier: &str, new_data_dir: &Path, log_paths: LogPaths) {
     // Derive the old identifier from the current one. If they match, this build
     // wasn't renamed (or is the old flavor) and there's nothing to migrate.
     let Some(old_data_dir) = pre_rebrand_data_dir(identifier, new_data_dir) else {

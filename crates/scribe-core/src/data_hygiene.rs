@@ -125,7 +125,12 @@ enum RepairLine<'a> {
 
 /// A line of the rebrand repair's, naming the folders as `log_paths` says:
 /// with [`LogPaths::Full`] the lines the Tauri shell has always written.
-fn repair_line(line: RepairLine<'_>, log_paths: LogPaths, old_dir: &Path, new_dir: &Path) -> String {
+fn repair_line(
+    line: RepairLine<'_>,
+    log_paths: LogPaths,
+    old_dir: &Path,
+    new_dir: &Path,
+) -> String {
     let full = log_paths == LogPaths::Full;
     match line {
         RepairLine::Repointed(changed) if full => format!(
@@ -278,9 +283,13 @@ pub fn run_startup_maintenance_logged(
     let dirs = state.dirs().clone();
 
     if let Some(old_dir) = pre_rebrand_dir {
-        if let Err(error) =
-            repair_rebrand_paths(state, &old_dir, &dirs.data_dir, migration_complete, log_paths)
-        {
+        if let Err(error) = repair_rebrand_paths(
+            state,
+            &old_dir,
+            &dirs.data_dir,
+            migration_complete,
+            log_paths,
+        ) {
             log::warn!("Could not repair pre-rename paths: {}", error.message);
         }
     }
@@ -772,8 +781,14 @@ mod tests {
         write(&old.join("localdictate.sqlite3"), b"old db");
         let state = state_with(Database::in_memory().unwrap(), root.path());
 
-        repair_rebrand_paths(&state, &old, &root.path().join("data"), false, LogPaths::Full)
-            .unwrap();
+        repair_rebrand_paths(
+            &state,
+            &old,
+            &root.path().join("data"),
+            false,
+            LogPaths::Full,
+        )
+        .unwrap();
 
         assert!(old.exists());
     }

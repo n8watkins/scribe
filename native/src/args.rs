@@ -20,10 +20,11 @@ pub struct Args {
     /// `--updates`: the updater acts on this computer, as the Tauri app's
     /// does: the launch check (which installs a newer version when
     /// "Install updates automatically" is on) and the check every six
-    /// hours, safe mode after two failed starts in a row, and starting an
-    /// update's setup at exit. Off unless asked for (turned on at the
-    /// switch), so a test copy never runs a real signed setup over the
-    /// installed Scribe. The start counter itself always runs: it is a file
+    /// hours, safe mode after two failed starts in a row, the Updates
+    /// card's Install, and starting an update's setup at exit; also the
+    /// pre-rebrand migration, whose clean-up deletes the old folder. Off
+    /// unless asked for (turned on at the switch), so a test copy never runs
+    /// a real signed setup over the installed Scribe or deletes a folder. The start counter itself always runs: it is a file
     /// in this copy's cache folder.
     pub updates: bool,
     /// `--exit-after-ms <n>`: quit through the usual exit path after this
