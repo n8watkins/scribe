@@ -404,3 +404,6 @@ Two independent code reviews of the seven pages found these faults more than onc
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 
 Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATIVE_VERSION` (a Dev build's own version).
+
+The `installed-data` feature (off by default; only `.github/workflows/native-installer.yml` builds with it) is the Phase 4 switch's first half: with no data folder given, the shell runs in the installed Scribe's own folders instead of refusing (`src/data_folder.rs`, `docs/NATIVE-PHASE4.md`).
+The native installer's files are in `installer/`: the hooks the native setup adds to today's (`hooks.nsh`), the staging for `tauri bundle` (`stage.ps1`) and the scenarios over the newest release (`bridge.ps1`).

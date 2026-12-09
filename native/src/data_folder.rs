@@ -68,16 +68,23 @@ impl std::error::Error for Refusal {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folders {
     root: PathBuf,
+    /// The installed Scribe's own folders, in place of `root`'s
+    /// ([`choose`] with the `installed-data` feature).
+    installed: Option<Paths>,
 }
 
 impl Folders {
     /// The folders under `root`. Only [`choose`] and tests should build one:
     /// it does not check `root`.
     pub fn under(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            installed: None,
+        }
     }
 
-    /// The folder that was passed, as an absolute path.
+    /// The folder that was passed, as an absolute path; in the installed
+    /// Scribe's folders, its data folder.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -85,7 +92,11 @@ impl Folders {
     /// The engine's folders: data, cache and logs side by side under the
     /// root, a home folder of its own there too, and the speech engine
     /// binaries looked for beside this program, as in an installed copy.
+    /// In the installed Scribe's folders, exactly the Tauri app's.
     pub fn paths(&self) -> Paths {
+        if let Some(paths) = &self.installed {
+            return paths.clone();
+        }
         let resource_dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -105,7 +116,35 @@ pub fn choose(
     given: Option<&OsStr>,
     protected: Result<Vec<PathBuf>, String>,
 ) -> Result<Folders, Refusal> {
+    // PHASE 4 SWITCH, off by default: see `installed`.
+    #[cfg(feature = "installed-data")]
+    if given.is_none_or(OsStr::is_empty) {
+        return installed(crate::host::built_flavor());
+    }
     choose_with(given, protected, cfg!(any(windows, target_os = "macos")))
+}
+
+/// PHASE 4 SWITCH (`--features installed-data`, which no build turns on
+/// but the native installer's CI job, `.github/workflows/native-installer.yml`):
+/// with no data folder given, the shell runs in the installed Scribe's own
+/// folders for its flavor, exactly as the Tauri app resolves them
+/// (`Paths::resolve`), instead of refusing. That is how the installed native
+/// exe runs on the user's real data after the switch; a `--data-dir` (or
+/// the environment's) still gets a folder of its own, refused where it
+/// overlaps the installed one.
+///
+/// The switch itself (`docs/NATIVE-PHASE4.md`) also keeps the real folders
+/// for the installed exe alone, as Traybay's D47 did: a copy that is not in
+/// the folder an installer recorded (`autostart::is_installed_copy`, from
+/// the launch-at-startup lane) must still refuse.
+#[cfg(feature = "installed-data")]
+fn installed(flavor: scribe_core::host::Flavor) -> Result<Folders, Refusal> {
+    let paths = Paths::resolve(flavor.identifier(), flavor.product_name())
+        .map_err(|error| Refusal::RealFoldersUnknown(error.to_string()))?;
+    Ok(Folders {
+        root: paths.data_dir().to_path_buf(),
+        installed: Some(paths),
+    })
 }
 
 /// [`choose`] with the file system's case rule given, so the Windows rule is
@@ -323,6 +362,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "installed-data"))]
     fn no_data_folder_is_refused() {
         assert_eq!(choose(None, Ok(real())), Err(Refusal::NotGiven));
         assert_eq!(
@@ -597,5 +637,24 @@ mod tests {
         // A temporary folder is none of them.
         let dir = tempfile::tempdir().unwrap();
         assert!(choose(Some(dir.path().as_os_str()), Ok(folders)).is_ok());
+    }
+
+    /// The Phase 4 switch: with no folder given, the installed Scribe's
+    /// own folders for the built flavor, exactly as the Tauri app resolves
+    /// them; a folder given is still checked as before.
+    #[test]
+    #[cfg(feature = "installed-data")]
+    fn the_switch_runs_in_the_installed_scribes_folders() {
+        let flavor = crate::host::built_flavor();
+        let installed = Paths::resolve(flavor.identifier(), flavor.product_name()).unwrap();
+        for given in [None, Some(OsStr::new(""))] {
+            let folders = choose(given, Ok(real())).unwrap();
+            assert_eq!(folders.paths(), installed);
+            assert_eq!(folders.root(), installed.data_dir());
+        }
+        assert!(matches!(
+            choose_in("/real/roaming/com.natkins.scribe", false),
+            Err(Refusal::Protected { .. })
+        ));
     }
 }

@@ -1,0 +1,219 @@
+name: Native installer
+
+# Phase 4 prep (docs/NATIVE-PHASE4.md): the native Windows exe packaged as
+# today's NSIS setup and MSI by route A of the bundle bridge spike
+# (`tauri bundle` on an exe Tauri did not build, spikes/bundle-bridge/
+# RESULTS.md), then installed over the newest published Tauri release on
+# this runner (native/installer/bridge.ps1): in place, the sign-in entry,
+# shortcuts and data kept, the old files the native build does not ship
+# gone, the leftover WebView2 data folder removed, the native app started
+# on the real data and answering, and an uninstall that leaves what today's
+# leaves.
+#
+# It is never part of a release: nothing here signs, tags or publishes, and
+# no release workflow calls it. The exe is built with the installed-data
+# switch (native/src/data_folder.rs), which no release turns on. It runs on
+# draft pull requests too, since only the files below start it.
+on:
+  pull_request:
+    paths:
+      - "native/installer/**"
+      - "native/src/data_folder.rs"
+      - "native/build.rs"
+      - "native/Cargo.toml"
+      - "native/Cargo.lock"
+      - "app/src-tauri/installer-hooks.nsh"
+      - "app/src-tauri/tauri.conf.json"
+      - "spikes/bundle-bridge/scripts/common.ps1"
+      - ".github/workflows/native-installer.yml"
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Above every published version, so each installer is an upgrade.
+  TEST_VERSION: 0.99.0
+
+jobs:
+  bridge:
+    name: Native installer over the newest release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # The native jobs' cache (saved from main by native-proofs.yml).
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: native
+          workspaces: native
+          save-if: false
+
+      # Only for the Tauri CLI the release uses (the version app/package-lock.json pins).
+      - name: Install the Tauri CLI
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      # Stable flavor (Scribe, com.natkins.scribe), the test version, and
+      # the switch that lets the installed exe run on the real data.
+      - name: Build the native exe with the installed-data switch
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data
+
+      - name: Download the newest published release's setup and MSI
+        id: old
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
+          $dir = "$env:RUNNER_TEMP\old"
+          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --pattern "*_x64_en-US.msi" --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installers" }
+          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
+          $msi = @(Get-ChildItem $dir -Filter "*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI for $tag" }
+          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append
+          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # The speech engine files the native build ships are the ones a
+      # release builds (release.yml builds whisper.cpp with Vulkan and the
+      # Parakeet sidecar); here they are taken from the newest release's own
+      # setup, which was built from the same reviewed whisper.cpp commit, so
+      # the job need not build them. Extracted with 7-Zip; nothing runs.
+      - name: Take the engine files from the release's setup
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\release-files"
+          7z x "${{ steps.old.outputs.setup }}" "-o$out" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip could not read the setup" }
+          Get-ChildItem $out -Recurse -File | ForEach-Object { $_.FullName.Substring($out.Length + 1) } | Write-Host
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\engine\bin\windows", "$env:RUNNER_TEMP\engine\models" | Out-Null
+          foreach ($file in Get-ChildItem $out -Recurse -File) {
+            $rel = $file.FullName.Substring($out.Length + 1)
+            if ($rel -match '(^|\\)bin\\windows\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\bin\windows\$($Matches[2])" }
+            elseif ($rel -match '(^|\\)models\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\models\$($Matches[2])" }
+          }
+
+      - name: Stage the native exe for tauri bundle
+        shell: pwsh
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle"
+
+      # Route A: the CLI's packaging-only command. Unsigned, as the spike:
+      # Authenticode is not part of today's release either, and the updater
+      # signature is its own step (release.yml, "Sign with the updater key").
+      - name: "Route A: tauri bundle (NSIS and MSI)"
+        id: bundle
+        working-directory: ${{ runner.temp }}/native-bundle
+        shell: pwsh
+        run: |
+          node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis,msi --no-sign
+          if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe")
+          $msi = @(Get-ChildItem target/release/bundle/msi -Filter "*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI, found $($setup.Count) and $($msi.Count)" }
+          if ($setup[0].Name -ne "Scribe_$($env:TEST_VERSION)_x64-setup.exe") { throw "The setup is $($setup[0].Name), not the name release.yml and the feed expect" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\candidate" | Out-Null
+          Copy-Item $setup[0].FullName, $msi[0].FullName "$env:RUNNER_TEMP\candidate\"
+          "setup=$env:RUNNER_TEMP\candidate\$($setup[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$env:RUNNER_TEMP\candidate\$($msi[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # The shared hooks file gained three `!ifmacrodef SCRIBE_NATIVE_*`
+      # blocks. Today's Tauri build defines none of those macros, so its
+      # installer script must preprocess exactly as with main's hooks file:
+      # the generated installer.nsi, preprocessed by the same makensis once
+      # with main's hooks and once with this branch's.
+      - name: Today's installer script is unchanged by the hooks edit
+        shell: pwsh
+        run: |
+          $nsiDir = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64"
+          $nsi = Join-Path $nsiDir "installer.nsi"
+          if (-not (Test-Path $nsi)) { throw "No generated installer.nsi at $nsi" }
+          $makensis = Get-ChildItem "$env:LOCALAPPDATA\tauri" -Recurse -Filter makensis.exe | Select-Object -First 1
+          if (-not $makensis) { throw "makensis.exe not found under $env:LOCALAPPDATA\tauri" }
+          git show origin/main:app/src-tauri/installer-hooks.nsh 2>$null | Set-Content "$env:RUNNER_TEMP\hooks-main.nsh" -Encoding utf8
+          if ($LASTEXITCODE -ne 0) {
+            git fetch --no-tags --depth 1 origin main
+            git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh | Set-Content "$env:RUNNER_TEMP\hooks-main.nsh" -Encoding utf8
+          }
+          $branchHooks = (Resolve-Path app/src-tauri/installer-hooks.nsh).Path
+          $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
+          $text = Get-Content $nsi -Raw
+          if (-not $text.Contains($nativeHooks)) { throw "installer.nsi does not include $nativeHooks" }
+          $outputs = @{}
+          foreach ($pair in @(@("main", "$env:RUNNER_TEMP\hooks-main.nsh"), @("branch", $branchHooks))) {
+            $copy = Join-Path $nsiDir "installer-$($pair[0]).nsi"
+            Set-Content $copy $text.Replace($nativeHooks, $pair[1]) -Encoding utf8
+            Push-Location $nsiDir
+            $pp = & $makensis.FullName /V1 /PPO $copy 2>&1
+            $code = $LASTEXITCODE
+            Pop-Location
+            if ($code -ne 0) { throw "makensis /PPO failed for the $($pair[0]) hooks: $pp" }
+            # Comments and blank lines aside.
+            $outputs[$pair[0]] = @($pp | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") })
+          }
+          $diff = Compare-Object $outputs["main"] $outputs["branch"] -SyncWindow 0
+          if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; throw "The preprocessed Tauri installer script differs with this branch's hooks" }
+          Write-Host "Preprocessed with main's and this branch's hooks: $($outputs['main'].Count) identical lines."
+
+      - name: Install over the newest release, launch, uninstall
+        shell: pwsh
+        run: >-
+          ./native/installer/bridge.ps1
+          -Setup "${{ steps.bundle.outputs.setup }}"
+          -Msi "${{ steps.bundle.outputs.msi }}"
+          -NativeExe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe"
+          -OldSetup "${{ steps.old.outputs.setup }}"
+          -OldMsi "${{ steps.old.outputs.msi }}"
+          -OldTag "${{ steps.old.outputs.tag }}"
+          -Version $env:TEST_VERSION
+          -ResultsPath "$env:RUNNER_TEMP\native-installer-results.md"
+
+      - name: Collect logs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $logs = "$env:RUNNER_TEMP\logs"
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          foreach ($dir in "$env:LOCALAPPDATA\com.natkins.scribe\logs") {
+            if (Test-Path $dir) { Copy-Item "$dir\*" $logs -Recurse -ErrorAction SilentlyContinue }
+          }
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-installer-results
+          path: |
+            ${{ runner.temp }}/native-installer-results.md
+            ${{ runner.temp }}/logs/
+            ${{ runner.temp }}/candidate/*
+            ${{ runner.temp }}/native-bundle/tauri.conf.json
+            ${{ runner.temp }}/native-bundle/target/release/nsis/x64/installer.nsi
+          if-no-files-found: warn
+          retention-days: 14

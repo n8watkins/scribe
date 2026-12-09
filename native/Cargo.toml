@@ -47,6 +47,11 @@ e2e-audio = ["scribe-core/e2e-audio"]
 # The bundled fonts of the update screens' golden pictures (Stage 5). Only
 # the tests turn it on, through the dev-dependency below.
 update-pictures = []
+# PHASE 4 SWITCH, off by default (src/data_folder.rs, `installed`): with no
+# data folder given, run in the installed Scribe's own folders instead of
+# refusing. Only the native installer's CI job builds with it
+# (.github/workflows/native-installer.yml); no release does.
+installed-data = []
 
 [dependencies]
 scribe-core = { path = "../crates/scribe-core" }
