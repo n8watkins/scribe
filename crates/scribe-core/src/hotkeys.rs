@@ -947,11 +947,32 @@ pub fn store_default_set(
 pub fn suspend_for_capture(core: &Core) {
     let state = core.backend();
     let _writes = settings_store::lock(state.settings_writes());
-    suspend_in(
-        core.host().as_ref(),
-        core.hotkey_runtime(),
-        &CoreWatchers(core),
-    );
+    capture_suspend_for(core, &CoreWatchers(core));
+}
+
+/// [`suspend_for_capture`] for any target: a Hold to talk held as the set
+/// is released is stopped.
+fn capture_suspend_for(target: &(impl ActionTarget + ?Sized), watchers: &impl Watchers) {
+    if suspend_in(target.host(), target.runtime(), watchers) {
+        stop_a_held_hold(target);
+    }
+}
+
+/// [`resume_after_capture`] for any target, without the announcement.
+fn capture_resume_for(
+    target: &(impl ActionTarget + ?Sized),
+    watchers: &impl Watchers,
+) -> Vec<HotkeyRegistrationFailure> {
+    // A hold can only be held here if it began before the capture; the
+    // registration below forgets it, so it is stopped first.
+    if capture_suspended(target.runtime())
+        && target
+            .runtime()
+            .mark_released_once(HotkeyAction::HoldToTalk)
+    {
+        stop_a_held_hold(target);
+    }
+    resume_in(target.host(), target.runtime(), watchers)
 }
 
 /// Registers the set [`suspend_for_capture`] released again, from memory;
@@ -962,13 +983,18 @@ pub fn suspend_for_capture(core: &Core) {
 pub fn resume_after_capture(core: &Core) -> Vec<HotkeyRegistrationFailure> {
     let state = core.backend();
     let _writes = settings_store::lock(state.settings_writes());
-    let failures = resume_in(
-        core.host().as_ref(),
-        core.hotkey_runtime(),
-        &CoreWatchers(core),
-    );
+    let failures = capture_resume_for(core, &CoreWatchers(core));
     emit_registration_failures(core.host().as_ref(), &failures);
     failures
+}
+
+/// Stops a Hold to talk recording whose key was held as a capture released
+/// or registered the hotkeys again: that forgets the held key and stops the
+/// watcher that would see it let go, so its release would never come and
+/// the recording would run on.
+fn stop_a_held_hold(target: &(impl ActionTarget + ?Sized)) {
+    log::info!("Hold to talk was held as the hotkeys were released: its recording stops");
+    handle_release_edge(target, HotkeyAction::HoldToTalk);
 }
 
 /// Whether the hotkeys are released for a capture.
@@ -983,23 +1009,26 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The body of [`suspend_for_capture`] over the parts it uses.
-fn suspend_in(host: &dyn Host, runtime: &HotkeyRuntime, watchers: &impl Watchers) {
+/// True when Hold to talk was held: the caller stops its recording.
+fn suspend_in(host: &dyn Host, runtime: &HotkeyRuntime, watchers: &impl Watchers) -> bool {
     if portal_owns_hotkeys(runtime) {
-        return;
+        return false;
     }
     let mut released = lock_or_recover(&runtime.capture_released);
     if released.is_some() {
-        return;
+        return false;
     }
     let Some(hotkeys) = lock_or_recover(&runtime.registered_set).clone() else {
-        return;
+        return false;
     };
+    let hold_was_held = runtime.mark_released_once(HotkeyAction::HoldToTalk);
     unregister_hotkey_set(host, &hotkeys);
     runtime.replace_bindings(HashMap::new());
     watchers.configure_chords(Vec::new());
     watchers.configure_toggle(None, hotkeys.toggle_dictation_trigger);
     *released = Some(hotkeys);
     log::info!("Hotkeys released while a new combination is recorded");
+    hold_was_held
 }
 
 /// The body of [`resume_after_capture`] over the parts it uses.
@@ -2909,6 +2938,51 @@ mod tests {
     /// A capture releases every key and stops both watchers, so a pressed
     /// hotkey reaches the page; resuming registers the same set again, once,
     /// from memory.
+    /// Hold to talk held as a capture starts (or ends): the release would
+    /// never arrive, so its recording is stopped then, once; a capture with
+    /// nothing held stops nothing.
+    #[test]
+    fn a_capture_stops_a_held_hold_to_talk() {
+        let target = Recorder::new();
+        let watchers = FakeWatchers {
+            host: &target.host,
+            log: Mutex::new(Vec::new()),
+        };
+        register_hotkey_set_in(&target.host, &target.runtime, &watchers, &keyed_hotkeys());
+
+        // Nothing held: no intent.
+        capture_suspend_for(&target, &watchers);
+        assert!(capture_resume_for(&target, &watchers).is_empty());
+        assert!(target.submitted().is_empty());
+
+        // Held as the capture starts.
+        assert!(target.runtime.mark_pressed_once(HotkeyAction::HoldToTalk));
+        handle_press_edge(&target, HotkeyAction::HoldToTalk);
+        capture_suspend_for(&target, &watchers);
+        assert_eq!(
+            target
+                .submitted()
+                .into_iter()
+                .map(|(intent, _)| intent)
+                .collect::<Vec<_>>(),
+            [Intent::StartHold, Intent::Stop]
+        );
+        // Its key let go later reaches nothing: no second stop.
+        assert!(!target.runtime.mark_released_once(HotkeyAction::HoldToTalk));
+        assert!(capture_resume_for(&target, &watchers).is_empty());
+        assert_eq!(target.submitted().len(), 2);
+
+        // Held as the capture ends (a press the page could not stop).
+        capture_suspend_for(&target, &watchers);
+        assert!(target.runtime.mark_pressed_once(HotkeyAction::HoldToTalk));
+        capture_resume_for(&target, &watchers);
+        assert_eq!(
+            target.submitted().pop().map(|(intent, _)| intent),
+            Some(Intent::Stop)
+        );
+        assert_eq!(target.submitted().len(), 3);
+    }
+
     #[test]
     fn a_capture_releases_every_hotkey_and_resuming_registers_them_again() {
         let host = recording_host();
