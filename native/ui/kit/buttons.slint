@@ -84,14 +84,17 @@ export component Button {
     in property <bool> tab-stop <=> press.tab-stop;
     // Fill the width it is given, centered (`width: 100%` in a column).
     in property <bool> stretch;
+    // A toolbar's smaller button (`.hotkeys-toolbar .secondary-button`,
+    // `.ghost-button`): 26 px tall, 9 px a side, 11.5 px text.
+    in property <bool> dense;
     callback clicked <=> press.clicked;
     out property <bool> has-focus: press.has-focus;
     property <bool> compact: root.kind == ButtonKind.compact;
     property <bool> lifted: press.hovered || press.pressed;
-    property <length> pad: root.compact ? 7px : 10px;
-    property <length> size: root.compact ? Theme.text-compact : Theme.text-button;
+    property <length> pad: root.compact ? 7px : root.dense ? 9px : 10px;
+    property <length> size: root.compact ? Theme.text-compact : root.dense ? 11.5px : Theme.text-button;
     property <length> icon-room: root.icon == IconName.none ? 0px : root.icon-size + 6px;
-    min-height: root.compact ? 23px : Theme.control-height;
+    min-height: root.compact ? 23px : root.dense ? 26px : Theme.control-height;
     preferred-height: self.min-height;
     // A button keeps its own width in a row, as an inline box does.
     horizontal-stretch: root.stretch ? 1 : 0;

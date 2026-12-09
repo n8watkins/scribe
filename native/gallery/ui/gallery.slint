@@ -103,6 +103,15 @@ export component Cell inherits Window {
                 text: "Stop";
                 enabled: !root.disabled;
             }
+            // The Hotkeys toolbar's smaller button with its 13 px icon.
+            if control == "button-dense": Button {
+                kind: ButtonKind.secondary;
+                dense: true;
+                icon: IconName.rotate-ccw;
+                icon-size: 13px;
+                text: "Reset to defaults";
+                enabled: !root.disabled;
+            }
             if control == "icon-button": IconButton {
                 icon: IconName.copy;
                 label: "Copy to clipboard";
@@ -171,6 +180,18 @@ export component Cell inherits Window {
                     { label: "Save only", value: "save" },
                 ];
                 current: 0;
+                enabled: !root.disabled;
+            }
+            // Hotkeys' Press and Release: 150 px wide, two equal options.
+            if control == "segmented-dense": Segmented {
+                dense: true;
+                width: 150px;
+                label: "Act on key press or release";
+                options: [
+                    { label: "Press", value: "press" },
+                    { label: "Release", value: "release" },
+                ];
+                current: 1;
                 enabled: !root.disabled;
             }
             if control == "slider": Slider {
