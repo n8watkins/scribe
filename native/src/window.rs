@@ -74,6 +74,11 @@ use crate::pages::{
         engine::{CoreHotkeys, HotkeysEngine},
         fixtures::FixtureHotkeys,
     },
+    local_ai::{
+        Kept as LocalAiKept, LocalAiController, WeakLocalAi,
+        engine::{CoreLocalAi, LocalAiEngine},
+        fixtures::FixtureLocalAi,
+    },
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
     },
@@ -86,11 +91,6 @@ use crate::pages::{
         WeakWords, WordsController,
         engine::{CoreWords, WordsEngine},
         fixtures::FixtureWords,
-    },
-    local_ai::{
-        Kept as LocalAiKept, LocalAiController, WeakLocalAi,
-        engine::{CoreLocalAi, LocalAiEngine},
-        fixtures::FixtureLocalAi,
     },
     your_data::{
         WeakYourData, YourDataController,

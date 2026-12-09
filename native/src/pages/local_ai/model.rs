@@ -15,15 +15,11 @@
 use scribe_core::error::CommandError;
 
 use super::engine::{LocalAiSettings, Patch, Probe};
+use crate::pages::settings_sync::SettingsSync;
 
-/// Today's `commandErrorMessage` for these commands: the message, or the
-/// code when there is none (its friendly texts are all about recording).
+/// Today's `commandErrorMessage` (`crate::friendly_error`).
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// Today's `formatHotkey` (`app/src/lib/format.ts`): the parts joined with
@@ -119,6 +115,9 @@ pub struct LocalAiModel {
     pub transforming: bool,
     /// The last transform's failure, under its button.
     pub transform_error: Option<String>,
+    /// The settings events heard (`pages::settings_sync`): an older answer
+    /// or read does not undo another window's save.
+    sync: SettingsSync<LocalAiSettings>,
 }
 
 impl Default for LocalAiModel {
@@ -136,6 +135,7 @@ impl Default for LocalAiModel {
             instruction: String::new(),
             transforming: false,
             transform_error: None,
+            sync: SettingsSync::default(),
         }
     }
 }
@@ -170,12 +170,35 @@ impl LocalAiModel {
         self.settings = next;
     }
 
-    /// The stored settings, read or changed elsewhere (another window, the
-    /// tray). A save that is running wins: its answer comes next.
+    /// The engine announced the stored settings (another window, a save of
+    /// this page). While saves run, the event is kept for the last one's
+    /// answer, and the page keeps showing its own changes
+    /// (`pages::settings_sync`).
     pub fn follow(&mut self, settings: LocalAiSettings) {
-        if self.saving == 0 {
+        if let Some(settings) = self.sync.event(settings, self.saving > 0) {
             self.store(settings);
         }
+    }
+
+    /// The number a read of the settings is asked with (see `loaded`).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read of the stored settings (the page opened, Refresh), asked for
+    /// when [`Self::heard`] was `asked`: an event heard since is newer and
+    /// stays; so do running saves.
+    pub fn loaded(&mut self, settings: LocalAiSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving > 0) {
+            self.store(settings);
+        }
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while saves ran, the last was refused and no event
+    /// came, `pages::settings_sync`).
+    pub fn read_again(&mut self) -> bool {
+        self.saving == 0 && self.sync.read_again()
     }
 
     fn save(&mut self, patch: Patch) -> Option<Save> {
@@ -184,6 +207,9 @@ impl LocalAiModel {
             return None;
         }
         self.error = None;
+        if self.saving == 0 {
+            self.sync.save_started();
+        }
         self.saving += 1;
         let mut next = self.settings.clone();
         patch.apply(&mut next);
@@ -217,17 +243,27 @@ impl LocalAiModel {
     }
 
     /// A save's answer: the stored settings, or the refusal, which puts the
-    /// old value back (and in its field) and says why.
+    /// old value back (and in its field) and says why. While later saves
+    /// still run, a stored answer is not shown (it predates them); the last
+    /// answer gives way to the last event heard while the saves ran, which
+    /// is never older (`pages::settings_sync`).
     pub fn saved(&mut self, save: &Save, answer: Result<LocalAiSettings, CommandError>) {
         self.saving = self.saving.saturating_sub(1);
-        match answer {
-            Ok(stored) => self.store(stored),
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 let mut next = self.settings.clone();
                 save.before.apply(&mut next);
                 self.store(next);
                 self.error = Some(error_text(&error));
+                None
             }
+        };
+        if self.saving > 0 {
+            return;
+        }
+        if let Some(settings) = self.sync.answered(stored) {
+            self.store(settings);
         }
     }
 

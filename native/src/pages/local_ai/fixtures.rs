@@ -137,7 +137,7 @@ pub struct FixtureLocalAi {
     /// While set, saves wait the same way (a slow database).
     saves_held: (Mutex<bool>, Condvar),
     calls: Mutex<Vec<String>>,
-    journal: Option<PathBuf>,
+    journal: Mutex<Option<PathBuf>>,
 }
 
 impl FixtureLocalAi {
@@ -150,7 +150,7 @@ impl FixtureLocalAi {
             held: (Mutex::new(false), Condvar::new()),
             saves_held: (Mutex::new(false), Condvar::new()),
             calls: Mutex::new(Vec::new()),
-            journal,
+            journal: Mutex::new(journal),
         }
     }
 
@@ -205,14 +205,19 @@ impl FixtureLocalAi {
         lock(&self.calls).clone()
     }
 
+    /// Writes `call` to the journal as one line in one write, under a lock:
+    /// calls from the settings thread and from Test connection's or a
+    /// transform's own thread never interleave in it.
     fn record(&self, call: String) {
         log::info!("Fixture local AI engine: {call}");
-        if let Some(path) = &self.journal {
+        let journal = lock(&self.journal);
+        if let Some(path) = journal.as_ref() {
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!(
                     "The fixture local AI engine could not write {}: {error}",

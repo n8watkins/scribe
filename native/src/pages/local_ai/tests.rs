@@ -54,10 +54,8 @@ fn every_patch_names_a_stored_setting() {
 fn hotkeys_are_written_as_todays() {
     assert_eq!(format_hotkey("Ctrl+Alt+R"), "Ctrl + Alt + R");
     assert_eq!(format_hotkey("Ctrl+Backquote"), "Ctrl + ~ (tilde)");
-    let model = LocalAiModel {
-        settings: LocalAiSettings::from_settings(&app_settings(true)),
-        ..LocalAiModel::default()
-    };
+    let mut model = LocalAiModel::default();
+    model.settings = LocalAiSettings::from_settings(&app_settings(true));
     assert_eq!(
         model.transform_line(),
         "Rewrite highlighted text in any app with Ctrl + Alt + R."
@@ -150,10 +148,8 @@ fn another_windows_change_moves_a_field_only_when_its_value_changed() {
 
 #[test]
 fn the_connection_card_says_todays_words() {
-    let mut model = LocalAiModel {
-        settings: LocalAiSettings::from_settings(&app_settings(true)),
-        ..LocalAiModel::default()
-    };
+    let mut model = LocalAiModel::default();
+    model.settings = LocalAiSettings::from_settings(&app_settings(true));
     assert_eq!(
         model.models_hint(),
         "Available models (set to \"gemma-3-4b-it\"):"
@@ -527,6 +523,248 @@ fn transform_selection_sends_the_trimmed_instruction_and_says_why_it_failed() {
 impl LocalAiController {
     fn instruction_typed(&self, text: &str) {
         self.edit_instruction(text);
+    }
+}
+
+#[test]
+fn a_refusal_with_a_known_code_says_todays_friendly_words() {
+    let mut model = LocalAiModel::default();
+    let save = model.flip(true).unwrap();
+    model.saved(
+        &save,
+        Err(CommandError::new(
+            "model_download_failed",
+            "raw engine words",
+        )),
+    );
+    assert_eq!(
+        model.error.as_deref(),
+        Some("Model download failed. Check your connection and retry the download.")
+    );
+}
+
+/// Another window saves while a read of this page is out: the read, older
+/// than the event, does not undo it.
+#[test]
+fn a_read_older_than_another_windows_save_is_not_shown() {
+    let mut model = LocalAiModel::default();
+    let asked = model.heard();
+    let mut elsewhere = model.settings.clone();
+    elsewhere.model = "from-another-window".into();
+    model.follow(elsewhere);
+    model.loaded(LocalAiSettings::default(), asked);
+    assert_eq!(model.settings.model, "from-another-window");
+    assert_eq!(model.model, "from-another-window", "the field too");
+    // A read asked after the event is shown.
+    let mut later = LocalAiSettings::default();
+    later.model = "read-later".into();
+    model.loaded(later, model.heard());
+    assert_eq!(model.model, "read-later");
+}
+
+/// Another window saves while this page's saves run: the answers, stored
+/// before that save, do not undo it, and the page's own changes stay shown
+/// until its last save is answered.
+#[test]
+fn a_save_answered_after_another_windows_save_shows_the_newer_settings() {
+    let mut model = LocalAiModel::default();
+    model.edit(Field::Model, "mine");
+    let first = model.leave(Field::Model).unwrap();
+    model.edit(Field::Prompt, "Shorter.");
+    let second = model.leave(Field::Prompt).unwrap();
+    let mut first_stored = LocalAiSettings::default();
+    first_stored.model = "mine".into();
+    // The engine announces this page's first save, then another window's.
+    model.follow(first_stored.clone());
+    let mut theirs = first_stored.clone();
+    theirs.prompt = "Shorter.".into();
+    theirs.endpoint = "http://localhost:11434/v1".into();
+    model.follow(theirs.clone());
+    assert_eq!(
+        model.prompt, "Shorter.",
+        "the page's own change still shows"
+    );
+    model.saved(&first, Ok(first_stored.clone()));
+    assert_eq!(model.prompt, "Shorter.", "an earlier answer is not shown");
+    assert_eq!(model.saving, 1);
+    // The second answer is older than the other window's save.
+    let mut second_stored = first_stored;
+    second_stored.prompt = "Shorter.".into();
+    model.saved(&second, Ok(second_stored));
+    assert_eq!(model.settings, theirs);
+    assert_eq!(model.endpoint, "http://localhost:11434/v1");
+}
+
+/// A read dropped while a save ran, then the save refused with no event:
+/// the page reads again rather than keep what it showed before.
+#[test]
+fn a_read_dropped_for_a_refused_save_is_made_again() {
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let page = LocalAiController::new(engine.clone());
+    // A first save is held, so the read and a second save queue behind it:
+    // the read then runs while the second save is out, and is dropped.
+    engine.hold_saves();
+    page.edit(Field::Model, "llama3");
+    page.leave(Field::Model);
+    until("the first save is heard", || {
+        count_calls(&engine, "patch") == 1
+    });
+    page.start();
+    // Refused by the engine: not an http(s) address while Local AI is on.
+    page.edit(Field::Endpoint, "localhost:1234");
+    page.leave(Field::Endpoint);
+    engine.release_saves();
+    page.wait_idle();
+    page.wait_idle();
+    assert_eq!(
+        count_calls(&engine, "settings"),
+        2,
+        "the read made again after the refusal"
+    );
+    let model = page.model();
+    assert_eq!(model.settings, engine.stored(), "what is stored");
+    assert_eq!(model.model, "llama3");
+    assert_eq!(model.endpoint, "http://127.0.0.1:1234/v1");
+}
+
+fn count_calls(engine: &FixtureLocalAi, prefix: &str) -> usize {
+    engine
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with(prefix))
+        .count()
+}
+
+/// The fixture with calls that panic once each, as an engine fault would.
+struct Panicking {
+    fixture: Arc<FixtureLocalAi>,
+    armed: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl Panicking {
+    fn new(calls: &[&'static str]) -> Self {
+        Self {
+            fixture: Arc::new(FixtureLocalAi::new(None)),
+            armed: std::sync::Mutex::new(calls.to_vec()),
+        }
+    }
+
+    fn maybe_panic(&self, call: &'static str) {
+        let mut armed = self.armed.lock().unwrap();
+        if let Some(at) = armed.iter().position(|c| *c == call) {
+            armed.remove(at);
+            drop(armed);
+            panic!("an invented fault in {call}");
+        }
+    }
+}
+
+impl LocalAiEngine for Panicking {
+    fn settings(&self) -> Result<LocalAiSettings, CommandError> {
+        self.maybe_panic("settings");
+        self.fixture.settings()
+    }
+    fn patch(&self, patch: &Patch) -> Result<LocalAiSettings, CommandError> {
+        self.maybe_panic("patch");
+        self.fixture.patch(patch)
+    }
+    fn status(&self, endpoint: &str) -> Probe {
+        self.maybe_panic("status");
+        self.fixture.status(endpoint)
+    }
+    fn transform(&self, instruction: &str) -> Result<String, CommandError> {
+        self.maybe_panic("transform");
+        self.fixture.transform(instruction)
+    }
+}
+
+/// A call that panics stops alone: the page says something went wrong and
+/// ends what it showed as running, and the jobs after it still run.
+#[test]
+fn a_panicking_call_never_leaves_the_page_waiting() {
+    let engine = Arc::new(Panicking::new(&[
+        "settings",
+        "patch",
+        "status",
+        "transform",
+    ]));
+    let page = LocalAiController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    assert_eq!(page.model().error.as_deref(), Some("Something went wrong."));
+    // Refresh reads them on the same thread.
+    page.retry();
+    page.wait_idle();
+    assert!(page.model().settings.enabled, "read");
+
+    page.flip(false);
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.saving, 0, "the save ended");
+    assert!(model.settings.enabled, "the flip put back");
+    // The next save runs on the same thread.
+    page.flip(false);
+    page.wait_idle();
+    assert!(
+        !engine.fixture.stored().enabled,
+        "the next save reached the engine"
+    );
+    page.flip(true);
+    page.wait_idle();
+
+    page.test();
+    page.wait_idle();
+    match page.model().test {
+        Test::Done(probe) => {
+            assert!(!probe.reachable);
+            assert_eq!(probe.error.as_deref(), Some("Something went wrong."));
+        }
+        other => panic!("Test connection still {other:?}"),
+    }
+
+    page.instruction_typed("Shorter");
+    page.transform();
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.transforming, "the transform ended");
+    assert_eq!(
+        model.transform_error.as_deref(),
+        Some("Something went wrong.")
+    );
+}
+
+/// Calls heard at once on two threads (a save on the settings thread, Test
+/// connection on its own) keep a journal line each.
+#[test]
+fn calls_heard_at_once_on_two_threads_keep_a_line_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local-ai-calls.txt");
+    let engine = Arc::new(FixtureLocalAi::new(Some(path.clone())));
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if i % 2 == 0 {
+                        let _ = engine.status("http://127.0.0.1:1234/v1");
+                    } else {
+                        let _ = engine.settings();
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 800);
+    for line in lines {
+        assert!(
+            line == "settings" || line == "status http://127.0.0.1:1234 (24 characters)",
+            "a line run together: {line:?}"
+        );
     }
 }
 

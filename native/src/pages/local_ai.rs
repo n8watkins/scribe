@@ -34,13 +34,14 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use scribe_core::{error::CommandError, events::CoreEvent};
 
-use engine::{LocalAiEngine, LocalAiSettings, Patch};
+use engine::{LocalAiEngine, LocalAiSettings, Patch, Probe};
 use model::{Field, LocalAiModel, More, Save, error_text};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -69,7 +70,11 @@ impl Kept {
             .name("local-ai".into())
             .spawn(move || {
                 for job in receive {
-                    job();
+                    // A job that panics stops alone; the saves after it
+                    // still run.
+                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        log::error!("A Local AI page job stopped unexpectedly");
+                    }
                 }
             });
         if let Err(error) = spawned {
@@ -116,6 +121,35 @@ impl WeakLocalAi {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs the engine call `call`, turning a panic into a refusal the page
+/// shows like any other ("Something went wrong."), so a save, a read or a
+/// transform never stays half done. The log names the call only: a panic's
+/// own words can quote an address or a server's answer.
+fn contained<R>(
+    what: &str,
+    call: impl FnOnce() -> Result<R, CommandError>,
+) -> Result<R, CommandError> {
+    catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+        log::error!("The Local AI page's {what} stopped unexpectedly");
+        Err(unexpected())
+    })
+}
+
+/// The refusal a panicking call becomes.
+fn unexpected() -> CommandError {
+    CommandError::new("unexpected_panic", crate::friendly_error::NOTHING_TO_SHOW)
+}
+
+/// Takes one off a count of running calls when dropped, so a call that
+/// panics is still counted out ([`LocalAiController::wait_idle`]).
+struct CountedOut(Arc<AtomicUsize>);
+
+impl Drop for CountedOut {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The log line of a refused save: the setting and the error's code only.
@@ -222,18 +256,18 @@ impl LocalAiController {
         let running = self.inner.aside.clone();
         running.fetch_add(1, Ordering::SeqCst);
         let start = move || {
-            let counted = running.clone();
+            let counted = CountedOut(running);
             let spawned = std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || {
+                    let _counted = counted;
                     let answer = call(engine.as_ref());
                     if let Some(inner) = weak.upgrade() {
                         then(&LocalAiController { inner }, answer);
                     }
-                    counted.fetch_sub(1, Ordering::SeqCst);
                 });
+            // A thread that could not start dropped its count with it.
             if let Err(error) = spawned {
-                running.fetch_sub(1, Ordering::SeqCst);
                 log::warn!("The Local AI page could not start {name}: {error}");
             }
         };
@@ -268,16 +302,22 @@ impl LocalAiController {
     /// The page opened, or Refresh: the stored settings.
     pub fn start(&self) {
         let left = lock(&self.inner.left).take();
+        let page = self.downgrade();
         self.act(
-            |engine| engine.settings(),
-            move |this, answer| {
+            move |engine| {
+                // The events heard when the read is made: one heard since
+                // is newer than the read (`pages::settings_sync`).
+                let heard = page.upgrade().map_or(0, |page| page.model().heard());
+                (heard, contained("settings read", || engine.settings()))
+            },
+            move |this, (heard, answer)| {
                 // A save refused after the last page closed shows on the
                 // error line, as a refused save does on an open page.
                 if let Some(message) = left {
                     this.change(|m| m.error = Some(message));
                 }
                 match answer {
-                    Ok(settings) => this.change(|m| m.follow(settings)),
+                    Ok(settings) => this.change(|m| m.loaded(settings, heard)),
                     Err(error) => {
                         log::warn!("Local AI could not read the settings ({})", error.code);
                         this.change(|m| m.error = Some(error_text(&error)));
@@ -298,7 +338,7 @@ impl LocalAiController {
         let left = self.inner.left.clone();
         self.act(
             move |engine| {
-                let answer = engine.patch(&patch);
+                let answer = contained("save", || engine.patch(&patch));
                 if let Err(error) = &answer {
                     let closed = page.upgrade().is_none();
                     log_refusal(&patch, error, closed);
@@ -308,7 +348,15 @@ impl LocalAiController {
                 }
                 answer
             },
-            move |this, answer| this.change(|m| m.saved(&save, answer)),
+            move |this, answer| {
+                let again = this.change(|m| {
+                    m.saved(&save, answer);
+                    m.read_again()
+                });
+                if again {
+                    this.start();
+                }
+            },
         );
     }
 
@@ -349,7 +397,17 @@ impl LocalAiController {
         self.aside(
             "local-ai-test",
             false,
-            move |engine| engine.status(&endpoint),
+            move |engine| {
+                catch_unwind(AssertUnwindSafe(|| engine.status(&endpoint))).unwrap_or_else(|_| {
+                    log::error!("The Local AI page's Test connection stopped unexpectedly");
+                    Probe {
+                        reachable: false,
+                        endpoint,
+                        models: Vec::new(),
+                        error: Some(crate::friendly_error::NOTHING_TO_SHOW.to_string()),
+                    }
+                })
+            },
             |this, probe| this.change(|m| m.tested(probe)),
         );
     }
@@ -373,7 +431,7 @@ impl LocalAiController {
             "local-ai-transform",
             true,
             move |engine| {
-                let answer = engine.transform(&instruction);
+                let answer = contained("transform", || engine.transform(&instruction));
                 if let Err(error) = &answer {
                     // The code only: the message can quote the server.
                     log::warn!("Transform selection failed ({})", error.code);
@@ -405,7 +463,7 @@ impl LocalAiController {
         let left = self.inner.left.clone();
         self.send(Box::new(move || {
             for patch in unsaved {
-                if let Err(error) = engine.patch(&patch) {
+                if let Err(error) = contained("save", || engine.patch(&patch)) {
                     log_refusal(&patch, &error, true);
                     *lock(&left) = Some(error_text(&error));
                 }
