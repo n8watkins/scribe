@@ -113,3 +113,33 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert!(page.model().settings.launch_at_startup);
 }
+
+#[test]
+fn a_save_still_queued_when_the_page_goes_reaches_the_engine() {
+    let engine = Arc::new(FixtureGeneral::new(None));
+    let page = GeneralController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    // The engine thread is held, so the save waits in the queue. The hold is
+    // sent as is (not through `run`, which skips a job when the page has gone
+    // before the thread reaches it), so it runs whenever the page goes.
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    page.send(Box::new(move || {
+        let _ = held.recv();
+    }));
+    page.flip(Switch::Developer, true);
+    assert!(page.model().settings.developer, "shown as done at once");
+    // The user leaves the page (or closes the window) before it ran.
+    drop(page);
+    go.send(()).unwrap();
+    let saved = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        engine.stored().developer
+    });
+    assert!(saved, "the save was skipped: {:?}", engine.calls());
+    assert!(
+        engine
+            .calls()
+            .contains(&"set developerSettingsEnabled=true".to_string())
+    );
+}

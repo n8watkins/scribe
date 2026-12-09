@@ -1547,9 +1547,11 @@ fn build_lines(notes: &[Note]) -> (ModelRc<NoteLine>, i32) {
 
 /// The card's state for Slint.
 pub fn panel_state(view: &PanelView) -> PanelState {
+    let (notes_model, notes_links) = lines(&view.notes);
     PanelState {
         status: view.status.as_str().into(),
-        notes: lines(&view.notes).0,
+        notes: notes_model,
+        notes_links,
         poll: view.poll.as_str().into(),
         action: match view.action {
             Action::None => UpdateAction::None,

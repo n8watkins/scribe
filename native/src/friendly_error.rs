@@ -266,7 +266,12 @@ mod tests {
 
     /// The `friendlyCommandErrorMessage` map of `backend.ts`, cut into
     /// `(code, text of that entry)` pieces.
-    fn typescript_entries() -> Vec<(String, String)> {
+    ///
+    /// Also returns the whisper program's path on Windows, read from the
+    /// `whisperCli` line above the map. A line of the map that is not an
+    /// entry key, a closing bracket or a deeper line of an entry fails the
+    /// test, so a quoted key or one with a dash cannot be skipped silently.
+    fn typescript_entries() -> (Vec<(String, String)>, String) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/backend.ts");
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
@@ -275,36 +280,52 @@ mod tests {
             .expect("backend.ts still has friendlyCommandErrorMessage");
         let body = &source[function..];
         let map_start = body.find("const messages").expect("the messages map");
+        // `const whisperCli =\n currentPlatform() === "windows" ? "<Windows>" : ...`
+        let before_map = &body[..map_start];
+        let cli = before_map
+            .find("const whisperCli")
+            .expect("backend.ts still builds whisperCli");
+        let question = before_map[cli..]
+            .find("? ")
+            .expect("whisperCli still picks its Windows path with `? `");
+        let whisper_cli = literal_after(before_map, cli + question);
+
         let map = &body[map_start..];
         let map_end = map.find("\n  };").expect("the messages map ends");
         let map = &map[..map_end];
 
         let mut entries: Vec<(String, String)> = Vec::new();
-        for line in map.lines() {
+        for line in map.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
             // An entry's key sits at four spaces; the Windows/macOS/Linux
             // lines inside one sit deeper.
-            let Some(rest) = line.strip_prefix("    ") else {
-                continue;
-            };
-            if rest.starts_with(' ') {
-                if let Some(last) = entries.last_mut() {
-                    last.1.push('\n');
-                    last.1.push_str(line);
-                }
+            let rest = line
+                .strip_prefix("    ")
+                .unwrap_or_else(|| panic!("cannot read this line of the messages map: {line}"));
+            if rest.starts_with(' ') || rest.starts_with('}') {
+                let last = entries
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("a continuation line before any entry: {line}"));
+                last.1.push('\n');
+                last.1.push_str(line);
                 continue;
             }
-            if let Some((key, after)) = rest.split_once(':')
-                && !key.is_empty()
-                && key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-            {
-                entries.push((key.to_string(), after.to_string()));
-            }
+            let (key, after) = rest
+                .split_once(':')
+                .unwrap_or_else(|| panic!("cannot read this line of the messages map: {line}"));
+            assert!(
+                !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "cannot read the key of this line of the messages map: {line}"
+            );
+            entries.push((key.to_string(), after.to_string()));
         }
-        entries
+        (entries, whisper_cli)
     }
 
     /// The text `backend.ts` shows on Windows for one entry.
-    fn windows_text(entry: &str) -> String {
+    fn windows_text(entry: &str, whisper_cli: &str) -> String {
         let text = if let Some(at) = entry.find("windows:") {
             literal_after(entry, at)
         } else if let Some(at) = entry.find("? ") {
@@ -313,12 +334,12 @@ mod tests {
         } else {
             literal_after(entry, 0)
         };
-        text.replace("${whisperCli}", "windows/whisper-cli.exe")
+        text.replace("${whisperCli}", whisper_cli)
     }
 
     #[test]
     fn the_table_matches_the_web_view_source() {
-        let entries = typescript_entries();
+        let (entries, whisper_cli) = typescript_entries();
         let ts_codes: Vec<&str> = entries.iter().map(|(code, _)| code.as_str()).collect();
         let rust_codes: Vec<&str> = FRIENDLY.iter().map(|(code, _)| *code).collect();
         assert_eq!(
@@ -329,7 +350,7 @@ mod tests {
             assert_eq!(code, ts_code);
             assert_eq!(
                 *text,
-                windows_text(entry),
+                windows_text(entry, &whisper_cli),
                 "the Windows text of {code} differs from backend.ts"
             );
         }
