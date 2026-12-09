@@ -80,9 +80,40 @@ $DV_HINT = "Resize the window to watch these update live. More developer diagnos
 $DV_ROWS = @("Content size (CSS px)", "Outer window (physical px)", "Load my production defaults")
 $DV_MORES = @($DV_ROWS | ForEach-Object { "More about $_" })
 
-# UI Automation's LiveSetting (.NET Framework 4.7.1 and later): 2 is
-# Assertive, read out at once.
-$DV_LIVE = [Windows.Automation.AutomationElement]::LiveSettingProperty
+# UI Automation's LiveSetting (UIA_LiveSettingPropertyId, 30135; AccessKit
+# gives it from Slint's `accessible-live-region`): 2 is Assertive, read out
+# at once. The managed client's schema predates it (reading it there gives
+# "Unsupported Property", run 48279137456), so it is read through UI
+# Automation's own COM interface: the element at a point, then the
+# property, with the element's name (30005) to show which one was read.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace DV {
+  [StructLayout(LayoutKind.Sequential)] public struct UiaPoint { public int X; public int Y; }
+  [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IUiaElement {
+    void SetFocus(); void GetRuntimeId(); void FindFirst(); void FindAll();
+    void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+    [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int propertyId);
+  }
+  [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IUia {
+    void CompareElements(); void CompareRuntimeIds(); void GetRootElement(); void ElementFromHandle();
+    IUiaElement ElementFromPoint(UiaPoint pt);
+  }
+  [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")] public class CUia { }
+  public static class Live {
+    // The name and the live setting of the element at a screen point.
+    public static object[] At(int x, int y) {
+      var uia = (IUia)new CUia();
+      var p = new UiaPoint(); p.X = x; p.Y = y;
+      var e = uia.ElementFromPoint(p);
+      return new object[] { e.GetCurrentPropertyValue(30005), e.GetCurrentPropertyValue(30135) };
+    }
+  }
+}
+"@
 
 Add-Type -Namespace DV -Name Hot -MemberDefinition @"
 [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -118,14 +149,21 @@ function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
 function Shows($h, [string]$text, [string]$what) { Wait-Shown $h { param($w) [bool](Has-Text $w $text) } $what }
 function Gone($h, [string]$text, [string]$what) { Wait-Shown $h { param($w) [bool](-not (Has-Text $w $text)) } $what }
 function Enabled($e) { [bool]($e -and $e.Current.IsEnabled) }
-# The live setting of the elements named the text (0 off, 1 polite, 2
-# assertive), the highest found, or -1 when none can be read.
+# The live setting (0 off, 1 polite, 2 assertive) of the notice showing
+# the text, read at a point in its own left padding (10 px, no child
+# there), with the name of the element found at that point; -1 and why
+# when it cannot be read.
 function Live($h, [string]$text) {
-  $best = -1
-  foreach ($e in (All-Els $h)) {
-    try { if ($e.Current.Name -eq $text) { $v = [int]$e.GetCurrentPropertyValue($DV_LIVE); if ($v -gt $best) { $best = $v } } } catch {}
-  }
-  $best
+  # The notice and its own label can both carry the text: the widest is the
+  # notice.
+  $all = @(Find-All $h "Text" | Where-Object { try { $_.Current.Name -eq $text } catch { $false } })
+  if ($all.Count -eq 0) { return [ordered]@{ value = -1; name = ""; why = "no element shows the text" } }
+  $r = @($all | ForEach-Object { Rect-Of $_ } | Sort-Object { $_.w } -Descending)[0]
+  $x = $r.x + 3; $y = $r.y + [int]($r.h / 2)
+  try {
+    $got = [DV.Live]::At($x, $y)
+    [ordered]@{ value = [int]$got[1]; name = "$($got[0])"; why = "" }
+  } catch { [ordered]@{ value = -1; name = ""; why = "$($_.Exception.Message) (at $x, $y)" } }
 }
 function Open-Page($h, [string]$name) {
   Click-El (Entry $h $name)
@@ -333,7 +371,7 @@ function Run-Proofs {
     Check-All "refused" "A refused load: its words in the error line, read out at once" ([ordered]@{
       "Tab and Enter asked the engine" = $asked
       "the line said '$DV_REFUSED'" = $said
-      "it is an assertive live region (UI Automation LiveSetting 2)" = @([bool]($live -eq 2), "LiveSetting read: $live")
+      "it is an assertive live region (UI Automation LiveSetting 2)" = @([bool]($live.value -eq 2 -and $live.name -eq $DV_REFUSED), "LiveSetting read: $($live.value), on the element named '$($live.name)'$(if ($live.why) { '; ' + $live.why })")
       "no success line" = $noSuccess
       "the button is on again" = $on
       "the next load cleared it" = @([bool]($again -and $cleared), "loaded again: $again, the line gone: $cleared")
