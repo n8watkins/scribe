@@ -136,6 +136,8 @@ Three lanes, then the owner's desktop check.
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
 That ends Phase 3.
 
+Status: the list of messages is `docs/WEBVIEW-MESSAGES.md` (pull request #266); the keyboard, screen-reader, High Contrast and end-to-end checks are being built on the branch `test/native-stage6`, and "Stage 6 results" below will hold what they found and the owner's checklist.
+
 ## The gates for Phase 4 and Phase 5
 
 **Phase 4, the switch, starts when both are true:**
