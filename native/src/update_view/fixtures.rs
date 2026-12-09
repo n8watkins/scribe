@@ -51,6 +51,18 @@ pub const NOTES: &str = "### Features\n\n\
 - A version that cannot start twice in a row is replaced by the next fixed one on its own.\n\
 - Copies installed from the MSI package link to the [release](https://github.com/n8watkins/scribe/releases) instead of installing over themselves.";
 
+/// Notes with every inline mark in a list: **bold**, `code` (one piece and
+/// one over two words), links (one word and two), a hyphen the line may
+/// break at, and a word wider than a whole line.
+pub const RICH_NOTES: &str = "### Features in `0.20`\n\n\
+- **Get beta versions** in General lets you try the next version early, and `Check now` asks at once.\n\
+- The card links to the [release page](https://github.com/n8watkins/scribe/releases) and to [GitHub](https://github.com/n8watkins/scribe).\n\
+- The setup's checksum 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 is checked before it runs.";
+
+/// One long paragraph with marks inside it, and text that must not be read
+/// as markup.
+pub const PARAGRAPH_NOTES: &str = "Dictation into a window that closes while you speak no longer loses the last sentence: **Scribe keeps what it heard** and pastes it into the window that takes its place, or copies it when there is none. Set `paste delay` in the settings file if your apps need more time, and see the [troubleshooting guide](https://github.com/n8watkins/scribe/blob/main/docs/README.md) for the built-in checks. Stars like 2 * 3 * 4, a **lone mark, an `unclosed tick, <b>tags</b> and [a link](http://example.com) stay as written.";
+
 /// The notes of a short release, one paragraph.
 pub const SHORT_NOTES: &str = "Security fixes and faster model loading.";
 
@@ -184,6 +196,16 @@ pub fn scenes() -> Vec<Scene> {
             "panel-available",
             Kind::Panel,
             model(offering(NEWER, Some(NOTES))),
+        ),
+        scene(
+            "panel-notes-rich",
+            Kind::Panel,
+            model(offering(NEWER, Some(RICH_NOTES))),
+        ),
+        scene(
+            "panel-notes-paragraph",
+            Kind::Panel,
+            model(offering(NEWER, Some(PARAGRAPH_NOTES))),
         ),
         scene(
             "panel-available-short",

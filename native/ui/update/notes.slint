@@ -1,69 +1,9 @@
-// Release notes (`ReleaseNotesBody` in `app/src/components/ReleaseNotes.tsx`,
-// `release-notes.css`) and the bordered box that holds them while an update
-// is on offer (`.update-notes`).
-//
-// Differences from today, listed in `docs/PARITY.md`: **bold**, `code` and
-// links inside a line are shown as plain text (a Slint text has one style;
-// today's inline pieces would need one text per word), and a heading arrives
-// already in capitals (`text-transform: uppercase`), which Slint has no
-// property for.
+// The bordered box that holds the release notes while an update is on offer
+// (`.update-notes` in `app/src/components/release-notes.css`); the notes
+// themselves are `flow.slint`'s.
 import { Theme, FocusRing, Pressable, ScrollArea } from "../kit/kit.slint";
-import { NoteKind, NoteLine } from "types.slint";
-import { WrapText } from "text.slint";
-
-// `.release-notes`: blocks 8 px apart, a list's items 4 px apart, 13 px at
-// 1.5 lines; a heading is 12 px at 600 in capitals with 4 px more above it.
-export component ReleaseNotes {
-    in property <[NoteLine]> lines;
-    property <length> text-size: Theme.text-body;
-    preferred-height: layout.preferred-height;
-    min-height: layout.min-height;
-
-    layout := VerticalLayout {
-        spacing: 0px;
-        for line[i] in root.lines: VerticalLayout {
-            padding-top: i == 0 ? 0px
-                : line.kind == NoteKind.bullet && root.lines[i - 1].kind == NoteKind.bullet ? 4px
-                : line.kind == NoteKind.heading ? 12px
-                : 8px;
-            if line.kind == NoteKind.heading: WrapText {
-                text: line.text;
-                font-size: 12px;
-                font-weight: 600;
-                line-height: 1.5;
-                color: Theme.p.text-muted;
-            }
-            if line.kind == NoteKind.paragraph: WrapText {
-                text: line.text;
-                font-size: root.text-size;
-                line-height: 1.5;
-                color: Theme.p.text-secondary;
-            }
-            // The list's own padding (`padding-left: 18px`), with the disc
-            // in it in front of the first line.
-            if line.kind == NoteKind.bullet: HorizontalLayout {
-                spacing: 0px;
-                Rectangle {
-                    width: 18px;
-                    Rectangle {
-                        x: 6.5px;
-                        y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
-                        width: 5px;
-                        height: 5px;
-                        border-radius: 2.5px;
-                        background: Theme.p.text-secondary;
-                    }
-                }
-                WrapText {
-                    text: line.text;
-                    font-size: root.text-size;
-                    line-height: 1.5;
-                    color: Theme.p.text-secondary;
-                }
-            }
-        }
-    }
-}
+import { NoteLine } from "types.slint";
+import { ReleaseNotes } from "flow.slint";
 
 // `.update-notes`: a bordered, rounded box (10 px) on the sunken surface,
 // 12 x 14 px of padding, at most `limit` tall (180 px), the rest
@@ -75,9 +15,9 @@ export component NotesBox {
     in property <length> limit: 180px;
     in property <string> label: "Release notes";
     property <length> inner: notes.preferred-height + 24px;
-    property <bool> scrolls: root.inner + 2px > root.limit;
+    property <bool> scrolls: root.inner + 2 * Theme.hairline > root.limit;
     property <length> step: 40px;
-    min-height: min(root.inner + 2px, root.limit);
+    min-height: min(root.inner + 2 * Theme.hairline, root.limit);
     preferred-height: self.min-height;
     max-height: self.min-height;
     accessible-role: groupbox;
@@ -92,7 +32,7 @@ export component NotesBox {
     }
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: 10px;
         border-color: Theme.p.border;
         background: Theme.p.surface-sunken;
@@ -134,10 +74,10 @@ export component NotesBox {
         }
     }
     area := ScrollArea {
-        x: 1px;
-        y: 1px;
-        width: root.width - 2px;
-        height: root.height - 2px;
+        x: Theme.hairline;
+        y: Theme.hairline;
+        width: root.width - 2 * Theme.hairline;
+        height: root.height - 2 * Theme.hairline;
         content-height: root.inner;
         notes := ReleaseNotes {
             x: 14px;
@@ -146,6 +86,17 @@ export component NotesBox {
             // All of its height, so the lines are never squeezed to fit the
             // visible part.
             height: self.preferred-height;
+            // A link took the focus: scrolled into view, with the room its
+            // focus ring needs.
+            reveal(y, height) => {
+                let top = area.absolute-position.y + 2px;
+                let bottom = area.absolute-position.y + area.visible-height - 2px;
+                if y < top {
+                    area.scroll-y = min(area.scroll-y + (top - y), 0px);
+                } else if y + height > bottom {
+                    area.scroll-y = max(area.scroll-y - (y + height - bottom), -(area.content-height - area.visible-height));
+                }
+            }
             lines: root.lines;
         }
     }
