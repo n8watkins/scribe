@@ -103,7 +103,7 @@ import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
-import { SCENES as MODELS_SCENES, THEMES as MODELS_THEMES, engineStatus, stage as stageModels } from "./models-scenes.mjs";
+import { SCENES as MODELS_SCENES, THEMES as MODELS_THEMES, GEOMETRY_SCENES as MODELS_GEOMETRY_SCENES, engineStatus, stage as stageModels, geometry as modelsGeometryOf } from "./models-scenes.mjs";
 import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
@@ -424,20 +424,24 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
-// With --models, the Models and language page in each scene the native
-// golden pictures show (native/tests/models_pictures.rs), in Midnight and
-// Daylight, each at its own window size:
+// With --models, the Models and language page in each scene of
+// models-scenes.mjs, in Midnight and Daylight, at the window's size (the
+// narrow scene at its own):
 //
 //   <out>/models/<scene>-<theme>.png   default, catalog (open), delete (its
 //                                      dialog), suggestion (Base English in
-//                                      use), compact (960 x 660), narrow
-//                                      (860 x 660).
+//                                      use), narrow (860 x 660);
+//   <out>/models/geometry.json         where the page's parts are, in CSS
+//                                      pixels, for the default and catalog
+//                                      scenes.
+// Passed at every scale, 125 percent beside --only-history (today-baseline.ps1).
 await capturePage("models", MODELS, captureModels);
 
 async function captureModels(dir) {
+  const modelsGeometry = {};
   try {
     for (const { scene, size, model } of MODELS_SCENES) {
-      const [width, height] = size;
+      const [width, height] = size ?? [WIDTH, HEIGHT];
       for (const theme of MODELS_THEMES) {
         await reload({
           theme,
@@ -453,9 +457,13 @@ async function captureModels(dir) {
         await stageModels(page, scene, width, height);
         await checkDrawn(width, height);
         await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+        if (theme === "midnight" && MODELS_GEOMETRY_SCENES.includes(scene)) {
+          modelsGeometry[scene] = await modelsGeometryOf(page);
+        }
         console.log(`today's Models and language, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
       }
     }
+    writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(modelsGeometry, null, 2));
   } finally {
     // The window's own size again, for whatever runs after.
     await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);

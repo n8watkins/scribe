@@ -18,6 +18,20 @@ use scribe_core::{
 };
 
 use super::engine::{Change, ModelsSettings};
+use crate::friendly_error::friendly_message;
+use crate::pages::settings_sync::SettingsSync;
+
+/// What follows a save's answer ([`ModelsModel::saved`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// A dismissal of the suggestion that waited for the save, to save next.
+    pub next: Option<Save>,
+    /// The selected model changed: the list is read again.
+    pub moved: bool,
+    /// A read of the settings was dropped while the save ran and must be
+    /// made again.
+    pub read_again: bool,
+}
 
 /// The catalog's "Show" filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,39 +61,6 @@ impl Filter {
 pub struct Save {
     pub change: Change,
     pub before: ModelsSettings,
-}
-
-/// Today's `commandErrorMessage` for the codes this page meets: the friendly
-/// text where today's has one (`friendlyCommandErrorMessage` in
-/// `app/src/backend.ts`, its Windows words), else the message, else the
-/// code.
-pub fn error_text(error: &CommandError) -> String {
-    let friendly = match error.code.as_str() {
-        "whisper_model_missing" => Some(
-            "The selected speech model is missing. Re-download the model or choose another downloaded model.",
-        ),
-        "model_download_failed" => {
-            Some("Model download failed. Check your connection and retry the download.")
-        }
-        "model_checksum_mismatch" => {
-            Some("The downloaded model failed verification. Delete it and retry the download.")
-        }
-        "model_download_in_progress" => {
-            Some("That model is already downloading. Wait for it to finish or cancel it first.")
-        }
-        "app_database_error" => Some(
-            "Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder.",
-        ),
-        "app_data_dir_unavailable" => Some(
-            "Scribe could not locate its app data folder. Check Windows profile permissions and restart.",
-        ),
-        _ => None,
-    };
-    match friendly {
-        Some(text) => text.to_string(),
-        None if !error.message.is_empty() => error.message.clone(),
-        None => error.code.clone(),
-    }
 }
 
 /// The download stopped because the user cancelled it: no error to show.
@@ -512,6 +493,9 @@ pub struct ModelsModel {
     pub gpu: Gpu,
     /// A dictation is recording, stopping or transcribing.
     pub dictating: bool,
+    /// The settings events heard, against stale reads and save answers
+    /// (`pages::settings_sync`).
+    sync: SettingsSync<ModelsSettings>,
 }
 
 impl Default for ModelsModel {
@@ -535,6 +519,7 @@ impl Default for ModelsModel {
                 probe: None,
             },
             dictating: false,
+            sync: SettingsSync::default(),
         }
     }
 }
@@ -590,7 +575,7 @@ impl ModelsModel {
                     }
                 }
             }
-            Err(error) => self.error = Some(error_text(&error)),
+            Err(error) => self.error = Some(friendly_message(&error)),
         }
     }
 
@@ -612,7 +597,7 @@ impl ModelsModel {
         if let Err(error) = &answer
             && !is_cancelled(error)
         {
-            self.error = Some(error_text(error));
+            self.error = Some(friendly_message(error));
         }
         if self.busy.as_deref() == Some(id) {
             self.busy = None;
@@ -647,17 +632,45 @@ impl ModelsModel {
 
     // ---- settings ----
 
-    /// The stored settings, from the engine or another window. Returns true
-    /// when the selected model changed (the list is read again, as today's
-    /// effect on `settings.selectedModelId`).
-    pub fn follow(&mut self, settings: ModelsSettings) -> bool {
-        if self.saving {
-            // A running save's answer decides.
-            return false;
-        }
+    /// Shows `settings`. Returns true when the selected model changed (the
+    /// list is read again, as today's effect on `settings.selectedModelId`).
+    fn show_settings(&mut self, settings: ModelsSettings) -> bool {
         let moved = settings.selected_model_id != self.settings.selected_model_id;
         self.settings = settings;
         moved
+    }
+
+    /// The engine announced the stored settings (a save of this page, the
+    /// tray, another window). While a save runs it is kept for the save's
+    /// answer (`pages::settings_sync`). Returns true when the selected
+    /// model changed.
+    pub fn follow(&mut self, settings: ModelsSettings) -> bool {
+        match self.sync.event(settings, self.saving) {
+            Some(settings) => self.show_settings(settings),
+            None => false,
+        }
+    }
+
+    /// The number a read of the settings is asked with (see [`Self::loaded`]).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read of the stored settings (the page opened), asked for when
+    /// [`Self::heard`] was `asked`: an event heard since is newer and stays,
+    /// and so does a running save. Returns true when the selected model
+    /// changed.
+    pub fn loaded(&mut self, settings: ModelsSettings, asked: u64) -> bool {
+        match self.sync.read(settings, asked, self.saving) {
+            Some(settings) => self.show_settings(settings),
+            None => false,
+        }
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while it ran, it was refused and no event came).
+    pub fn read_again(&mut self) -> bool {
+        !self.saving && self.sync.read_again()
     }
 
     /// A control changed a setting: shown at once, saved after. `None` while
@@ -677,30 +690,38 @@ impl ModelsModel {
         }
         let before = std::mem::replace(&mut self.settings, next);
         self.saving = true;
+        self.sync.save_started();
         self.save_error = None;
         Some(Save { change, before })
     }
 
     /// A save's answer: the stored settings, or the change rolled back and
-    /// the reason shown. Returns the dismissal that waited for it, to save
-    /// next.
-    pub fn saved(
-        &mut self,
-        save: Save,
-        answer: Result<ModelsSettings, CommandError>,
-    ) -> Option<Save> {
+    /// the reason shown. The last settings event heard while it ran is shown
+    /// in place of the answer, as it is never older (`pages::settings_sync`).
+    pub fn saved(&mut self, save: Save, answer: Result<ModelsSettings, CommandError>) -> Saved {
         self.saving = false;
-        match answer {
-            Ok(stored) => self.settings = stored,
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 self.settings = save.before;
-                self.save_error = Some(error_text(&error));
+                self.save_error = Some(friendly_message(&error));
+                None
             }
+        };
+        let moved = match self.sync.answered(stored) {
+            Some(settings) => self.show_settings(settings),
+            None => false,
+        };
+        let next = if std::mem::take(&mut self.dismiss_waits) {
+            self.change(Change::DismissSuggestion)
+        } else {
+            None
+        };
+        Saved {
+            next,
+            moved,
+            read_again: self.read_again(),
         }
-        if std::mem::take(&mut self.dismiss_waits) {
-            return self.change(Change::DismissSuggestion);
-        }
-        None
     }
 
     // ---- what is drawn ----

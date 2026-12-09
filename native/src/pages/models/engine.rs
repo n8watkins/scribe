@@ -210,7 +210,7 @@ impl ModelsEngine for CoreModels {
     }
 
     fn probe_gpu(&self) -> GpuProbe {
-        gpu::probe_now(&self.0)
+        gpu::probe_app(&self.0)
     }
 
     /// Through the host, which opens only `https` links

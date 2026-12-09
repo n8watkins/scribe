@@ -34,13 +34,38 @@ use std::time::Duration;
 
 use scribe_core::{app_state::AppStatus, error::CommandError, events::CoreEvent};
 
+use crate::friendly_error::friendly_message;
 use engine::{Change, ModelsEngine, ModelsSettings};
-use model::{Filter, ModelsModel, Save, error_text};
+use model::{Filter, ModelsModel, Save};
 
 /// Logs a failed engine command by its name and error code. Never the
 /// error's message: a model command's can carry the models folder's path.
 fn log_failed(command: &str, error: &CommandError) {
     log::warn!("Models and language: {command} failed ({})", error.code);
+}
+
+/// Runs `job`; a panic in it is logged and stops only that job, so the
+/// page's thread goes on with the next one and a command's own thread
+/// still lets the page know it ended.
+fn contained<R>(what: &str, job: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(result) => Some(result),
+        Err(_) => {
+            log::error!("A Models and language page job ({what}) panicked; the page goes on");
+            None
+        }
+    }
+}
+
+/// An engine call, with a panic in it turned into a refusal, so the page
+/// shows that it ended (a row stops waiting, a save rolls back).
+fn call<T>(what: &str, job: impl FnOnce() -> Result<T, CommandError>) -> Result<T, CommandError> {
+    contained(what, job).unwrap_or_else(|| {
+        Err(CommandError::new(
+            "internal_error",
+            crate::friendly_error::NOTHING_TO_SHOW,
+        ))
+    })
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -90,16 +115,14 @@ impl ModelsController {
             .name("models".into())
             .spawn(move || {
                 for job in receive {
-                    job();
+                    contained("a queued job", job);
                 }
             });
         if let Err(error) = spawned {
             log::warn!("The Models and language page's thread could not start: {error}");
         }
-        let model = ModelsModel {
-            dictating,
-            ..ModelsModel::default()
-        };
+        let mut model = ModelsModel::default();
+        model.dictating = dictating;
         Self {
             inner: Arc::new(Inner {
                 engine,
@@ -160,10 +183,12 @@ impl ModelsController {
         let spawned = std::thread::Builder::new()
             .name(format!("models-{name}"))
             .spawn(move || {
-                let show = job(engine.as_ref());
-                if let Some(inner) = weak.upgrade() {
-                    show(&ModelsController { inner });
-                }
+                contained("a command's thread", move || {
+                    let show = job(engine.as_ref());
+                    if let Some(inner) = weak.upgrade() {
+                        show(&ModelsController { inner });
+                    }
+                });
             });
         if let Err(error) = spawned {
             log::warn!("The Models and language page could not start its {name} thread: {error}");
@@ -185,21 +210,10 @@ impl ModelsController {
     /// The page opened: the settings, the models, the speech engine's
     /// status, and the GPU probe (which runs on its own thread).
     pub fn start(&self) {
-        self.run(|engine| {
-            let settings = engine.settings();
-            Box::new(move |this| match settings {
-                Ok(settings) => {
-                    this.change_model(|m| m.follow(settings));
-                }
-                Err(error) => {
-                    log_failed("get_settings", &error);
-                    this.change_model(|m| m.save_error = Some(error_text(&error)));
-                }
-            })
-        });
+        self.read_settings();
         self.refresh();
         self.run(|engine| {
-            let status = engine.engine_status();
+            let status = call("get_engine_status", || engine.engine_status());
             Box::new(move |this| {
                 // An event may have come first; it is newer.
                 if let Ok(status) = status {
@@ -214,11 +228,32 @@ impl ModelsController {
         self.probe_gpu();
     }
 
+    /// The stored settings are read. An event heard since the read was
+    /// asked for is newer, and a running save's answer comes next
+    /// (`pages::settings_sync`).
+    fn read_settings(&self) {
+        let asked = lock(&self.inner.model).heard();
+        self.run(move |engine| {
+            let settings = call("get_settings", || engine.settings());
+            Box::new(move |this| match settings {
+                Ok(settings) => {
+                    if this.change_model(|m| m.loaded(settings, asked)) {
+                        this.refresh();
+                    }
+                }
+                Err(error) => {
+                    log_failed("get_settings", &error);
+                    this.change_model(|m| m.save_error = Some(friendly_message(&error)));
+                }
+            })
+        });
+    }
+
     /// The models are read again (`loadModels`; the Refresh buttons).
     pub fn refresh(&self) {
         self.change_model(ModelsModel::loading);
         self.run(|engine| {
-            let answer = engine.models();
+            let answer = call("list_models", || engine.models());
             if let Err(error) = &answer {
                 log_failed("list_models", error);
             }
@@ -229,11 +264,12 @@ impl ModelsController {
     fn probe_gpu(&self) {
         self.change_model(|m| m.gpu.probing = true);
         self.spawn("gpu", |engine| {
-            let probe = engine.probe_gpu();
+            // A probe that panicked shows as not probed.
+            let probe = contained("probe_gpu_devices", || engine.probe_gpu());
             Box::new(move |this| {
                 this.change_model(|m| {
                     m.gpu.probing = false;
-                    m.gpu.probe = Some(probe);
+                    m.gpu.probe = probe;
                 })
             })
         });
@@ -251,7 +287,7 @@ impl ModelsController {
         let id = id.to_string();
         let what = name.to_string();
         self.spawn(name, move |engine| {
-            let answer = action(engine);
+            let answer = call(&what, || action(engine));
             if let Err(error) = &answer
                 && !model::is_cancelled(error)
             {
@@ -259,7 +295,7 @@ impl ModelsController {
             }
             // The list is read again whatever the answer, so a download
             // that failed or was cancelled shows its row as it now is.
-            let models = engine.models();
+            let models = call("list_models", || engine.models());
             Box::new(move |this| {
                 this.change_model(|m| {
                     m.ended(&id, answer);
@@ -317,15 +353,17 @@ impl ModelsController {
         let spawned = std::thread::Builder::new()
             .name("models-delete".into())
             .spawn(move || {
-                let answer = engine.delete(&model).map(|_| ());
+                let answer = call("delete_model", || engine.delete(&model).map(|_| ()));
                 if let Err(error) = &answer {
                     log_failed("delete_model", error);
                 }
-                let models = engine.models();
+                let models = call("list_models", || engine.models());
                 if let Some(inner) = weak.upgrade() {
-                    ModelsController { inner }.change_model(|m| {
-                        m.ended(&model, answer);
-                        m.listed(models);
+                    contained("showing a delete", || {
+                        ModelsController { inner }.change_model(|m| {
+                            m.ended(&model, answer);
+                            m.listed(models);
+                        })
                     });
                 }
                 done();
@@ -368,11 +406,11 @@ impl ModelsController {
     /// "Open models folder": the file manager starts on a thread of its own.
     pub fn open_folder(&self) {
         self.spawn("folder", |engine| {
-            let answer = engine.open_folder();
+            let answer = call("open_models_folder", || engine.open_folder());
             Box::new(move |this| {
                 if let Err(error) = answer {
                     log_failed("open_models_folder", &error);
-                    this.change_model(|m| m.error = Some(error_text(&error)));
+                    this.change_model(|m| m.error = Some(friendly_message(&error)));
                 }
             })
         });
@@ -389,7 +427,7 @@ impl ModelsController {
             return;
         };
         self.spawn("link", move |engine| {
-            if let Err(error) = engine.open_link(url) {
+            if let Err(error) = call("open_link", || engine.open_link(url)) {
                 log_failed("open_link", &error);
             }
             Box::new(|_| ())
@@ -417,17 +455,22 @@ impl ModelsController {
 
     fn save(&self, save: Save) {
         self.run(move |engine| {
-            let answer = engine.change(&save.change);
+            let what = format!("patch_settings ({})", save.change.describe());
+            let answer = call(&what, || engine.change(&save.change));
             if let Err(error) = &answer {
-                log_failed(
-                    &format!("patch_settings ({})", save.change.describe()),
-                    error,
-                );
+                log_failed(&what, error);
             }
             Box::new(move |this| {
+                let saved = this.change_model(|m| m.saved(save, answer));
                 // A dismissal that waited for this save runs next.
-                if let Some(next) = this.change_model(|m| m.saved(save, answer)) {
+                if let Some(next) = saved.next {
                     this.save(next);
+                }
+                if saved.read_again {
+                    this.read_settings();
+                }
+                if saved.moved {
+                    this.refresh();
                 }
             })
         });

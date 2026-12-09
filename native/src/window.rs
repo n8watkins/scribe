@@ -62,11 +62,6 @@ use crate::pages::{
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
-    models::{
-        ModelsController, WeakModels,
-        engine::{CoreModels, ModelsEngine},
-        fixtures::FixtureModels,
-    },
     hotkeys::{
         HotkeysController, WeakHotkeys,
         engine::{CoreHotkeys, HotkeysEngine},
@@ -74,6 +69,11 @@ use crate::pages::{
     },
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
+    },
+    models::{
+        ModelsController, WeakModels,
+        engine::{CoreModels, ModelsEngine},
+        fixtures::FixtureModels,
     },
     transcribe::{
         TranscribeController,
@@ -494,10 +494,11 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
-    /// The same three for the Models and language page (`pages::models`).
+    /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
     models_events: Arc<Mutex<Option<WeakModels>>>,
     models_source: RefCell<Option<Arc<dyn ModelsEngine>>>,
+    models_fixture: RefCell<Option<Arc<FixtureModels>>>,
     /// The Transcribe a file page's controller, made when the page first
     /// opens and kept while the shell runs (a transcription outlives the
     /// page and the window), whether the page is drawn now, an engine a
@@ -603,6 +604,7 @@ impl MainWindow {
             models: RefCell::new(None),
             models_events: Arc::default(),
             models_source: RefCell::new(None),
+            models_fixture: RefCell::new(None),
             transcribe: RefCell::new(None),
             transcribe_shown: Cell::new(false),
             transcribe_source: RefCell::new(None),
@@ -1348,16 +1350,28 @@ impl Inner {
         if let Some(engine) = self.models_source.borrow().clone() {
             return Some(engine);
         }
-        if let Some(requests) = &self.requests {
-            let state = self.state.clone();
-            let fixture: Arc<dyn ModelsEngine> = Arc::new(
-                FixtureModels::new(Some(requests.with_file_name(MODELS_CALLS_FILE)))
-                    .with_emit(move |event| state.apply(event)),
-            );
-            *self.models_source.borrow_mut() = Some(fixture.clone());
+        if let Some(fixture) = self.models_fixture() {
             return Some(fixture);
         }
         Some(Arc::new(CoreModels(self.core()?)))
+    }
+
+    /// A proof run's Models and language fixture, made once (by the page's
+    /// first opening or the first `models-*` request) and kept.
+    fn models_fixture(&self) -> Option<Arc<FixtureModels>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.models_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let state = self.state.clone();
+                    Arc::new(
+                        FixtureModels::new(Some(requests.with_file_name(MODELS_CALLS_FILE)))
+                            .with_emit(move |event| state.apply(event)),
+                    )
+                })
+                .clone(),
+        )
     }
 
     /// What the Hotkeys page runs on: a test's engine, a proof run's
@@ -2693,6 +2707,41 @@ impl Inner {
                         }),
                     );
                 }
+                // The Models and language page's fixture
+                // (`pages::models::fixtures`): a scene and the model in use
+                // (`none` for none), read when the page next opens; the next
+                // call of a command refused with a message; a call held or
+                // let go (`models-hold download tiny.en`); `models-idle`
+                // answers "idle" once the open page's own thread has run
+                // every job asked of it before.
+                ("models-scene", [scene, selected]) => match self.models_fixture() {
+                    Some(fixture) => {
+                        fixture.set_scene(scene, Some(*selected).filter(|s| *s != "none"))
+                    }
+                    None => log::warn!("Proof run: no Models and language fixture"),
+                },
+                ("models-fail", [command, message @ ..]) if !message.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.fail_next(command, &message.join(" "));
+                    }
+                }
+                ("models-hold", name) if !name.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.hold(&name.join(" "));
+                    }
+                }
+                ("models-release", name) if !name.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.release(&name.join(" "));
+                    }
+                }
+                ("models-idle", []) => match self.models.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
+                    None => log::warn!("Proof run: the Models and language page is not open"),
+                },
                 // The Microphone page's fixtures.
                 (verb, words) if verb.starts_with("microphone") => {
                     if self.microphone_fixture.borrow().is_none() {

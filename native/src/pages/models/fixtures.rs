@@ -385,7 +385,7 @@ impl FixtureModels {
     }
 
     /// Calls named `name` wait until [`Self::release`]: a command (`select`,
-    /// `delete`, `open-folder`, `probe`, `models`), or `download <id>` for
+    /// `delete`, `open-folder`, `probe`, `models`, `settings`, `set`), or `download <id>` for
     /// each step of that download.
     pub fn hold(&self, name: &str) {
         self.gates.hold(name);
@@ -452,14 +452,20 @@ impl FixtureModels {
     }
 
     /// Writes down `call` of a command that cannot fail (the GPU probe).
+    /// Calls come from several threads at once (a download, the probe, a
+    /// list): each is written whole, as one `write_all`, under the calls'
+    /// lock, so two never run together on one line (native/README.md,
+    /// lesson 28) and the journal keeps the order of [`Self::calls`].
     fn note(&self, call: String) {
         log::info!("Fixture models engine: {call}");
+        let mut calls = lock(&self.calls);
         if let Some(path) = &self.journal {
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!(
                     "The fixture models engine could not write {}: {error}",
@@ -467,7 +473,7 @@ impl FixtureModels {
                 );
             }
         }
-        lock(&self.calls).push(call);
+        calls.push(call);
     }
 
     fn info(&self, id: &str) -> Result<ModelInfo, CommandError> {
@@ -577,6 +583,7 @@ impl FixtureModels {
 
 impl ModelsEngine for FixtureModels {
     fn settings(&self) -> Result<ModelsSettings, CommandError> {
+        self.gates.pass("settings");
         self.record("settings".into())?;
         Ok(self.stored())
     }

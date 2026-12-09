@@ -1,6 +1,7 @@
-// Today's Models and language page in the states the native golden pictures
-// show (native/tests/models_pictures.rs), for the capture of today's real
-// app (frame-capture.mjs --models).
+// Today's Models and language page in the states the native proof pictures
+// (native/scripts/models.ps1 -Look) and the golden pictures show
+// (native/tests/models_pictures.rs), for the capture of today's real app
+// (frame-capture.mjs --models).
 //
 // The mock's engine status is the native fixture's (`engine_status` in
 // native/src/pages/models/fixtures.rs): Small English Q5_1 loaded and kept
@@ -23,17 +24,21 @@ export function engineStatus(modelId) {
   };
 }
 
-// The scenes, the window size each is drawn at, and the model in use.
+// The scenes and the model in use. Each is drawn at the capture's own
+// window size (1120 x 760 at 100 and 125 percent, 960 x 660 at 150, the
+// Compact size), except `narrow`, at its `size` (860 x 660: one column).
 export const SCENES = [
-  { scene: "default", size: [1120, 760], model: "small.en-q5_1" },
-  { scene: "catalog", size: [1120, 760], model: "small.en-q5_1" },
-  { scene: "delete", size: [1120, 760], model: "small.en-q5_1" },
-  { scene: "suggestion", size: [1120, 760], model: "base.en" },
-  { scene: "compact", size: [960, 660], model: "small.en-q5_1" },
-  { scene: "narrow", size: [860, 660], model: "small.en-q5_1" },
+  { scene: "default", model: "small.en-q5_1" },
+  { scene: "catalog", model: "small.en-q5_1" },
+  { scene: "delete", model: "small.en-q5_1" },
+  { scene: "suggestion", model: "base.en" },
+  { scene: "narrow", model: "small.en-q5_1", size: [860, 660] },
 ];
 
 export const THEMES = ["midnight", "daylight"];
+
+// The scenes whose boxes the Windows look compares (`geometry` below).
+export const GEOMETRY_SCENES = ["default", "catalog"];
 
 // Opens Models and language on `page` (already loaded with the scenario)
 // and stages `scene`; leaves nothing hovered and no focus ring.
@@ -42,7 +47,7 @@ export async function stage(page, scene, width, height) {
   await page.locator(".accordion-toggle").first().waitFor({ timeout: 15000 });
   // The GPU probe answers: "Detected: ...".
   await page.getByText("Detected:").first().waitFor({ timeout: 15000 });
-  if (scene === "catalog" || scene === "compact" || scene === "delete") {
+  if (scene === "catalog" || scene === "delete") {
     await page.locator(".accordion-toggle").first().click();
     await page.locator(".model-row").first().waitFor({ timeout: 15000 });
   }
@@ -56,4 +61,50 @@ export async function stage(page, scene, width, height) {
     await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
   }
   await page.waitForTimeout(900);
+}
+
+// Where the page's parts are, in CSS pixels: the four cards, the Models
+// card's two buttons and two summary tiles, the catalog's toggle, the
+// setting rows by their label, and the catalog's rows by the model's name.
+export async function geometry(page) {
+  return page.evaluate(() => {
+    const box = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
+    };
+    const cards = [...document.querySelectorAll("main article.panel-card")];
+    // Each card is named by its `data-setting` (its title).
+    const titled = (title) => cards.find((c) => c.dataset.setting === title) ?? null;
+    const models = titled("Models");
+    const button = (root, name) =>
+      root ? [...root.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === name) ?? null : null;
+    const rows = {};
+    for (const row of document.querySelectorAll("main .settings-row")) {
+      const label = row.dataset.setting;
+      if (label && !(label in rows)) rows[label] = box(row);
+    }
+    return {
+      cards: {
+        models: box(models),
+        catalog: box(cards.find((c) => c.querySelector(".accordion-toggle")) ?? null),
+        language: box(titled("Language")),
+        gpu: box(titled("GPU acceleration")),
+      },
+      refresh: box(button(models, "Refresh")),
+      openFolder: box(button(models, "Open models folder")),
+      tiles: [...(models?.querySelectorAll(".models-summary-item") ?? [])].map(box),
+      toggle: box(document.querySelector("main .accordion-toggle")),
+      // The catalog's own scrolling box: a row outside it is out of view.
+      scroll: box(document.querySelector("main .model-scroll")),
+      rows,
+      languageSelect: box(document.querySelector('main .settings-row[data-setting="Language"] select')),
+      gpuSelect: box(document.querySelector("main .control-grid.single select")),
+      modelRows: [...document.querySelectorAll("main .model-row")].map((row) => ({
+        // The name is the first text in its `strong` ("Recommended" follows).
+        name: (row.querySelector(".model-row-main strong")?.childNodes[0]?.textContent ?? "").trim(),
+        box: box(row),
+      })),
+    };
+  });
 }

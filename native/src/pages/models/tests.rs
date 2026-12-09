@@ -10,7 +10,7 @@ use scribe_core::{
     speech_engine::LoadState,
 };
 
-use super::engine::{Change, ModelsSettings};
+use super::engine::{Change, ModelsEngine, ModelsSettings};
 use super::fixtures::{FixtureModels, engine_status};
 use super::model::{self, ModelsModel, Pill};
 use super::{ModelsController, WeakModels};
@@ -151,14 +151,18 @@ fn the_words_are_todays() {
         model::unload_options(),
         ["1 minute", "5 minutes", "15 minutes"]
     );
-    assert_eq!(
-        model::error_text(&CommandError::new("model_download_failed", "raw")),
-        "Model download failed. Check your connection and retry the download."
+    // A refused command is shown through the shell's friendly texts.
+    let mut m = ModelsModel::default();
+    m.ended(
+        "x",
+        Err(CommandError::new("model_download_failed", "raw path")),
     );
     assert_eq!(
-        model::error_text(&CommandError::new("other", "As said.")),
-        "As said."
+        m.error.as_deref(),
+        Some("Model download failed. Check your connection and retry the download.")
     );
+    m.ended("x", Err(CommandError::new("other", "As said.")));
+    assert_eq!(m.error.as_deref(), Some("As said."));
 }
 
 #[test]
@@ -543,4 +547,205 @@ fn an_english_only_model_warns_about_other_languages() {
     p.set(Change::Language("auto".into()));
     p.wait_idle();
     assert!(p.model().view().multilingual_notice);
+}
+
+fn settings(language: &str, translate: bool) -> ModelsSettings {
+    ModelsSettings {
+        selected_model_id: Some("small.en-q5_1".into()),
+        language: language.into(),
+        translate,
+        ..ModelsSettings::default()
+    }
+}
+
+#[test]
+fn another_windows_save_during_ours_is_not_undone_by_our_answer() {
+    // pages::settings_sync: the engine announced the other window's save
+    // after ours was stored, so our answer is older than that event.
+    let mut m = ModelsModel::default();
+    assert!(!m.loaded(settings("en", false), m.heard()));
+    let save = m.change(Change::Language("de".into())).expect("a save");
+    assert!(!m.follow(settings("de", true)), "kept while our save runs");
+    assert_eq!(m.settings.language, "de");
+    assert!(!m.settings.translate, "not shown yet");
+    let saved = m.saved(save, Ok(settings("de", false)));
+    assert_eq!(saved.next, None);
+    assert!(!saved.read_again);
+    assert!(m.settings.translate, "the other window's save stays");
+}
+
+#[test]
+fn a_read_older_than_an_event_is_not_shown() {
+    let mut m = ModelsModel::default();
+    let asked = m.heard();
+    m.follow(settings("fr", true));
+    assert!(!m.loaded(settings("en", false), asked));
+    assert_eq!(m.settings.language, "fr");
+}
+
+#[test]
+fn a_read_dropped_for_a_refused_save_is_made_again() {
+    let mut m = ModelsModel::default();
+    let asked = m.heard();
+    let save = m.change(Change::Translate(true)).expect("a save");
+    // The page's first read comes back while the save runs.
+    m.loaded(settings("fr", false), asked);
+    let saved = m.saved(save, Err(CommandError::new("fixture_failure", "No.")));
+    assert!(saved.read_again, "nothing shown came from the engine");
+    assert!(!m.settings.translate, "rolled back");
+}
+
+#[test]
+fn the_page_reads_the_settings_again_after_a_refused_save() {
+    // The same through the page: the switch is flipped while the page's
+    // first read is out, so the read comes back during the save and is not
+    // shown; the save is refused, so the page reads the settings again.
+    let page = Page::new();
+    page.engine.set_settings(settings("fr", false));
+    page.engine.hold("settings");
+    let p = ModelsController::new(page.engine.clone(), false);
+    p.start();
+    // The save queues behind the held read on the page's thread.
+    page.engine.fail_next("set", "No.");
+    p.set(Change::Translate(true));
+    assert!(p.model().saving);
+    page.engine.release("settings");
+    until(&p, "the second read", |m| m.settings.language == "fr");
+    p.wait_idle();
+    let reads = page
+        .engine
+        .calls()
+        .iter()
+        .filter(|c| c.as_str() == "settings")
+        .count();
+    assert_eq!(reads, 2, "{:?}", page.engine.calls());
+    assert!(!p.model().settings.translate, "rolled back");
+}
+
+/// The fixture, but its first save and first selection panic.
+struct Panicking {
+    engine: Arc<FixtureModels>,
+    panicked: Mutex<Vec<&'static str>>,
+}
+
+impl Panicking {
+    fn once(&self, what: &'static str) {
+        let mut done = self.panicked.lock().unwrap();
+        if !done.contains(&what) {
+            done.push(what);
+            drop(done);
+            panic!("a test panic in {what}");
+        }
+    }
+}
+
+impl ModelsEngine for Panicking {
+    fn settings(&self) -> Result<ModelsSettings, CommandError> {
+        self.engine.settings()
+    }
+    fn change(&self, change: &Change) -> Result<ModelsSettings, CommandError> {
+        self.once("change");
+        self.engine.change(change)
+    }
+    fn models(&self) -> Result<Vec<scribe_core::models::ModelInfo>, CommandError> {
+        self.engine.models()
+    }
+    fn download(&self, id: &str) -> Result<scribe_core::models::ModelInfo, CommandError> {
+        self.engine.download(id)
+    }
+    fn retry(&self, id: &str) -> Result<scribe_core::models::ModelInfo, CommandError> {
+        self.engine.retry(id)
+    }
+    fn cancel(&self, id: &str) -> Result<(), CommandError> {
+        self.engine.cancel(id)
+    }
+    fn delete(&self, id: &str) -> Result<scribe_core::models::ModelInfo, CommandError> {
+        self.engine.delete(id)
+    }
+    fn select(&self, id: &str) -> Result<scribe_core::models::ModelInfo, CommandError> {
+        self.once("select");
+        self.engine.select(id)
+    }
+    fn open_folder(&self) -> Result<(), CommandError> {
+        self.engine.open_folder()
+    }
+    fn engine_status(&self) -> Result<scribe_core::speech_engine::EngineStatus, CommandError> {
+        self.engine.engine_status()
+    }
+    fn probe_gpu(&self) -> scribe_core::gpu::GpuProbe {
+        self.engine.probe_gpu()
+    }
+    fn open_link(&self, url: &str) -> Result<(), CommandError> {
+        self.engine.open_link(url)
+    }
+}
+
+#[test]
+fn a_panicking_engine_call_ends_its_job_and_the_page_goes_on() {
+    let fixture = Arc::new(FixtureModels::new(None));
+    let p = ModelsController::new(
+        Arc::new(Panicking {
+            engine: fixture.clone(),
+            panicked: Mutex::default(),
+        }),
+        false,
+    );
+    p.start();
+    p.wait_idle();
+    // A save that panicked rolls back and says something went wrong.
+    p.set(Change::Language("de".into()));
+    p.wait_idle();
+    let m = p.model();
+    assert!(!m.saving, "the save ended");
+    assert_eq!(m.settings.language, "en", "rolled back");
+    assert_eq!(
+        m.view().save_error,
+        crate::friendly_error::NOTHING_TO_SHOW,
+        "said"
+    );
+    // The page's thread lives on: the next save is stored.
+    p.set(Change::Translate(true));
+    p.wait_idle();
+    assert!(fixture.stored().translate);
+    // A selection that panicked stops its row waiting.
+    p.select("base.en");
+    until(&p, "the row", |m| m.busy.is_none() && m.error.is_some());
+    p.select("base.en");
+    until_true("the selection", || {
+        fixture.stored().selected_model_id.as_deref() == Some("base.en")
+    });
+}
+
+#[test]
+fn calls_heard_at_once_on_two_threads_keep_a_line_each() {
+    // A download, the probe and a list reach the fixture on threads of
+    // their own; the proof reads its journal line by line.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models-calls.txt");
+    let fixture = Arc::new(FixtureModels::new(Some(path.clone())));
+    let threads: Vec<_> = (0..2)
+        .map(|n| {
+            let fixture = fixture.clone();
+            std::thread::spawn(move || {
+                for _ in 0..500 {
+                    if n == 0 {
+                        let _ = fixture.models();
+                    } else {
+                        let _ = fixture.probe_gpu();
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 1000);
+    assert!(
+        lines.iter().all(|l| *l == "models" || *l == "probe"),
+        "a line ran into another"
+    );
+    assert_eq!(fixture.calls().len(), 1000);
 }
