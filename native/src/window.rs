@@ -393,6 +393,8 @@ struct Inner {
     /// A proof run's Words engine, which its requests drive; kept while the
     /// page is closed, so a scene stays chosen.
     words_fixture: RefCell<Option<Arc<FixtureWords>>>,
+    /// A Words save refused after its page closed, for the next opening.
+    words_left: pages::words::LeftBehind,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -452,6 +454,7 @@ impl MainWindow {
             words_events: Arc::default(),
             words_source: RefCell::new(None),
             words_fixture: RefCell::new(None),
+            words_left: Arc::default(),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -838,7 +841,7 @@ impl Inner {
                 log::warn!("The Words page has no engine yet");
                 return;
             };
-            let controller = WordsController::new(engine);
+            let controller = WordsController::keeping(engine, self.words_left.clone());
             pages::words::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
                 .words_events

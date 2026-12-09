@@ -215,8 +215,11 @@ pub struct FixtureWords {
     /// The next command fails with this message (a proof of the error
     /// lines).
     fail_next: Mutex<Option<String>>,
-    /// What the picker hands over; `None` is a cancelled picker.
+    /// What the picker hands over; `None` is a canceled picker.
     picked: Mutex<Option<String>>,
+    /// The picker stays open until this hears what it hands over
+    /// ([`FixtureWords::hold_picker`]).
+    held: Mutex<Option<std::sync::mpsc::Receiver<Option<String>>>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
 }
@@ -230,6 +233,7 @@ impl FixtureWords {
             info: Mutex::new(scene.info),
             fail_next: Mutex::new(None),
             picked: Mutex::new(Some(PICKED_FILE.into())),
+            held: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
         }
@@ -265,6 +269,14 @@ impl FixtureWords {
     /// What the picker hands over next.
     pub fn set_picked(&self, text: Option<&str>) {
         *lock(&self.picked) = text.map(str::to_string);
+    }
+
+    /// The next picker stays open, as a person leaves it open, until the
+    /// returned sender hands over a file's text or `None` (canceled).
+    pub fn hold_picker(&self) -> std::sync::mpsc::Sender<Option<String>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        *lock(&self.held) = Some(receive);
+        send
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -369,8 +381,12 @@ impl WordsEngine for FixtureWords {
         self.record(format!("copy {}", text.replace('\n', " | ")))
     }
 
-    fn pick_list_file(&self) -> Result<Option<String>, CommandError> {
+    fn pick_list_file(&self, _parent: Option<isize>) -> Result<Option<String>, CommandError> {
         self.record("pick-file".into())?;
+        let held = lock(&self.held).take();
+        if let Some(held) = held {
+            return Ok(held.recv().unwrap_or(None));
+        }
         Ok(lock(&self.picked).clone())
     }
 }

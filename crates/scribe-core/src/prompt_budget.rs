@@ -296,6 +296,35 @@ mod tests {
     // native Words page must answer the same.
     const SUGGESTED: &str = "Nate's dev notes on n8builds, Appturnity, T-Hub, Scribe, Solara, Wren, PR Post, N8 Tray and pass-env, working with Claude, Claude Code, Codex, ChatGPT and Gemini: GitHub, GitHub Actions, worktree, monorepo, repo, PR, rebase, cherry-pick, CI, pnpm, Tauri, Supabase, Postgres, Drizzle, Cloudflare, wrangler, Vercel, Next.js, TypeScript, Tailwind, shadcn, whisper.cpp, Parakeet, WSL, localhost, subagent.";
 
+    /// The cases both shells' tests read (`prompt_budget_cases.json`, also
+    /// read by app/src/lib/promptBudget.test.ts).
+    #[test]
+    fn the_shared_cases_answer_as_the_web_ui_does() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("prompt_budget_cases.json")).expect("the cases");
+        assert_eq!(cases["limit"], HINT_CHAR_LIMIT);
+        let text = |v: &serde_json::Value| v.as_str().expect("a string").to_string();
+        for case in cases["terms"].as_array().expect("terms") {
+            let want: Vec<String> = case["terms"].as_array().unwrap().iter().map(text).collect();
+            assert_eq!(hint_terms(&text(&case["text"])), want, "{case}");
+        }
+        for case in cases["sentence"].as_array().expect("sentence") {
+            assert_eq!(
+                hint_as_sentence(&text(&case["text"])),
+                text(&case["sentence"]),
+                "{case}"
+            );
+        }
+        for case in cases["trim"].as_array().expect("trim") {
+            let limit = case["limit"].as_u64().unwrap() as usize;
+            assert_eq!(
+                trim_hint_to_chars(&text(&case["text"]), limit),
+                text(&case["kept"]),
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn a_full_hint_at_the_character_limit_leaves_room_for_context() {
         let full: String = SUGGESTED.repeat(2).chars().take(HINT_CHAR_LIMIT).collect();

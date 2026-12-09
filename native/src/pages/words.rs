@@ -44,6 +44,22 @@ struct Inner {
     jobs: Mutex<mpsc::Sender<Job>>,
     /// Calls running on threads of their own ([`WordsController::aside`]).
     aside: Arc<AtomicUsize>,
+    /// Import file's picker is open: another click does nothing.
+    picking: Arc<std::sync::atomic::AtomicBool>,
+    left: LeftBehind,
+}
+
+/// A save refused after its page had closed, shown on the error line when
+/// Words opens next, so a lost change is never silent.
+pub type LeftBehind = Arc<Mutex<Option<String>>>;
+
+fn leave_behind(left: &LeftBehind, patch: &Patch, error: &scribe_core::error::CommandError) {
+    log::warn!(
+        "Could not save {} after Words closed. {}",
+        patch.key(),
+        error.message
+    );
+    *lock(left) = Some(error_text(error));
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -68,6 +84,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl WordsController {
     pub fn new(engine: Arc<dyn WordsEngine>) -> Self {
+        Self::keeping(engine, LeftBehind::default())
+    }
+
+    /// The page, with `left` carrying a save refused after an earlier page
+    /// closed (the window keeps one for every opening of Words).
+    pub fn keeping(engine: Arc<dyn WordsEngine>, left: LeftBehind) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes,
         // after the jobs already sent.
@@ -88,6 +110,8 @@ impl WordsController {
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
                 aside: Arc::default(),
+                picking: Arc::default(),
+                left,
             }),
         }
     }
@@ -190,20 +214,32 @@ impl WordsController {
     /// Waits until every job asked for so far has run, on the page's thread
     /// and on threads of their own (tests and proofs).
     pub fn wait_idle(&self) {
-        let (done, wait) = mpsc::channel::<()>();
-        self.send(Box::new(move || {
-            let _ = done.send(());
-        }));
-        let _ = wait.recv_timeout(Duration::from_secs(20));
+        self.wait_idle_queue();
         let until = std::time::Instant::now() + Duration::from_secs(20);
         while self.inner.aside.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
+    /// Waits until the page's own thread has run every job asked for so far
+    /// (not what runs on threads of its own, such as an open picker).
+    fn wait_idle_queue(&self) {
+        let (done, wait) = mpsc::channel::<()>();
+        self.send(Box::new(move || {
+            let _ = done.send(());
+        }));
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    }
+
     /// The page opened, or Refresh: the stored settings and replacements.txt.
     pub fn start(&self) {
         self.run(|this| {
+            // A save refused after the last page closed shows on the error
+            // line, as a refused save does on an open page.
+            let left = lock(&this.inner.left).take();
+            if let Some(message) = left {
+                this.change(|m| m.error = Some(message));
+            }
             match this.inner.engine.settings() {
                 Ok(settings) => this.change(|m| m.follow(settings)),
                 Err(error) => {
@@ -254,11 +290,17 @@ impl WordsController {
             return;
         };
         let patch = save.patch.clone();
+        let page = self.downgrade();
+        let left = self.inner.left.clone();
         self.act(
             move |engine| {
                 let answer = engine.patch(&patch);
                 if let Err(error) = &answer {
-                    log::warn!("Could not save {}. {}", patch.key(), error.message);
+                    if page.upgrade().is_none() {
+                        leave_behind(&left, &patch, error);
+                    } else {
+                        log::warn!("Could not save {}. {}", patch.key(), error.message);
+                    }
                 }
                 answer
             },
@@ -482,10 +524,20 @@ impl WordsController {
     }
 
     /// Import file: the picked file's text in the paste box.
-    pub fn import_file(&self) {
+    /// `parent` is the main window's handle, which owns the picker. A click
+    /// while the picker is open does nothing.
+    pub fn import_file(&self, parent: Option<isize>) {
+        if self.inner.picking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let picking = self.inner.picking.clone();
         self.aside(
             "words-picker",
-            |engine| engine.pick_list_file(),
+            move |engine| {
+                let answer = engine.pick_list_file(parent);
+                picking.store(false, Ordering::SeqCst);
+                answer
+            },
             |this, answer| match answer {
                 Ok(Some(text)) => this.change(|m| m.importing = Some(text)),
                 Ok(None) => {}
@@ -515,10 +567,11 @@ impl WordsController {
             return;
         }
         let engine = self.inner.engine.clone();
+        let left = self.inner.left.clone();
         self.send(Box::new(move || {
             for patch in unsaved {
                 if let Err(error) = engine.patch(&patch) {
-                    log::warn!("Could not save {}. {}", patch.key(), error.message);
+                    leave_behind(&left, &patch, &error);
                 }
             }
         }));
@@ -531,7 +584,7 @@ impl WordsController {
 /// - `scene <name>`: the scene's settings and file (`fixtures::scene`); the
 ///   window opens the page afresh and stages it ([`WordsController::stage`]);
 /// - `fail <message>`: the next command fails;
-/// - `picked none|file`: Import file's picker is cancelled, or hands over
+/// - `picked none|file`: Import file's picker is canceled, or hands over
 ///   [`fixtures::PICKED_FILE`];
 /// - `outside`: replacements.txt edited in another program (a row added,
 ///   line 3 unreadable), as the engine's watcher reports it;

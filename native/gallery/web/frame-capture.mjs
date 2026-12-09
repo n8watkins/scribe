@@ -64,7 +64,8 @@ const SCALE = Number(arg("--scale") ?? 1);
 const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 const WORDS = arg("--words");
-// Only the History page (the 125 percent look, which has no frame pictures).
+// Only the History page (the 125 percent look, which has no frame pictures
+// and no other page's): --words is then ignored.
 const ONLY_HISTORY = args.includes("--only-history");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });

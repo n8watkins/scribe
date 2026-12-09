@@ -59,6 +59,9 @@ fn says(ui: &Ui, text: &str) -> bool {
 }
 
 fn click(e: &ElementHandle) {
+    // Apart from the click before it, so two clicks are never one double
+    // click.
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
     e.mock_single_click(PointerEventButton::Left);
     slint::platform::update_timers_and_animations();
 }
@@ -304,11 +307,42 @@ fn the_words_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "No match.", AccessibleRole::ListItem).is_some());
     retype(&ui, "Find a replacement", "");
     pump(&main);
+    // A mouse click in Find places the caret where it lands (the click area
+    // around the text does not take it): a key then goes in mid-text.
+    let long = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop";
+    retype(&ui, "Find a replacement", long);
+    click(&field(&ui, "Find a replacement"));
+    type_keys(&ui, "X");
+    let value = field(&ui, "Find a replacement")
+        .accessible_value()
+        .unwrap_or_default();
+    assert!(
+        value.contains('X') && !value.ends_with('X'),
+        "the click placed the caret mid-text: {value}"
+    );
+    retype(&ui, "Find a replacement", "");
+    pump(&main);
     // Remove, by mouse.
     click(&button(&ui, "Remove clawed"));
     pump(&main);
     assert!(heard(&engine, "remove clawed -> Claude"));
     assert!(says(&ui, "6 replacements in replacements.txt"));
+    // The file changes under the list (the watcher) between its drawing and
+    // a click: the click removes the row it was on, not what moved there.
+    let under_mouse = button(&ui, "Remove super base");
+    let page = main.words().unwrap();
+    let mut info = engine.info();
+    info.rows.remove(0);
+    engine.set_info(info.clone());
+    page.on_event(&CoreEvent::ReplacementsChanged(info));
+    click(&under_mouse);
+    pump(&main);
+    assert!(
+        heard(&engine, "remove super base -> Supabase"),
+        "{:?}",
+        engine.calls()
+    );
+    assert!(says(&ui, "4 replacements in replacements.txt"));
     // Copy all: Copied for a moment.
     click(&button(&ui, "Copy all"));
     pump(&main);
@@ -316,7 +350,7 @@ fn the_words_page_works_on_the_fixture_engine() {
         engine
             .calls()
             .iter()
-            .any(|c| c.starts_with("copy nate builds -> n8builds | "))
+            .any(|c| c.starts_with("copy t hub -> T-Hub | scribe app -> Scribe | "))
     );
     assert!(with_role(&ui, "Copied", AccessibleRole::Button).is_some());
     std::thread::sleep(scribe_native::pages::words::COPIED_FOR + Duration::from_millis(200));
@@ -347,12 +381,12 @@ fn the_words_page_works_on_the_fixture_engine() {
     pump(&main);
     field(&ui, "Replacements to add, one per line").set_accessible_value(fixtures::PASTE);
     pump(&main);
-    // "get hub" was added above: one new.
-    assert!(says(&ui, "1 new, 2 already there, 1 not understood"));
-    click(&button(&ui, "Add 1"));
+    // "get hub" was added and "nate builds" removed above: two new.
+    assert!(says(&ui, "2 new, 1 already there, 1 not understood"));
+    click(&button(&ui, "Add 2"));
     pump(&main);
     assert!(
-        heard(&engine, "add view ex -> Vue X"),
+        heard(&engine, "add nate builds -> n8builds | view ex -> Vue X"),
         "{:?}",
         engine.calls()
     );

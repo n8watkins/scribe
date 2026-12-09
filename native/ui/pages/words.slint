@@ -15,8 +15,8 @@
 // they do not fit, the page scrolls with today's bar in the frame's gutter.
 import {
     Theme, Label, WrapLabel, Icon, IconName, Button, ButtonKind, LinkButton, Pressable, FocusRing,
-    Toggle, TextField, Editor, FindField, Card, SettingRow, SettingBlock, Disclosure, InlineNotice,
-    NoticeKind, ScrollArea, ModalScrim, Dialog,
+    Toggle, TextField, Editor, SearchField, Card, SettingRow, SettingBlock, Disclosure, InlineNotice,
+    NoticeKind, ScrollArea, ModalScrim, Dialog, FlowText,
 } from "../kit/kit.slint";
 
 // One replacement of the list, as `show.rs` hands it over.
@@ -109,8 +109,10 @@ export global WordsData {
     callback written-edited(string);
     callback add();
     callback query-edited(string);
-    // The shown row at this index.
-    callback remove(int);
+    // The row under the mouse or the keyboard, as it was drawn (today's
+    // remove sends the row itself, not its place in a list that may have
+    // changed since).
+    callback remove(WordsRow);
     callback paste-list();
     callback import-file();
     callback paste-edited(string);
@@ -126,7 +128,9 @@ component Muted inherits WrapLabel {
 // `.hint-warning`: 12 px red words on 1.4 lines, read out as an alert.
 component Warning inherits Rectangle {
     in property <string> text;
+    // `role="alert"`: read out at once.
     accessible-role: AccessibleRole.text;
+    accessible-live-region: assertive;
     accessible-label: root.text;
     VerticalLayout {
         WrapLabel {
@@ -197,32 +201,13 @@ component DashedBox {
 // `.custom-words-unused`: "Not used by Parakeet." in bold, the rest, and
 // the Change model link after the last word, in a dashed box.
 component UnusedNote {
-    property <length> font-size: Theme.text-small;
-    property <length> line: root.font-size * Theme.line-height;
-    property <string> link: "Change model";
-    property <length> space: (spaced.preferred-width - unspaced.preferred-width) / 8;
-    property <length> inner: root.width - 18px - 2 * Theme.hairline;
+    // `role="status"`: read out when it appears.
     accessible-role: AccessibleRole.text;
     accessible-label: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
-    preferred-height: root.lines * root.line + 14px + 2 * Theme.hairline;
+    accessible-live-region: polite;
+    preferred-height: flow.preferred-height + 14px + 2 * Theme.hairline;
     min-height: self.preferred-height;
     max-height: self.preferred-height;
-    spaced := Text {
-        visible: false;
-        width: 0px;
-        height: 0px;
-        text: "x x";
-        font-family: Theme.font-family;
-        font-size: root.font-size * 8;
-    }
-    unspaced := Text {
-        visible: false;
-        width: 0px;
-        height: 0px;
-        text: "xx";
-        font-family: Theme.font-family;
-        font-size: root.font-size * 8;
-    }
     // `border: 1px dashed var(--scribe-border)`.
     Rectangle {
         border-radius: Theme.radius-control;
@@ -232,178 +217,19 @@ component UnusedNote {
         width: 100%;
         height: 100%;
     }
-    // Each word where an inline box puts it: after the one before it and a
-    // space, or at the start of the next line when it would not fit.
-    property <length> x0: 0px;
-    property <int> l0: 0;
-    property <bool> f1: root.x0 + w0.preferred-width + root.space + w1.preferred-width <= root.inner;
-    property <length> x1: root.f1 ? root.x0 + w0.preferred-width + root.space : 0px;
-    property <int> l1: root.f1 ? root.l0 : root.l0 + 1;
-    property <bool> f2: root.x1 + w1.preferred-width + root.space + w2.preferred-width <= root.inner;
-    property <length> x2: root.f2 ? root.x1 + w1.preferred-width + root.space : 0px;
-    property <int> l2: root.f2 ? root.l1 : root.l1 + 1;
-    property <bool> f3: root.x2 + w2.preferred-width + root.space + w3.preferred-width <= root.inner;
-    property <length> x3: root.f3 ? root.x2 + w2.preferred-width + root.space : 0px;
-    property <int> l3: root.f3 ? root.l2 : root.l2 + 1;
-    property <bool> f4: root.x3 + w3.preferred-width + root.space + w4.preferred-width <= root.inner;
-    property <length> x4: root.f4 ? root.x3 + w3.preferred-width + root.space : 0px;
-    property <int> l4: root.f4 ? root.l3 : root.l3 + 1;
-    property <bool> f5: root.x4 + w4.preferred-width + root.space + w5.preferred-width <= root.inner;
-    property <length> x5: root.f5 ? root.x4 + w4.preferred-width + root.space : 0px;
-    property <int> l5: root.f5 ? root.l4 : root.l4 + 1;
-    property <bool> f6: root.x5 + w5.preferred-width + root.space + w6.preferred-width <= root.inner;
-    property <length> x6: root.f6 ? root.x5 + w5.preferred-width + root.space : 0px;
-    property <int> l6: root.f6 ? root.l5 : root.l5 + 1;
-    property <bool> f7: root.x6 + w6.preferred-width + root.space + w7.preferred-width <= root.inner;
-    property <length> x7: root.f7 ? root.x6 + w6.preferred-width + root.space : 0px;
-    property <int> l7: root.f7 ? root.l6 : root.l6 + 1;
-    property <bool> f8: root.x7 + w7.preferred-width + root.space + w8.preferred-width <= root.inner;
-    property <length> x8: root.f8 ? root.x7 + w7.preferred-width + root.space : 0px;
-    property <int> l8: root.f8 ? root.l7 : root.l7 + 1;
-    property <bool> f9: root.x8 + w8.preferred-width + root.space + w9.preferred-width <= root.inner;
-    property <length> x9: root.f9 ? root.x8 + w8.preferred-width + root.space : 0px;
-    property <int> l9: root.f9 ? root.l8 : root.l8 + 1;
-    property <bool> f10: root.x9 + w9.preferred-width + root.space + w10.preferred-width <= root.inner;
-    property <length> x10: root.f10 ? root.x9 + w9.preferred-width + root.space : 0px;
-    property <int> l10: root.f10 ? root.l9 : root.l9 + 1;
-    property <bool> f11: root.x10 + w10.preferred-width + root.space + w11.preferred-width <= root.inner;
-    property <length> x11: root.f11 ? root.x10 + w10.preferred-width + root.space : 0px;
-    property <int> l11: root.f11 ? root.l10 : root.l10 + 1;
-    property <bool> f12: root.x11 + w11.preferred-width + root.space + w12.preferred-width <= root.inner;
-    property <length> x12: root.f12 ? root.x11 + w11.preferred-width + root.space : 0px;
-    property <int> l12: root.f12 ? root.l11 : root.l11 + 1;
-    property <bool> f13: root.x12 + w12.preferred-width + root.space + w13.preferred-width <= root.inner;
-    property <length> x13: root.f13 ? root.x12 + w12.preferred-width + root.space : 0px;
-    property <int> l13: root.f13 ? root.l12 : root.l12 + 1;
-    property <int> lines: root.l13 + 1;
-    w0 := Label {
-        x: 9px + Theme.hairline + root.x0;
-        y: 7px + Theme.hairline + root.l0 * root.line;
-        width: self.preferred-width;
-        text: "Not";
-        font-size: root.font-size;
-        font-weight: Theme.weight-strong;
+    flow := FlowText {
+        x: 9px + Theme.hairline;
+        y: 7px + Theme.hairline;
+        width: root.width - 18px - 2 * Theme.hairline;
+        height: self.preferred-height;
+        text: "Not used by Parakeet. Kept for Whisper models. Replacements work with every model.";
+        words: ["Not", "used", "by", "Parakeet.", "Kept", "for", "Whisper", "models.", "Replacements", "work", "with", "every", "model."];
+        strong-words: 4;
+        link: "Change model";
+        font-size: Theme.text-small;
+        line-height: Theme.line-height;
         color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w1 := Label {
-        x: 9px + Theme.hairline + root.x1;
-        y: 7px + Theme.hairline + root.l1 * root.line;
-        width: self.preferred-width;
-        text: "used";
-        font-size: root.font-size;
-        font-weight: Theme.weight-strong;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w2 := Label {
-        x: 9px + Theme.hairline + root.x2;
-        y: 7px + Theme.hairline + root.l2 * root.line;
-        width: self.preferred-width;
-        text: "by";
-        font-size: root.font-size;
-        font-weight: Theme.weight-strong;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w3 := Label {
-        x: 9px + Theme.hairline + root.x3;
-        y: 7px + Theme.hairline + root.l3 * root.line;
-        width: self.preferred-width;
-        text: "Parakeet.";
-        font-size: root.font-size;
-        font-weight: Theme.weight-strong;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w4 := Label {
-        x: 9px + Theme.hairline + root.x4;
-        y: 7px + Theme.hairline + root.l4 * root.line;
-        width: self.preferred-width;
-        text: "Kept";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w5 := Label {
-        x: 9px + Theme.hairline + root.x5;
-        y: 7px + Theme.hairline + root.l5 * root.line;
-        width: self.preferred-width;
-        text: "for";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w6 := Label {
-        x: 9px + Theme.hairline + root.x6;
-        y: 7px + Theme.hairline + root.l6 * root.line;
-        width: self.preferred-width;
-        text: "Whisper";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w7 := Label {
-        x: 9px + Theme.hairline + root.x7;
-        y: 7px + Theme.hairline + root.l7 * root.line;
-        width: self.preferred-width;
-        text: "models.";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w8 := Label {
-        x: 9px + Theme.hairline + root.x8;
-        y: 7px + Theme.hairline + root.l8 * root.line;
-        width: self.preferred-width;
-        text: "Replacements";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w9 := Label {
-        x: 9px + Theme.hairline + root.x9;
-        y: 7px + Theme.hairline + root.l9 * root.line;
-        width: self.preferred-width;
-        text: "work";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w10 := Label {
-        x: 9px + Theme.hairline + root.x10;
-        y: 7px + Theme.hairline + root.l10 * root.line;
-        width: self.preferred-width;
-        text: "with";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w11 := Label {
-        x: 9px + Theme.hairline + root.x11;
-        y: 7px + Theme.hairline + root.l11 * root.line;
-        width: self.preferred-width;
-        text: "every";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w12 := Label {
-        x: 9px + Theme.hairline + root.x12;
-        y: 7px + Theme.hairline + root.l12 * root.line;
-        width: self.preferred-width;
-        text: "model.";
-        font-size: root.font-size;
-        color: Theme.p.text-secondary;
-        overflow: clip;
-    }
-    w13 := LinkButton {
-        x: 9px + Theme.hairline + root.x13;
-        y: 7px + Theme.hairline + root.l13 * root.line;
-        width: self.preferred-width;
-        text: root.link;
-        font-size: root.font-size;
-        clicked => {
+        link-clicked => {
             WordsData.change-model();
         }
     }
@@ -451,7 +277,9 @@ component CustomWordsCard inherits Card {
                 height: 3px + 11.5px * Theme.line-height + 4px;
                 border-bottom-left-radius: 6px;
                 background: Theme.p.bg-elevated;
+                // `aria-live="polite"`.
                 accessible-role: AccessibleRole.text;
+                accessible-live-region: polite;
                 accessible-label: WordsData.counter;
                 accessible-description: WordsData.counter-tip;
                 Label {
@@ -798,7 +626,7 @@ component ReplacementList {
             item: row;
             index: i;
             remove => {
-                WordsData.remove(i);
+                WordsData.remove(row);
             }
             // A row the keyboard reaches is scrolled into view.
             focused(y, h) => {
@@ -832,7 +660,9 @@ component ReplacementList {
 // first lines not understood.
 component Preview {
     property <length> line: Theme.text-button * Theme.line-height;
+    // `role="status"`.
     accessible-role: AccessibleRole.text;
+    accessible-live-region: polite;
     accessible-label: WordsData.preview-summary;
     VerticalLayout {
         spacing: 4px;
@@ -945,7 +775,8 @@ component ReplacementsCard inherits Card {
                 }
             }
         }
-        FindField {
+        SearchField {
+            boxed: true;
             label: "Find a replacement";
             placeholder: "Find a replacement";
             text <=> WordsData.query;
@@ -1005,7 +836,9 @@ component ReplacementsCard inherits Card {
             }
         }
         if WordsData.notice != "": Rectangle {
+            // `role="status"`.
             accessible-role: AccessibleRole.text;
+            accessible-live-region: polite;
             accessible-label: WordsData.notice;
             VerticalLayout {
                 Muted {

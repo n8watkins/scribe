@@ -130,8 +130,9 @@ pub trait WordsEngine: Send + Sync + 'static {
     fn copy_text(&self, text: &str) -> Result<(), CommandError>;
     /// Import file (`<input type="file" accept=".txt,.csv,.md,text/plain">`
     /// today): the text of the file the user picked, or `None` when the
-    /// picker was cancelled.
-    fn pick_list_file(&self) -> Result<Option<String>, CommandError>;
+    /// picker was canceled. `parent` is the main window's handle, which the
+    /// picker is owned by.
+    fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError>;
 }
 
 /// The real engine's answers.
@@ -198,27 +199,37 @@ impl WordsEngine for CoreWords {
             .map_err(failed)
     }
 
-    fn pick_list_file(&self) -> Result<Option<String>, CommandError> {
-        pick_list_file()
+    fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError> {
+        pick_list_file(parent)
     }
 }
 
 /// The system's file picker for a list of replacements, as today's file
-/// input offers it (`.txt`, `.csv`, `.md`), and the file's text.
+/// input offers it (`.txt`, `.csv`, `.md`), owned by the main window, and
+/// the file's text (a byte order mark dropped, as `File.text()` drops it).
+/// An error names the file, never its folder.
 #[cfg(windows)]
-fn pick_list_file() -> Result<Option<String>, CommandError> {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Text", &["txt", "csv", "md"])
-        .pick_file()
-    else {
+fn pick_list_file(parent: Option<isize>) -> Result<Option<String>, CommandError> {
+    let mut dialog = rfd::FileDialog::new().add_filter("Text", &["txt", "csv", "md"]);
+    if let Some(hwnd) = parent {
+        dialog = dialog.set_parent(&crate::win::DialogParent(crate::win::Hwnd(hwnd)));
+    }
+    let Some(path) = dialog.pick_file() else {
         return Ok(None);
     };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     std::fs::read(&path)
-        .map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned()))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+        })
         .map_err(|error| {
             CommandError::new(
                 "replacements_import_failed",
-                format!("Could not read {}. {error}", path.display()),
+                format!("Could not read {name}. {error}"),
             )
         })
 }
@@ -226,7 +237,7 @@ fn pick_list_file() -> Result<Option<String>, CommandError> {
 /// The native shell runs on Windows only; elsewhere it builds for its
 /// tests, which never reach the picker.
 #[cfg(not(windows))]
-fn pick_list_file() -> Result<Option<String>, CommandError> {
+fn pick_list_file(_parent: Option<isize>) -> Result<Option<String>, CommandError> {
     Err(CommandError::new(
         "replacements_import_unavailable",
         "Importing a file works on Windows only.",

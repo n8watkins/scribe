@@ -276,8 +276,8 @@ function Run-Proofs {
     $picked = (Heard "pick-file") -and [bool](Wait-Until "the picked file" { Edit-Of $h "Replacements to add, one per line" } 5)
     $value = Value-Of (Edit-Of $h "Replacements to add, one per line")
     Click-El (Btn $h "Cancel"); Start-Sleep -Milliseconds 300
-    $cancelled = -not (Edit-Of $h "Replacements to add, one per line")
-    Check "W" "paste" "Paste a list: the preview, Add n, Cancel; Import file fills the box" (Verdict ($preview -and $added -and $closed -and $picked -and $value -like "# a list from a file*" -and $cancelled)) "the preview said '1 new, 1 not understood': $preview; Add 1: $added and the box closed: $closed; Import file put the picked text in the box: $picked ('$value'); Cancel closed it: $cancelled"
+    $gone = -not (Edit-Of $h "Replacements to add, one per line")
+    Check "W" "paste" "Paste a list: the preview, Add n, Cancel; Import file fills the box" (Verdict ($preview -and $added -and $closed -and $picked -and $value -like "# a list from a file*" -and $gone)) "the preview said '1 new, 1 not understood': $preview; Add 1: $added and the box closed: $closed; Import file put the picked text in the box: $picked ('$value'); Cancel closed it: $gone"
   }
 
   Try-Check "W" "outside" "replacements.txt edited elsewhere shows at once, with the skipped line" {
@@ -333,6 +333,14 @@ $LOOK_SCENES = @("default", "busy", "parakeet", "paste", "format")
 $BOXES = @("customCard", "fillerCard", "replacementsCard", "customHint", "customWords", "counter", "sentence",
   "removeRow", "removeToggle", "fillerRow", "fillerWords", "advanced", "advancedSummary", "replacementsHint",
   "summary", "openFile", "copyAll", "format", "heard", "written", "add", "search", "list", "pasteList", "importFile")
+# The scenes measured box by box, with their boxes: the default page, the
+# over-limit warning with Advanced open (busy), and the paste box with its
+# preview (paste).
+$MEASURED = [ordered]@{
+  default = $BOXES
+  busy = $BOXES + @("customWarning", "keepFits", "skipped", "advancedSummary", "pauseRow", "pauseInput")
+  paste = @($BOXES | Where-Object { $_ -notin @("pasteList", "importFile") }) + @("pasteBox", "preview")
+}
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
@@ -352,6 +360,7 @@ function Run-Look {
   $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
   $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
   $pairs = New-Object System.Collections.ArrayList
+  $boxResults = [ordered]@{}
   foreach ($theme in @("midnight", "daylight")) {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES) {
@@ -380,16 +389,16 @@ function Run-Look {
         Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
         $tb.Dispose()
       } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box (the default scene, Midnight): the native page's exact
+      # Box by box (Midnight, the measured scenes): the native page's exact
       # boxes as Slint lays them out in the shell's own font at this scale
       # and size, beside today's CSS boxes, in device pixels.
-      if ($theme -eq "midnight" -and $scene -eq "default" -and $g) {
-        $nf = Join-Path $NativeGeometry "default-geometry-$pct.json"
+      if ($theme -eq "midnight" -and $MEASURED.Contains($scene) -and $g) {
+        $nf = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
         if ($NativeGeometry -and (Test-Path $nf)) {
           $ng = Get-Content -Raw $nf | ConvertFrom-Json
           $eb = [ordered]@{}; $eworst = 0.0; $ewhich = ""; $emissing = @()
           $pairsOf = [ordered]@{}
-          foreach ($k in $BOXES) { $pairsOf[$k] = @($ng.$k, $g.$k) }
+          foreach ($k in $MEASURED[$scene]) { $pairsOf[$k] = @($ng.$k, $g.$k) }
           $pairsOf.firstRow = @($(if ($ng.rows) { $ng.rows[0] }), $(if ($g.rows) { $g.rows[0] }))
           foreach ($k in $pairsOf.Keys) {
             $n0 = $pairsOf[$k][0]; $t = $pairsOf[$k][1]
@@ -406,7 +415,7 @@ function Run-Look {
             foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhich = $k } }
             $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
           }
-          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhich; unmeasured = $emissing; parts = $eb }
+          $boxResults[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhich; unmeasured = $emissing; parts = $eb }
         } else { Note "no native geometry at $nf" }
       }
       $nb.Dispose()
@@ -418,9 +427,13 @@ function Run-Look {
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
   Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $boxes = $report.look["boxes$pct"]
-  $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-  Check "L" "words-boxes-$pct" "Every measured box of the default page within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
+  $report.look["boxes$pct"] = $boxResults
+  # One check per measured scene; a scene with no boxes fails.
+  foreach ($scene in $MEASURED.Keys) {
+    $boxes = $boxResults[$scene]
+    $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
+    Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
+  }
   Stop-Shell
 }
 

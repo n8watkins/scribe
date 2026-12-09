@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 
+use scribe_core::text_replace::TextReplacement;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::WordsController;
@@ -46,6 +47,17 @@ fn update<T: Clone + PartialEq + 'static>(
         return;
     }
     set(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+/// The main window's handle, for a dialog it owns (Windows only).
+#[cfg(windows)]
+fn window_handle(ui: &ScribeWindow) -> Option<isize> {
+    crate::win::hwnd_of(ui.window()).map(|hwnd| hwnd.0)
+}
+
+#[cfg(not(windows))]
+fn window_handle(_ui: &ScribeWindow) -> Option<isize> {
+    None
 }
 
 /// Draws `view`.
@@ -191,13 +203,19 @@ pub fn bind(ui: &ScribeWindow, controller: &WordsController, shell: Rc<dyn PageS
     on!(on_written_edited, |c, text| c.edit_written(&text));
     on!(on_add, |c| c.add_one());
     on!(on_query_edited, |c, text| c.edit_query(&text));
-    on!(on_remove, |c, index| {
-        if let Some(row) = c.model().shown().get(index as usize).cloned() {
-            c.remove(row);
+    on!(on_remove, |c, row| c.remove(TextReplacement {
+        from: row.from.to_string(),
+        to: row.to.to_string(),
+    }));
+    on!(on_paste_list, |c| c.paste_list());
+    // The picker is owned by the main window.
+    let w = controller.downgrade();
+    let picker_owner = ui.as_weak();
+    data.on_import_file(move || {
+        if let Some(c) = w.upgrade() {
+            c.import_file(picker_owner.upgrade().and_then(|ui| window_handle(&ui)));
         }
     });
-    on!(on_paste_list, |c| c.paste_list());
-    on!(on_import_file, |c| c.import_file());
     on!(on_paste_edited, |c, text| c.edit_paste(&text));
     on!(on_add_pasted_rows, |c| c.add_pasted());
     on!(on_cancel_paste, |c| c.cancel_paste());

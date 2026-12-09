@@ -434,7 +434,7 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
             .any(|c| c.starts_with("copy nate builds -> n8builds | "))
     );
 
-    page.import_file();
+    page.import_file(None);
     page.wait_idle();
     assert_eq!(
         page.model().importing.as_deref(),
@@ -442,12 +442,12 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
     );
     engine.set_picked(None);
     page.cancel_paste();
-    page.import_file();
+    page.import_file(None);
     page.wait_idle();
     assert_eq!(
         page.model().importing,
         None,
-        "a cancelled picker opens nothing"
+        "a canceled picker opens nothing"
     );
 
     page.open_file();
@@ -489,6 +489,77 @@ fn the_controller_reaches_the_engine_and_follows_its_events() {
     }
     assert_eq!(engine.stored().vocabulary, "Codex");
     assert_eq!(engine.stored().filler_words, ["um", "uh"]);
+}
+
+/// The review's case: Import file's picker open, the words edited and left,
+/// the page closed, then the picker canceled. Every change reaches the
+/// engine, nothing waits on the picker, and a second click while it is open
+/// opens no second picker.
+#[test]
+fn an_open_picker_holds_up_nothing_and_loses_nothing() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let page = WordsController::new(engine.clone());
+    page.start();
+    page.wait_idle_queue();
+    let picker = engine.hold_picker();
+    page.import_file(None);
+    page.import_file(None);
+    page.edit_vocabulary("edited while picking");
+    page.leave_vocabulary();
+    page.edit_heard("get hub");
+    page.edit_written("GitHub");
+    page.add_one();
+    page.remove(row("clawed", "Claude"));
+    page.wait_idle_queue();
+    let calls = engine.calls();
+    assert!(
+        calls.contains(&"set vocabularyPrompt=\"edited while picking\"".to_string()),
+        "the save did not wait on the picker: {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|c| *c == "pick-file").count(),
+        1,
+        "one picker at a time"
+    );
+    page.close();
+    drop(page);
+    picker.send(None).unwrap();
+    for _ in 0..200 {
+        if engine
+            .calls()
+            .iter()
+            .any(|c| c == "remove clawed -> Claude")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(engine.stored().vocabulary, "edited while picking");
+    assert!(engine.info().rows.iter().any(|r| r.from == "get hub"));
+    assert!(!engine.info().rows.iter().any(|r| r.from == "clawed"));
+}
+
+/// A save refused after the page closed is not lost silently: the next
+/// opening shows it on the error line.
+#[test]
+fn a_save_refused_after_closing_shows_when_words_opens_again() {
+    let engine = Arc::new(FixtureWords::new(None));
+    let left = super::LeftBehind::default();
+    let page = WordsController::keeping(engine.clone(), left.clone());
+    page.start();
+    page.wait_idle();
+    page.edit_vocabulary("lost?");
+    engine.fail_next("The settings could not be saved.");
+    page.close();
+    page.wait_idle();
+    drop(page);
+    let again = WordsController::keeping(engine.clone(), left);
+    again.start();
+    again.wait_idle();
+    assert_eq!(
+        again.model().error.as_deref(),
+        Some("The settings could not be saved.")
+    );
 }
 
 #[test]

@@ -38,6 +38,8 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
+/// The scenes whose boxes the Windows look compares with today's.
+const MEASURED: [&str; 3] = ["default", "busy", "paste"];
 const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
@@ -200,7 +202,9 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
-    // The default scene's boxes at the Windows look's scales and sizes.
+    // The boxes of the scenes the Windows look measures (`default`, `busy`
+    // with the over-limit warning and Advanced open, `paste` with its
+    // preview) at its scales and window sizes.
     if let Some(folder) = &folder {
         let system = std::env::var("SCRIBE_WORDS_FONT").is_ok_and(|f| f == "system");
         for (scale, w, h) in [
@@ -208,24 +212,26 @@ fn draw_all() -> Vec<(String, Picture)> {
             (1.25, 1120, 760),
             (1.5, 960, 660),
         ] {
-            let scene = fixtures::Scene {
-                size: (w, h),
-                ..fixtures::scene("default").unwrap()
-            };
-            let (main, _window) = open(
-                &windows,
-                &advance,
-                &scene,
-                ThemeName::Midnight,
-                system,
-                scale,
-            );
-            write_geometry(
-                &main.window().unwrap(),
-                &folder.join(format!("default-geometry-{}.json", (scale * 100.0) as u32)),
-            );
-            main.close();
-            advance(Duration::from_millis(50));
+            for name in MEASURED {
+                let scene = fixtures::Scene {
+                    size: (w, h),
+                    ..fixtures::scene(name).unwrap()
+                };
+                let (main, _window) = open(
+                    &windows,
+                    &advance,
+                    &scene,
+                    ThemeName::Midnight,
+                    system,
+                    scale,
+                );
+                write_geometry(
+                    &main.window().unwrap(),
+                    &folder.join(format!("{name}-geometry-{}.json", (scale * 100.0) as u32)),
+                );
+                main.close();
+                advance(Duration::from_millis(50));
+            }
         }
     }
     pictures
@@ -330,7 +336,13 @@ fn write_geometry(ui: &ScribeWindow, path: &Path) {
         labelled("Format", AccessibleRole::Button).as_ref(),
     );
     put("add", labelled("Add", AccessibleRole::Button).as_ref());
-    put("search", typed("FindField").first());
+    // Find's box (the sidebar's search is a field of the same kind).
+    put(
+        "search",
+        typed("SearchField")
+            .iter()
+            .find(|e| e.absolute_position().x > 190.0),
+    );
     put("list", typed("ReplacementList").first());
     put(
         "pasteList",

@@ -9,8 +9,10 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens and the History scenes
-#                                 (gallery/web/frame-capture.mjs)
+#                                 screens, the History scenes and the Words
+#                                 scenes (gallery/web/frame-capture.mjs); a
+#                                 failed Words capture leaves words\error.txt
+#                                 and keeps the rest
 #   <Out>\frame\today-125         the History scenes only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
