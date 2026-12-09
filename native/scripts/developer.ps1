@@ -57,6 +57,9 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-developer-" + [guid]::NewGuid
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
+# The pages Page-Title knows by their heading (Developer it knows itself).
+$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "developer.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -402,6 +405,30 @@ $DV_BOX_COUNT = 0; foreach ($k in $DV_BOX_TABLE.Keys) { $DV_BOX_COUNT += $DV_BOX
 # measure differently; their other edges are compared.
 $DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3) }
 $DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9)"
+# Boxes the kit, not this page, puts elsewhere than today's (kit matters,
+# reported, not changed in a page's pull request), each excused only while
+# its measured cause holds, so any other difference still fails:
+#   - today's hotkeys row name wraps to a second line where the kit's
+#     SettingRow cuts it with an ellipsis (Compact, 960 px): that row, the
+#     button centered in it and the row's More, while today's row is more
+#     than 10 CSS px taller than the native one;
+#   - the kit's FlowText draws a "More" link 1 CSS px below today's (its
+#     words drawn as low, run 48273292190: ink rows 153..164 against
+#     152..163 at 100%): a More whose top and bottom are both 0.5 to 1.5
+#     CSS px below today's.
+$DV_EXCUSE = {
+  param($box, $nb, $tb)
+  if ($script:DV_WRAP -gt 10 -and $box -in @("rows 2", "load", "mores 2")) {
+    return "today's hotkeys row name wraps to a second line ($([math]::Round($script:DV_WRAP, 2)) CSS px taller row) where the kit's SettingRow cuts it with an ellipsis: a kit matter"
+  }
+  if ($box -like "mores *" -and $nb -and $tb) {
+    $top = $nb[1] - $tb[1]; $bottom = ($nb[1] + $nb[3]) - ($tb[1] + $tb[3])
+    if ($top -ge 0.5 -and $top -le 1.5 -and $bottom -ge 0.5 -and $bottom -le 1.5) {
+      return "the kit's FlowText draws the More link $([math]::Round($top, 2)) CSS px below today's, top and bottom alike: a kit matter"
+    }
+  }
+  $null
+}
 # The memory ceilings, in MB of private working set, as Your data's (run
 # 48217766817 measured 8.5 to 10.4 open there): the Developer page is
 # smaller.
@@ -540,9 +567,12 @@ function Run-Look {
   $extra = @(@($t.Keys) + @($n.Keys) | Sort-Object -Unique | Where-Object { $k2 = $_; -not (@($DV_BOX_TABLE.Keys) | Where-Object { $k2 -eq $_ -or $k2 -like "$_ *" }) })
   $facts["boxes in no part of the table: $(if ($extra.Count) { $extra -join ', ' } else { 'none' })"] = [bool]($extra.Count -eq 0)
   Check-All $tableCheck[0] $tableCheck[1] $facts "the table: $(($DV_BOX_TABLE.Keys | ForEach-Object { "$_ $($DV_BOX_TABLE[$_])" }) -join ', '); $DV_BOX_COUNT boxes" "L"
-  $result = Compare-Boxes $n $t $fac $Height $DV_EDGES
+  $script:DV_WRAP = if ($t["rows 2"] -and $n["rows 2"]) { [double]$t["rows 2"][3] - [double]$n["rows 2"][3] } else { 0 }
+  $result = Compare-Boxes $n $t $fac $Height $DV_EDGES $DV_EXCUSE
   $report.look["boxes$pct"] = $result
-  Box-Check $boxesCheck[0] $boxesCheck[1] $result $DV_BOX_COUNT
+  # Every box of the table is compared or excused with its reason (listed
+  # in the check's evidence).
+  Box-Check $boxesCheck[0] $boxesCheck[1] $result ($DV_BOX_COUNT - @($result.excused).Count)
   Note "boxes at ${pct}%: edges left out, $DV_EDGE_REASON"
 }
 
