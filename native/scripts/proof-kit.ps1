@@ -196,6 +196,10 @@ public static class Px {
 # ---- the report ----------------------------------------------------------
 function Log($text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Write-Host $line; Add-Content (Join-Path $out $LOG_NAME) $line -Encoding utf8 }
 function Note($text) { [void]$report.notes.Add($text); Log "note: $text" }
+# A look run that compares nothing at this scale, and says why (today's app
+# is not pictured at it): the gate (look-gate.ps1) accepts its report with
+# no check; any other report with no check fails (lesson 27).
+function Not-Compared([string]$pkWhy) { $report["notCompared"] = $pkWhy; Note $pkWhy }
 function Check($proof, $id, $title, $result, $evidence) {
   [void]$report.checks.Add([ordered]@{ proof = $proof; id = $id; title = $title; result = $result; evidence = "$evidence" })
   Log ("{0,-7} {1} {2}: {3}" -f $result.ToUpper(), $proof, $title, $evidence)
@@ -300,9 +304,33 @@ function Stop-Shell {
   }
   $script:proc = $null
 }
+# The shell reads frame-request.txt and deletes it (window.rs,
+# read_requests). While Windows still has that deletion pending, a look at
+# the name or a write to it is refused with "Access is denied" (runs
+# 48217455090 and 48253344167 stopped on it); both wait it out (lesson 26).
+#
+# Request-Write: the line is written beside the file and moved in, so the
+# shell never reads half of it. $true once it is in; $false while the old
+# request's deletion is still pending (the refusal is kept in
+# $script:requestRefused), never an exception.
+function Request-Write([string]$pkFile, [string]$pkLine) {
+  $pkTmp = "$pkFile.tmp"
+  try {
+    [IO.File]::WriteAllText($pkTmp, $pkLine)
+    [IO.File]::Move($pkTmp, $pkFile)
+    $true
+  } catch { $script:requestRefused = $_.Exception.Message; $false }
+}
+# Whether the shell has taken the request. Not Test-Path, which throws on a
+# file being deleted; File.Exists never throws.
+function Request-Taken([string]$pkFile) { -not [IO.File]::Exists($pkFile) }
 function Request([string]$line) {
-  [IO.File]::WriteAllText((Join-Path $script:dataDir "frame-request.txt"), $line)
-  Wait-Until "the shell to take the request '$line'" { -not (Test-Path (Join-Path $script:dataDir "frame-request.txt")) } 10 | Out-Null
+  $pkFile = Join-Path $script:dataDir "frame-request.txt"
+  $script:requestRefused = ""
+  try {
+    Wait-Until "the request file to take '$line'" { Request-Write $pkFile $line } 10 | Out-Null
+  } catch { throw "$($_.Exception.Message) (last refusal: $script:requestRefused)" }
+  Wait-Until "the shell to take the request '$line'" { Request-Taken $pkFile } 10 | Out-Null
   Start-Sleep -Milliseconds 500
 }
 function Answer {
@@ -722,7 +750,7 @@ function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [obje
   $pkGeometry = Join-Path $pkDir "geometry.json"
   if ((Test-Path $pkDir) -and -not (Test-Path $pkFailed) -and (Test-Path $pkGeometry)) { return $pkDir }
   if ($pkPct -eq 125 -and -not $pkAllScales -and -not (Test-Path $pkDir)) {
-    Note "no pictures of today's $pkFolder page at $pkPct% ($pkDir): today-baseline.ps1 does not capture it at 125%, so it is not compared at this scale"
+    Not-Compared "no pictures of today's $pkFolder page at $pkPct% ($pkDir): today-baseline.ps1 does not capture it at 125%, so it is not compared at this scale"
     return $null
   }
   $pkWhy = "the folder has no geometry.json"

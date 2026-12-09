@@ -10,6 +10,7 @@ use super::model::{
     AppearanceModel, CUSTOM_KEY, Field, THEMES, WINDOW_PRESETS, WindowJob, active_preset,
     active_theme, color_of, size_hint,
 };
+use crate::pages::settings_sync::pause::{Pause, stopped};
 
 #[test]
 fn every_change_names_stored_settings() {
@@ -17,22 +18,25 @@ fn every_change_names_stored_settings() {
     // merge, and land where the page reads it back.
     let custom = scribe_core::settings::CustomTheme {
         accent: "#123456".into(),
+        text_muted: "#654321".into(),
         ..Default::default()
     };
     let changes = [
         Change::Theme("ocean".into()),
-        Change::Custom(custom.clone()),
+        Change::Custom(CustomColor::Accent, "#123456".into()),
+        Change::Custom(CustomColor::TextMuted, "#654321".into()),
         Change::Pill(PillColor::Normal, "#010203".into()),
         Change::Pill(PillColor::Note, "#040506".into()),
         Change::Pill(PillColor::Background, "#070809".into()),
     ];
     let mut settings = AppSettings::default();
     for change in &changes {
-        settings = scribe_core::settings_store::merge_patch(&settings, &change.patch())
+        settings = scribe_core::settings_store::merge_patch(&settings, &change.patch(&settings))
             .unwrap_or_else(|e| panic!("{}: {}", change.describe(), e.message));
     }
     let read = AppearanceSettings::from_settings(&settings);
     assert_eq!(read.theme, "ocean");
+    // Each custom color keeps the others as stored.
     assert_eq!(read.custom, custom);
     assert_eq!(read.pill_normal, "#010203");
     assert_eq!(read.pill_note, "#040506");
@@ -85,17 +89,49 @@ fn a_theme_pick_shows_at_once_and_the_cards_wait_while_it_saves() {
     assert!(model.card_enabled("daylight"));
     assert!(model.pick_theme("ocean").is_none());
     // Another window's change does not undo the running save.
-    model.follow(AppearanceSettings::default());
+    model.follow(AppearanceSettings {
+        pill_note: "#000003".into(),
+        ..AppearanceSettings::default()
+    });
     assert_eq!(model.active(), "daylight");
-    let stored = model.settings.clone();
+    // The engine announces the save before it answers; with the other
+    // window's change, as it was stored first.
+    let stored = model.settings.with(&save.change);
+    let mut announced = stored.clone();
+    announced.pill_note = "#000003".into();
+    model.follow(announced.clone());
+    assert_eq!(model.active(), "daylight");
     model.saved(save, Ok(stored));
     assert_eq!(model.saving, 0);
+    assert_eq!(model.settings, announced, "the last event heard is stored");
     assert!(model.card_enabled("ocean"));
     // The chosen card again saves nothing.
     assert!(model.pick_theme("daylight").is_none());
     assert!(!model.custom_active());
     model.pick_theme(CUSTOM_KEY).unwrap();
     assert!(model.custom_active());
+}
+
+#[test]
+fn a_read_older_than_an_event_is_not_shown() {
+    let mut model = AppearanceModel::default();
+    let asked = model.heard();
+    model.follow(AppearanceSettings {
+        theme: "ocean".into(),
+        ..AppearanceSettings::default()
+    });
+    // The read was asked for before the event: it is older.
+    model.loaded(AppearanceSettings::default(), asked);
+    assert_eq!(model.active(), "ocean");
+    // A read asked for after the last event is shown.
+    model.loaded(
+        AppearanceSettings {
+            theme: "slate".into(),
+            ..AppearanceSettings::default()
+        },
+        model.heard(),
+    );
+    assert_eq!(model.active(), "slate");
 }
 
 #[test]
@@ -112,7 +148,7 @@ fn a_refused_save_puts_the_value_back_and_says_why_until_the_next_save() {
         Some("The settings could not be saved.")
     );
     // Refresh keeps it (today's `refresh` leaves `saveError`).
-    model.follow(AppearanceSettings::default());
+    model.loaded(AppearanceSettings::default(), model.heard());
     assert!(model.error.is_some());
     // A refused color goes back too.
     let field = Field::Pill(PillColor::Note);
@@ -138,13 +174,11 @@ fn a_color_field_saves_what_it_is_typed_once_it_is_a_color() {
     // Six digits: saved in lower case with the other four colors as they
     // were, and the text stays as typed.
     let save = model.edit(field, "#12AB34").expect("a save");
-    match &save.change {
-        Change::Custom(custom) => {
-            assert_eq!(custom.accent, "#12ab34");
-            assert_eq!(custom.background, model.settings.custom.background);
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        save.change,
+        Change::Custom(CustomColor::Accent, "#12ab34".into())
+    );
+    assert_eq!(model.settings.custom.accent, "#12ab34");
     let view = model.field(field);
     assert_eq!(view.text, "#12AB34");
     assert!(!view.invalid);
@@ -448,4 +482,185 @@ fn saves_queued_when_the_page_closes_still_reach_the_engine() {
     assert_eq!(stored.theme, "ocean");
     assert_eq!(stored.custom_theme.accent, "#a78bfa");
     assert_eq!(stored.window_width, Some(1000));
+}
+
+/// The fixture engine, announcing its saves to the page as the host does,
+/// that can stop once after a read or a settings save: it has its answer
+/// (the stored settings as they were then) and waits before handing it
+/// back, so another window can save in between, as it can on a busy PC.
+struct Paused {
+    inner: FixtureAppearance,
+    after_read: Pause,
+    after_change: Pause,
+}
+
+impl Paused {
+    /// The page on a paused engine; every save, the page's and another
+    /// window's, reaches the page as the engine's event.
+    fn page() -> (Arc<Paused>, AppearanceController) {
+        let page: Arc<Mutex<Option<super::WeakAppearance>>> = Arc::default();
+        let listener = page.clone();
+        let engine = Arc::new(Paused {
+            inner: FixtureAppearance::new(None).with_emit(move |event| {
+                let open = listener.lock().unwrap().as_ref().and_then(|p| p.upgrade());
+                if let Some(open) = open {
+                    open.on_event(event);
+                }
+            }),
+            after_read: Pause::default(),
+            after_change: Pause::default(),
+        });
+        let controller = AppearanceController::new(engine.clone());
+        *page.lock().unwrap() = Some(controller.downgrade());
+        (engine, controller)
+    }
+
+    /// Another window saves `theme` and a custom accent.
+    fn other_window_saves(&self, theme: &str, accent: &str) {
+        let mut settings = self.inner.stored();
+        settings.theme = theme.into();
+        settings.custom_theme.accent = accent.into();
+        self.inner.save_elsewhere(settings);
+    }
+}
+
+impl AppearanceEngine for Paused {
+    fn settings(&self) -> Result<AppearanceSettings, CommandError> {
+        let read = self.inner.settings();
+        self.after_read.here();
+        read
+    }
+    fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
+        let answer = self.inner.change(change);
+        self.after_change.here();
+        answer
+    }
+    fn save_window_size(&self, size: (u32, u32)) -> Result<(), CommandError> {
+        self.inner.save_window_size(size)
+    }
+}
+
+/// The window size save reads the settings again after it saved (today's
+/// card refreshes): another window's save landing between that read and
+/// its answer must not be undone by the older read.
+#[test]
+fn a_window_size_saves_late_read_does_not_undo_another_windows_change() {
+    let (engine, page) = Paused::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_read.arm();
+    page.resized((1000, 700));
+    page.keep_size();
+    stopped(&stop);
+    engine.other_window_saves("emerald", "#00ff00");
+    assert_eq!(page.model().active(), "emerald", "the event is followed");
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().window_job, None);
+    assert_eq!(engine.inner.stored().theme, "emerald");
+    assert_eq!(page.model().active(), "emerald", "the older read lost");
+    assert_eq!(page.model().settings.custom.accent, "#00ff00");
+}
+
+/// The same for the read when the page opens and for Refresh.
+#[test]
+fn a_late_read_does_not_undo_another_windows_change() {
+    let (engine, page) = Paused::page();
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    engine.other_window_saves("violet", "#00ff00");
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().active(), "violet");
+    // With no other save in between, the read is shown.
+    engine.inner.set_settings(AppSettings {
+        theme: "ocean".into(),
+        ..AppSettings::default()
+    });
+    page.start();
+    page.wait_idle();
+    assert_eq!(page.model().active(), "ocean");
+}
+
+/// A theme saved here while another window saves its own colors: the
+/// theme's answer was read before the other window's save, and showing it
+/// would put the other window's accent back to the old one, which the next
+/// custom color saved here would then store, losing the other window's
+/// change.
+#[test]
+fn a_saves_older_answer_does_not_undo_another_windows_change() {
+    let (engine, page) = Paused::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_change.arm();
+    page.pick_theme("slate");
+    stopped(&stop);
+    // Another window saves a custom accent after this page's theme save.
+    let mut settings = engine.inner.stored();
+    settings.custom_theme.accent = "#00ff00".into();
+    engine.inner.save_elsewhere(settings);
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().saving, 0);
+    assert_eq!(page.model().active(), "slate");
+    assert_eq!(page.model().settings.custom.accent, "#00ff00");
+    // The next custom color saved here keeps the other window's accent.
+    page.pick_color(Field::Custom(CustomColor::Background), "#101010".into());
+    page.wait_idle();
+    let stored = engine.inner.stored();
+    assert_eq!(stored.custom_theme.background, "#101010");
+    assert_eq!(stored.custom_theme.accent, "#00ff00");
+}
+
+/// A theme picked before the page's first read lands drops that read; when
+/// the save is then refused and no event came, the page reads again rather
+/// than keep showing the defaults.
+#[test]
+fn a_refused_save_reads_again_when_it_dropped_the_first_read() {
+    let (engine, page) = Paused::page();
+    engine.inner.set_settings(AppSettings {
+        theme: "violet".into(),
+        ..AppSettings::default()
+    });
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    // Picked on the defaults the page shows before its read.
+    page.pick_theme("ocean");
+    engine.inner.fail_next("The settings could not be saved.");
+    go.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    assert_eq!(engine.inner.stored().theme, "violet");
+    assert_eq!(page.model().active(), "violet", "the stored theme");
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The settings could not be saved.")
+    );
+}
+
+/// A second custom color picked while the first one's save is out, with
+/// another window saving its own accent in between: the second save keeps
+/// that accent, not the five colors as this page last saw them.
+#[test]
+fn a_custom_color_saved_during_another_keeps_another_windows_colors() {
+    let (engine, page) = Paused::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_change.arm();
+    page.pick_color(Field::Custom(CustomColor::Background), "#101010".into());
+    stopped(&stop);
+    let mut settings = engine.inner.stored();
+    settings.custom_theme.accent = "#00ff00".into();
+    engine.inner.save_elsewhere(settings);
+    // Picked while the first save is still out.
+    page.pick_color(Field::Custom(CustomColor::Surface), "#202020".into());
+    go.send(()).unwrap();
+    page.wait_idle();
+    let stored = engine.inner.stored().custom_theme;
+    assert_eq!(stored.background, "#101010");
+    assert_eq!(stored.surface, "#202020");
+    assert_eq!(stored.accent, "#00ff00", "the other window's accent");
+    assert_eq!(page.model().settings.custom, stored);
 }

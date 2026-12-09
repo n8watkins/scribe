@@ -47,6 +47,7 @@ use crate::core::Core;
 use crate::error::CommandError;
 use crate::events::CoreEvent;
 use crate::host::{Flavor, Host};
+use crate::rebrand::LogPaths;
 
 pub const RELEASES_PAGE_URL: &str = "https://github.com/n8watkins/scribe/releases/latest";
 
@@ -883,6 +884,36 @@ pub fn exit_requested(core: &Core, code: Option<i32>) -> bool {
 /// nothing was started, the record says so (so the next start does not try
 /// the same native install again), and the shell starts Scribe again.
 pub fn launch_pending(pending: PendingInstall) -> Result<(), String> {
+    launch_pending_logged(pending, LogPaths::Full)
+}
+
+/// The line that says a setup starts. With [`LogPaths::Full`] the setup's
+/// full path and its parameters (the Tauri shell's line, unchanged); with
+/// [`LogPaths::ByKind`] its file name only, and no parameters, which carry
+/// this copy's command line and with it its data folder (the native shell).
+fn setup_line(
+    prefix: &str,
+    version: &str,
+    path: &Path,
+    parameters: &str,
+    log_paths: LogPaths,
+) -> String {
+    match log_paths {
+        LogPaths::Full => format!(
+            "{prefix}: starting the {version} setup: \"{}\" {parameters}",
+            path.display()
+        ),
+        LogPaths::ByKind => format!(
+            "{prefix}: starting the {version} setup: \"{}\"",
+            path.file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// [`launch_pending`], with the setup named as `log_paths` says.
+pub fn launch_pending_logged(pending: PendingInstall, log_paths: LogPaths) -> Result<(), String> {
     let PendingInstall {
         installer,
         version,
@@ -890,9 +921,14 @@ pub fn launch_pending(pending: PendingInstall) -> Result<(), String> {
         ..
     } = pending;
     log::info!(
-        "{NATIVE_LOG}: starting the {version} setup: \"{}\" {}",
-        installer.path().display(),
-        installer.parameters()
+        "{}",
+        setup_line(
+            NATIVE_LOG,
+            &version,
+            installer.path(),
+            &installer.parameters(),
+            log_paths
+        )
     );
     match installer.launch() {
         Ok(_) => {
@@ -2045,6 +2081,16 @@ pub fn start_safe_mode_install(
     app_version: &str,
     install: SafeModeInstall,
 ) -> Result<(), String> {
+    start_safe_mode_install_logged(cache_dir, app_version, install, LogPaths::Full)
+}
+
+/// [`start_safe_mode_install`], with the setup named as `log_paths` says.
+pub fn start_safe_mode_install_logged(
+    cache_dir: &Path,
+    app_version: &str,
+    install: SafeModeInstall,
+    log_paths: LogPaths,
+) -> Result<(), String> {
     let SafeModeInstall { installer, version } = install;
     // The memo goes in right before the setup starts, so safe mode tries
     // each version once and can never loop.
@@ -2058,9 +2104,14 @@ pub fn start_safe_mode_install(
         &InstallRecord::new(app_version, &version, InstallPath::Native, true),
     );
     log::info!(
-        "{SAFE_MODE_LOG}: starting the {version} setup: \"{}\" {}",
-        installer.path().display(),
-        installer.parameters()
+        "{}",
+        setup_line(
+            SAFE_MODE_LOG,
+            &version,
+            installer.path(),
+            &installer.parameters(),
+            log_paths
+        )
     );
     match installer.launch() {
         Ok(_) => {
@@ -2079,6 +2130,26 @@ pub fn start_safe_mode_install(
 mod tests {
     use super::*;
     use base64::Engine;
+
+    #[test]
+    fn the_setup_line_names_the_file_only_by_kind_or_keeps_the_full_path() {
+        let path = Path::new("/home/someone/temp/n8-update-1/Scribe_0.18.0_x64-setup.exe");
+        let parameters = "/P /R /UPDATE /ARGS --data-dir /home/someone/test";
+        let by_kind = setup_line(NATIVE_LOG, "0.18.0", path, parameters, LogPaths::ByKind);
+        assert_eq!(
+            by_kind,
+            "Update install (native): starting the 0.18.0 setup: \"Scribe_0.18.0_x64-setup.exe\""
+        );
+        assert!(!by_kind.contains("someone"));
+        // The Tauri shell's line is unchanged.
+        assert_eq!(
+            setup_line(SAFE_MODE_LOG, "0.18.0", path, parameters, LogPaths::Full),
+            format!(
+                "Safe mode: starting the 0.18.0 setup: \"{}\" {parameters}",
+                path.display()
+            )
+        );
+    }
 
     fn config(name: &str) -> serde_json::Value {
         let text = match name {
