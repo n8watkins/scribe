@@ -409,6 +409,11 @@ fn the_appearance_page_works_on_the_fixture_engine() {
         compact(&engine) == before + 1
     });
     assert_eq!(compact(&engine), before + 1);
+    // The save counts as soon as the engine has it, but its job then reads
+    // the settings back and shows them; an event sent before that job ends
+    // was overwritten by the older settings (run 48274710224, Windows).
+    // `pump` waits for the page's jobs to finish.
+    pump(&main);
 
     // ---- another window's change moves the page ----
     let settings = AppSettings {
