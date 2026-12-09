@@ -40,8 +40,8 @@ pub mod ui {
 /// components (`ui/frame/slots.slint`).
 pub mod update_ui {
     pub use crate::ui::{
-        BannerState, CustomColors, NoteKind, NoteLine, OverlayPhase, OverlayState, PanelState,
-        Theme, ThemeName, UpdateAction, UpdateProofWindow,
+        BannerState, CustomColors, NoteKind, NoteLine, NoteLinks, NoteRun, NoteRunKind, NoteWord,
+        OverlayPhase, OverlayState, PanelState, Theme, ThemeName, UpdateAction, UpdateProofWindow,
     };
 }
 

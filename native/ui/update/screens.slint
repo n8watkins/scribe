@@ -18,6 +18,8 @@ export component UpdateProofWindow inherits Window {
     in property <bool> show-panel: true;
     in property <bool> show-banner;
     in property <bool> show-overlay;
+    // The Updates card's notes box limit (see `UpdatesPanel`).
+    in property <length> notes-limit: 180px;
     // Room around the screens, as the kit's gallery gives a control.
     out property <length> pad: 10px;
     // What the screens need at the width the window has.
@@ -86,6 +88,7 @@ export component UpdateProofWindow inherits Window {
         }
         if root.show-panel: UpdatesPanel {
             state: root.panel-state;
+            notes-limit: root.notes-limit;
             check => {
                 root.check();
             }
