@@ -270,11 +270,7 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
-        let state = self.0.backend();
-        state.set_unsaved_last_transcript(None);
-        let db = state.db()?;
-        db.clear_transcript_history()?;
-        data_hygiene::clear_history_leftovers(&db, state.dirs())
+        data_hygiene::clear_history(self.0.backend())
     }
 
     fn export(
