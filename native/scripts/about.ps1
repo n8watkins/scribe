@@ -195,29 +195,38 @@ public static class AboutGui {
   }
 }
 "@
-# Run 48266680905: from the second Setup visit on, the runner dropped every
-# key the proof sent for some seconds. SendInput took each one (1 sent),
-# yet the system's key state never showed it down, and the app's own
-# thread hook never saw it; clicks still worked, and keys worked again
-# about 10 s later. So a key here is only counted as pressed when the
-# system's key state shows it down: a press that does not register is
-# released, and once the key reads up and 300 ms have passed it is sent
-# again, for up to 12 s. Real input through SendInput every time, as
-# `Press` sends it (down, 25 ms, up, 120 ms after); never a posted key.
-# The first dropped press of the run is held 1.5 s instead, to see whether
-# a long press registers where a short one does not (FilterKeys' wait).
-# Gives what happened: `took`, `dropped` and `said` for the evidence.
+# Runs 48197068257 to 48334536859: from the second Setup visit on, keys
+# the proof sent never reached the app for a while, though clicks did.
+# In run 48334536859 SendInput took each one (1 sent), the system's key
+# state showed it down, FilterKeys, StickyKeys and ToggleKeys were off,
+# the app was the foreground window with the keyboard focus, no process
+# came or went, yet the app's own UI thread keyboard hook (WH_KEYBOARD,
+# called as the thread takes a key from its queue) never saw it, for
+# about 30 s; then keys worked again for the rest of the run. So a key
+# here is only counted as pressed when that hook counts it: a press the
+# app does not get is released, and once the key reads up and 300 ms
+# have passed it is sent again, for up to 40 s. Real input through
+# SendInput every time, as `Press` sends it (down, 25 ms, up, 120 ms
+# after); never a posted key. The first dropped press of the run is held
+# 1.5 s instead, to see whether a long press gets through where a short
+# one does not (FilterKeys' wait). Each try records whether the system's
+# key state showed the key down. Gives what happened: `took`, `dropped`
+# and `said` for the evidence.
 $script:lastKeyAt = $null
 $script:droppedPresses = 0
 $script:longPressTried = $false
 $script:filterKeysSaid = @()
+# The key-downs the app's UI thread hook has counted (`focus-report`).
+function Hook-Down { $w = (Slint-State).win32; if ($w -match '^hook (\d+) down') { [int]$Matches[1] } else { -1 } }
 function Verified-Press([string]$name) {
   $vk = [uint16]$KEYS[$name]
   $since = if ($script:lastKeyAt) { "$([int]((Get-Date) - $script:lastKeyAt).TotalMilliseconds) ms after the last key" } else { "the first key" }
   $before = "$since; keys down $([AboutGui]::Down()); foreground $([W]::GetForegroundWindow()), its thread $([AboutGui]::Thread(0)); $([AboutGui]::Access())"
-  $end = (Get-Date).AddSeconds(12)
+  $first = Get-Date
+  $end = $first.AddSeconds(40)
   $dropped = 0; $tries = @(); $took = $false
   while ($true) {
+    $hookBefore = Hook-Down
     $long = $dropped -gt 0 -and -not $script:longPressTried
     if ($long) { $script:longPressTried = $true }
     $d = [AboutGui]::Send($vk, $false)
@@ -225,14 +234,17 @@ function Verified-Press([string]$name) {
     if ($long) {
       $w = [Diagnostics.Stopwatch]::StartNew()
       while ($w.ElapsedMilliseconds -lt 1500) { if ($at -lt 0 -and [AboutGui]::IsDown($vk)) { $at = $w.ElapsedMilliseconds }; Start-Sleep -Milliseconds 20 }
-      $took = $at -ge 0
+      $sys = $at -ge 0
     } else {
       Start-Sleep -Milliseconds 25
-      $took = [AboutGui]::IsDown($vk)
+      $sys = [AboutGui]::IsDown($vk)
     }
     $u = [AboutGui]::Send($vk, $true)
     $script:lastKeyAt = Get-Date
-    $tries += "$d, $(if ($long) { 'held 1.5 s, ' + $(if ($took) { "down after $at ms" } else { 'never down' }) } elseif ($took) { 'down' } else { 'not down' }), $u"
+    $hookAfter = $hookBefore
+    $took = try { [bool](Wait-Until "the app's hook to count $name" { $script:hookNow = Hook-Down; $hookBefore -ge 0 -and $script:hookNow -gt $hookBefore } 2) } catch { $false }
+    if ($took) { $hookAfter = $script:hookNow }
+    $tries += "$d, $(if ($long) { 'held 1.5 s, system ' + $(if ($sys) { "down after $at ms" } else { 'never down' }) } elseif ($sys) { 'system down' } else { 'system not down' }), $u, app hook $hookBefore -> $(if ($took) { $hookAfter } else { 'none' })"
     if ($took) { break }
     $dropped++
     # FilterKeys on now would explain it: off for the run, put back at the end.
@@ -243,7 +255,8 @@ function Verified-Press([string]$name) {
   }
   Start-Sleep -Milliseconds 120
   $script:droppedPresses += $dropped
-  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "registered after $dropped dropped" } else { "none of $($dropped) presses registered in 12 s" }))" }
+  $span = [int]((Get-Date) - $first).TotalMilliseconds
+  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "reached the app after $dropped dropped, $span ms after the first try" } else { "none of $($dropped) presses reached the app in 40 s" }))" }
 }
 # The names of the processes running, for a diff between two moments.
 function Process-Names { @(Get-Process | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
@@ -385,8 +398,8 @@ function Run-Proofs {
       $mouse = Opened-Page $pair[1]
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
-      # Runs 48197068257 to 48266680905: from the second visit on, the
-      # runner dropped the keys sent (see `Verified-Press`). Each step
+      # Runs 48197068257 to 48334536859: from the second visit on, the
+      # keys sent never reached the app (see `Verified-Press`). Each step
       # records the foreground window, what the window itself says has the
       # focus (`focus-report`), where the app counted the keys (its UI
       # thread's keyboard hook and its window), winit's and Slint's counts,
@@ -425,8 +438,8 @@ function Run-Proofs {
     $dropped = $script:droppedPresses - $droppedBefore
     # This script sends no Shift at all, so no Shift held 8 s (Windows'
     # shortcut for FilterKeys) can have come from it.
-    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses dropped by the runner and sent again" })"
-    $lead = "$dropped presses dropped by the runner before one registered$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
+    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses never reached the app and were sent again" })"
+    $lead = "$dropped presses never reached the app before one did$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
     Check "A" "setup" $title (Verdict $ok) ("$lead; " + ($said -join "; "))
   }
 
