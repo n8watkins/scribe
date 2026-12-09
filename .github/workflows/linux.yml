@@ -191,20 +191,23 @@ jobs:
             -DWHISPER_BUILD_EXAMPLES=ON \
             -DWHISPER_BUILD_TESTS=OFF \
             -DWHISPER_BUILD_SERVER=ON
-          cmake --build "$src/build" -j --target whisper-cli whisper-server scribe-parakeet
+          cmake --build "$src/build" -j --target whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments
           dest=app/src-tauri/resources/bin/linux
           mkdir -p "$dest"
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             install -m 0755 "$src/build/bin/$name" "$dest/$name"
           done
           # Nothing but system libraries may be left to resolve at run time.
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             if ldd "$dest/$name" | grep -E 'libwhisper|libggml|not found'; then
               echo "$name links a library the bundle does not ship" >&2
               exit 1
             fi
           done
           "$dest/whisper-cli" --help > /dev/null
+          # The voice detector finds speech in the repo's speech fixture.
+          "$dest/whisper-vad-speech-segments" --vad-model app/src-tauri/resources/models/ggml-silero-v5.1.2.bin \
+            --file app/src-tauri/tests/fixtures/jfk.wav --no-prints | grep -q "Speech segment 0"
 
       # The Parakeet sidecar loads the real model and transcribes the JFK
       # clip, the way Scribe drives it (JSON lines over stdin and stdout).
@@ -272,9 +275,17 @@ jobs:
             exit 1
           fi
           contents="$(dpkg-deb --contents "${deb[0]}")"
-          for name in whisper-cli whisper-server scribe-parakeet; do
+          for name in whisper-cli whisper-server scribe-parakeet whisper-vad-speech-segments; do
             if ! grep -q "bin/linux/$name\$" <<< "$contents"; then
               echo "The .deb is missing bin/linux/$name" >&2
+              exit 1
+            fi
+          done
+          # The voice detector needs its model beside the tool, and the model
+          # its license note (MIT).
+          for name in models/ggml-silero-v5.1.2.bin models/README.md; do
+            if ! grep -q "/$name\$" <<< "$contents"; then
+              echo "The .deb is missing $name" >&2
               exit 1
             fi
           done
