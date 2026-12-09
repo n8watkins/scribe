@@ -136,7 +136,7 @@ Three lanes, then the owner's desktop check.
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
 That ends Phase 3.
 
-Status: the list of messages is `docs/WEBVIEW-MESSAGES.md` (pull request #266); the keyboard, screen-reader, High Contrast and end-to-end checks are being built on the branch `test/native-stage6`, and "Stage 6 results" below will hold what they found and the owner's checklist.
+Status: the list of messages is `docs/WEBVIEW-MESSAGES.md` (pull request #266); the keyboard, screen-reader, High Contrast and end-to-end checks, what they found and the owner's checklist are in "Stage 6 results" below (pull request #281).
 
 ## The gates for Phase 4 and Phase 5
 
@@ -185,7 +185,7 @@ No decision is needed for rich text, an audio waveform or a markdown library, si
    Contained by Track R's gate, the bridge job, a beta version over his copy first, safe mode, and keeping the Windows Tauri build publishable until Phase 5.
 2. **Keyboard and screen reader.**
    The trial's history list was unreachable by keyboard.
-   Contained by proof 1c and Stage 6.
+   Contained by proof 1c and Stage 6 (every page's Tab round, names and live regions, "Stage 6 results").
 3. **Text does not match exactly.**
    Slint draws glyphs itself, and 1 to 2 percent of pixels differ.
    Contained by the Stage 1 kit page.
@@ -194,7 +194,7 @@ No decision is needed for rich text, an audio waveform or a markdown library, si
    Contained by proof 1c.
 5. **Checks nobody has done by hand.**
    Tray clicks, Narrator, mixed-scale monitors and toasts.
-   Contained by the Stage 6 and Phase 4 checklists.
+   Contained by the Stage 6 checklist ("Stage 6 results", "The owner's checklist") and Phase 4's.
 6. **Windows-only code cannot be compiled under WSL.**
    The native Windows job becomes a required check.
 7. **A check that fails only on main goes unseen.**
@@ -228,7 +228,7 @@ Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus fil
 ## What is not known
 
 - True idle memory with the engine in the process on the owner's PC.
-  Stage 2 measured it on a runner ("Stage 2 results", "Memory"); his PC's figure comes with the Stage 6 checklist.
+  Stage 2 measured it on a runner ("Stage 2 results", "Memory"); his PC's figure comes with the Stage 6 checklist (step 4 of "The owner's checklist").
 - Whether Scribe Dev 0.16.4-75 includes the native updater (#195).
   The build's commit settles it.
 - How many of the 84 commands the native shell needs.
@@ -445,7 +445,7 @@ Recorded in `docs/PARITY.md` (the pill and tray rows) and `native/README.md` ("K
 - A left click on the icon (it opens Scribe in the code), "Paste Last Transcript", the tooltip as a person sees it on hover, and the menu with the icon promoted onto the taskbar.
 
 A hands-on check on a real PC needs the native exe started with a data folder of its own (`native/README.md`, "It runs only in a data folder of its own") and `--hotkeys`, a microphone, and the owner at the keyboard for a few dictations into Notepad: watching that the pill appears without taking the focus, looks like today's over his wallpaper, can be dragged and copied from, and that the tray icon's menu works from where Windows put it.
-It belongs in the Stage 6 checklist.
+It is in the Stage 6 checklist (steps 3, 7 and 8 of "The owner's checklist").
 
 ## Stage 3 results (2026-12-08)
 
@@ -468,7 +468,7 @@ A headless test (`native/tests/window.rs`) walks the same paths on every pull re
 - **Closing to the tray.** A real click on the title bar's X destroys the window (no window of that title is left) and the shell keeps running; a second launch opens it again in front, where it was moved to and at the size it was dragged to, on the page it showed. A window closed maximized opens maximized. A window moved where no monitor is (as one left on an unplugged monitor) opens again in the middle of the main monitor's work area.
 - **The foreground.** A second launch brings the window to the front; a plain start with Notepad in front shows the window and leaves Notepad in front.
 - **Scaling.** At 100, 125 and 150 percent a first opening has the size `placement.rs` works out for the work area (1320 x 880, 1120 x 760 and 960 x 660 logical), the measured parts are within 0.6 logical px of their 100 percent places, and keyboard and mouse open pages.
-- **High Contrast.** With High Contrast Black on, the window draws, keyboard and mouse open pages, and a dialog takes the focus and closes with Escape. The frame keeps its own theme; it does not take High Contrast's colors (Stage 6).
+- **High Contrast.** With High Contrast Black on, the window draws, keyboard and mouse open pages, and a dialog takes the focus and closes with Escape. The frame keeps its own theme; it does not take High Contrast's colors (whether it should is step 5 of the Stage 6 checklist). Stage 6 runs the same on every page ("Stage 6 results").
 
 ### Memory
 
@@ -540,7 +540,7 @@ Stage 5 compiles its screens as a unit of their own (`ui/update/screens.slint`),
 
 - Anything on the owner's PC: memory, the look over his desktop (the shadow and the rounded corners), his monitors.
 - A real drag between monitors with different scales, a real 125 or 150 percent display (the runs set Slint's scale), and Windows' snap layouts flyout on the maximize button.
-- Narrator or NVDA by ear, and whether the frame should follow High Contrast's colors (Stage 6).
+- Narrator or NVDA by ear, and whether the frame should follow High Contrast's colors: steps 1, 2 and 5 of the Stage 6 checklist ("Stage 6 results").
 - "Minimize to tray" off on a real window (the headless test covers that closing then quits).
 - The Start, Stop and Discard buttons with a real dictation (they submit the same requests as the tray).
 - The frame in Inter, on a PC that has it installed (today's window draws in Inter there).
@@ -618,7 +618,7 @@ Not part of the screens: the shell's side of an install, which takes the verifie
 - Real keys on a real window: Tab, Enter, Space in the Windows run (the headless test covers the same paths).
 - The screens in Segoe UI against today's in WebView2: `scribe-update-proof` draws every state in a real Windows window (artifact `native-proofs-update-windows`), but no comparison with today's app in Windows fonts was made.
 - The screens at 125, 150 and 200 percent.
-- High Contrast and a screen reader reading the screens (Stage 6).
+- High Contrast and a screen reader reading the screens: Stage 6's rounds cover the pages, not the update screens ("Stage 6 results", "Not checked").
 - A real update: nothing here checks, downloads or installs anything.
 
 ## Stage 4, History (2026-12-08)
