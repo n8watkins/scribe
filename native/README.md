@@ -412,6 +412,11 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
 - Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
 
+**26. A runner can drop injected keys for some seconds: a press is only sent when the system key state shows it (About).**
+- Symptom: About's Setup check failed in five runs: from the second visit on, Tab moved nothing and Enter opened nothing, with the app the foreground window holding the keyboard focus; clicks still worked, and keys worked again about 10 s later.
+- Cause: below the app. In run 48266680905, SendInput took every key (1 sent), yet the system's key state never showed it down, and a keyboard hook on the app's own UI thread never saw it; a key posted straight to the window did reach winit. The app has no low-level hook and calls no `BlockInput`, so nothing in it can keep a key from the system's key state.
+- Fix: `Verified-Press` (`about.ps1`) reads the system's key state after each key's down; a press that did not register is released and, once the key reads up, sent again, for up to 12 s. The check counts the dropped presses in its evidence and its title, and fails when none registers. It is still real input through SendInput; a posted key is no stand-in (winit decodes it as `Unidentified`, and Slint drops it). The check also records Windows' keyboard accessibility settings (FilterKeys, StickyKeys, ToggleKeys), which act before any application, and switches FilterKeys off for the run if it is on.
+
 ### Before asking for review
 
 Two independent code reviews of the seven pages found these faults more than once; check each before marking the pull request ready.

@@ -159,51 +159,94 @@ public static class AboutGui {
     return held.Count == 0 ? "none" : string.Join("+", held);
   }
 
-  // A key posted straight into the window's queue (WM_KEYDOWN, WM_KEYUP),
-  // past SendInput and the foreground: whether the app's own message
-  // handling still turns it into a key.
-  [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-  public static string Post(IntPtr h, ushort vk) {
-    uint scan = MapVirtualKey(vk, 0);
-    long down = 1L | ((long)scan << 16);
-    long up = down | (1L << 30) | (1L << 31);
-    bool a = PostMessage(h, 0x0100, (IntPtr)vk, (IntPtr)down);
-    bool b = PostMessage(h, 0x0101, (IntPtr)vk, (IntPtr)up);
-    return "posted down " + a + ", up " + b;
-  }
+  // Whether the system's key state has this key down now.
+  public static bool IsDown(ushort vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-  // The app thread's windows: each one's handle, class, whether it is
-  // shown and whether it takes input; the main window's too.
-  delegate bool EnumProc(IntPtr h, IntPtr p);
-  [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, EnumProc f, IntPtr p);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
-  public static string Windows(IntPtr main) {
-    uint pid; uint thread = GetWindowThreadProcessId(main, out pid);
-    var all = new System.Collections.Generic.List<string>();
-    EnumThreadWindows(thread, (w, p) => {
-      var c = new System.Text.StringBuilder(128); GetClassName(w, c, 128);
-      all.Add(w + " " + c + (IsWindowVisible(w) ? " shown" : " hidden") + (IsWindowEnabled(w) ? "" : " disabled"));
-      return true;
-    }, IntPtr.Zero);
-    return "main enabled " + IsWindowEnabled(main) + "; thread windows: " + string.Join(", ", all);
+  // Windows' keyboard accessibility settings, which act on keys before any
+  // application: FilterKeys (FKF_FILTERKEYSON 0x1; with a wait time it
+  // ignores presses shorter than it, with a bounce time a key pressed again
+  // too soon), StickyKeys (SKF_STICKYKEYSON 0x1) and ToggleKeys
+  // (TKF_TOGGLEKEYSON 0x1).
+  [StructLayout(LayoutKind.Sequential)] public struct FILTERKEYS { public uint cbSize, dwFlags, iWaitMSec, iDelayMSec, iRepeatMSec, iBounceMSec; }
+  [StructLayout(LayoutKind.Sequential)] public struct FLAGSONLY { public uint cbSize, dwFlags; }
+  [DllImport("user32.dll", SetLastError=true)] static extern bool SystemParametersInfo(uint action, uint param, ref FILTERKEYS fk, uint winIni);
+  [DllImport("user32.dll", SetLastError=true)] static extern bool SystemParametersInfo(uint action, uint param, ref FLAGSONLY f, uint winIni);
+  static FILTERKEYS Filter() { var f = new FILTERKEYS(); f.cbSize = (uint)Marshal.SizeOf(typeof(FILTERKEYS)); SystemParametersInfo(0x0032, f.cbSize, ref f, 0); return f; }
+  static uint Flags(uint action) { var f = new FLAGSONLY(); f.cbSize = (uint)Marshal.SizeOf(typeof(FLAGSONLY)); SystemParametersInfo(action, f.cbSize, ref f, 0); return f.dwFlags; }
+  public static bool FilterKeysOn() { return (Filter().dwFlags & 1u) != 0; }
+  public static string Access() {
+    var f = Filter();
+    return "FilterKeys flags 0x" + f.dwFlags.ToString("x") + " (on " + ((f.dwFlags & 1u) != 0) + ", wait " + f.iWaitMSec + " ms, bounce " + f.iBounceMSec + " ms), StickyKeys flags 0x" + Flags(0x003A).ToString("x") + ", ToggleKeys flags 0x" + Flags(0x0034).ToString("x");
+  }
+  // FilterKeys switched off for this session only (not saved), and the
+  // settings it had, to put back.
+  static FILTERKEYS saved; static bool switched;
+  public static bool FilterKeysOff() {
+    var f = Filter();
+    if ((f.dwFlags & 1u) == 0) return false;
+    if (!switched) { saved = f; switched = true; }
+    f.dwFlags &= ~1u;
+    return SystemParametersInfo(0x0033, f.cbSize, ref f, 0);
+  }
+  public static string PutBack() {
+    if (!switched) return "nothing to put back";
+    var f = saved; switched = false;
+    return "FilterKeys put back (flags 0x" + f.dwFlags.ToString("x") + "): " + SystemParametersInfo(0x0033, f.cbSize, ref f, 0);
   }
 }
 "@
-# One key pressed as `Press` does (down, 25 ms, up, 120 ms after), with
-# what SendInput gave back, the foreground window and its thread's focus at
-# that instant, and the keys the system thinks are down before and after.
-function Traced-Press([string]$name) {
+# Run 48266680905: from the second Setup visit on, the runner dropped every
+# key the proof sent for some seconds. SendInput took each one (1 sent),
+# yet the system's key state never showed it down, and the app's own
+# thread hook never saw it; clicks still worked, and keys worked again
+# about 10 s later. So a key here is only counted as pressed when the
+# system's key state shows it down: a press that does not register is
+# released, and once the key reads up and 300 ms have passed it is sent
+# again, for up to 12 s. Real input through SendInput every time, as
+# `Press` sends it (down, 25 ms, up, 120 ms after); never a posted key.
+# The first dropped press of the run is held 1.5 s instead, to see whether
+# a long press registers where a short one does not (FilterKeys' wait).
+# Gives what happened: `took`, `dropped` and `said` for the evidence.
+$script:lastKeyAt = $null
+$script:droppedPresses = 0
+$script:longPressTried = $false
+$script:filterKeysSaid = @()
+function Verified-Press([string]$name) {
   $vk = [uint16]$KEYS[$name]
-  $before = "keys down $([AboutGui]::Down()), foreground $([W]::GetForegroundWindow()), foreground thread $([AboutGui]::Thread(0))"
-  $d = [AboutGui]::Send($vk, $false); Start-Sleep -Milliseconds 25
-  # Down between the two: Windows took the key in (no low-level hook or
-  # hotkey kept it before the key state).
-  $between = [AboutGui]::Down()
-  $u = [AboutGui]::Send($vk, $true); Start-Sleep -Milliseconds 120
-  "$name ($before; $d, keys down then $between, $u; keys down after $([AboutGui]::Down()))"
+  $since = if ($script:lastKeyAt) { "$([int]((Get-Date) - $script:lastKeyAt).TotalMilliseconds) ms after the last key" } else { "the first key" }
+  $before = "$since; keys down $([AboutGui]::Down()); foreground $([W]::GetForegroundWindow()), its thread $([AboutGui]::Thread(0)); $([AboutGui]::Access())"
+  $end = (Get-Date).AddSeconds(12)
+  $dropped = 0; $tries = @(); $took = $false
+  while ($true) {
+    $long = $dropped -gt 0 -and -not $script:longPressTried
+    if ($long) { $script:longPressTried = $true }
+    $d = [AboutGui]::Send($vk, $false)
+    $at = -1
+    if ($long) {
+      $w = [Diagnostics.Stopwatch]::StartNew()
+      while ($w.ElapsedMilliseconds -lt 1500) { if ($at -lt 0 -and [AboutGui]::IsDown($vk)) { $at = $w.ElapsedMilliseconds }; Start-Sleep -Milliseconds 20 }
+      $took = $at -ge 0
+    } else {
+      Start-Sleep -Milliseconds 25
+      $took = [AboutGui]::IsDown($vk)
+    }
+    $u = [AboutGui]::Send($vk, $true)
+    $script:lastKeyAt = Get-Date
+    $tries += "$d, $(if ($long) { 'held 1.5 s, ' + $(if ($took) { "down after $at ms" } else { 'never down' }) } elseif ($took) { 'down' } else { 'not down' }), $u"
+    if ($took) { break }
+    $dropped++
+    # FilterKeys on now would explain it: off for the run, put back at the end.
+    if ([AboutGui]::FilterKeysOn()) { $script:filterKeysSaid += "FilterKeys was on at a dropped $name ($([AboutGui]::Access())); switched off: $([AboutGui]::FilterKeysOff())" }
+    if ((Get-Date) -gt $end) { break }
+    try { [void](Wait-Until "$name to read up" { -not [AboutGui]::IsDown($vk) } 2) } catch {}
+    Start-Sleep -Milliseconds 300
+  }
+  Start-Sleep -Milliseconds 120
+  $script:droppedPresses += $dropped
+  [ordered]@{ took = $took; dropped = $dropped; said = "$name ($before; $($tries -join ' / '); $(if ($took) { "registered after $dropped dropped" } else { "none of $($dropped) presses registered in 12 s" }))" }
 }
+# The names of the processes running, for a diff between two moments.
+function Process-Names { @(Get-Process | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
 # The winit key-press count in the window's report.
 function Winit-Pressed { $w = (Slint-State).winit; if ($w -match '^(\d+) pressed') { [int]$Matches[1] } else { -1 } }
 # The window's focus and the key presses winit delivered and Slint's root
@@ -229,6 +272,13 @@ function Run-Proofs {
   Start-Shell "about"
   $h = Wait-Window; Start-Sleep -Seconds 3
   [void](Bring-Front $h)
+  # Windows' keyboard accessibility settings as the run starts; FilterKeys
+  # on would make the runner ignore short key presses, so it is switched
+  # off for the run (not saved) and put back at the end, said in the
+  # Setup check's evidence.
+  $access = [AboutGui]::Access()
+  Log "keyboard settings at the start: $access"
+  if ([AboutGui]::FilterKeysOn()) { $script:filterKeysSaid += "FilterKeys was on at the start ($access); switched off: $([AboutGui]::FilterKeysOff())" }
   Fresh-About $h
 
   Try-Check "A" "details" "App details shows the version, the four blocks and the attribution" {
@@ -326,6 +376,8 @@ function Run-Proofs {
   Try-Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" {
     $said = @(); $ok = $true
     $i = 0
+    $droppedBefore = $script:droppedPresses
+    $procsBefore = Process-Names
     foreach ($pair in @(@("Open Models and language", "Models & language"), @("Open Microphone", "Microphone"), @("Open Hotkeys", "Hotkeys"))) {
       $i++
       Fresh-About $h "Setup"
@@ -333,64 +385,49 @@ function Run-Proofs {
       $mouse = Opened-Page $pair[1]
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
-      # Runs 48197068257, 48208640016 and 48218186076: from the second
-      # visit on, every Tab stayed on the Setup tab, Enter opened nothing
-      # and (48218186076) Right did not change the tab either, with the app
-      # the foreground window. Each step records the foreground window and
-      # what the window itself says has the focus (`focus-report`) beside
-      # UI Automation's answer; the page opened is the window's own.
+      # Runs 48197068257 to 48266680905: from the second visit on, the
+      # runner dropped the keys sent (see `Verified-Press`). Each step
+      # records the foreground window, what the window itself says has the
+      # focus (`focus-report`), where the app counted the keys (its UI
+      # thread's keyboard hook and its window), winit's and Slint's counts,
+      # and Windows' keyboard accessibility settings; the processes running
+      # at the second visit are compared with those before the first.
       $front = [W]::GetForegroundWindow()
       $isFront = $front -eq $h
       $script:aboutHwnd = $h
-      # Each step also counts the key presses winit delivered and those
-      # Slint's root key handler saw (run 48225267262: Slint's focus was
-      # on the new page's Setup tab, yet Tab and Enter did nothing).
-      # Run 48238010466: after the first visit's Enter, winit saw no key at
-      # all (its count stayed put) while the app was the foreground window
-      # with the keyboard focus, no menu loop and no modifier held; clicks
-      # still worked. So each key is now sent with its SendInput answer,
-      # the foreground and the keys the system thinks are down; a Tab winit
-      # does not see is then posted straight to the window (WM_KEYDOWN,
-      # WM_KEYUP) and the count read again: a rise means the window still
-      # takes keys and SendInput's delivery is at fault, none means the
-      # app's own message handling is. The app thread's windows and
-      # whether the main one is enabled are read before and after Enter.
-      # Run 48248740079: SendInput took every key, the app held the
-      # foreground and the focus, and a posted Tab reached winit; the sent
-      # ones did not. The app now also counts each key where its UI thread
-      # takes it from the input queue (a thread keyboard hook) and where it
-      # reaches the window (`app thread` in the report): the hook without
-      # the window means this thread kept it (the input method); neither
-      # means it never reached the thread.
+      $procs = ""
+      if ($i -eq 2) {
+        $now = Process-Names
+        $new = @($now | Where-Object { $procsBefore -notcontains $_ })
+        $gone = @($procsBefore | Where-Object { $now -notcontains $_ })
+        $procs = "; processes since the first visit: new $(if ($new.Count) { $new -join ', ' } else { 'none' }), gone $(if ($gone.Count) { $gone -join ', ' } else { 'none' })"
+      }
       $clicked = "UIA $(Short (Focused)), $(Keys-State)"
-      $windowsBefore = [AboutGui]::Windows($h)
       $f = $null; $path = @()
       for ($t = 0; $t -lt $i; $t++) {
-        $was = Winit-Pressed
-        $sent = Traced-Press "Tab"
-        $now = Winit-Pressed
-        $posted = ""
-        if ($now -le $was) {
-          $post = [AboutGui]::Post($h, [uint16]$KEYS.Tab)
-          $seen = Seen "the posted Tab" { (Winit-Pressed) -gt $now }
-          $posted = "; winit did not see it ($was then $now): a Tab $post, winit saw it: $seen ($(Winit-Pressed))"
-        }
+        $press = Verified-Press "Tab"
+        if (-not $press.took) { $ok = $false }
         $f = Focused
-        $path += "[$sent$posted; UIA $(Short $f), $(Keys-State)]"
+        $path += "[$($press.said); UIA $(Short $f), $(Keys-State)]"
       }
       if ($f.name -ne $pair[0]) {
         Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
         Dump-Tree $h "about-setup-stuck-$i"
       }
-      $enterSent = Traced-Press "Enter"
+      $enter = Verified-Press "Enter"
+      if (-not $enter.took) { $ok = $false }
       $keys = Opened-Page $pair[1]
       $afterEnter = Keys-State
-      $windowsAfter = [AboutGui]::Windows($h)
       $uiaPage = Page-Title $h
       if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; before the keys: $windowsBefore; $i Tabs: $($path -join ' > '); Enter: $enterSent; Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only); after Enter: $windowsAfter"
+      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h)$procs; after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter: $($enter.said); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
     }
-    Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
+    $dropped = $script:droppedPresses - $droppedBefore
+    # This script sends no Shift at all, so no Shift held 8 s (Windows'
+    # shortcut for FilterKeys) can have come from it.
+    $title = "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)$(if ($dropped -gt 0) { "; $dropped presses dropped by the runner and sent again" })"
+    $lead = "$dropped presses dropped by the runner before one registered$(if ($script:filterKeysSaid.Count) { '; ' + ($script:filterKeysSaid -join '; ') })"
+    Check "A" "setup" $title (Verdict $ok) ("$lead; " + ($said -join "; "))
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {
@@ -647,6 +684,7 @@ catch {
   try { if ($script:proc) { Stop-Shell } } catch {}
 }
 finally {
+  try { Log ([AboutGui]::PutBack()) } catch {}
   Save-Report
 }
 
