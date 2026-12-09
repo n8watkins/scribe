@@ -333,9 +333,18 @@ pub fn run_startup_maintenance_logged(
     }
 }
 
-// "Clear history", "Clear notes" and saving a combined transcript, shared by
-// both shells. Each lets go of the database before it touches the kept
-// "Nothing heard" recording (the lock order rule at `nothing_heard::LOCK`).
+// "Clear history", "Clear notes", clearing the Last Transcript Buffer and
+// saving a combined transcript, shared by both shells. Each lets go of the
+// database before it touches the kept "Nothing heard" recording (the lock
+// order rule at `nothing_heard::LOCK`).
+
+/// Clears the Last Transcript Buffer: a dictation that could not be saved
+/// and the saved one (`clear_last_transcript`, the native Home page's Clear).
+/// History keeps its rows.
+pub fn clear_last_transcript(state: &BackendState) -> Result<(), CommandError> {
+    state.set_unsaved_last_transcript(None);
+    state.db()?.clear_last_transcript()
+}
 
 /// "Clear history": the History rows and everything that still holds a copy
 /// of them: the Last Transcript Buffer, failed recordings, the last "Nothing
@@ -833,6 +842,25 @@ mod tests {
             remove_files_older_than(&root.path().join("missing"), SystemTime::now()),
             SweepReport::default()
         );
+    }
+
+    #[test]
+    fn clearing_the_last_transcript_forgets_unsaved_and_saved_and_keeps_history() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let saved = Transcript::new_last_buffer("saved", None, None, None).unwrap();
+        db.save_last_transcript_with_history(&saved, true).unwrap();
+        let state = state_with(db, root.path());
+        state.set_unsaved_last_transcript(Some(
+            Transcript::new_last_buffer("unsaved", None, None, None).unwrap(),
+        ));
+
+        clear_last_transcript(&state).unwrap();
+
+        assert!(state.last_transcript().unwrap().is_none());
+        let db = state.db().unwrap();
+        assert!(db.get_last_transcript().unwrap().is_none());
+        assert!(db.get_transcript_by_id(&saved.id).unwrap().is_some());
     }
 
     #[test]

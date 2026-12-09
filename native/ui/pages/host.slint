@@ -18,13 +18,15 @@ import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
 import { AppearancePage, AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField } from "appearance.slint";
 export { AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField }
+import { HotkeysPage, HotkeysData, HotkeyRow } from "hotkeys.slint";
+export { HotkeysData, HotkeyRow }
 import { YourDataPage, RestoreDialog, YourDataData } from "your_data.slint";
 export { YourDataData }
 import { DictationPage, DictationPageData } from "dictation_page.slint";
 export { DictationPageData }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, your-data, dictation }
+export enum PageKind { none, history, general, appearance, hotkeys, your-data, dictation }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -55,6 +57,11 @@ export component PageHost {
         narrow: root.narrow;
         window-width: root.window-width;
         window-height: root.window-height;
+    }
+    if root.kind == PageKind.hotkeys: HotkeysPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
     }
     if root.kind == PageKind.your-data: YourDataPage {
         width: 100%;

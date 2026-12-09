@@ -396,6 +396,14 @@ export component Cell inherits Window {
                     text: "Ctrl + Win";
                 }
             }
+            // Home's hotkey that did not register.
+            if control == "kbd-failed": HorizontalLayout {
+                alignment: start;
+                Kbd {
+                    text: "~ (tilde)";
+                    failed: true;
+                }
+            }
             if control == "inline-error": InlineNotice {
                 width: 716px;
                 kind: NoticeKind.error;
