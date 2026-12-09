@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_core::{events::CoreEvent, model_manager::ModelDownloadProgress, models::ModelStatus};
 use scribe_native::{
     nav::Page, pages::models::fixtures::FixtureModels, state::ShellState, window::MainWindow,
@@ -462,13 +462,19 @@ fn the_models_page_works_on_the_fixture_engine() {
     ];
     for (row, rest) in rows {
         assert!(!opened(row, rest), "{row}'s More starts closed");
+        assert!(
+            with_role(&ui, &format!("More about {row}"), AccessibleRole::Button).is_some(),
+            "{row}'s More, by its name"
+        );
     }
-    // From the toggle, Tab by Tab: the Language list (Down picks the next
-    // language), the Translate switch (Space), the GPU switch, the card list
-    // (Down picks the first card). The three one-line "More" links are not
-    // Tab stops: the kit's `FlowText` draws a one-line paragraph's link in a
-    // box the focus chain and the search skip (left to the kit, docs/PARITY.md).
+    // From the toggle, Tab by Tab, each row's More (Return opens it and
+    // hands the focus to the row's control), then the control: the Language
+    // list (Down picks the next language), the Translate switch (Space), the
+    // GPU switch, and the card list (Down picks the first card).
     press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(opened(rows[0].0, rows[0].1), "Tab reaches Language's More");
     press(&ui, Key::DownArrow);
     pump(&main);
     assert!(
@@ -476,29 +482,35 @@ fn the_models_page_works_on_the_fixture_engine() {
             .calls()
             .iter()
             .any(|c| c.starts_with("set language=")),
-        "Tab reaches the Language list: {:?}",
+        "then the Language list: {:?}",
         engine.calls()
     );
     press(&ui, Key::Tab);
-    press(&ui, " ");
+    press(&ui, Key::Return);
     pump(&main);
     assert!(
-        engine.stored().translate,
-        "Tab reaches Translate to English"
+        opened(rows[1].0, rows[1].1),
+        "Tab reaches Translate to English's More"
     );
+    press(&ui, " ");
+    pump(&main);
+    assert!(engine.stored().translate, "then its switch");
     press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        opened(rows[2].0, rows[2].1),
+        "Tab reaches Use GPU acceleration's More"
+    );
     press(&ui, Key::Tab);
     press(&ui, Key::DownArrow);
     pump(&main);
     assert_eq!(
         engine.stored().gpu_device,
         Some(0),
-        "Tab reaches the Graphics card list"
+        "then, past the GPU switch, the Graphics card list"
     );
     assert!(engine.stored().gpu, "Tab passed the GPU switch untouched");
-    for (row, rest) in rows {
-        assert!(!opened(row, rest), "{row}'s More stays closed");
-    }
 
     // ---- a refused save rolls back and says why ----
     let gpu = with_role(&ui, "Use GPU acceleration", AccessibleRole::Switch).expect("GPU");
@@ -514,6 +526,13 @@ fn the_models_page_works_on_the_fixture_engine() {
         "the refused switch is back"
     );
     assert!(says(&ui, "Could not save the settings."));
+    // The error line is read out at once (an assertive live region).
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Could not save the settings.")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+            .and_then(|e| e.accessible_live_region()),
+        Some(AccessibleLiveness::Assertive)
+    );
     // Off: the card list waits, with today's note.
     with_role(&ui, "Use GPU acceleration", AccessibleRole::Switch)
         .unwrap()

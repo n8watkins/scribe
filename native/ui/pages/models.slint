@@ -157,6 +157,8 @@ component MoreRow inherits SettingRow {
     description: root.opened || root.words.more == "" ? root.words.text + (root.words.more == "" ? "" : " " + root.words.more) : root.words.text;
     description-words: root.opened || root.words.more == "" ? [] : root.words.split;
     more: root.opened || root.words.more == "" ? "" : "More";
+    // Today's `aria-label` (`SettingRow` in components/layout.tsx).
+    more-label: "More about " + root.label;
     more-clicked => {
         root.opened = true;
         root.opened-more();
@@ -543,7 +545,10 @@ component ModelsCard inherits Card {
             padding-bottom: 7px + Theme.hairline;
             padding-left: 9px + Theme.hairline;
             padding-right: 9px + Theme.hairline;
+            // A live region, as the kit's notices: read out when a dictation
+            // starts while the page is open.
             SpokenLabel {
+                accessible-live-region: polite;
                 text: "You're dictating. A model you pick now is used from your next dictation, and loads in the background when this one is done.";
                 font-size: Theme.text-small;
                 color: Theme.p.text-secondary;

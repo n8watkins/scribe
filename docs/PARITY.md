@@ -268,9 +268,9 @@ Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/mo
 | "Keep ..." on the suggestion while a save runs | Done: the suggestion goes at once and the dismissal is saved when the running save answers (its buttons stay enabled during a save, as today's) | unit |
 | A refused save puts the old value back and shows the error line with Refresh until the next save | Done | unit, headless, pictures (`error`) |
 | The error line's place | Different: on the page, above the cards, as General's | pictures (`error`) |
-| More | Different: the link is named "More", as today's; once opened it is gone, and the focus moves to the row's control (today's browser goes on from where the link was). Parakeet's Language row has no control: there the focus is lost | headless |
-| Tab through the page in order, focus scrolled into view | Done: through the Models card, into the catalog, and through Language (the list, Translate's switch) and GPU acceleration (the switch, the card list); a focused control scrolls into view | headless |
-| "More" after a one-line description (Language, Translate to English, Use GPU acceleration) | Not yet: the mouse opens it, but the keyboard and a screen reader skip it. The kit's `FlowText` puts a one-line paragraph's link in a box the focus chain and the accessibility search pass over (a multi-line one, as Keep loaded's, works); a kit fix | headless |
+| More | Different: the link reads "More" and is named "More about <setting>", as today's `aria-label`; once opened it is gone, and the focus moves to the row's control (today's browser goes on from where the link was). Parakeet's Language row has no control: there the focus is lost | headless |
+| Tab through the page in order, focus scrolled into view | Done: through the Models card (Keep loaded's More and switch), into the catalog, and through Language (More, the list, Translate's More and switch) and GPU acceleration (More, the switch, the card list); a focused control scrolls into view | headless |
+| The notices read out | Done: the error lines are assertive live regions, the catalog's loading and empty notices and the dictating note polite ones | headless (the refused save's line) |
 | Each setting found by the settings search | Opens the page and says the setting, but does not scroll to it or flash it | not checked |
 
 ## Known gaps
