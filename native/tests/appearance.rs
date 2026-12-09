@@ -41,6 +41,17 @@ fn pump(main: &MainWindow) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         slint::platform::update_timers_and_animations();
     }
+    // What the last tick's timers started (a preset's save after its
+    // resize wait) runs and is drawn before the test goes on; else its
+    // answer could land after the test's next step.
+    if let Some(page) = main.appearance() {
+        page.wait_idle();
+    }
+    slint::invoke_from_event_loop(|| {
+        let _ = slint::quit_event_loop();
+    })
+    .unwrap();
+    slint::run_event_loop().unwrap();
 }
 
 fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
