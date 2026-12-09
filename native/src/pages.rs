@@ -10,6 +10,7 @@ pub mod appearance;
 pub mod dictation_page;
 pub mod general;
 pub mod history;
+pub mod hotkeys;
 pub mod words;
 pub mod your_data;
 
@@ -23,6 +24,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::General => PageKind::General,
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
+        Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
         _ => PageKind::None,

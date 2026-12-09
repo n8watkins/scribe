@@ -23,6 +23,8 @@ const NAMES = [
   "filter", "type", "scissors", "clipboard-copy", "file-up",
   // Dictation (Stage 4).
   "panel-top",
+  // Home (Stage 4).
+  "arrow-up-right",
   // Appearance (Stage 4).
   "maximize-2",
   // Your data (Stage 4).

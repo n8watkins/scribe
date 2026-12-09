@@ -131,6 +131,21 @@ impl Answer for () {
     fn panicked() -> Self {}
 }
 
+/// One save to the engine. A save that panics is a refused one, so it takes
+/// the refused save's path: left behind ([`WordsWorker::leave_behind`]) when
+/// the page has closed, the settings read again while it is open.
+fn save_patch(
+    engine: &dyn WordsEngine,
+    patch: &Patch,
+) -> Result<WordsSettings, scribe_core::error::CommandError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.patch(patch))).unwrap_or_else(
+        |_| {
+            log::error!("Saving {} on the Words page panicked", patch.key());
+            Err(panicked_error())
+        },
+    )
+}
+
 fn start_worker() -> Option<mpsc::Sender<Job>> {
     let (send, receive) = mpsc::channel::<Job>();
     let spawned = std::thread::Builder::new()
@@ -382,7 +397,7 @@ impl WordsController {
         let worker = self.inner.worker.clone();
         self.act(
             move |engine| {
-                let answer = engine.patch(&patch);
+                let answer = save_patch(engine, &patch);
                 // A refused save puts the old value back; a change another
                 // window made while it ran was not followed then (the
                 // save's answer was to come), so the settings are read
@@ -680,7 +695,7 @@ impl WordsController {
         let worker = self.inner.worker.clone();
         self.send(Box::new(move || {
             for patch in unsaved {
-                if let Err(error) = engine.patch(&patch) {
+                if let Err(error) = save_patch(engine.as_ref(), &patch) {
                     worker.leave_behind(&patch, &error);
                 }
             }

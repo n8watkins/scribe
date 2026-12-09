@@ -13,6 +13,7 @@ export enum IconName {
     archive, layers, list-checks, square-check-big, settings, save,
     filter, type, scissors, clipboard-copy, file-up,
     panel-top,
+    arrow-up-right,
     maximize,
     hard-drive, upload, file-json,
     rotate-ccw,
@@ -83,6 +84,7 @@ export component Icon {
         : root.name == IconName.clipboard-copy ? @image-url("icons/clipboard-copy.svg")
         : root.name == IconName.file-up ? @image-url("icons/file-up.svg")
         : root.name == IconName.panel-top ? @image-url("icons/panel-top.svg")
+        : root.name == IconName.arrow-up-right ? @image-url("icons/arrow-up-right.svg")
         : root.name == IconName.maximize ? @image-url("icons/maximize-2.svg")
         : root.name == IconName.hard-drive ? @image-url("icons/hard-drive.svg")
         : root.name == IconName.upload ? @image-url("icons/upload.svg")

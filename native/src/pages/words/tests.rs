@@ -968,6 +968,33 @@ fn a_panicking_engine_call_leaves_the_page_usable() {
     assert!(!page.model().saving);
 }
 
+/// A save whose engine call panics after the page has closed is left
+/// behind like any other refused late save: Words says so when it opens
+/// again.
+#[test]
+fn a_save_that_panics_after_closing_shows_when_words_opens_again() {
+    let engine = Arc::new(PanicsOnce {
+        inner: FixtureWords::new(None),
+        next: std::sync::atomic::AtomicBool::new(false),
+    });
+    let worker = super::WordsWorker::default();
+    let page = WordsController::keeping(engine.clone(), worker.clone());
+    page.start();
+    page.wait_idle();
+    page.edit_vocabulary("lost?");
+    engine.next.store(true, std::sync::atomic::Ordering::SeqCst);
+    page.close();
+    page.wait_idle();
+    drop(page);
+    let again = WordsController::keeping(engine.clone(), worker);
+    again.start();
+    again.wait_idle();
+    assert_eq!(
+        again.model().error.as_deref(),
+        Some(crate::friendly_error::NOTHING_TO_SHOW)
+    );
+}
+
 /// A job that panics on the window's Words thread does not end it: the
 /// jobs queued behind it, an earlier opening's close-save among them, run on
 /// the same thread.

@@ -1305,6 +1305,13 @@ pub fn status(core: &Core, hotkeys: &HotkeySettings) -> Result<HotkeyStatus, Com
     ))
 }
 
+/// [`status`] of the saved hotkeys: the Hotkeys page's
+/// `get_hotkey_status` and the native Home page's hotkeys card.
+pub fn saved_status(core: &Core) -> Result<HotkeyStatus, CommandError> {
+    let settings = core.backend().db()?.get_settings()?;
+    status(core, &settings.hotkeys)
+}
+
 /// [`status`] over the parts it reads: the portal's status when the
 /// portal owns the hotkeys, else what the host holds.
 fn status_in(host: &dyn Host, runtime: &HotkeyRuntime, hotkeys: &HotkeySettings) -> HotkeyStatus {
