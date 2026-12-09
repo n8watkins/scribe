@@ -37,13 +37,14 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--developer]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -58,6 +59,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Developer page's scenes (developer-scenes.mjs).
+const DEVELOPER = args.includes("--developer");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -299,5 +302,49 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --developer, the Developer page in each scene of developer-scenes.mjs:
+//
+//   <out>/developer/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                         loaded-midnight, stable-midnight;
+//   <out>/developer/geometry.json         where the page's parts are, in CSS
+//                                         pixels, by scene.
+// A failure here is written to <out>/developer/capture-failed.txt and does
+// not fail the capture of the frame and the other pages.
+if (DEVELOPER && !ONLY_HISTORY) {
+  const dir = path.join(OUT, "developer");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureDeveloper(dir);
+  } catch (error) {
+    console.error(`today's Developer page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureDeveloper(dir) {
+  const developerGeometry = {};
+  for (const { scene, themes, appName } of DEVELOPER_SCENES) {
+    for (const theme of themes) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: true, appName, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      // A reload can drop the size asked for: ask again.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageDeveloper(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") developerGeometry[scene] = await developerGeometryOf(page);
+      console.log(`today's Developer, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(developerGeometry, null, 2));
 }
 await browser.close().catch(() => {});

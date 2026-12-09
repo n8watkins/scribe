@@ -1,0 +1,170 @@
+// The Developer page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `DeveloperView` (app/src/views/Developer.tsx), a two-column grid
+// (`.view-grid`) of the "Window resolution" card and, in Scribe Dev only,
+// the "Developer hotkeys" card, built from the kit.
+//
+// The window's size is read here, live, from the window itself: "Content
+// size (CSS px)" is today's `window.innerWidth x innerHeight` (the window's
+// size in logical pixels, which the native window has no frame around), and
+// "Outer window (physical px)" today's `outerSize()` (the same window in
+// device pixels: today's window is undecorated, so its outer size is its
+// inner size). Everything else comes from `DeveloperData`, which the
+// shell's Rust code fills (`src/pages/developer/show.rs`).
+//
+// The two cards are as tall as the taller one (a grid row stretches its
+// items), 8 px apart (6 px in Compact); a window 880 px wide or less puts
+// them one under the other (`@media (max-width: 880px)`). When they do not
+// fit, the page scrolls with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Card, SettingRow, Button, ButtonKind, Label, WrapLabel, ScrollArea,
+} from "../kit/kit.slint";
+
+export global DeveloperData {
+    // Scribe Dev: the "Developer hotkeys" card shows (today's
+    // `isDevFlavor`).
+    in property <bool> dev-flavor;
+    // A load is running: the button says "Loading..." and waits.
+    in property <bool> loading;
+    // The line under the button after a load (today's `defaultsNotice`).
+    in property <string> notice;
+    callback load-production-defaults();
+}
+
+// A `.settings-row` whose description ends with "More": the link, then the
+// words behind it in place of the link once clicked (today's
+// `SettingRow` with `more`). The words are given once more, split on
+// spaces, for the line that wraps with the link at its end (`FlowText`).
+component MoreSetting inherits SettingRow {
+    in property <string> words;
+    in property <[string]> split;
+    in property <string> more-words;
+    property <bool> opened;
+    description: root.opened ? root.words + " " + root.more-words : root.words;
+    description-words: root.opened ? [] : root.split;
+    more: root.opened ? "" : "More";
+    more-clicked => {
+        root.opened = true;
+    }
+}
+
+// `.setting-control > strong`: 12 px, bold, the text color.
+component Value inherits Label {
+    font-size: 12px;
+    font-weight: Theme.weight-strong;
+    color: Theme.p.text;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// `<p className="muted vocab-hint">`: 13 px, muted, no margin.
+component Hint inherits WrapLabel {
+    font-size: 13px;
+    color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component ResolutionCard inherits Card {
+    in property <length> window-width;
+    in property <length> window-height;
+    title: "Window resolution";
+    icon: IconName.gauge;
+    MoreSetting {
+        compact: root.compact;
+        label: "Content size (CSS px)";
+        words: "What the page layout sees.";
+        split: ["What", "the", "page", "layout", "sees."];
+        more-words: "window.innerWidth x innerHeight, the size CSS breakpoints respond to.";
+        Value {
+            text: round(root.window-width / 1px) + " x " + round(root.window-height / 1px);
+        }
+    }
+    MoreSetting {
+        compact: root.compact;
+        label: "Outer window (physical px)";
+        words: "The whole window in physical pixels.";
+        split: ["The", "whole", "window", "in", "physical", "pixels."];
+        more-words: "Including the frame.";
+        Value {
+            text: round(root.window-width / 1phx) + " x " + round(root.window-height / 1phx);
+        }
+    }
+    Hint {
+        text: "Resize the window to watch these update live. More developer diagnostics will land in this panel.";
+    }
+}
+
+component HotkeysCard inherits Card {
+    title: "Developer hotkeys";
+    icon: IconName.keyboard;
+    MoreSetting {
+        compact: root.compact;
+        label: "Load my production defaults";
+        words: "Use your real shortcuts in Scribe Dev.";
+        split: ["Use", "your", "real", "shortcuts", "in", "Scribe", "Dev."];
+        more-words: "Scribe Dev starts with Ctrl+Shift binds so it can run next to Scribe.";
+        Button {
+            // Today's button keeps its width (a flex item's `min-width:
+            // auto`); the words beside it give way.
+            min-width: self.preferred-width;
+            kind: ButtonKind.secondary;
+            icon: IconName.keyboard;
+            icon-size: 15px;
+            text: DeveloperData.loading ? "Loading..." : "Load production defaults";
+            enabled: !DeveloperData.loading;
+            clicked => {
+                DeveloperData.load-production-defaults();
+            }
+        }
+    }
+    if DeveloperData.notice != "": Hint {
+        text: DeveloperData.notice;
+    }
+}
+
+export component DeveloperPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    // The window's size, which the first card shows.
+    in property <length> window-width;
+    in property <length> window-height;
+    property <length> gap: root.compact ? 6px : 8px;
+    property <length> card-width: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <bool> both: DeveloperData.dev-flavor;
+    property <length> row-height: max(resolution.preferred-height, root.both ? hotkeys.preferred-height : 0px);
+    property <length> content: root.narrow && root.both ? resolution.preferred-height + root.gap + hotkeys.preferred-height : root.row-height;
+
+    // As General's: today's page scrolls in `.dashboard`, whose box reaches
+    // the window's edges past the frame's padding, so the scroll area does
+    // too (16 px left and right, the bar in the right padding's 10 px
+    // gutter; to the window's bottom; up to the top bar).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        resolution := ResolutionCard {
+            x: root.left;
+            y: root.above;
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row-height;
+            compact: root.compact;
+            window-width: root.window-width;
+            window-height: root.window-height;
+        }
+        hotkeys := HotkeysCard {
+            visible: root.both;
+            x: root.left + (root.narrow ? 0px : root.card-width + root.gap);
+            y: root.above + (root.narrow ? resolution.preferred-height + root.gap : 0px);
+            width: root.card-width;
+            height: root.narrow ? self.preferred-height : root.row-height;
+            compact: root.compact;
+        }
+    }
+}

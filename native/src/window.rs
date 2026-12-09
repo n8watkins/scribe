@@ -39,6 +39,11 @@ use crate::pages::{
         engine::{AppearanceEngine, CoreAppearance},
         fixtures::FixtureAppearance,
     },
+    developer::{
+        DeveloperController,
+        engine::{CoreDeveloper, DeveloperEngine},
+        fixtures::FixtureDeveloper,
+    },
     general::{
         GeneralController, WeakGeneral,
         engine::{CoreGeneral, GeneralEngine},
@@ -94,6 +99,9 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
+/// command it hears.
+pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -392,6 +400,11 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The Developer page's controller while the page is open
+    /// (`pages::developer`), and the engine a test or a proof run gives it.
+    /// It follows no engine event.
+    developer: RefCell<Option<DeveloperController>>,
+    developer_source: RefCell<Option<Arc<dyn DeveloperEngine>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -451,6 +464,8 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            developer: RefCell::new(None),
+            developer_source: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -683,6 +698,17 @@ impl MainWindow {
     pub fn appearance(&self) -> Option<AppearanceController> {
         self.inner.appearance.borrow().clone()
     }
+
+    /// The Developer page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_developer(&self, engine: Arc<dyn DeveloperEngine>) {
+        *self.inner.developer_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Developer page's controller while the page is open.
+    pub fn developer(&self) -> Option<DeveloperController> {
+        self.inner.developer.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -770,6 +796,7 @@ impl Inner {
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
         self.sync_appearance(ui);
+        self.sync_developer(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -839,10 +866,46 @@ impl Inner {
         }
     }
 
+    /// The same for Developer.
+    fn sync_developer(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Developer;
+        let open = self.developer.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.developer_engine() else {
+                log::warn!("The Developer page has no engine yet");
+                return;
+            };
+            let controller = DeveloperController::new(engine);
+            pages::developer::show::bind(ui, &controller);
+            *self.developer.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.developer.borrow_mut().take();
+        }
+    }
+
+    /// What the Developer page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn developer_engine(&self) -> Option<Arc<dyn DeveloperEngine>> {
+        if let Some(engine) = self.developer_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture: Arc<dyn DeveloperEngine> = Arc::new(FixtureDeveloper::new(Some(
+                requests.with_file_name(DEVELOPER_CALLS_FILE),
+            )));
+            *self.developer_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreDeveloper(self.core()?)))
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
         self.drop_appearance();
+        self.developer.borrow_mut().take();
     }
 
     fn drop_appearance(&self) {
