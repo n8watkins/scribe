@@ -63,19 +63,16 @@ fn dates_are_in_the_medium_form() {
 }
 
 #[test]
-fn tabs_have_todays_ids_and_names() {
+fn tabs_have_todays_ids_in_the_pages_order() {
+    // The page's tab bar (`ui/pages/about.slint`) has them in this order;
+    // the window test checks the names a screen reader reads there.
     let ids: Vec<&str> = Tab::ALL.iter().map(|t| t.id()).collect();
     assert_eq!(ids, ["app-details", "release-notes", "features", "setup"]);
-    let names: Vec<&str> = Tab::ALL.iter().map(|t| t.title()).collect();
-    assert_eq!(
-        names,
-        ["App details", "Release notes", "What Scribe does", "Setup"]
-    );
     for tab in Tab::ALL {
         assert_eq!(Tab::from_index(tab.index()), Some(tab));
         assert_eq!(Tab::from_name(tab.id()), Some(tab));
-        assert_eq!(Tab::from_name(&tab.title().to_lowercase()), Some(tab));
     }
+    assert_eq!(Tab::from_name("Setup"), None);
     assert_eq!(Tab::default(), Tab::Details);
 }
 
@@ -144,6 +141,66 @@ fn the_installed_release_is_the_running_version() {
         .collect();
     assert_eq!(installed, ["0.8.0"]);
     assert_eq!(model.releases_round, 1);
+}
+
+/// An engine whose first answer waits, so later jobs are still queued when
+/// the page goes.
+struct Slow(
+    FixtureAbout,
+    std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+);
+
+impl super::engine::AboutEngine for Slow {
+    fn version(&self) -> String {
+        if let Some(gate) = self.1.lock().unwrap().take() {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+        self.0.version()
+    }
+    fn changelog(&self) -> String {
+        self.0.changelog()
+    }
+    fn diagnostics(&self) -> Result<String, CommandError> {
+        self.0.diagnostics()
+    }
+    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
+        self.0.copy_text(text)
+    }
+    fn open_url(&self, url: &str) -> Result<(), CommandError> {
+        self.0.open_url(url)
+    }
+}
+
+#[test]
+fn what_was_asked_still_happens_when_the_page_closes_first() {
+    let (open_gate, gate) = std::sync::mpsc::channel();
+    let engine = Arc::new(Slow(
+        FixtureAbout::invented(),
+        std::sync::Mutex::new(Some(gate)),
+    ));
+    let page = AboutController::new(engine.clone());
+    // The start waits in the engine; the copy and the link queue behind it.
+    page.start();
+    page.copy_diagnostics();
+    page.open_releases();
+    page.open_slint();
+    drop(page);
+    open_gate.send(()).unwrap();
+    let wanted = [
+        "copy Scribe diagnostics | Window: native (Slint)".to_string(),
+        format!("open {RELEASES_URL}"),
+        "open https://slint.dev".to_string(),
+    ];
+    for _ in 0..200 {
+        if wanted.iter().all(|c| engine.0.calls().contains(c)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let calls = engine.0.calls();
+    for call in &wanted {
+        assert!(calls.contains(call), "{call} in {calls:?}");
+    }
 }
 
 #[test]

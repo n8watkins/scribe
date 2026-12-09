@@ -35,9 +35,9 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
-// Always (also with --only-history: the 125 percent look), the About page
-// in Midnight and Daylight, each of its four tabs, as the native proof
-// pictures it (native/scripts/about.ps1 -Look):
+// With --about, also the About page in Midnight and Daylight, each of its
+// four tabs, as the native proof pictures it (native/scripts/about.ps1
+// -Look). A failure there is reported and leaves the other pictures be.
 //
 //   <out>/about/<scene>-<theme>.png     details, releases, features, setup;
 //   <out>/about/geometry.json           where the page's parts are, in CSS
@@ -45,7 +45,7 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]]
+//          [--history <file> [--only-history]] [--about]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,6 +64,7 @@ const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+const ABOUT = args.includes("--about");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -262,7 +263,10 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-{
+// About's pictures: their failure is said and leaves this run's other
+// pictures (and today-baseline.ps1's next captures) be; the About look then
+// reports the pictures it does not find.
+if (ABOUT) try {
   const dir = path.join(OUT, "about");
   mkdirSync(dir, { recursive: true });
   const aboutGeometry = {};
@@ -285,5 +289,7 @@ if (HISTORY) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(aboutGeometry, null, 2));
+} catch (error) {
+  console.error(`::error::today's About page was not captured: ${error?.stack ?? error}`);
 }
 await browser.close().catch(() => {});

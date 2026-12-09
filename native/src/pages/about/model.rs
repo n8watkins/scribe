@@ -32,23 +32,15 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 4] = [Tab::Details, Tab::Releases, Tab::Features, Tab::Setup];
 
-    /// Today's tab id (`about-tab-<id>`).
+    /// Today's tab id (`about-tab-<id>`), which a proof run asks for a tab
+    /// by (`about-tab <id>`). The tabs' names are the page's
+    /// (`ui/pages/about.slint`), in this order.
     pub fn id(self) -> &'static str {
         match self {
             Tab::Details => "app-details",
             Tab::Releases => "release-notes",
             Tab::Features => "features",
             Tab::Setup => "setup",
-        }
-    }
-
-    /// The tab's name, which is also its accessible name.
-    pub fn title(self) -> &'static str {
-        match self {
-            Tab::Details => "App details",
-            Tab::Releases => "Release notes",
-            Tab::Features => "What Scribe does",
-            Tab::Setup => "Setup",
         }
     }
 
@@ -60,11 +52,9 @@ impl Tab {
         Tab::ALL.get(index).copied()
     }
 
-    /// The tab by its id or its name.
+    /// The tab by its id.
     pub fn from_name(name: &str) -> Option<Tab> {
-        Tab::ALL
-            .into_iter()
-            .find(|t| t.id() == name || t.title().eq_ignore_ascii_case(name))
+        Tab::ALL.into_iter().find(|t| t.id() == name)
     }
 }
 

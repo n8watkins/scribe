@@ -9,9 +9,10 @@
 #                                 with the backdrops and fonts the kit is
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
-#                                 screens and the History scenes
+#                                 screens and the History scenes, and the
+#                                 About page's tabs (--about)
 #                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History scenes only
+#   <Out>\frame\today-125         the History scenes and About's tabs only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -94,14 +95,15 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates)
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--about")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates)
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--about")
 
-# 125%, the History page only, at Standard's 1120 x 760.
+# 125%, the pages only (History, and each page asked for by name), at
+# Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--about")

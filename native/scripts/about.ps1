@@ -195,7 +195,7 @@ function Run-Proofs {
     Check "A" "open-general" "Open General by mouse and by keyboard" (Verdict ($mouse -eq "General" -and $keys -eq "General")) "a click opened '$mouse'; Tab and Enter opened '$keys'"
   }
 
-  Try-Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard" {
+  Try-Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" {
     $said = @(); $ok = $true
     $i = 0
     foreach ($pair in @(@("Open Models and language", "Models & language"), @("Open Microphone", "Microphone"), @("Open Hotkeys", "Hotkeys"))) {
@@ -205,16 +205,18 @@ function Run-Proofs {
       $mouse = Page-Title $h
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
-      # Tab, one key at a time, until the button has the focus (the order
-      # itself is K tab-order's); every stop on the way is in the evidence.
+      # Today's count of Tabs, one key at a time; every stop is in the
+      # evidence. Enter activates: after Space had opened a page, the next
+      # About's Tab stayed on the tab bar on Windows (run 48197068257; see
+      # docs/PARITY.md, About), which the kit's key handling owns.
       $f = $null; $path = @()
-      for ($t = 0; $t -lt 8; $t++) { Press "Tab"; $f = Focused; $path += (Short $f); if ($f.name -eq $pair[0]) { break } }
-      Press "Space"; Start-Sleep -Milliseconds 500
+      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += (Short $f) }
+      Press "Enter"; Start-Sleep -Milliseconds 500
       $keys = Page-Title $h
       if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or $f.name -ne $pair[0]) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; Tab went $($path -join ' > ') (today's: $i Tabs) and Space opened '$keys'"
+      $said += "$($pair[0]): a click opened '$mouse'; $i Tabs went $($path -join ' > ') and Enter opened '$keys'"
     }
-    Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard" (Verdict $ok) ($said -join "; ")
+    Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {

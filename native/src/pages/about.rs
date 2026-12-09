@@ -117,13 +117,14 @@ impl AboutController {
     }
 
     /// Runs `job` on the page's engine thread, after what was asked before.
-    fn run(&self, job: impl FnOnce(&AboutController) + Send + 'static) {
-        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let sent = lock(&self.inner.jobs).send(Box::new(move || {
-            if let Some(inner) = weak.upgrade() {
-                job(&AboutController { inner });
-            }
-        }));
+    /// The job holds the engine itself, so what the user asked for (a copy,
+    /// a link) still happens when the page closes before it runs, as a
+    /// promise of today's page goes on after it unmounts; only what it
+    /// shows needs the page, through the weak handle.
+    fn run(&self, job: impl FnOnce(&dyn AboutEngine, &WeakAbout) + Send + 'static) {
+        let engine = self.inner.engine.clone();
+        let page = self.downgrade();
+        let sent = lock(&self.inner.jobs).send(Box::new(move || job(engine.as_ref(), &page)));
         if sent.is_err() {
             log::warn!("The About page's thread is gone; an action was dropped");
         }
@@ -132,7 +133,7 @@ impl AboutController {
     /// Waits until every job asked for so far has run (tests and proofs).
     pub fn wait_idle(&self) {
         let (done, wait) = mpsc::channel::<()>();
-        self.run(move |_| {
+        self.run(move |_, _| {
             let _ = done.send(());
         });
         let _ = wait.recv_timeout(Duration::from_secs(20));
@@ -140,10 +141,12 @@ impl AboutController {
 
     /// The page opened: the version and the releases.
     pub fn start(&self) {
-        self.run(|this| {
-            let version = this.inner.engine.version();
-            let changelog = this.inner.engine.changelog();
-            this.change(|m| m.loaded(version, &changelog));
+        self.run(|engine, page| {
+            let version = engine.version();
+            let changelog = engine.changelog();
+            if let Some(page) = page.upgrade() {
+                page.change(|m| m.loaded(version, &changelog));
+            }
         });
     }
 
@@ -158,8 +161,7 @@ impl AboutController {
         let Some(round) = self.change(AboutModel::begin_copy) else {
             return;
         };
-        self.run(move |this| {
-            let engine = &this.inner.engine;
+        self.run(move |engine, page| {
             let answer = engine
                 .diagnostics()
                 .and_then(|report| engine.copy_text(&diagnostics_text(&report)));
@@ -167,6 +169,10 @@ impl AboutController {
                 Ok(()) => log::info!("Diagnostics copied"),
                 Err(error) => log::warn!("Could not copy the diagnostics. {}", error.message),
             }
+            // The page closed meanwhile: the copy is made, nothing to show.
+            let Some(this) = page.upgrade() else {
+                return;
+            };
             let copied = answer.is_ok();
             this.change(|m| m.copied(round, answer));
             if copied {
@@ -199,8 +205,8 @@ impl AboutController {
     }
 
     fn open(&self, url: &'static str) {
-        self.run(move |this| {
-            if let Err(error) = this.inner.engine.open_url(url) {
+        self.run(move |engine, _| {
+            if let Err(error) = engine.open_url(url) {
                 log::warn!("Could not open {url}. {}", error.message);
             }
         });

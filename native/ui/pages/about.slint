@@ -812,11 +812,12 @@ export component AboutPage {
             tabs := Tabs {
                 accessible-label: "About sections";
                 icon-size: 16px;
+                // In `model::Tab`'s order (its ids are the Rust side's).
                 tabs: [
-                    { id: "app-details", title: "App details", icon: IconName.info },
-                    { id: "release-notes", title: "Release notes", icon: IconName.scroll-text },
-                    { id: "features", title: "What Scribe does", icon: IconName.list-checks },
-                    { id: "setup", title: "Setup", icon: IconName.check },
+                    { title: "App details", icon: IconName.info },
+                    { title: "Release notes", icon: IconName.scroll-text },
+                    { title: "What Scribe does", icon: IconName.list-checks },
+                    { title: "Setup", icon: IconName.check },
                 ];
                 current <=> AboutData.tab;
                 changed-to(i) => {
