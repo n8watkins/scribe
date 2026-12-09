@@ -908,8 +908,10 @@ pub fn reset_to_defaults(core: &Core) -> Result<HotkeyStatus, CommandError> {
 /// it and marks the Dev flavor's one-shot seeding done, so it never puts the
 /// Dev binds back on the next launch; a refused save registers the previous
 /// set again. Shared by [`reset_to_defaults`] and the Dev flavor's "Load
-/// production defaults". Blocks on the database: run it on an engine thread.
-fn store_default_set(
+/// production defaults" (the `load_production_hotkey_defaults` command, with
+/// `AppSettings::default().hotkeys`). Blocks on the database: run it on an
+/// engine thread.
+pub fn store_default_set(
     core: &Core,
     next_hotkeys: HotkeySettings,
 ) -> Result<HotkeyStatus, CommandError> {
@@ -1149,13 +1151,10 @@ fn register_bindings(
                     );
                     actions_by_id.insert(shortcut.id(), action);
                 }
-                Err(error) => {
-                    log::warn!(
-                        "Registering {:?} ({}) failed: {}",
-                        action,
-                        shortcut_text,
-                        error
-                    );
+                Err(_) => {
+                    // The action and the code only: the shortcut is the
+                    // user's choice and the system's words can name it.
+                    log::warn!("Registering {action:?} failed: hotkey_registration_failed");
                     record_failure(
                         action,
                         shortcut_text,
@@ -3105,21 +3104,138 @@ mod tests {
         test.core.shutdown();
     }
 
-    /// Reset stores the flavor's defaults, marks the Dev seeding done and
-    /// says the settings changed. Run with the host's hotkeys off, so the
-    /// defaults' bare key and chord start no watcher in a test.
+    /// Reset registers the flavor's defaults in place of the working set,
+    /// stores them, marks the Dev seeding done and says the settings
+    /// changed. A save that fails registers the working set again, stores
+    /// nothing and announces nothing.
     #[test]
-    fn a_reset_stores_the_defaults() {
+    fn a_reset_registers_and_stores_the_defaults_or_rolls_back() {
+        let defaults = AppSettings::default().hotkeys;
+
+        // A refused save first: the working set comes back.
         let test = keyed_engine();
-        test.host.turn_hotkeys_off();
-        reset_to_defaults(&test.core).unwrap();
+        test.core.backend().db().unwrap().fail_settings_saves();
+        let events = test.host.events().len();
+        reset_to_defaults(&test.core).unwrap_err();
+        for shortcut in ["Ctrl+Alt+T", "Ctrl+Alt+V", "Ctrl+Alt+D", "Ctrl+Alt+X"] {
+            assert!(
+                test.host.is_shortcut_registered(plugin_shortcut(shortcut)),
+                "{shortcut} is registered again"
+            );
+        }
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut(&defaults.open_dashboard)));
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+D")),
+            Some(HotkeyAction::OpenDashboard)
+        );
+        assert_eq!(stored_hotkeys(&test), keyed_hotkeys());
+        assert!(!test.host.events()[events..]
+            .iter()
+            .any(|event| matches!(event, CoreEvent::SettingsChanged(_))));
+        test.core.shutdown();
+
+        // Then a reset that saves.
+        let test = keyed_engine();
+        let status = reset_to_defaults(&test.core).unwrap();
         let stored = test.core.backend().db().unwrap().get_settings().unwrap();
-        assert_eq!(stored.hotkeys, AppSettings::default().hotkeys);
+        assert_eq!(stored.hotkeys, defaults);
         assert!(stored.dev_hotkeys_seeded);
         assert!(test.host.events().iter().any(|event| matches!(
             event,
-            CoreEvent::SettingsChanged(sent) if sent.hotkeys == AppSettings::default().hotkeys
+            CoreEvent::SettingsChanged(sent) if sent.hotkeys == defaults
         )));
+        // Every default with a key is registered, the working set's gone.
+        for binding in &status.bindings {
+            if binding.disabled_reason.is_some() {
+                continue;
+            }
+            if let Ok(ParsedShortcut::Plugin(shortcut)) = parse_shortcut(&binding.shortcut) {
+                assert!(binding.registered, "{:?}", binding.action);
+                assert!(test.host.is_shortcut_registered(shortcut));
+                assert_eq!(
+                    test.core.hotkey_runtime().action_for(&shortcut),
+                    Some(binding.action)
+                );
+            }
+        }
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        // Stop the watchers the defaults' bare key and chord started (on
+        // Windows) before the engine goes.
+        register_hotkey_set(&test.core, &keyed_hotkeys());
+        test.core.shutdown();
+    }
+
+    /// A refused rebind leaves the working set remembered: a capture then
+    /// releases and brings back the working shortcut, not the refused one.
+    #[test]
+    fn a_refused_rebind_leaves_the_working_set_for_a_capture() {
+        let test = keyed_engine();
+        test.host
+            .register_shortcut(plugin_shortcut("Ctrl+Alt+J"))
+            .unwrap();
+        suspend_for_capture(&test.core);
+        rebind(
+            &test.core,
+            HotkeyAction::OpenDashboard,
+            "Ctrl+Alt+J".to_string(),
+        )
+        .unwrap_err();
+        // The rollback registered the working set, which ended the capture.
+        assert!(!capture_suspended(test.core.hotkey_runtime()));
+        suspend_for_capture(&test.core);
+        assert!(!test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        assert!(resume_after_capture(&test.core).is_empty());
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+D")),
+            Some(HotkeyAction::OpenDashboard)
+        );
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .action_for(&plugin_shortcut("Ctrl+Alt+J")),
+            None
+        );
+        test.core.shutdown();
+    }
+
+    /// A trigger change whose save fails puts the registered edge back and
+    /// stores nothing.
+    #[test]
+    fn a_trigger_change_that_cannot_be_saved_is_rolled_back() {
+        let test = keyed_engine();
+        test.core.backend().db().unwrap().fail_settings_saves();
+        set_trigger(
+            &test.core,
+            HotkeyAction::PasteLastTranscript,
+            TriggerEdge::Release,
+        )
+        .unwrap_err();
+        assert_eq!(
+            test.core
+                .hotkey_runtime()
+                .trigger_for(HotkeyAction::PasteLastTranscript),
+            TriggerEdge::Press
+        );
+        assert_eq!(
+            stored_hotkeys(&test).paste_last_transcript_trigger,
+            TriggerEdge::Press
+        );
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+V")));
         test.core.shutdown();
     }
 
