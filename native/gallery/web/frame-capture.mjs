@@ -35,15 +35,32 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --github-backup, also the GitHub backup page in Midnight and
+// Daylight, fed the answers the native page's fixture engine gives (all
+// invented; no account or token), in each state the native pictures draw
+// at this window size (github_backup-scenes.mjs):
+//
+//   <out>/github_backup/<scene>-<theme>.png  connected, disconnected,
+//                                            unconfigured, signing-in,
+//                                            synced, failed,
+//                                            nothing-selected;
+//   <out>/github_backup/geometry.json        where the page's parts are, in
+//                                            CSS pixels, per scene;
+//   <out>/github_backup/capture-failed.txt   why, when it failed (the rest
+//                                            of the capture goes on).
+//
+// Not with --only-history.
+//
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--github-backup]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { WINDOW_SCENES as GITHUB_BACKUP_SCENES, EXTRA_MOCK as GITHUB_BACKUP_MOCK, stage as githubBackupStage, geometry as githubBackupGeometryOf } from "./github_backup-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -58,6 +75,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The GitHub backup page's scenes.
+const GITHUB_BACKUP = args.includes("--github-backup");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -299,5 +318,42 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+if (GITHUB_BACKUP && !ONLY_HISTORY) {
+  const dir = path.join(OUT, "github_backup");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureGitHubBackup(dir);
+  } catch (error) {
+    console.error(`today's GitHub backup page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureGitHubBackup(dir) {
+  const metrics = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false };
+  const githubGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const { scene, github } of GITHUB_BACKUP_SCENES) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, github, githubScene: scene };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}\n${GITHUB_BACKUP_MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload({ waitUntil: "load" });
+      // The page's size, asked for again after every reload.
+      await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await githubBackupStage(page, scene, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") githubGeometry[scene] = await githubBackupGeometryOf(page);
+      console.log(`today's GitHub backup, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(githubGeometry, null, 2));
 }
 await browser.close().catch(() => {});

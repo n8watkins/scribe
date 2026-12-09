@@ -147,6 +147,8 @@ fn the_account_name_is_the_login_then_the_status_then_connected() {
     assert_eq!(m.account(), fixtures::LOGIN, "the status's username");
     m.connection.as_mut().unwrap().username.clear();
     assert_eq!(m.account(), "Connected");
+    // Not connected: no name, so an emptied page carries none.
+    assert_eq!(GitHubBackupModel::default().account(), "");
 }
 
 #[test]
@@ -269,7 +271,7 @@ fn cancel_lets_go_at_once_and_stores_nothing() {
     page.wait_idle();
     let m = page.model();
     assert!(!m.connected(), "nothing was stored");
-    assert_eq!(m.error, None, "the cancelled poll's answer is not shown");
+    assert_eq!(m.error, None, "the canceled poll's answer is not shown");
     assert_eq!(engine.account(), Account::Disconnected);
 }
 

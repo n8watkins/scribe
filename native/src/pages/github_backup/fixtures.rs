@@ -61,7 +61,7 @@ enum Answer {
     Pending,
     Authorized,
     Denied(String),
-    Cancelled,
+    Canceled,
 }
 
 pub struct FixtureGitHubBackup {
@@ -217,8 +217,10 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
     }
 
     fn set(&self, patch: &Patch) -> Result<BackupSettings, CommandError> {
-        self.record(format!("set {}", patch.describe()))?;
+        // Held across the record and the change: a save heard is a save
+        // stored for whoever reads the settings next.
         let mut settings = lock(&self.settings);
+        self.record(format!("set {}", patch.describe()))?;
         patch.apply(&mut settings);
         Ok(settings.clone())
     }
@@ -272,7 +274,7 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
                 Ok(settings.clone())
             }
             Answer::Denied(message) => Err(CommandError::new("github_auth_failed", message)),
-            Answer::Cancelled | Answer::Pending => Err(CommandError::new(
+            Answer::Canceled | Answer::Pending => Err(CommandError::new(
                 "github_auth_cancelled",
                 "GitHub sign-in was cancelled.",
             )),
@@ -283,7 +285,7 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
         let _ = self.record("cancel-sign-in".into());
         let mut answer = lock(&self.answer);
         if *answer == Answer::Pending {
-            *answer = Answer::Cancelled;
+            *answer = Answer::Canceled;
         }
         self.answered.notify_all();
     }

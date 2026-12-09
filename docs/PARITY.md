@@ -64,7 +64,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
 | Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
-| GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
+| GitHub backup and export page | web UI only | Same | Built (Stage 4, GitHub backup; export and restore are on Your data) | `views/pages.tsx` (`GitHubBackupPage`), `views/Sync.tsx` (`SyncView part="github"`), `views/sync.css`; Slint `native/ui/pages/github_backup.slint`, `native/src/pages/github_backup*` on the real engine (`CoreGitHubBackup`: today's GitHub commands, moved into `scribe-core` so both shells run the same code). The sign-in, a disconnect and a backup run on threads of their own and go on while the page is closed. Proven headless only (no Windows run); the credential is the shared one in "Known gaps" of `native/README.md`. Every behavior and how it compares is in "GitHub backup, behavior by behavior" below. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
 | Appearance (themes, custom colors, pill colors, window size) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`AppearancePage`), `views/Themes.tsx`, `lib/customTheme.ts`, `views/Settings.tsx` (`PillColorSettings`), `views/DataPrivacy.tsx` (`WindowSizeSettings`); Slint `native/ui/pages/appearance.slint`, `native/src/pages/appearance*` on the real engine (`CoreAppearance`: today's `patch_settings` and `save_window_size`). A theme picked repaints the whole window through the engine's settings event, as today. Slint differences: the color inputs are the kit's `ColorField` (approved: the swatch in today's box, a palette and the hex code to type in it); the custom colors' code is on one line where today's chip wraps it onto three. Every behavior and how it compares is in "Appearance, behavior by behavior" below. |
 | General settings (startup, tray, notifications, sounds, Open Scribe hides) | web UI only | Same | Built (Stage 4, one pass) | `views/pages.tsx` (`GeneralPage`), `views/Settings.tsx` (`AppBehaviorSettings`); Slint `native/ui/pages/general.slint`, `native/src/pages/general*` on the real engine (`CoreGeneral`, today's `patch_settings`), with the Updates card of Stage 5 placed beside it. Proven headless only (no Windows run, no comparison with today's window); every behavior and how it compares is in "General, behavior by behavior" below. |
@@ -184,6 +184,52 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 | The window size card's own error line with Refresh | Done | unit, headless |
 | Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
 | Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
+
+## GitHub backup, behavior by behavior
+
+Every behavior of today's GitHub backup page (`GitHubBackupPage` in `views/pages.tsx`, `SyncView part="github"` in `views/Sync.tsx`, `views/sync.css`, the GitHub commands in `app/src-tauri/src/commands/sync.rs`), and what the native page does.
+Built in one pass (2026-12-08) without the Windows proof.
+"Proof" names where it is checked: "headless" is `native/tests/github_backup.rs`, "unit" is `native/src/pages/github_backup/tests.rs`, "pictures" is `native/tests/github_backup_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux, times in UTC), "Chromium" is today's page staged in headless Chromium by `native/gallery/web/github_backup-scenes.mjs` and looked at beside the pictures by eye (no measured comparison yet).
+Every proof runs on the fixture engine: no GitHub call, no credential read or written.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| Not connected, or a build that cannot connect: the "Connection" card alone, the whole row | Done | headless, pictures (`disconnected`, `unconfigured`), Chromium |
+| Connected: "Connection" and "What to back up" side by side, 8 px apart (6 px in Compact), each its own height; "Backup status" the whole next row | Done | headless, pictures (`connected`), Chromium |
+| One column in a window 880 px wide or less | Done | pictures (`narrow`), Chromium |
+| The page scrolls when the cards do not fit | Different: the page scrolls under a fixed top bar, as General's | pictures (`narrow`) |
+| The Compact window's tighter cards and rows | Done but for the Repository block: the kit's `SettingBlock` has no `compact` yet, so it keeps 8 px where today's has 5 px (the Words page's kit change, #238, adds it; the page takes it once that lands) | pictures (`compact`, `narrow`), Chromium |
+| The GitHub head: the chip with the branch icon, "GitHub" and its line, the state at the right ("Connected" with its dot, "Not connected", "Unavailable" with the cloud-off icon); the state goes under the words when they do not fit (`flex-wrap`) | Done (placed by hand to wrap as today's) | headless, pictures, Chromium |
+| "This build isn't configured for GitHub sync." and no Connect button | Done | headless, pictures (`unconfigured`) |
+| "Connect GitHub" (or "Connecting…", waiting) starts the sign-in: GitHub's page opens in the browser and the code shows ("Go to **…** and enter this code:", the code, "Waiting for authorization…", Cancel) | Done: the same `scribe-core` code opens the page through the engine host's checked opener (`scribe_desktop::open::link`) | headless, unit, pictures (`signing-in`), Chromium |
+| The user authorizes: the token is stored in the system's credential store (`keyring`, service = the flavor's identifier, user `github-access-token`), the login is read best-effort and saved, the page shows the account | Done: the same `scribe-core` code (`github_oauth::finish_device_flow`), no store of the page's own | unit, headless (fixture) |
+| Cancel: "GitHub sign-in cancelled.", the poll stops and nothing is stored, also if GitHub answers after | Done | unit, headless |
+| A denied or expired sign-in says why | Done | unit |
+| The sign-in, a disconnect or a backup goes on when the page is left | Different: today's page loses its waiting state when it unmounts (the poll goes on in the backend, but the code is gone from the page); the native page's GitHub work belongs to the window, so on return the code shows again and the result lands | unit, headless |
+| No cancel for "Sync now" | Same as today's: none (the backup is short and today's has no cancel either) | |
+| "Connected account" with the login (or `status.username`, or "Connected") and Disconnect ("Working…" while busy); Disconnect forgets the token and turns the backups off (`reset_backup_settings`) | Done | unit, headless, pictures |
+| "What to back up": its line; "Repository" (a stacked row, "More" opens the rest of its line) with the field ("owner/scribe-notes"), saved trimmed when the field loses the focus, only when it changed | Done | unit, headless |
+| A new repository forgets the last attempt shown until it is read again; an empty one turns both backups off with it | Done | unit, headless |
+| "Back up notes" and "Back up all transcripts" with today's lines; "Set a valid owner/name repository above first." and both off while the repository is not `owner/name` | Done | unit, headless, pictures |
+| The field and the switches wait while a save or a GitHub action runs | Done | unit |
+| A refused save puts the value back and shows the error line with Refresh until the next save | Done | unit, headless |
+| The error line's place | Different: on the page, above the cards, as General's | |
+| "Sync now" ("Syncing…" while it runs), off while busy or not ready; "Choose at least one backup type to run a manual backup." when nothing is chosen | Done | unit, headless, pictures (`nothing-selected`) |
+| "Backed up N items into M files." on the line under the cards; a failed backup's message on the red line, and the connection read again | Done | unit, headless, pictures (`synced`, `failed`), Chromium |
+| "Backup status": Readiness, Coverage, Last backup attempt ("Automatic: 5 items, 6 files on Dec 8, 2026, 2:38 PM", "Manual backup failed …", "Not run for this repository"), the failed attempt's message in red, and "Includes both automatic backups and Sync now attempts." | Done (the time in the en-US form, as today's in en-US) | unit, headless, pictures (`connected`, `failed`), Chromium |
+| A save or a backup asked for just before the page closes | Done: it still reaches the engine (jobs hold the engine) | unit |
+| A held backup does not hold up the page's other work | Done (each GitHub action on a thread of its own) | unit |
+| A repository typed but not saved when the page closes | Done: the draft goes with the page, as today's unmount drops it | headless |
+| The sign-in code and the account leave the window when the page closes | Done (the page's global is emptied) | headless |
+| Tab and Shift+Tab in today's order (the field, the two switches, Sync now), Space and Enter work the switches and buttons, the field's text selected on a Tab into it | Done | headless |
+| Every control named for a screen reader; the three Backup status lines read as "Readiness: Ready to back up" | Done; the code's sentence is one accessible text | headless |
+| The device code and the token are never logged or shown | Done: the device code is hidden from `Debug`, logs carry only GitHub's error codes; the token never reaches the page | unit |
+| Restore from a GitHub backup | Not on this page today: restore is on Your data (#237) | |
+| A backup schedule | Not on this page today: backups run automatically as notes change (the engine's debounce worker), as today | |
+| A token field | Not on this page today: the sign-in is GitHub's device flow, no token is typed | |
+| Each setting found by the settings search (Ctrl+K) | Opens GitHub backup and says the setting, but does not scroll to it or flash it | not checked |
+| Tab reaches a control below the fold and scrolls it into view | Not scrolled into view, as on General | not checked |
+| The credential is the installed Scribe's | Same store and name as today's, so a native copy of a flavor shares the token with that flavor's installed app (`native/README.md`, "Known gaps"); not solved here | |
 
 ## Known gaps
 

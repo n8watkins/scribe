@@ -11,7 +11,7 @@
 //! kept here but in the window's [`super::Network`], which outlives the
 //! page; the controller lays it over this model when it hands it out.
 
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use scribe_core::error::CommandError;
 use scribe_core::sync_history::{GitHubSyncActivity, SyncOutcome, SyncSource};
 
@@ -143,6 +143,9 @@ pub struct GitHubBackupModel {
     pub saving: bool,
     /// The last refused save (today's `saveError`, with Refresh).
     pub save_error: Option<String>,
+    /// The zone times are shown in: the system's, or a fixed one (tests and
+    /// pictures).
+    pub zone: Option<FixedOffset>,
 }
 
 /// A settings save: the change and what to put back if it is refused.
@@ -214,9 +217,12 @@ impl GitHubBackupModel {
             .is_some_and(|a| a.outcome == SyncOutcome::Error)
     }
 
-    /// The "Last backup attempt" line in the system's time zone.
+    /// The "Last backup attempt" line in the page's time zone.
     pub fn activity_text(&self) -> String {
-        activity_text(self.activity.as_ref(), &self.settings.repo, &Local)
+        match &self.zone {
+            Some(zone) => activity_text(self.activity.as_ref(), &self.settings.repo, zone),
+            None => activity_text(self.activity.as_ref(), &self.settings.repo, &Local),
+        }
     }
 
     pub fn activity_error(&self) -> Option<String> {
@@ -226,6 +232,9 @@ impl GitHubBackupModel {
     /// The connected account's name (`githubAccountLogin || username ||
     /// "Connected"`).
     pub fn account(&self) -> String {
+        if !self.connected() {
+            return String::new();
+        }
         if !self.settings.login.is_empty() {
             return self.settings.login.clone();
         }

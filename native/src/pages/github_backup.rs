@@ -252,6 +252,12 @@ impl GitHubBackupController {
         controller
     }
 
+    /// Shows times in `zone` (a fixed one for tests and pictures) instead of
+    /// the system's.
+    pub fn set_zone(&self, zone: Option<chrono::FixedOffset>) {
+        self.change(|m| m.zone = zone);
+    }
+
     /// A handle that does not keep the page alive.
     pub fn downgrade(&self) -> WeakGitHubBackup {
         WeakGitHubBackup(Arc::downgrade(&self.inner))
@@ -413,7 +419,7 @@ impl GitHubBackupController {
                     {
                         let mut state = lock(&net.state);
                         if state.epoch != epoch {
-                            // Cancelled while the code was asked for.
+                            // Canceled while the code was asked for.
                             drop(state);
                             engine.cancel_sign_in(&sign_in);
                             return;

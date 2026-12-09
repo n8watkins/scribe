@@ -410,6 +410,7 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
+    github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -474,6 +475,7 @@ impl MainWindow {
             github_backup_source: RefCell::new(None),
             github_backup_fixture: RefCell::new(None),
             github_backup_network: Network::new(),
+            github_backup_zone: Cell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
         });
@@ -725,6 +727,12 @@ impl MainWindow {
         *self.inner.github_backup_source.borrow_mut() = Some(engine);
     }
 
+    /// The GitHub backup page shows times in `zone` from its next opening
+    /// on, instead of the system's (tests and pictures).
+    pub fn set_github_backup_zone(&self, zone: chrono::FixedOffset) {
+        self.inner.github_backup_zone.set(Some(zone));
+    }
+
     /// The GitHub backup page's controller while the page is open.
     pub fn github_backup(&self) -> Option<GitHubBackupController> {
         self.inner.github_backup.borrow().clone()
@@ -904,6 +912,7 @@ impl Inner {
             };
             let controller =
                 GitHubBackupController::with_network(engine, self.github_backup_network.clone());
+            controller.set_zone(self.github_backup_zone.get());
             pages::github_backup::show::bind(ui, &controller);
             *self
                 .github_backup_events

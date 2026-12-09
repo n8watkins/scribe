@@ -73,6 +73,8 @@ export global GitHubBackupData {
 component Hint inherits WrapLabel {
     font-size: 13px;
     color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
 }
 
 // `.sync-destination-head`: the GitHub chip, the destination's name and
@@ -160,6 +162,8 @@ component DeviceFlow {
         alignment: start;
         HorizontalLayout {
             alignment: start;
+            accessible-role: text;
+            accessible-label: "Go to " + GitHubBackupData.verification-uri + " and enter this code:";
             Label {
                 text: "Go to ";
                 font-size: 13px;
@@ -262,7 +266,10 @@ component RepoField {
     changed saved => {
         field.text = root.saved;
     }
-    field := TextField {
+    // The full width of the row (`.settings-row.stacked input`).
+    HorizontalLayout {
+        field := TextField {
+        horizontal-stretch: 1;
         text: root.saved;
         label: "GitHub repository";
         placeholder: "owner/scribe-notes";
@@ -272,6 +279,7 @@ component RepoField {
                 GitHubBackupData.repo-left(self.text);
             }
         }
+    }
     }
 }
 
