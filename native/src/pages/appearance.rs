@@ -159,11 +159,14 @@ impl AppearanceController {
 
     /// The page opened, or Refresh: the stored settings.
     pub fn start(&self) {
-        self.run(|this| match this.inner.engine.settings() {
-            Ok(settings) => this.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!("Appearance could not read the settings: {}", error.message);
-                this.change(|m| m.error = Some(error_text(&error)));
+        self.run(|this| {
+            let heard = this.model().heard();
+            match this.inner.engine.settings() {
+                Ok(settings) => this.change(|m| m.loaded(settings, heard)),
+                Err(error) => {
+                    log::warn!("Appearance could not read the settings: {}", error.message);
+                    this.change(|m| m.error = Some(error_text(&error)));
+                }
             }
         });
     }
@@ -183,7 +186,15 @@ impl AppearanceController {
                     error.message
                 );
             }
-            Box::new(move |this| this.change(|m| m.saved(save, answer)))
+            Box::new(move |this| {
+                let again = this.change(|m| {
+                    m.saved(save, answer);
+                    m.read_again()
+                });
+                if again {
+                    this.start();
+                }
+            })
         });
     }
 
@@ -247,18 +258,28 @@ impl AppearanceController {
 
     /// Saves `size` (logical pixels) as the size Scribe opens at.
     pub fn save_window_size(&self, size: (u32, u32)) {
+        let page = self.downgrade();
         self.run_save(move |engine| {
             let answer = engine.save_window_size(size);
             if let Err(error) = &answer {
                 log::warn!("Could not save the window size. {}", error.message);
             }
-            // Today's card reloads everything after it saved.
-            let settings = engine.settings().ok();
+            // Today's card reloads everything after it saved; a closed page
+            // has nothing to reload. The read is older than any event heard
+            // after it starts (`loaded`).
+            let reload = page.upgrade().and_then(|page| {
+                let heard = page.model().heard();
+                engine.settings().ok().map(|settings| (settings, heard))
+            });
+            // One change: the card is never seen done before its reload is
+            // shown.
             Box::new(move |this| {
-                this.change(|m| m.window_saved(answer));
-                if let Some(settings) = settings {
-                    this.change(|m| m.follow(settings));
-                }
+                this.change(|m| {
+                    m.window_saved(answer);
+                    if let Some((settings, heard)) = reload {
+                        m.loaded(settings, heard);
+                    }
+                })
             })
         });
     }

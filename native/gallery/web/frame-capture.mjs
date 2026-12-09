@@ -46,6 +46,15 @@
 //                                     the look compares (`expected`), both
 //                                     from home-scenes.mjs's BOXES;
 //
+// With --words (the native Words page's fixtures, from
+// `scribe-words-fixtures`), also the Words page in Midnight and Daylight, in
+// each scene the native look pictures (native/scripts/words.ps1 -Look), at
+// this capture's size:
+//
+//   <out>/words/<scene>-<theme>.png     default, busy, parakeet, paste, format;
+//   <out>/words/geometry.json           where the page's parts are, in CSS
+//                                       pixels.
+//
 // With --general (and --update-states, whose "available" state its update
 // scene shows), also the General page in Midnight and Daylight, in each
 // state the native proof pictures (native/scripts/general.ps1 -Look):
@@ -79,7 +88,8 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--your-data] [--dictation-page] [--hotkeys] [--home]
+//          [--your-data] [--dictation-page] [--hotkeys] [--words <file>]
+//          [--developer] [--home]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -90,12 +100,14 @@ import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
 import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
+import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -106,6 +118,8 @@ const HEIGHT = Number(arg("--height") ?? 760);
 const SCALE = Number(arg("--scale") ?? 1);
 const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
+// The Words page's fixtures (native/scripts/words.ps1 -Look).
+const WORDS = arg("--words");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
 // The General page's scenes (native/scripts/general.ps1 -Look).
@@ -120,6 +134,8 @@ const HOME = args.includes("--home");
 const YOUR_DATA = args.includes("--your-data");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
 const DICTATION_PAGE = args.includes("--dictation-page");
+// The Developer page's scenes (native/scripts/developer.ps1 -Look).
+const DEVELOPER = args.includes("--developer");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
@@ -329,6 +345,27 @@ await capturePage("history", HISTORY, async (dir) => {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 });
 
+// With --words (described at the top), at every scale (today-baseline.ps1
+// passes it at 125 percent beside --only-history too).
+await capturePage("words", WORDS, captureWords);
+
+async function captureWords(dir) {
+  const fixtures = JSON.parse(readFileSync(WORDS, "utf8"));
+  const wordsGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of WORDS_SCENES) {
+      const fixture = wordsSceneOf(fixtures, scene);
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }, answerWords(fixture));
+      await stageWords(page, fixture, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") wordsGeometry[scene] = await wordsGeometryOf(page);
+      console.log(`today's Words, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(wordsGeometry, null, 2));
+}
+
 await capturePage("general", GENERAL, captureGeneral);
 
 async function captureGeneral(dir) {
@@ -418,6 +455,29 @@ async function captureYourData(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
+}
+
+// With --developer, the Developer page in each scene of developer-scenes.mjs:
+//
+//   <out>/developer/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                         loaded-midnight, stable-midnight;
+//   <out>/developer/geometry.json         where the page's parts are, in CSS
+//                                         pixels, by scene.
+await capturePage("developer", DEVELOPER, captureDeveloper);
+
+async function captureDeveloper(dir) {
+  const developerGeometry = {};
+  for (const { scene, themes, appName } of DEVELOPER_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: true, appName, status: "Idle", realShell: true });
+      await stageDeveloper(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") developerGeometry[scene] = await developerGeometryOf(page);
+      console.log(`today's Developer, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(developerGeometry, null, 2));
 }
 
 // With --hotkeys, the Hotkeys page as it opens, in Midnight and Daylight:

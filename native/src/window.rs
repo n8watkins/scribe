@@ -41,6 +41,11 @@ use crate::pages::{
         engine::{AppearanceEngine, CoreAppearance},
         fixtures::FixtureAppearance,
     },
+    developer::{
+        DeveloperController,
+        engine::{CoreDeveloper, DeveloperEngine},
+        fixtures::FixtureDeveloper,
+    },
     dictation_page::{
         DictationController, WeakDictation,
         engine::{CoreDictation, DictationEngine},
@@ -68,6 +73,11 @@ use crate::pages::{
         HotkeysController, WeakHotkeys,
         engine::{CoreHotkeys, HotkeysEngine},
         fixtures::FixtureHotkeys,
+    },
+    words::{
+        WeakWords, WordsController,
+        engine::{CoreWords, WordsEngine},
+        fixtures::FixtureWords,
     },
     your_data::{
         WeakYourData, YourDataController,
@@ -110,8 +120,12 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// engine event, so it reads again) and `home-live` (the open page hears
 /// the fixture's dictation words); for the
 /// Your data page `your-data <request>`
-/// (`pages::your_data::show::proof_request` lists them). Read and
-/// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
+/// (`pages::your_data::show::proof_request` lists them); for the Developer
+/// page `developer-fail <message>`, `developer-unregistered <count>`,
+/// `developer-hotkeys on|off`, `developer-flavor dev|stable`,
+/// `developer-load` and `developer-idle`. Read and
+/// deleted by the shell. A dialog's answer, and `developer-idle`'s, is
+/// written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, its
 /// History engine [`FixtureHistory`], never a real history, and its General
 /// engine [`FixtureGeneral`], never the real settings.
@@ -127,6 +141,9 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Words engine ([`FixtureWords`]) writes each command
+/// it hears. Its requests are `words <…>` (`pages::words::proof_request`).
+pub const WORDS_CALLS_FILE: &str = "words-calls.txt";
 /// Where a proof run's Hotkeys engine ([`FixtureHotkeys`]) writes each
 /// command it hears; it never registers a hotkey.
 pub const HOTKEYS_CALLS_FILE: &str = "hotkeys-calls.txt";
@@ -143,6 +160,9 @@ pub const HOME_CALLS_FILE: &str = "home-calls.txt";
 /// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
 /// command it hears.
 pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
+/// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
+/// command it hears.
+pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -443,6 +463,19 @@ struct Inner {
     dictation_page_fixture: RefCell<Option<Arc<FixtureDictation>>>,
     /// A proof run's General fixture, for its requests.
     general_fixture: RefCell<Option<Arc<FixtureGeneral>>>,
+    /// The Words page's controller while the page is open (`pages::words`),
+    /// and the same for the engine's events.
+    words: RefCell<Option<WordsController>>,
+    words_events: Arc<Mutex<Option<WeakWords>>>,
+    /// An engine a test gives the Words page instead of the real one.
+    words_source: RefCell<Option<Arc<dyn WordsEngine>>>,
+    /// A proof run's Words engine, which its requests drive; kept while the
+    /// page is closed, so a scene stays chosen.
+    words_fixture: RefCell<Option<Arc<FixtureWords>>>,
+    /// The window's one Words engine thread, which every opening of the page
+    /// shares (so an earlier opening's saves land first), and a save refused
+    /// after its page closed, for the next opening.
+    words_worker: pages::words::WordsWorker,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
@@ -467,6 +500,12 @@ struct Inner {
     your_data_events: Arc<Mutex<Option<WeakYourData>>>,
     your_data_source: RefCell<Option<Arc<dyn YourDataEngine>>>,
     your_data_fixture: RefCell<Option<Arc<FixtureYourData>>>,
+    /// The Developer page's controller while the page is open
+    /// (`pages::developer`), and the engine a test or a proof run gives it.
+    /// It follows no engine event.
+    developer: RefCell<Option<DeveloperController>>,
+    developer_source: RefCell<Option<Arc<dyn DeveloperEngine>>>,
+    developer_fixture: RefCell<Option<Arc<FixtureDeveloper>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -529,6 +568,11 @@ impl MainWindow {
             dictation_page_source: RefCell::new(None),
             dictation_page_fixture: RefCell::new(None),
             general_fixture: RefCell::new(None),
+            words: RefCell::new(None),
+            words_events: Arc::default(),
+            words_source: RefCell::new(None),
+            words_fixture: RefCell::new(None),
+            words_worker: Default::default(),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
@@ -546,6 +590,9 @@ impl MainWindow {
             your_data_events: Arc::default(),
             your_data_source: RefCell::new(None),
             your_data_fixture: RefCell::new(None),
+            developer: RefCell::new(None),
+            developer_source: RefCell::new(None),
+            developer_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
             toasts: Toasts::new(&state),
@@ -571,6 +618,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakGeneral::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Words.
+        let words = inner.words_events.clone();
+        state.on_event(move |event| {
+            let open = words
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakWords::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -688,8 +747,10 @@ impl MainWindow {
     /// for a proof run (`--frame-proof`) a [`FixtureEngine`] that the
     /// requests drive and that writes what it hears to
     /// [`UPDATE_CALLS_FILE`]. What they start from (the switches, a pending
-    /// "What's new" card) is read off the interface thread.
-    pub fn start_updates(&self, core: scribe_core::core::Core) {
+    /// "What's new" card) is read off the interface thread. `installs` is
+    /// `--updates`: without it the real engine refuses Install
+    /// ([`CoreUpdates::new`]).
+    pub fn start_updates(&self, core: scribe_core::core::Core, installs: bool) {
         let engine: Arc<dyn UpdateEngine> = match &self.inner.requests {
             Some(requests) => {
                 let fixture = Arc::new(FixtureEngine::new(Some(
@@ -698,7 +759,7 @@ impl MainWindow {
                 *self.inner.fixture.borrow_mut() = Some(fixture.clone());
                 fixture
             }
-            None => Arc::new(CoreUpdates(core)),
+            None => Arc::new(CoreUpdates::new(core, installs)),
         };
         let screens = UpdateScreens::new(engine);
         self.attach_updates(screens.clone());
@@ -826,6 +887,17 @@ impl MainWindow {
         self.inner.general.borrow().clone()
     }
 
+    /// The Words page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_words(&self, engine: Arc<dyn WordsEngine>) {
+        *self.inner.words_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Words page's controller while the page is open.
+    pub fn words(&self) -> Option<WordsController> {
+        self.inner.words.borrow().clone()
+    }
+
     /// The Appearance page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
@@ -884,6 +956,17 @@ impl MainWindow {
     /// The Your data page's controller while the page is open.
     pub fn your_data(&self) -> Option<YourDataController> {
         self.inner.your_data.borrow().clone()
+    }
+
+    /// The Developer page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_developer(&self, engine: Arc<dyn DeveloperEngine>) {
+        *self.inner.developer_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Developer page's controller while the page is open.
+    pub fn developer(&self) -> Option<DeveloperController> {
+        self.inner.developer.borrow().clone()
     }
 }
 
@@ -956,6 +1039,10 @@ impl Inner {
         if let Some(screens) = self.updates.borrow().as_ref() {
             screens.focus_check();
         }
+        // Words reads replacements.txt again, as today's page does on focus.
+        if let Some(words) = self.words.borrow().as_ref() {
+            words.refresh_replacements();
+        }
     }
 
     /// The window came to the front: "Launch at startup" follows a change
@@ -979,11 +1066,13 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
         self.sync_home(ui);
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
+        self.sync_developer(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -1088,6 +1177,59 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// The same for Developer.
+    fn sync_developer(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Developer;
+        let open = self.developer.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.developer_engine() else {
+                log::warn!("The Developer page has no engine yet");
+                return;
+            };
+            let controller = DeveloperController::new(engine);
+            pages::developer::show::bind(ui, &controller);
+            *self.developer.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.developer.borrow_mut().take();
+        }
+    }
+
+    /// What the Developer page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn developer_engine(&self) -> Option<Arc<dyn DeveloperEngine>> {
+        if let Some(engine) = self.developer_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.developer_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreDeveloper(self.core()?)))
+    }
+
+    /// A proof run's Developer fixture, made once (by the page's first
+    /// opening or the first `developer-*` request) and kept. It takes
+    /// global hotkeys as this copy does (`--hotkeys`), until a
+    /// `developer-hotkeys` request says otherwise.
+    fn developer_fixture(&self) -> Option<Arc<FixtureDeveloper>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.developer_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let made =
+                        FixtureDeveloper::new(Some(requests.with_file_name(DEVELOPER_CALLS_FILE)));
+                    made.set_hotkeys(
+                        self.core()
+                            .is_some_and(|core| core.host().hotkeys_enabled()),
+                    );
+                    Arc::new(made)
+                })
+                .clone(),
+        )
+    }
+
     /// The same for Hotkeys. Dropping it while a row records registers the
     /// hotkeys again (`pages::hotkeys`).
     fn sync_hotkeys(&self, ui: &ScribeWindow) {
@@ -1180,11 +1322,47 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
         self.drop_home();
         self.drop_hotkeys();
         self.drop_your_data();
+        self.developer.borrow_mut().take();
+    }
+
+    /// The same for Words: built when it opens, dropped when it closes,
+    /// with what was typed and not saved saved then.
+    fn sync_words(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Words;
+        let open = self.words.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.words_engine() else {
+                log::warn!("The Words page has no engine yet");
+                return;
+            };
+            let controller = WordsController::keeping(engine, self.words_worker.clone());
+            pages::words::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .words_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.words.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_words();
+        }
+    }
+
+    fn drop_words(&self) {
+        let controller = self.words.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.close();
+        }
+        *self
+            .words_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn drop_appearance(&self) {
@@ -1193,6 +1371,34 @@ impl Inner {
             .appearance_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Words page runs on: a test's engine, a proof run's fixture
+    /// (made once, kept while the page is closed), or the real engine once
+    /// it runs.
+    fn words_engine(&self) -> Option<Arc<dyn WordsEngine>> {
+        if let Some(engine) = self.words_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.words_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreWords(self.core()?)))
+    }
+
+    /// A proof run's Words engine, made on first use.
+    fn words_fixture(&self) -> Option<Arc<FixtureWords>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.words_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureWords::new(Some(
+                        requests.with_file_name(WORDS_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_your_data(&self) {
@@ -2199,6 +2405,26 @@ impl Inner {
                         }
                     }
                 }
+                // The Words page's fixture (`pages::words::proof_request`);
+                // a scene opens the page afresh on it.
+                ("words", args) => {
+                    let Some(fixture) = self.words_fixture() else {
+                        continue;
+                    };
+                    let page = self.words.borrow().clone();
+                    if let Some(scene) = pages::words::proof_request(&fixture, page.as_ref(), args)
+                    {
+                        if page.is_some() {
+                            self.drop_words();
+                            if let Some(ui) = self.window.borrow().as_ref() {
+                                self.sync_pages(ui);
+                            }
+                        }
+                        if let Some(page) = self.words.borrow().as_ref() {
+                            page.stage(&scene);
+                        }
+                    }
+                }
                 // The Dictation page's fixture: its settings for a scene
                 // (read again by an open page), or its next save refused.
                 ("dictation-page", [scene]) => {
@@ -2249,6 +2475,44 @@ impl Inner {
                         pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
                     }
                     None => log::warn!("Proof run: no Your data fixture"),
+                },
+                // The Developer page's fixture: its next load refused or
+                // leaving binds unregistered, and, from the page's next
+                // opening, the build's flavor and whether the copy takes
+                // hotkeys; `developer-load` presses the open page's button;
+                // `developer-idle` answers "idle" once the open page's engine
+                // thread has run every job asked of it before (a load a click
+                // queued is in the journal by then).
+                ("developer-fail", words) if !words.is_empty() => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.fail_next(&words.join(" "));
+                    }
+                }
+                ("developer-unregistered", [count]) => {
+                    if let (Some(fixture), Ok(count)) = (self.developer_fixture(), count.parse()) {
+                        fixture.set_unregistered(count);
+                    }
+                }
+                ("developer-hotkeys", [on]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_hotkeys(*on == "on");
+                    }
+                }
+                ("developer-flavor", [flavor]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_dev(*flavor == "dev");
+                    }
+                }
+                ("developer-load", []) => match self.developer.borrow().clone() {
+                    Some(page) => page.load_production_defaults(),
+                    None => log::warn!("Proof run: the Developer page is not open"),
+                },
+                ("developer-idle", []) => match self.developer.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
+                    None => log::warn!("Proof run: the Developer page is not open"),
                 },
                 ("dialog", [kind]) => {
                     let dialog = match *kind {

@@ -29,145 +29,6 @@ use backend::BackendState;
 use db::Database;
 use tauri::Manager;
 
-/// Carry forward a pre-rebrand install's data after the LocalDictate->Scribe
-/// rename.
-///
-/// Tauri derives the per-app data directory from the bundle identifier
-/// (`%APPDATA%\<identifier>\`). Renaming the identifier from
-/// `com.natkins.localdictate` to `com.natkins.scribe` therefore points the app
-/// at a brand-new, empty directory and would strand the user's existing
-/// SQLite DB, recorded clips, and downloaded Whisper models in the old folder.
-/// This helper copies that data across on first run.
-///
-/// Best-effort by design: any failure is logged and swallowed so a migration
-/// hiccup can never block app startup.
-fn migrate_pre_rebrand_data(app: &tauri::AppHandle, new_data_dir: &std::path::Path) {
-    // Derive the old identifier from the current one. If they match, this build
-    // wasn't renamed (or is the old flavor) and there's nothing to migrate.
-    let Some(old_data_dir) = pre_rebrand_data_dir(app, new_data_dir) else {
-        return;
-    };
-    if !old_data_dir.is_dir() {
-        return;
-    }
-
-    // Idempotency is gated on a completion marker written ONLY after a full,
-    // successful migration — not merely on the new DB existing. If migration is
-    // interrupted after the DB lands but before clips/models copy, guarding on
-    // the DB alone would skip those forever; the marker lets the next launch
-    // resume the (skip-existing) clips/models copy instead.
-    let marker = new_data_dir.join(".rebrand-migrated");
-    if marker.exists() {
-        return;
-    }
-
-    log::info!(
-        "Migrating pre-rebrand data from {} to {}",
-        old_data_dir.display(),
-        new_data_dir.display()
-    );
-
-    let new_db = new_data_dir.join("scribe.sqlite3");
-    // Track whether every step succeeded; the marker is only written if so, so
-    // an incomplete migration retries on the next launch.
-    let mut complete = true;
-
-    // Copy the DB only when the destination has none yet. Stage to a temp file
-    // and atomically rename into place, so a crash or failed copy can never
-    // leave a truncated scribe.sqlite3 that the app would then try to open.
-    if !new_db.exists() {
-        let old_db = old_data_dir.join("localdictate.sqlite3");
-        if old_db.is_file() {
-            let staging = new_data_dir.join("scribe.sqlite3.migrating");
-            let _ = std::fs::remove_file(&staging);
-            match std::fs::copy(&old_db, &staging) {
-                Ok(_) => {
-                    // Sidecars first (SQLite recovers if they're stale), then
-                    // the main DB is renamed in last as the atomic commit point.
-                    for (old_name, new_name) in [
-                        ("localdictate.sqlite3-wal", "scribe.sqlite3-wal"),
-                        ("localdictate.sqlite3-shm", "scribe.sqlite3-shm"),
-                    ] {
-                        let src = old_data_dir.join(old_name);
-                        if src.exists() {
-                            let _ = std::fs::copy(&src, new_data_dir.join(new_name));
-                        }
-                    }
-                    if let Err(error) = std::fs::rename(&staging, &new_db) {
-                        log::warn!("Could not finalize migrated database: {}", error);
-                        let _ = std::fs::remove_file(&staging);
-                        complete = false;
-                    }
-                }
-                Err(error) => {
-                    log::warn!(
-                        "Could not copy database during rebrand migration: {}",
-                        error
-                    );
-                    let _ = std::fs::remove_file(&staging);
-                    complete = false;
-                }
-            }
-        }
-    }
-
-    // Clips and models: resumable (skip-existing), so re-running after an
-    // interrupted migration just fills in whatever is missing.
-    for subdir in ["clips", "models"] {
-        let src = old_data_dir.join(subdir);
-        if src.is_dir() {
-            if let Err(error) = copy_dir_skip_existing(&src, &new_data_dir.join(subdir)) {
-                log::warn!(
-                    "Could not copy {} directory during rebrand migration: {}",
-                    subdir,
-                    error
-                );
-                complete = false;
-            }
-        }
-    }
-
-    if complete {
-        let _ = std::fs::write(&marker, b"migrated\n");
-        log::info!("Pre-rebrand data migration complete");
-    } else {
-        log::warn!("Rebrand migration incomplete; it will retry on the next launch");
-    }
-}
-
-/// The pre-rename data folder (`com.natkins.localdictate`, or `.dev` for the
-/// Dev flavor) next to the current one, or None when this build was never
-/// renamed.
-fn pre_rebrand_data_dir(
-    app: &tauri::AppHandle,
-    new_data_dir: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    let old_identifier = app.config().identifier.replace(".scribe", ".localdictate");
-    if old_identifier == app.config().identifier {
-        return None;
-    }
-    // The data dir lives directly under %APPDATA%; the old install used the
-    // same parent with the old identifier as the folder name.
-    Some(new_data_dir.parent()?.join(old_identifier))
-}
-
-/// Recursively copy `from` into `to`, creating `to` (and subdirectories) as
-/// needed and skipping any destination file that already exists. std-only.
-fn copy_dir_skip_existing(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let src = entry.path();
-        let dst = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_skip_existing(&src, &dst)?;
-        } else if !dst.exists() {
-            std::fs::copy(&src, &dst)?;
-        }
-    }
-    Ok(())
-}
-
 /// Routes panics into the app log in addition to the default stderr behavior.
 ///
 /// Several subsystems run on spawned threads (the audio worker, the timeout
@@ -284,8 +145,9 @@ static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::
 /// here and are acted on once setup is done and the windows exist, instead of
 /// being dropped: the guard answers from the start of `run()`, long before
 /// the `Core` or the windows do.
-static SECOND_LAUNCHES: instance_guard::LaunchGate<scribe_desktop::instance::SecondLaunch> =
-    instance_guard::LaunchGate::new();
+static SECOND_LAUNCHES: scribe_desktop::instance::LaunchGate<
+    scribe_desktop::instance::SecondLaunch,
+> = scribe_desktop::instance::LaunchGate::new();
 
 /// What the running copy does when a later copy starts
 /// (`scribe_desktop::instance`, replacing the single-instance plugin's
@@ -401,71 +263,36 @@ fn count_start_and_run_safe_mode<R: tauri::Runtime>(context: &tauri::Context<R>)
             return;
         }
     };
-    let failed_before = START.begin(cache_dir.join(updates::START_COUNT_FILE));
-    // A sign-out, restart or shut down ends Scribe on purpose, however soon
-    // after the start; the watch records that and never delays it. A close
-    // the Restart Manager asks for (an installer replacing files) must also
-    // end Scribe, promptly: through the usual exit, which stops the engine.
-    if !scribe_desktop::session::watch_end(|end| {
-        START.ended_on_purpose();
-        match end {
-            scribe_desktop::session::SessionEnd::Session => {
-                log::info!("The Windows session ends; Scribe is ended on purpose");
-            }
-            scribe_desktop::session::SessionEnd::CloseApp => {
-                log::info!("Windows asks Scribe to close (Restart Manager); exiting");
-                match APP_HANDLE.get() {
-                    Some(app) => app.exit(0),
-                    // Still starting: nothing to stop yet.
-                    None => {
-                        log::logger().flush();
-                        std::process::exit(0);
-                    }
-                }
-            }
+    START.begin_in(&cache_dir);
+    // A sign-out, restart or shut down ends Scribe on purpose; a close the
+    // Restart Manager asks for ends it through the usual exit, which stops
+    // the engine (scribe_desktop::start, shared with the native shell).
+    if !START.watch_session_end(|| match APP_HANDLE.get() {
+        Some(app) => app.exit(0),
+        // Still starting: nothing to stop yet.
+        None => {
+            log::logger().flush();
+            std::process::exit(0);
         }
-        log::logger().flush();
     }) {
         log::warn!("The end of the Windows session cannot be watched");
     }
     let flavor = host::Flavor::from_identifier(identifier);
     let version = context.package_info().version.to_string();
-    let sender = scribe_desktop::notify::Sender::for_this_app(identifier);
-    let name = flavor.display_name();
-    // Nothing is on screen during the check (at most a minute): say why.
-    let install = updates::run_safe_mode(flavor, &version, &cache_dir, failed_before, || {
-        let _ = scribe_desktop::notify::show(
-            &sender,
-            &format!("{name} is looking for a fix"),
-            &format!(
-                "{name} didn't start the last {failed_before} times. It's checking for a newer version first."
-            ),
-        );
-    });
-    let Some(install) = install else {
-        return;
+    let updater = scribe_desktop::start::SafeModeUpdates {
+        flavor,
+        app_version: &version,
+        cache_dir: &cache_dir,
     };
-    // Sent (or given up on) before this process exits for the setup.
-    scribe_desktop::notify::show_and_wait(
-        &sender,
-        &format!("{name} is updating to fix a problem"),
-        &format!(
-            "{name} is installing version {}. It starts again when that's done.",
-            install.version()
-        ),
-        std::time::Duration::from_secs(3),
-    );
-    match updates::start_safe_mode_install(&cache_dir, &version, install) {
-        Ok(()) => {
-            START.handed_to_installer();
-            // Nothing else runs yet: exit at once, so the copy the setup
-            // starts finds the single-copy guard free.
-            log::logger().flush();
-            std::process::exit(0);
-        }
-        Err(error) => {
-            log::warn!("Safe mode: the setup did not start ({error}); starting normally")
-        }
+    let toasts = scribe_desktop::start::SafeModeToasts {
+        sender: scribe_desktop::notify::Sender::for_this_app(identifier),
+        name: flavor.display_name(),
+    };
+    if START.run_safe_mode(&updater, &toasts) == scribe_desktop::start::BeforeStart::ExitForSetup {
+        // Nothing else runs yet: exit at once, so the copy the setup starts
+        // finds the single-copy guard free.
+        log::logger().flush();
+        std::process::exit(0);
     }
 }
 
@@ -589,8 +416,9 @@ pub fn run() {
             std::fs::create_dir_all(&audio_temp_dir)?;
             // Carry forward data from the pre-rebrand identifier so existing
             // users keep their DB/clips/models after the LocalDictate->Scribe
-            // rename. Best-effort; never blocks startup.
-            migrate_pre_rebrand_data(app.handle(), &app_data_dir);
+            // rename. Best-effort; never blocks startup. Shared with the
+            // native shell (scribe_core::rebrand).
+            scribe_core::rebrand::migrate_pre_rebrand_data(&app.config().identifier, &app_data_dir);
             let db = Database::open(app_data_dir.join("scribe.sqlite3"))?;
             let mut settings = db.get_settings()?;
             let mut settings_migrated = false;
@@ -664,8 +492,11 @@ pub fn run() {
             // files) touches the disk, so it runs off the startup path.
             {
                 let cleanup_backend = backend.clone();
-                let pre_rebrand_dir = pre_rebrand_data_dir(app.handle(), &app_data_dir);
-                let migration_complete = app_data_dir.join(".rebrand-migrated").exists();
+                let pre_rebrand_dir = scribe_core::rebrand::pre_rebrand_data_dir(
+                    &app.config().identifier,
+                    &app_data_dir,
+                );
+                let migration_complete = scribe_core::rebrand::migration_complete(&app_data_dir);
                 std::thread::Builder::new()
                     .name("data-cleanup".into())
                     .spawn(move || {

@@ -303,7 +303,10 @@
     dismiss_whats_new: () => null,
     collect_diagnostics: () => "Scribe diagnostics\nApp: Scribe 0.8.0 (com.natkins.scribe)\n",
     "plugin:app|version": () => "0.8.0",
-    "plugin:app|name": () => "Scribe",
+    "plugin:app|name": () => S.appName || "Scribe",
+    // The Developer page's "Outer window": the window's device pixels.
+    "plugin:window|outer_size": () => ({ width: Math.round(window.innerWidth * window.devicePixelRatio), height: Math.round(window.innerHeight * window.devicePixelRatio) }),
+    load_production_hotkey_defaults: () => ({ bindings, noteChordActive: true, holdReleaseVerificationRequired: false }),
     "plugin:app|tauri_version": () => "2.9.0",
     "plugin:updater|check": () =>
       S.update

@@ -253,7 +253,7 @@ fn a_debounced_search_runs_once_for_quick_typing() {
     for typed in ["r", "ry", "rye"] {
         page.set_query(typed);
     }
-    std::thread::sleep(Duration::from_millis(250));
+    // Waits for the debounce, then for the search it queued.
     page.wait_idle();
     let searches: Vec<String> = engine.calls()[before..].to_vec();
     assert_eq!(searches.len(), 1, "{searches:?}");
