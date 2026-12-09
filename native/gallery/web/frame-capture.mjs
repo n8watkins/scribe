@@ -45,7 +45,7 @@
 //                                        clear;
 //   <out>/your_data/geometry.json        where the page's parts are, in CSS
 //                                        pixels, per scene;
-//   <out>/your_data/capture-error.txt    why, when it failed (the rest of
+//   <out>/your_data/capture-failed.txt   why, when it failed (the rest of
 //                                        the capture goes on).
 //
 // Not with --only-history.
@@ -311,7 +311,7 @@ async function captureAppearance(dir) {
       const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
       const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
+      await page.reload();
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stageAppearance(page, WIDTH, HEIGHT);
       const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
@@ -326,11 +326,12 @@ async function captureAppearance(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
 }
 
-// With --your-data (described at the top), as Appearance's: a failure here
-// is written to <out>/your_data/capture-error.txt and does not fail the
-// capture of the frame and the other pages; the Your data look
-// (native/scripts/your_data.ps1 -Look) fails on it. Not under
-// --only-history (the 125 percent capture, whose look the page skips).
+// With --your-data (described at the top), gated and contained as
+// Appearance's: a failure here is written to
+// <out>/your_data/capture-failed.txt and does not fail the capture of the
+// frame and the other pages; the Your data look (native/scripts/your_data.ps1
+// -Look) fails on it. Not under --only-history (the 125 percent capture,
+// whose look the page skips).
 if (YOUR_DATA && !ONLY_HISTORY) {
   const dir = path.join(OUT, "your_data");
   mkdirSync(dir, { recursive: true });
@@ -338,7 +339,7 @@ if (YOUR_DATA && !ONLY_HISTORY) {
     await captureYourData(dir);
   } catch (error) {
     console.error(`today's Your data page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
   }
 }
 

@@ -153,6 +153,7 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 Every behavior of today's Your data page (`YourDataPage` in `views/pages.tsx`, `DataPrivacyView` and `FolderRow` in `views/DataPrivacy.tsx`, `SyncView part="files"` in `views/Sync.tsx`, the saves and "Last transcript" in `App.tsx`, `dataprivacy.css`, `sync.css`, `App.css`), and what the native page does.
 Built in one pass (2026-12-08).
 "Proof" names where it is checked: `D`, `K`, `M` are the Windows proof's groups (`native/scripts/your_data.ps1`), `L` its look beside today's; "headless" is `native/tests/your_data.rs`, "unit" is `native/src/pages/your_data/tests.rs`, "pictures" is `native/tests/your_data_pictures.rs` (with `native/gallery/web/your_data-compare.mjs`, today's page in headless Chromium beside them: every box within 0.21 px in every measured scene).
+The native boxes in `L`'s box check come from that headless layout, laid out at the device scale and window size of the run, not from the running window; the running window's own pictures are compared pixel by pixel beside them.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
@@ -162,7 +163,7 @@ Built in one pass (2026-12-08).
 | A change shows at once and saves only that setting (`patch_settings`); every setting waits while a save runs | Done | headless, unit, D settings |
 | A refused save puts the setting back and shows the error line with Refresh, until the next save | Done | headless, unit |
 | That error line's place | Different, as General's: on the page, above the cards; today's sits under the top bar for every page | not pictured |
-| "Keep history is off: new dictations aren't saved, notes still are." under Keep dictations for and Save audio clips while Keep history is off | Done | pictures (`history-off`) |
+| "Keep history is off: new dictations aren't saved, notes still are." under Keep dictations for and Save audio clips while Keep history is off | Done (said to a screen reader as a text: the kit's `SpokenLabel`) | headless, D settings, pictures (`history-off`) |
 | "More" after Save audio clips' sentence opens "Clips go when their dictation does." | Done (the kit's `FlowText`, whose second line this page found misplaced and fixed) | headless (the row's sentence after Enter on More is asserted word for word), D settings (on Windows only that More gives way: UI Automation's HelpText does not carry the row's description) |
 | A change made elsewhere moves the settings | Done (the engine's `SettingsChanged`) | headless, unit |
 | Data, Models, Logs, Failed recordings: the name, what it holds, Open and Copy path; Models is the data folder's `models`, with its separator | Done | headless, D folders, unit |

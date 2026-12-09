@@ -148,7 +148,7 @@ function Run-Proofs {
   Try-Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" {
     Fresh-Page $h
     Click-El (Control $h "Keep history"); $off = Heard "set historyEnabled=false"
-    $note = Has-Text $h "Keep history is off: new dictations aren't saved, notes still are."
+    $note = [bool](Wait-Until "the Keep history note" { Has-Text $h "Keep history is off: new dictations aren't saved, notes still are." } 5)
     Press "Tab"; Press "Down"; $days = Heard "set historyRetentionDays=90"
     Press "Tab"; Press "Up"; $notes = Heard "set notesRetentionDays=365"
     Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 400
@@ -157,7 +157,7 @@ function Run-Proofs {
     Click-El (Control $h "Save audio clips"); $clips = Heard "set saveAudioClips=false"
     Press "Space"; $clipsBack = Heard "set saveAudioClips=true"
     Click-El (Control $h "Keep history"); $on = Heard "set historyEnabled=true"
-    $ok = $off -and $days -and $notes -and $more -and $clips -and $clipsBack -and $on
+    $ok = $off -and $note -and $days -and $notes -and $more -and $clips -and $clipsBack -and $on
     Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (the note under two rows said in the tree: $note); Tab, Down: 90 days $days; Tab, Up: notes 365 days $notes; Tab, Enter opened More: $more; Save audio clips by click $clips and back by Space $clipsBack; Keep history on again $on"
   }
 
@@ -239,14 +239,31 @@ function Run-Proofs {
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     $m4 = Sample "window closed, 5 s after"
     foreach ($m in @($m1, $m2, $m3, $m4)) { [void]$report.memory.Add($m) }
-    $ok = $m2.windowExists -and -not $m4.windowExists
-    Check "M" "memory" "Memory: Home, the page open, left, the window closed" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
+    $open = @($m1, $m2, $m3 | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $YD_MEMORY_OPEN_MB })
+    $closedOver = $null -eq $m4.privateWorkingSetMb -or $m4.privateWorkingSetMb -gt $YD_MEMORY_CLOSED_MB
+    $ok = $m2.windowExists -and -not $m4.windowExists -and $open.Count -eq 0 -and -not $closedOver
+    Check "M" "memory" "Memory: Home, the page open, left, the window closed" (Verdict $ok) ("ceilings: $YD_MEMORY_OPEN_MB MB private working set with the window open, $YD_MEMORY_CLOSED_MB MB closed; " + (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; "))
     Stop-Shell
   }
 }
 
 # ---- the look ------------------------------------------------------------------
 $LOOK_SCENES = @("default", "history-off", "error", "exported", "restore", "restore-replace", "clear")
+# The boxes of the default page compared edge by edge, counted, so that a
+# selector that finds nothing (its box dropped on both sides) fails the
+# check: 4 cards, 4 setting rows, 2 switches, 4 drop-downs, 4 folder rows, 8
+# folder buttons, the delete row and its 2 buttons, 2 hints, 2 export rows,
+# Export and Choose backup. Left out, as the default page has none of them:
+# the card's error line (`dataError`), the result line (`status`) and the
+# restore dialog (`dialog`, `dialogParts`); the pictures of the error,
+# exported and restore scenes show those.
+$YD_DEFAULT_BOX_COUNT = 35
+$YD_LEFT_OUT = "dataError, status, dialog and dialogParts (none on the default page; pictured in the error, exported and restore scenes)"
+# The memory ceilings, in MB of private working set: run 48217766817
+# measured 8.53 on Home, 10.37 with the page open, 9.99 after leaving it and
+# 5.43 with the window closed; about half as much again as headroom.
+$YD_MEMORY_OPEN_MB = 16
+$YD_MEMORY_CLOSED_MB = 8
 function Look-Scene($h, [string]$scene) {
   Request "page Home"
   Request "your-data reset"
@@ -286,7 +303,7 @@ function Run-Look {
   # The baseline pictures today's page at 100 and 150 percent only (the
   # 125 percent capture is History's alone); at 125 there is no look.
   if (-not (Test-Path $todayDir) -and $pct -eq 125) { Note "no picture of today's page at 125%: the baseline takes them at 100 and 150 percent"; return }
-  $failedFile = Join-Path $todayDir "capture-error.txt"
+  $failedFile = Join-Path $todayDir "capture-failed.txt"
   if (Test-Path $failedFile) {
     $why = (Get-Content -Raw $failedFile).Trim()
     Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" "fail" "today's page could not be pictured: $why"
@@ -355,7 +372,7 @@ function Run-Look {
             foreach ($a in $apart) { if ([math]::Abs($a) -gt $eworst) { $eworst = [math]::Abs($a); $ewhere = $k } }
             $eb[$k] = [ordered]@{ native = @($ne | ForEach-Object { [math]::Round($_, 2) }); today = @($te | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
           }
-          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; unmeasured = $emissing; parts = $eb }
+          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; unmeasured = $emissing; todayBoxes = $t.Count; nativeBoxes = $n.Count; compared = $eb.Count; expected = $YD_DEFAULT_BOX_COUNT; parts = $eb }
         }
       }
       $nb.Dispose()
@@ -367,10 +384,11 @@ function Run-Look {
   $report.look["your_data$pct"] = $pairs
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count)) "every scene pictured on both sides ($($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs, side by side under look-$pct); the shares below are report-only, with no pass line: Chromium's and Slint's text antialiasing differ on every glyph, so a share measures the fonts more than the layout, which the boxes check holds to one device pixel. Share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $boxes = $report.look["boxes$pct"]
   $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-  Check "L" "your-data-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
+  $boxesCounted = $boxes -and $boxes.todayBoxes -eq $YD_DEFAULT_BOX_COUNT -and $boxes.compared -eq $YD_DEFAULT_BOX_COUNT
+  Check "L" "your-data-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxesCounted -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "$(if ($boxes) { "$($boxes.compared) of $YD_DEFAULT_BOX_COUNT boxes compared (today's $($boxes.todayBoxes), native $($boxes.nativeBoxes))" } else { "0 of $YD_DEFAULT_BOX_COUNT boxes compared" }); left out: $YD_LEFT_OUT; worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
   Stop-Shell
 }
 

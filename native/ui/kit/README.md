@@ -22,7 +22,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | File | Controls |
 |---|---|
 | `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
-| `base.slint` | `Label`, `WrapLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
+| `base.slint` | `Label`, `WrapLabel`, `SpokenLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
 | `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
 | `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
 | `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
@@ -47,6 +47,7 @@ General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window
 
 Your data (Stage 4) added three icons (`hard-drive`, `upload`, `file-json`), `ButtonKind.ghost-danger` (`.ghost-button.danger`: the ghost's clear face with the faint red text and border), `active` on `IconButton` (the accent icon and border of `.icon-button.is-copied`), and a fix to `FlowText`'s word-by-word paragraph: each word is one line box tall, where the flexbox had taken its height from `Label`'s hidden measuring text and put a second line about 117 px down, out of sight; no golden picture changed.
 It also made `Pressable` (every button, switch, check box and link) act on a key's first press only: a held Space or Enter repeats, and a repeat landed on the danger dialog the first press had opened and confirmed it.
+And it added `SpokenLabel`, a `WrapLabel` a screen reader says as a text of its own, for `SettingRow`'s amber `blocked` note, which no control's name or description carried (a plain `WrapLabel` is silent, as its text is usually a row's description already).
 
 ## Pictures
 

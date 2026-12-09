@@ -131,6 +131,18 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         engine.calls()
     );
     assert!(!engine.stored().keep_history);
+    // Today's note under Keep dictations for and Save audio clips, said to
+    // a screen reader as a text (the Windows proof's D settings finds it).
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "Keep history is off: new dictations aren't saved, notes still are."
+        )
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        .count(),
+        2,
+        "the note under both rows"
+    );
     let row = with_role(&ui, "Keep dictations for", AccessibleRole::Groupbox).unwrap();
     assert_eq!(
         row.accessible_description().as_deref(),
@@ -287,6 +299,31 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(!heard(&engine, "clear-history"));
     press(&ui, Key::Escape);
     pump(&main);
+    // The same with a held Enter.
+    click(&button(&ui, "Last transcript"));
+    pump(&main);
+    let enter: slint::SharedString = Key::Return.into();
+    press(&ui, Key::Tab);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: enter.clone(),
+    });
+    pump(&main);
+    assert!(
+        ui.get_dialog_open(),
+        "Enter on All history opens its dialog"
+    );
+    for _ in 0..5 {
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: enter.clone(),
+        });
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: enter });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "the held Enter confirmed nothing");
+    assert!(!heard(&engine, "clear-history"));
+    press(&ui, Key::Escape);
+    pump(&main);
     click(&button(&ui, "Last transcript"));
     pump(&main);
     // Keyboard: Tab from Last transcript to All history, Enter: the danger
@@ -435,13 +472,42 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(says(&ui, "The settings could not be saved."));
 
     // ---- the page's state goes with the page ----
+    // A path copied, its check gone, then the page left and opened again:
+    // no row shows "Path copied" (the new page counts copies from zero).
+    click(&button(&ui, "Copy path"));
+    pump(&main);
+    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_some());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1700));
+    slint::platform::update_timers_and_animations();
+    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_none());
+    // A new page's counts start at zero; a row that sees its count go down
+    // (drawn before the reset) shows no check either.
+    ui.global::<scribe_native::ui::YourDataData>()
+        .set_copies(slint::ModelRc::new(slint::VecModel::from(vec![0, 0, 0, 0])));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        with_role(&ui, "Path copied", AccessibleRole::Button).is_none(),
+        "a count that goes down shows no check"
+    );
     main.navigate(Page::Home);
     pump(&main);
     assert!(main.your_data().is_none());
     assert!(with_role(&ui, "Keep history", AccessibleRole::Switch).is_none());
     main.navigate(Page::YourData);
+    // The page drawn before its engine answers, as a window may draw it.
+    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_none());
     pump(&main);
     assert!(main.your_data().is_some());
+    assert!(
+        with_role(&ui, "Path copied", AccessibleRole::Button).is_none(),
+        "a copy made before the page closed shows no check when it opens again"
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Copy path")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count(),
+        4
+    );
     main.close();
     pump(&main);
     assert!(!main.is_open());

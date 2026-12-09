@@ -188,6 +188,13 @@ export component WrapLabel {
     }
 }
 
+// A `WrapLabel` said to a screen reader as a text of its own: for a note
+// that no control's name or description carries (a setting's amber note).
+export component SpokenLabel inherits WrapLabel {
+    accessible-role: text;
+    accessible-label: root.text;
+}
+
 // The ring Chromium draws for `:focus-visible` on a control the CSS leaves
 // alone (`outline: auto`), measured on today's buttons: a 2 px ring just
 // inside the border box and a 1 px halo just outside it, following its

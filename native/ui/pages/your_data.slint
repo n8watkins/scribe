@@ -160,13 +160,21 @@ component FolderRow {
     in property <string> label;
     in property <string> note;
     in property <string> path;
-    // The copies so far; each new one shows the check for 1.6 s.
+    // The copies so far; each new one shows the check for 1.6 s. Only a
+    // count that rises does: a new page's counts start at zero again.
     in property <int> copies;
+    property <int> seen;
     property <bool> copied;
+    init => {
+        root.seen = root.copies;
+    }
     changed copies => {
-        root.copied = true;
-        tick.running = true;
-        tick.restart();
+        if root.copies > root.seen {
+            root.copied = true;
+            tick.running = true;
+            tick.restart();
+        }
+        root.seen = root.copies;
     }
     min-height: 40px;
     preferred-height: 40px;

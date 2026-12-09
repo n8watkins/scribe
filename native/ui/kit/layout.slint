@@ -3,7 +3,7 @@
 // row (`.history-row`, `.device-row`), the disclosure (`details`) and the
 // text that flows with a link in it.
 import { Theme } from "theme.slint";
-import { Label, WrapLabel, Icon, IconName, FocusRing } from "base.slint";
+import { Label, WrapLabel, SpokenLabel, Icon, IconName, FocusRing } from "base.slint";
 import { Pressable, LinkButton } from "buttons.slint";
 
 // Words that wrap as one paragraph with an optional link after the last
@@ -290,7 +290,7 @@ export component SettingRow {
             }
             if root.blocked != "": VerticalLayout {
                 padding-top: 3px;
-                WrapLabel {
+                SpokenLabel {
                     text: root.blocked;
                     font-size: Theme.text-button;
                     line-height: 1.35;

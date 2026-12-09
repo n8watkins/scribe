@@ -304,6 +304,29 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(!engine.calls().contains(&"clear-history".to_string()));
     press(&ui, Key::Escape);
     pump(&main);
+    // The same with a held Enter.
+    let enter: slint::SharedString = Key::Return.into();
+    with_role(&ui, "Search transcripts", AccessibleRole::TextInput)
+        .unwrap()
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    press(&ui, Key::Tab);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: enter.clone(),
+    });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "Enter on Clear all opens its dialog");
+    for _ in 0..5 {
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: enter.clone(),
+        });
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: enter });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "the held Enter confirmed nothing");
+    assert!(!engine.calls().contains(&"clear-history".to_string()));
+    press(&ui, Key::Escape);
+    pump(&main);
 
     // ---- Clear all ----
     with_role(&ui, "Clear all", AccessibleRole::Button)
