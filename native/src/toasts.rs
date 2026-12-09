@@ -19,7 +19,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use scribe_core::{error::CommandError, settings::AppSettings};
@@ -53,7 +53,7 @@ struct Center {
     quiet: Timer,
     engine: RefCell<Option<Arc<dyn ToastEngine>>>,
     /// The running "Transcribe anyway", for the tests to wait on.
-    job: Mutex<Option<JoinHandle<()>>>,
+    job: RefCell<Option<JoinHandle<()>>>,
 }
 
 /// The notices; made once, with the main window, on the interface thread.
@@ -70,7 +70,7 @@ impl Toasts {
             timers: RefCell::default(),
             quiet: Timer::default(),
             engine: RefCell::default(),
-            job: Mutex::default(),
+            job: RefCell::default(),
         });
         CENTER.with(|slot| *slot.borrow_mut() = Rc::downgrade(&center));
         state.on_event(|event| {
@@ -82,7 +82,8 @@ impl Toasts {
             if CENTER.with(|center| center.borrow().upgrade().is_some()) {
                 with_center(|center| center.hear(heard));
             } else {
-                let _ = slint::invoke_from_event_loop(move || with_center(|center| center.hear(heard)));
+                let _ =
+                    slint::invoke_from_event_loop(move || with_center(|center| center.hear(heard)));
             }
         });
         Self(center)
@@ -143,7 +144,7 @@ impl Toasts {
     /// Waits for a running "Transcribe anyway" to finish; its notice then
     /// waits in the event loop.
     pub fn wait_idle(&self) {
-        let job = self.0.job.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let job = self.0.job.borrow_mut().take();
         if let Some(job) = job {
             let _ = job.join();
         }
@@ -155,11 +156,12 @@ impl Center {
         let outcome = self.gates.borrow_mut().take(heard);
         if outcome.quiet {
             let weak = Rc::downgrade(self);
-            self.quiet.start(TimerMode::SingleShot, QUIET_SPELL, move || {
-                if let Some(center) = weak.upgrade() {
-                    center.gates.borrow_mut().quiet = false;
-                }
-            });
+            self.quiet
+                .start(TimerMode::SingleShot, QUIET_SPELL, move || {
+                    if let Some(center) = weak.upgrade() {
+                        center.gates.borrow_mut().quiet = false;
+                    }
+                });
         }
         if let Some(notice) = outcome.notice {
             self.push(notice);
@@ -200,10 +202,7 @@ impl Center {
         // Using the button dismisses its notice, as today.
         self.dismiss(id);
         let Some(engine) = self.engine.borrow().clone() else {
-            self.finish(Err(CommandError::new(
-                "engine_not_ready",
-                "Scribe is still starting. Try again in a moment.",
-            )));
+            self.finish(Err(engine::not_ready()));
             return;
         };
         let spawned = std::thread::Builder::new()
@@ -215,16 +214,9 @@ impl Center {
                 });
             });
         match spawned {
-            Ok(job) => {
-                let earlier = self
-                    .job
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .replace(job);
-                // One at a time from here (the worker runs them in turn
-                // anyway); an earlier one has finished or soon will.
-                drop(earlier);
-            }
+            // An earlier one is let go: the worker runs them in turn, and
+            // its notice still arrives through the event loop.
+            Ok(job) => drop(self.job.borrow_mut().replace(job)),
             Err(error) => log::warn!("\"Transcribe anyway\" could not start: {error}"),
         }
     }

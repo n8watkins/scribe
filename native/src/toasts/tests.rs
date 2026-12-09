@@ -17,7 +17,9 @@ fn notice(tone: Tone, message: &str) -> Option<Notice> {
 fn shown(on: bool, event: CoreEvent) -> Option<Notice> {
     let mut gates = Gates::new();
     gates.set_settings(on, true);
-    gates.take(Heard::of(&event).expect("a notice event")).notice
+    gates
+        .take(Heard::of(&event).expect("a notice event"))
+        .notice
 }
 
 #[test]
@@ -49,7 +51,10 @@ fn every_event_has_todays_words_and_tone() {
             f::recording_error("recording_failed", "The recording failed."),
             notice(Tone::Error, "The recording failed."),
         ),
-        (f::transcribed("hello"), notice(Tone::Success, "Transcript ready.")),
+        (
+            f::transcribed("hello"),
+            notice(Tone::Success, "Transcript ready."),
+        ),
         (
             f::model_progress(ModelStatus::Downloaded),
             notice(Tone::Success, "Model downloaded."),
@@ -63,7 +68,10 @@ fn every_event_has_todays_words_and_tone() {
             notice(Tone::Success, "Pasted into the active app."),
         ),
         (
-            f::output("paste_skipped", "Copied. Paste skipped: Scribe was in front."),
+            f::output(
+                "paste_skipped",
+                "Copied. Paste skipped: Scribe was in front.",
+            ),
             notice(Tone::Info, "Copied. Paste skipped: Scribe was in front."),
         ),
         (
@@ -103,7 +111,10 @@ fn every_event_has_todays_words_and_tone() {
             notice(Tone::Error, "Couldn't transform the selection."),
         ),
         (
-            f::hotkeys_failed(&[("Ctrl+Backquote", "Taken."), ("Ctrl+Shift+Space", "In use.")]),
+            f::hotkeys_failed(&[
+                ("Ctrl+Backquote", "Taken."),
+                ("Ctrl+Shift+Space", "In use."),
+            ]),
             notice(
                 Tone::Error,
                 "Hotkey(s) failed to register: Ctrl + ~ (tilde): Taken.; Ctrl + Shift + Space: In use.",
@@ -111,11 +122,17 @@ fn every_event_has_todays_words_and_tone() {
         ),
         (
             f::update("0.17.0", true, true),
-            notice(Tone::Info, "Scribe 0.17.0 is available. Open General to install it."),
+            notice(
+                Tone::Info,
+                "Scribe 0.17.0 is available. Open General to install it.",
+            ),
         ),
         (
             f::update("0.17.0", true, false),
-            notice(Tone::Info, "Scribe 0.17.0 is available. Open General to download it."),
+            notice(
+                Tone::Info,
+                "Scribe 0.17.0 is available. Open General to download it.",
+            ),
         ),
     ];
     for (event, expected) in cases {
@@ -138,7 +155,11 @@ fn the_setting_turns_off_only_what_it_turns_off_today() {
         f::output_failed("Paste failed."),
     ] {
         let name = event.name();
-        assert_eq!(shown(false, event), None, "{name} shows with the setting off");
+        assert_eq!(
+            shown(false, event),
+            None,
+            "{name} shows with the setting off"
+        );
     }
     // Always: what the user must hear.
     for event in [
@@ -153,7 +174,10 @@ fn the_setting_turns_off_only_what_it_turns_off_today() {
         f::update("0.17.0", true, true),
     ] {
         let name = event.name();
-        assert!(shown(false, event).is_some(), "{name} is silent with the setting off");
+        assert!(
+            shown(false, event).is_some(),
+            "{name} is silent with the setting off"
+        );
     }
 }
 
@@ -182,9 +206,7 @@ fn events_that_show_nothing() {
 fn notifications_are_off_until_the_settings_are_read() {
     let mut gates = Gates::new();
     assert_eq!(
-        gates
-            .take(Heard::of(&f::transcribed("hi")).unwrap())
-            .notice,
+        gates.take(Heard::of(&f::transcribed("hi")).unwrap()).notice,
         None
     );
     gates.take(Heard::of(&f::settings(true, false)).unwrap());
@@ -265,9 +287,18 @@ fn an_update_is_told_once_per_version() {
 
 #[test]
 fn notices_stay_five_seconds_errors_nine_and_a_button_until_used() {
-    assert_eq!(Notice::new(Tone::Info, "a").lifetime(), Some(Duration::from_secs(5)));
-    assert_eq!(Notice::new(Tone::Success, "a").lifetime(), Some(Duration::from_secs(5)));
-    assert_eq!(Notice::new(Tone::Error, "a").lifetime(), Some(Duration::from_secs(9)));
+    assert_eq!(
+        Notice::new(Tone::Info, "a").lifetime(),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(
+        Notice::new(Tone::Success, "a").lifetime(),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(
+        Notice::new(Tone::Error, "a").lifetime(),
+        Some(Duration::from_secs(9))
+    );
     let offer = Notice {
         action: Some(Action::TranscribeAnyway),
         ..Notice::new(Tone::Info, "a")
@@ -322,7 +353,10 @@ fn transcribe_anyway_says_where_the_text_went() {
     };
     assert_eq!(
         transcribed_notice(text(false), true),
-        Notice::new(Tone::Success, "Saved to History: \u{201c}quiet words\u{201d}")
+        Notice::new(
+            Tone::Success,
+            "Saved to History: \u{201c}quiet words\u{201d}"
+        )
     );
     assert_eq!(
         transcribed_notice(text(false), false),
@@ -341,22 +375,25 @@ fn transcribe_anyway_says_where_the_text_went() {
     );
     assert_eq!(
         transcribed_notice(
-            Err(CommandError::new("nothing_heard_missing", "There is no recording to transcribe.")),
+            Err(CommandError::new(
+                "nothing_heard_missing",
+                "There is no recording to transcribe."
+            )),
             true
         ),
         Notice::new(Tone::Error, "There is no recording to transcribe.")
     );
     assert_eq!(
-        transcribed_notice(Err(CommandError::new("recording_failed", "io error 5")), true),
+        transcribed_notice(
+            Err(CommandError::new("recording_failed", "io error 5")),
+            true
+        ),
         Notice::new(
             Tone::Error,
             "Recording failed. Check the selected microphone, then try again."
         )
     );
-    assert_eq!(
-        error_text(&CommandError::new("some_code", "")),
-        "some_code"
-    );
+    assert_eq!(error_text(&CommandError::new("some_code", "")), "some_code");
 }
 
 #[test]

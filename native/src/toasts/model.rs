@@ -8,12 +8,8 @@
 use std::time::Duration;
 
 use scribe_core::{
-    audio::RecordingResultStatus,
-    error::CommandError,
-    events::CoreEvent,
-    mic_check::MicOff,
-    models::ModelStatus,
-    output::OutputStatus,
+    audio::RecordingResultStatus, error::CommandError, events::CoreEvent, mic_check::MicOff,
+    models::ModelStatus, output::OutputStatus,
 };
 
 /// At most this many notices show at once (`MAX_TOASTS`), so a later one
@@ -377,7 +373,9 @@ impl Gates {
             }
             Heard::OutputFailed { message } => self.optional(Tone::Error, message),
             // Asked for by hotkey: always told.
-            Heard::SelectionTransformed => Some(Notice::new(Tone::Success, "Selection transformed.")),
+            Heard::SelectionTransformed => {
+                Some(Notice::new(Tone::Success, "Selection transformed."))
+            }
             Heard::SelectionTransformFailed { message } => Some(Notice::new(
                 Tone::Error,
                 if message.is_empty() {
@@ -386,10 +384,9 @@ impl Gates {
                     message
                 },
             )),
-            Heard::HotkeysFailed { failures } => Some(Notice::new(
-                Tone::Error,
-                hotkeys_failed_message(&failures),
-            )),
+            Heard::HotkeysFailed { failures } => {
+                Some(Notice::new(Tone::Error, hotkeys_failed_message(&failures)))
+            }
             Heard::Settings {
                 notifications,
                 history,
@@ -457,17 +454,23 @@ pub enum Transcribed {
 /// the text went, said the way a dictation's text is kept.
 pub fn transcribed_notice(result: Result<Transcribed, CommandError>, history: bool) -> Notice {
     match result {
-        Ok(Transcribed::Text { text, note: true }) => {
-            Notice::new(Tone::Success, format!("Saved to Notes: \u{201c}{text}\u{201d}"))
-        }
-        Ok(Transcribed::Text { text, .. }) if history => {
-            Notice::new(Tone::Success, format!("Saved to History: \u{201c}{text}\u{201d}"))
-        }
+        Ok(Transcribed::Text { text, note: true }) => Notice::new(
+            Tone::Success,
+            format!("Saved to Notes: \u{201c}{text}\u{201d}"),
+        ),
+        Ok(Transcribed::Text { text, .. }) if history => Notice::new(
+            Tone::Success,
+            format!("Saved to History: \u{201c}{text}\u{201d}"),
+        ),
         Ok(Transcribed::Text { text, .. }) => Notice::new(
             Tone::Success,
-            format!("History is off, so it is not saved there. Paste last has it: \u{201c}{text}\u{201d}"),
+            format!(
+                "History is off, so it is not saved there. Paste last has it: \u{201c}{text}\u{201d}"
+            ),
         ),
-        Ok(Transcribed::Nothing) => Notice::new(Tone::Info, "Still nothing heard in that recording."),
+        Ok(Transcribed::Nothing) => {
+            Notice::new(Tone::Info, "Still nothing heard in that recording.")
+        }
         Err(error) => Notice::new(Tone::Error, error_text(&error)),
     }
 }
@@ -477,7 +480,9 @@ pub fn transcribed_notice(result: Result<Transcribed, CommandError>, history: bo
 /// Windows wording), else the engine's message, else its code.
 pub fn error_text(error: &CommandError) -> String {
     let friendly = match error.code.as_str() {
-        "recording_failed" => Some("Recording failed. Check the selected microphone, then try again."),
+        "recording_failed" => {
+            Some("Recording failed. Check the selected microphone, then try again.")
+        }
         "recording_not_transcribable" => Some(
             "This recording cannot be transcribed. Record again and let the capture finish normally.",
         ),

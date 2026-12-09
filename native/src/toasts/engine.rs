@@ -19,14 +19,20 @@ pub trait ToastEngine: Send + Sync {
     fn transcribe_anyway(&self) -> Result<Transcribed, CommandError>;
 }
 
+/// The refusal before the engine runs (the window opens first).
+pub fn not_ready() -> CommandError {
+    CommandError::new(
+        "engine_not_ready",
+        "Scribe is still starting. Try again in a moment.",
+    )
+}
+
 /// The running engine, once it runs.
 pub struct CoreToasts(pub CoreCell);
 
 impl ToastEngine for CoreToasts {
     fn transcribe_anyway(&self) -> Result<Transcribed, CommandError> {
-        let core = self.0.get().ok_or_else(|| {
-            CommandError::new("engine_not_ready", "Scribe is still starting. Try again in a moment.")
-        })?;
+        let core = self.0.get().ok_or_else(not_ready)?;
         // On the dictation worker, as today's command, so it never runs
         // beside a dictation.
         match core
