@@ -233,24 +233,27 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     assert!(says(&ui, &saved));
     let saves = |e: &FixtureTranscribe| e.calls().iter().filter(|c| c.starts_with("save")).count();
     assert_eq!(saves(&engine), 1, "{:?}", engine.calls());
-    // Enter again is on Save still, not lost and not in the field.
+    // Enter again is on Save still, not lost and not in the field. An
+    // unheld save is waited for with `finish`: `pump` does not wait while
+    // a save runs (a held one would never answer), so under load it could
+    // read the page before the answer came.
     press(&ui, Key::Return);
-    pump(&main);
+    finish(&main);
     assert_eq!(saves(&engine), 2, "{:?}", engine.calls());
     assert_eq!(field(&ui).accessible_value().as_deref(), Some(PATH));
 
     // ---- Copy and Save by mouse ----
     let calls = engine.calls().len();
     button(&ui, "Copied").mock_single_click(PointerEventButton::Left);
-    pump(&main);
+    finish(&main);
     button(&ui, "Save as .txt next to the file").mock_single_click(PointerEventButton::Left);
-    pump(&main);
+    finish(&main);
     assert_eq!(engine.calls().len(), calls + 2, "{:?}", engine.calls());
 
     // ---- a refused save says why ----
     engine.fail_next("save_text_failed", "Could not write the text file.");
     button(&ui, "Save as .txt next to the file").mock_single_click(PointerEventButton::Left);
-    pump(&main);
+    finish(&main);
     assert!(says(&ui, "Could not write the text file."));
     assert!(result(&ui).is_some(), "the result stays");
 
