@@ -196,6 +196,17 @@ pub fn probe(host: &dyn Host, warm: Option<&crate::whisper_server::WarmTranscrib
     })
 }
 
+/// [`probe`] for the running app: the Models page's `probe_gpu_devices` and
+/// the native Home page. Only Windows runs a probe (the bundled whisper-cli
+/// loads a model), through the app's warm transcriber. Blocking, as
+/// [`probe`].
+pub fn probe_app(core: &crate::core::Core) -> GpuProbe {
+    probe(
+        core.host().as_ref(),
+        cfg!(windows).then_some(core.warm_transcriber()),
+    )
+}
+
 /// "Not probed": the result when no probe ran.
 pub(crate) fn not_probed() -> GpuProbe {
     probe_from_stderr("", false)

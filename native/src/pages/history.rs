@@ -27,6 +27,7 @@ mod tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -55,6 +56,9 @@ struct Inner {
     play_token: AtomicU64,
     jobs: Mutex<mpsc::Sender<Job>>,
     debounce: Duration,
+    /// The debounce waits still running, so `wait_idle` waits for the load
+    /// each of them may queue, not for a guess at how long they take.
+    debouncing: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Drop for Inner {
@@ -122,6 +126,7 @@ impl HistoryController {
                 play_token: AtomicU64::new(0),
                 jobs: Mutex::new(send),
                 debounce,
+                debouncing: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -167,8 +172,13 @@ impl HistoryController {
         }
     }
 
-    /// Waits until every job asked for so far has run (tests and proofs).
+    /// Waits until every job asked for so far has run, a search still in
+    /// its debounce included (tests and proofs).
     pub fn wait_idle(&self) {
+        let waiting: Vec<JoinHandle<()>> = lock(&self.inner.debouncing).drain(..).collect();
+        for handle in waiting {
+            let _ = handle.join();
+        }
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_| {
             let _ = done.send(());
@@ -213,8 +223,13 @@ impl HistoryController {
                     HistoryController { inner }.run(move |this| this.load_now(generation, offset));
                 }
             });
-        if spawned.is_err() {
-            self.run(move |this| this.load_now(generation, offset));
+        match spawned {
+            Ok(handle) => {
+                let mut waiting = lock(&self.inner.debouncing);
+                waiting.retain(|h| !h.is_finished());
+                waiting.push(handle);
+            }
+            Err(_) => self.run(move |this| this.load_now(generation, offset)),
         }
     }
 

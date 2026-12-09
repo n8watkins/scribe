@@ -1,0 +1,20 @@
+{
+  "about": "The custom words helpers' cases, read by the engine's tests (src/prompt_budget.rs) and the web UI's (app/src/lib/promptBudget.test.ts), so the two copies of the logic answer alike.",
+  "limit": 450,
+  "terms": [
+    { "text": "Tauri and Claude; Codex\nsandbox: Wren.", "terms": ["Tauri", "Claude", "Codex", "sandbox: Wren"] },
+    { "text": "Android, Sandy", "terms": ["Android", "Sandy"] },
+    { "text": " , ;\n", "terms": [] }
+  ],
+  "sentence": [
+    { "text": "Tauri, Claude, worktree", "sentence": "My notes mention Tauri, Claude and worktree." },
+    { "text": "Tauri", "sentence": "My notes mention Tauri." },
+    { "text": "  ", "sentence": "" }
+  ],
+  "trim": [
+    { "text": "short", "limit": 450, "kept": "short" },
+    { "text": "  short  ", "limit": 450, "kept": "short" },
+    { "text": "abcdefgh", "limit": 5, "kept": "abcde" },
+    { "text": "one, two, three", "limit": 9, "kept": "one, two" }
+  ]
+}

@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use scribe_core::events::CoreEvent;
+use scribe_core::{error::CommandError, events::CoreEvent};
 
 use engine::{Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine};
 use model::{YourDataModel, error_text, report_text};
@@ -73,10 +73,32 @@ struct Task {
 
 impl Task {
     /// Changes what the page shows, if it is still open.
-    fn change(&self, edit: impl FnOnce(&mut YourDataModel)) {
-        if let Some(inner) = self.page.upgrade() {
-            YourDataController { inner }.change(edit);
+    fn change<R>(&self, edit: impl FnOnce(&mut YourDataModel) -> R) -> Option<R> {
+        self.page
+            .upgrade()
+            .map(|inner| YourDataController { inner }.change(edit))
+    }
+
+    /// Reads the settings and shows them, or the error line when they
+    /// cannot be read (Refresh, and the read made again after a refused
+    /// save).
+    fn refresh(&self) {
+        if let Err(error) = self.reload() {
+            log::warn!("Your data could not read the settings: {}", error.message);
+            self.change(|m| m.error = Some(error_text(&error)));
         }
+    }
+
+    /// Reads the stored settings and shows them, unless a settings event
+    /// came meanwhile (it is newer: `pages::settings_sync`) or the page
+    /// closed.
+    fn reload(&self) -> Result<(), CommandError> {
+        let Some(asked) = self.page.upgrade().map(|inner| lock(&inner.model).heard()) else {
+            return Ok(());
+        };
+        let settings = self.engine.settings()?;
+        self.change(|m| m.loaded(settings, asked));
+        Ok(())
     }
 }
 
@@ -217,13 +239,7 @@ impl YourDataController {
     /// `refresh` reloads all the window's data; this page shows only its
     /// settings from it. The error lines stay, as today's do.
     pub fn refresh(&self) {
-        self.run(|task| match task.engine.settings() {
-            Ok(settings) => task.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!("Your data could not read the settings: {}", error.message);
-                task.change(|m| m.error = Some(error_text(&error)));
-            }
-        });
+        self.run(|task| task.refresh());
     }
 
     /// The user changed a setting.
@@ -239,7 +255,13 @@ impl YourDataController {
                 let (key, _) = save.change.patch();
                 log::warn!("Could not change {key}. {}", error.message);
             }
-            task.change(|m| m.saved(save, answer));
+            let again = task.change(|m| {
+                m.saved(save, answer);
+                m.read_again()
+            });
+            if again == Some(true) {
+                task.refresh();
+            }
         });
     }
 
@@ -265,7 +287,9 @@ impl YourDataController {
             return;
         };
         self.run(move |task| match task.engine.copy_text(&path) {
-            Ok(()) => task.change(|m| m.copied(folder)),
+            Ok(()) => {
+                task.change(|m| m.copied(folder));
+            }
             Err(error) => log::warn!(
                 "Could not copy the {} folder's path. {}",
                 folder.key(),
@@ -325,9 +349,7 @@ impl YourDataController {
             if ok {
                 // Today's `actions.refresh()` after the clear, for what this
                 // page shows of it: the settings.
-                if let Ok(settings) = task.engine.settings() {
-                    task.change(|m| m.follow(settings));
-                }
+                let _ = task.reload();
             }
             done(ok);
         });
@@ -444,14 +466,10 @@ impl YourDataController {
                 .restore(&preview.path, replace, &preview.fingerprint);
             // Today's `actions.refresh()` after a restore, for what this
             // page shows of it: the settings.
-            let settings = result
-                .is_ok()
-                .then(|| task.engine.settings().ok())
-                .flatten();
+            if result.is_ok() {
+                let _ = task.reload();
+            }
             task.change(|m| {
-                if let Some(settings) = settings {
-                    m.follow(settings);
-                }
                 m.importing = false;
                 match result {
                     Ok(report) => {
