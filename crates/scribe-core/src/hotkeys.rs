@@ -1180,10 +1180,13 @@ fn register_bindings(
                     );
                     actions_by_id.insert(shortcut.id(), action);
                 }
-                Err(_) => {
-                    // The action and the code only: the shortcut is the
-                    // user's choice and the system's words can name it.
-                    log::warn!("Registering {action:?} failed: hotkey_registration_failed");
+                Err(error) => {
+                    log::warn!(
+                        "Registering {:?} ({}) failed: {}",
+                        action,
+                        shortcut_text,
+                        error
+                    );
                     record_failure(
                         action,
                         shortcut_text,
