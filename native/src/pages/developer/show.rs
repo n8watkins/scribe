@@ -15,6 +15,8 @@ pub fn show(ui: &ScribeWindow, model: &DeveloperModel) {
     let data = ui.global::<DeveloperData>();
     data.set_dev_flavor(model.dev_flavor);
     data.set_hotkeys_off(model.hotkeys_off);
+    // The Hotkeys page's own words for a copy without global hotkeys.
+    data.set_hotkeys_off_text(crate::pages::hotkeys::model::HOTKEYS_OFF.into());
     data.set_loading(model.loading);
     let (notice, error) = match &model.notice {
         None => ("", false),

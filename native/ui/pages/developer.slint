@@ -26,8 +26,9 @@ export global DeveloperData {
     in property <bool> dev-flavor;
     // This copy takes no global hotkeys (the native shell started without
     // `--hotkeys`): nothing can be registered, so the button is off and the
-    // card says why.
+    // card says why, in the Hotkeys page's words (`HOTKEYS_OFF`).
     in property <bool> hotkeys-off;
+    in property <string> hotkeys-off-text;
     // A load is running: the button says "Loading..." and waits.
     in property <bool> loading;
     // The line under the button after a load (today's `defaultsNotice`),
@@ -127,7 +128,7 @@ component HotkeysCard inherits Card {
     }
     if DeveloperData.hotkeys-off: InlineNotice {
         kind: NoticeKind.empty;
-        text: "Started without --hotkeys: this copy takes no hotkeys.";
+        text: DeveloperData.hotkeys-off-text;
     }
     if DeveloperData.notice != "" && !DeveloperData.notice-error: Hint {
         text: DeveloperData.notice;

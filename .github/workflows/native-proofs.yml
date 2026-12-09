@@ -73,6 +73,7 @@ env:
     appearance
     dictation_page
     your_data
+    hotkeys
     developer
 
   # Rust caches are saved from main only, one per system for all the native

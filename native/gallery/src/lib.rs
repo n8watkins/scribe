@@ -272,6 +272,10 @@ pub const SPECIMENS: &[Specimen] = &[
         states: &["rest"],
     },
     Specimen {
+        control: "kbd-failed",
+        states: &["rest"],
+    },
+    Specimen {
         control: "inline-error",
         states: &["rest"],
     },
