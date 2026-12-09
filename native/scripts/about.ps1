@@ -122,21 +122,33 @@ function Run-Proofs {
       "What Scribe does" = @()
       "Setup" = @("Button 'Open Models and language'", "Button 'Open Microphone'", "Button 'Open Hotkeys'")
     }
-    $ok = $true
+    $ok = $true; $links = 0; $outOfView = New-Object System.Collections.ArrayList
     foreach ($tab in $want.Keys) {
       Fresh-About $h $tab
       Click-El (Tab-Of $h $tab)
+      $listBox = if ($tab -eq "Release notes") { Rect-Of (Find-El $h "Release notes" "List") } else { $null }
       $stops = New-Object System.Collections.ArrayList
-      for ($i = 0; $i -lt 8; $i++) {
+      for ($i = 0; $i -lt 400; $i++) {
         Press "Tab"; $f = Focused
         if ($f.name -eq "Minimize" -or $f.type -eq "(none)" -or $PAGES -contains $f.name) { break }
-        [void]$stops.Add((Short $f))
+        $s = Short $f
+        # The release notes' links (#228's rich notes) come between the
+        # list and its button; each is scrolled into the list's view.
+        if ($listBox -and $s -like "Button *" -and $s -ne "Button 'Releases on GitHub'") {
+          $links++
+          $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
+          $inside = $r.y -ge $listBox.y - 1 -and ($r.y + $r.h) -le ($listBox.y + $listBox.h + 1)
+          if (-not $inside) { [void]$outOfView.Add("$s at $($f.rect -join ',')") }
+          continue
+        }
+        [void]$stops.Add($s)
       }
       $orders[$tab] = $stops
       if (($stops -join "|") -ne ($want[$tab] -join "|")) { $ok = $false }
     }
+    $ok = $ok -and $links -gt 0 -and $outOfView.Count -eq 0
     $said = ($orders.Keys | ForEach-Object { "$_ -> $(if ($orders[$_].Count) { $orders[$_] -join ', ' } else { 'nothing on the page' })" }) -join "; "
-    Check "K" "tab-order" "Tab goes through each tab's controls in today's order, then leaves the page" (Verdict $ok) $said
+    Check "K" "tab-order" "Tab goes through each tab's controls in today's order, then leaves the page" (Verdict $ok) "$said; the release notes' links between the list and its button: $links, out of the list's view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
   }
 
   Try-Check "A" "tabs" "The tabs by mouse, and the arrow keys from the open one" {
@@ -234,9 +246,18 @@ function Run-Proofs {
   Try-Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard" {
     Fresh-About $h "Release notes"
     Click-El (Btn $h "Releases on GitHub"); $mouse = Heard "open $RELEASES"
-    Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Tab"; $f = Focused; Press "Enter"
+    # From the tab: the list, then the notes' first link (Enter opens it,
+    # through the update screens' link path, as on the "What's new" card).
+    Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Tab"; $link = Focused; Press "Enter"
+    $updateCalls = Join-Path $script:dataDir "update-calls.txt"
+    $linkOpened = [bool](Wait-Until "the link to open" { (Test-Path $updateCalls) -and @(Get-Content $updateCalls | Where-Object { $_ -like "open https://github.com/n8watkins/scribe/*" -and $_ -ne "open $RELEASES" }).Count -ge 1 } 10)
+    # Then Tab past every link to the button.
+    $f = $null
+    for ($i = 0; $i -lt 400; $i++) { Press "Tab"; $f = Focused; if ($f.name -eq "Releases on GitHub" -or $f.name -eq "Minimize") { break } }
+    $tabs = $i + 1
+    Press "Enter"
     $keys = Heard "open $RELEASES" 2
-    Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard" (Verdict ($mouse -and $keys -and $f.name -eq "Releases on GitHub")) "a click opened the releases page: $mouse; two Tabs reached $(Short $f) and Enter opened it again: $keys"
+    Check "A" "releases-link" "Releases on GitHub by mouse and by keyboard; a link in the notes opens" (Verdict ($mouse -and $keys -and $f.name -eq "Releases on GitHub" -and $linkOpened)) "a click opened the releases page: $mouse; two Tabs from the tab reached $(Short $link) and Enter opened it: $linkOpened; $tabs Tabs more reached $(Short $f) and Enter opened the releases page again: $keys"
   }
 
   Try-Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" {

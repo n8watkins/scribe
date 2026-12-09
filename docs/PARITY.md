@@ -166,9 +166,9 @@ Built in one pass (2026-12-08).
 | Release notes: every release of the changelog bundled with the app, newest first, sections with no notes left out; each with its version, its date and "Installed" for the running version | Done (`releaseHistory` ported) | A releases, headless, unit, pictures |
 | Release dates in the user's locale (`Intl.DateTimeFormat`, `dateStyle: "medium"`) | Different: always the en-US form ("Dec 8, 2026"), as History's dates | unit |
 | The notes: headings in capitals, paragraphs and bullets, 13 px on 1.5 lines | Done (Stage 5's `ReleaseNotes`) | pictures |
-| Bold, code and links inside a line; a link opens the release page | Different until the rich release notes (pull request #228) merge: shown as plain text; the page takes their result without a change of its own | pictures |
+| Bold, code and links inside a line; a link opens the release page | Done (Stage 5's rich notes, #228); a link opens through the update screens' link path (`open_release_page`), as on the "What's new" card; a link Tab reaches is scrolled into the list's view | A releases-link, K tab-order, headless, pictures |
 | The list fills the card to the window's bottom (at least 360 px with the tabs) and scrolls inside it; "Releases on GitHub" across the card under it | Done | A releases, A releases-link, headless, pictures, boxes |
-| Scrolling the list by keyboard | Different: the list is one Tab stop while it scrolls (arrows, Page Up and Down, Home, End), where today's list is not a stop and Tab walks its link buttons; with #228's links, both the stop and the links will be in the Tab order | A releases, headless |
+| Scrolling the list by keyboard | Different: the list is one Tab stop while it scrolls (arrows, Page Up and Down, Home, End), where today's list is not a stop (it holds links) and Tab walks its links; here the stop comes first, then the links | A releases, K tab-order, headless |
 | What Scribe does: the lead line and six feature cards two to a row, each row as tall as the taller card | Done | A tabs, headless, pictures, boxes |
 | A feature card lifts, glows and takes the accent border under the mouse | Done (not pictured) | not checked |
 | The feature grid's one column in a window 560 px wide or less | Not built: the main window is never that narrow | |

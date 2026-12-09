@@ -298,12 +298,21 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         "the running version is marked"
     );
     assert!(says(&ui, "Installed"));
+    // The notes' inline marks and link (the update screens' rich notes).
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "links")
+            .next()
+            .is_some(),
+        "the link in 0.9.0's notes"
+    );
     // "Releases on GitHub" by mouse, then by keyboard: from the tab, Tab
-    // reaches it at once (four releases fit, so the list is no stop).
+    // reaches the notes' one link, then the button (four releases fit, so
+    // the list is no stop).
     click(&button(&ui, "Releases on GitHub"));
     pump(&main);
     assert_eq!(opened(RELEASES_URL), 1);
     click(&tab(&ui, "Release notes"));
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);

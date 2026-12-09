@@ -283,6 +283,8 @@ component SlintAttribution {
 component ReleaseItem {
     in property <AboutRelease> release;
     in property <bool> first;
+    // A link in the notes took the focus: where it is on the window.
+    callback reveal(y: length, height: length);
     property <length> version-line: 14px * Theme.line-height;
     property <length> date-line: 12px * Theme.line-height;
     // The date on the version's baseline.
@@ -332,6 +334,9 @@ component ReleaseItem {
         }
         ReleaseNotes {
             lines: root.release.notes;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
         }
     }
     Rectangle {
@@ -405,6 +410,17 @@ component ReleaseList {
             for release[i] in AboutData.releases: ReleaseItem {
                 release: release;
                 first: i == 0;
+                // A link Tab reached is scrolled into view, with the room
+                // its focus ring needs, as the update notes' box does.
+                reveal(y, height) => {
+                    let top = area.absolute-position.y + 2px;
+                    let bottom = area.absolute-position.y + area.visible-height - 2px;
+                    if y < top {
+                        area.scroll-y = min(area.scroll-y + (top - y), 0px);
+                    } else if y + height > bottom {
+                        area.scroll-y = max(area.scroll-y - (y + height - bottom), root.bottom);
+                    }
+                }
             }
         }
     }
