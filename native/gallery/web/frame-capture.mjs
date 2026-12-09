@@ -340,35 +340,16 @@ async function captureYourData(dir) {
 //   <out>/transcribe/<scene>-<theme>.png   default, busy, done, saved, error;
 //   <out>/transcribe/geometry.json         where the page's parts are, in CSS
 //                                          pixels, by scene.
-// A failure here is written to <out>/transcribe/capture-failed.txt and does
-// not fail the capture of the frame and the other pages. Not under
-// --only-history.
-if (TRANSCRIBE && !ONLY_HISTORY) {
-  const dir = path.join(OUT, "transcribe");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureTranscribe(dir);
-  } catch (error) {
-    console.error(`today's Transcribe a file page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  }
-}
+// Not passed at 125 percent, whose look the page skips.
+await capturePage("transcribe", TRANSCRIBE, captureTranscribe);
 
 async function captureTranscribe(dir) {
   const transcribeGeometry = {};
   for (const { scene, themes } of TRANSCRIBE_SCENES) {
     for (const theme of themes) {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...transcribeScenario(scene) };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...transcribeScenario(scene) });
       await stageTranscribe(page, scene, WIDTH, HEIGHT);
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
+      await checkDrawn();
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
       if (theme === "midnight") transcribeGeometry[scene] = await transcribeGeometryOf(page);
       console.log(`today's Transcribe a file, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);

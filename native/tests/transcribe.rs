@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
     pages::transcribe::fixtures::{FixtureTranscribe, PATH, TEXT},
@@ -266,6 +266,12 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
         Some("transcribe other path")
     );
     assert!(says(&ui, missing));
+    // The error line is read out as it appears, at once (a live region).
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, missing)
+            .any(|e| e.accessible_live_region() == Some(AccessibleLiveness::Assertive)),
+        "the error line is an assertive live region"
+    );
     assert!(
         !says(&ui, &saved),
         "the last save's line went with its result"
