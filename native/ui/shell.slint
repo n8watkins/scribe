@@ -1,9 +1,12 @@
 // Everything the shell's Rust code builds windows from: one file, because
 // a build script compiles one Slint file into the crate (`build.rs`).
 export { ScribeWindow, Dictation, NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind } from "frame/frame.slint";
+// The window's notices (`frame/toasts.slint`, `src/toasts.rs`).
+export { Toasts, ToastItem, ToastTone } from "frame/toasts.slint";
 // The pages (Stage 4): what each shows, as the shell fills it.
 export { HistoryData, HistoryRow, GeneralData, GeneralSwitch, YourDataData } from "pages/host.slint";
 export { AppearanceData, AppearanceTheme, AppearancePreset, AppearanceField } from "pages/host.slint";
+export { DictationPageData } from "pages/host.slint";
 export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy } from "pages/host.slint";
 export { Day } from "kit/kit.slint";
 export { ProofWindow, ProofRow } from "proofs.slint";

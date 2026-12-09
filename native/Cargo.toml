@@ -47,6 +47,9 @@ e2e-audio = ["scribe-core/e2e-audio"]
 # The bundled fonts of the update screens' golden pictures (Stage 5). Only
 # the tests turn it on, through the dev-dependency below.
 update-pictures = []
+# The notices' engine events and fixture engine (src/toasts/fixtures.rs),
+# for the tests only, through the same dev-dependency.
+toast-fixtures = []
 
 [dependencies]
 scribe-core = { path = "../crates/scribe-core" }
@@ -116,7 +119,7 @@ rfd = { version = "0.15", default-features = false }
 [dev-dependencies]
 # This crate with the pictures' fonts, for its own tests only (a build
 # nobody runs tests with never has them).
-scribe-native = { path = ".", features = ["update-pictures"] }
+scribe-native = { path = ".", features = ["update-pictures", "toast-fixtures"] }
 tempfile = "3"
 serde_json = "1"
 # Key names for the host's hotkey tests (the engine's version).

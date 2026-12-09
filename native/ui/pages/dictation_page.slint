@@ -1,0 +1,173 @@
+// The Dictation page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `DictationPage` (app/src/views/pages.tsx), a `section.stack` of the
+// "After you dictate" card (`OutputSettingRows`,
+// app/src/components/OutputSettings.tsx) above the "Floating pill" card
+// (`PillSettings`, app/src/views/Settings.tsx), built from the kit.
+//
+// The page draws what `DictationPageData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/dictation_page/show.rs`, `window.rs`) fills it. The files are
+// named `dictation_page` because `scripts/dictation.ps1` is Stage 2's real
+// dictation, not this page.
+//
+// The two cards are 8 px apart (6 px in Compact), each the page's width.
+// When they do not fit, the page scrolls with today's bar in the frame's
+// 10 px gutter.
+import {
+    Theme, IconName, Card, SettingRow, Toggle, Segmented, SegmentOption, DropDown,
+    InlineNotice, NoticeKind, Button, ButtonKind, ScrollArea,
+} from "../kit/kit.slint";
+
+export global DictationPageData {
+    // "After dictation": Insert at cursor, Copy only, Save only. A control
+    // sets its own value when used (at once, as today's); a refused save
+    // sets it back from Rust.
+    in-out property <int> after;
+    in property <string> after-description;
+    // "Insert method", shown only while inserting.
+    in-out property <int> method;
+    in property <string> method-description;
+    in-out property <bool> show-pill;
+    // "Pill style": Dot, Waveform, Waveform and text.
+    in-out property <int> pill-style;
+    // "Not shown while Show floating pill is off.", or nothing.
+    in property <string> pill-note;
+    // A save is running: every control waits (`savingSettings`).
+    in property <bool> saving;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+    callback after-chosen(int);
+    callback method-chosen(int);
+    callback pill-shown(bool);
+    callback style-chosen(int);
+    callback retry();
+}
+
+component AfterCard inherits Card {
+    title: "After you dictate";
+    icon: IconName.clipboard-paste;
+    SettingRow {
+        compact: root.compact;
+        label: "After dictation";
+        description: DictationPageData.after-description;
+        Segmented {
+            fit: true;
+            enabled: !DictationPageData.saving;
+            options: [
+                { label: "Insert at cursor", value: "insert" },
+                { label: "Copy only", value: "copy" },
+                { label: "Save only", value: "save" },
+            ];
+            current <=> DictationPageData.after;
+            changed-to(i) => {
+                DictationPageData.after-chosen(i);
+            }
+        }
+    }
+    if DictationPageData.after == 0: SettingRow {
+        compact: root.compact;
+        label: "Insert method";
+        description: DictationPageData.method-description;
+        DropDown {
+            // `.output-method-select`: 250 px, showing its longest option.
+            min-width: 250px;
+            max-width: 250px;
+            label: "Insert method";
+            enabled: !DictationPageData.saving;
+            options: ["Paste, keeps your clipboard", "Paste, leaves it on the clipboard", "Type it out"];
+            current <=> DictationPageData.method;
+            selected(i) => {
+                DictationPageData.method-chosen(i);
+            }
+        }
+    }
+}
+
+component PillCard inherits Card {
+    title: "Floating pill";
+    icon: IconName.panel-top;
+    SettingRow {
+        compact: root.compact;
+        label: "Show floating pill";
+        description: "A small bar on top of other windows while Scribe listens.";
+        Toggle {
+            label: "Show floating pill";
+            checked <=> DictationPageData.show-pill;
+            enabled: !DictationPageData.saving;
+            toggled(checked) => {
+                DictationPageData.pill-shown(checked);
+            }
+        }
+    }
+    SettingRow {
+        compact: root.compact;
+        label: "Pill style";
+        description: "What the pill shows while you dictate.";
+        // Today's select stays usable with the pill off; the note says why
+        // it does nothing.
+        blocked: DictationPageData.pill-note;
+        DropDown {
+            label: "Pill style";
+            enabled: !DictationPageData.saving;
+            options: ["Dot", "Waveform", "Waveform and text"];
+            current <=> DictationPageData.pill-style;
+            selected(i) => {
+                DictationPageData.style-chosen(i);
+            }
+        }
+    }
+}
+
+export component DictationPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    property <length> gap: root.compact ? 6px : 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: DictationPageData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> content: root.top + after.preferred-height + root.gap + pill.preferred-height;
+
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding: the scroll area does too (16 px left
+    // and right, the scroll bar in the right padding's 10 px gutter; to the
+    // window's bottom; and up to the top bar), so the cards' shadows are cut
+    // where today's are, not at the page's own box (as General's).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: DictationPageData.error != "";
+            kind: NoticeKind.error;
+            text: DictationPageData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    DictationPageData.retry();
+                }
+            }
+        }
+        after := AfterCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        pill := PillCard {
+            x: root.left;
+            y: root.above + root.top + after.preferred-height + root.gap;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+    }
+}
