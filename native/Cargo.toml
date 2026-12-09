@@ -128,6 +128,10 @@ i-slint-backend-testing = "=1.19.1"
 
 [build-dependencies]
 slint-build = "=1.19.1"
+# The Windows exe's version information, icon and manifest (build.rs), the
+# resource compiler tauri-build uses (through tauri-winres), at the root
+# lock's version. It does nothing when the target is not Windows.
+embed-resource = "3"
 
 # The shell stays resident all day.
 [profile.release]

@@ -44,6 +44,149 @@ fn main() {
         "SCRIBE_NATIVE_FLAVOR must be `dev` or `stable`, not `{flavor}`"
     );
     println!("cargo:rustc-env=SCRIBE_NATIVE_FLAVOR={flavor}");
+
+    // The Windows exe's own resources and C runtime, as tauri-build gives
+    // the Tauri app's `Scribe.exe`, so the installer, the updater and
+    // Windows see the same product. The shell's exe only: the tests and the
+    // proof programs (`src/bin`) are left as they were.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        windows_exe(&manifest_dir, &version, &flavor);
+    }
+}
+
+/// The shell's binary, the one exe the resources and the C runtime rule
+/// below go into.
+const SHELL_BIN: &str = "scribe-native";
+
+/// Embeds the version information, the icon and the application manifest
+/// into the shell's exe, and links the Visual C++ runtime into it.
+///
+/// The version information has the fields tauri-build 2.7 writes into
+/// today's `Scribe.exe` (`tauri_build::try_build`, from `tauri.conf.json`):
+/// ProductName and FileDescription are the product name, CompanyName the
+/// publisher, FileVersion and ProductVersion the version as written, and the
+/// numeric versions major.minor.patch.build. No copyright: Scribe's config
+/// sets none. InternalName (`scribe-native`), which today's exe lacks, tells
+/// a test the native exe apart from the Tauri one of the same name.
+///
+/// The icon is today's (`app/src-tauri/icons/icon.ico`), under the resource
+/// id Tauri gives it (`WINDOWS_APP_ICON_RESOURCE_ID`, 32512).
+///
+/// The manifest (`windows/scribe.exe.manifest`) has today's Common Controls
+/// v6 dependency, and adds what Tauri's leaves to code: per-monitor DPI
+/// awareness v2 (winit asks for it at run time too, which the manifest makes
+/// a no-op) and an explicit `asInvoker`, which is what an x64 exe with no
+/// requested level runs as.
+fn windows_exe(manifest_dir: &Path, version: &str, flavor: &str) {
+    let icon = manifest_dir.join("../app/src-tauri/icons/icon.ico");
+    let manifest = manifest_dir.join("windows/scribe.exe.manifest");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let icon = icon
+        .canonicalize()
+        .unwrap_or_else(|error| panic!("{} exists: {error}", icon.display()));
+    let manifest = manifest
+        .canonicalize()
+        .unwrap_or_else(|error| panic!("{} exists: {error}", manifest.display()));
+
+    // tauri.conf.json's and tauri.dev-flavor.conf.json's names.
+    let product = if flavor == "stable" {
+        "Scribe"
+    } else {
+        "Scribe Dev"
+    };
+    let [major, minor, patch, build] = numeric_version(version);
+    let rc = format!(
+        r#"#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},{build}
+PRODUCTVERSION {major},{minor},{patch},{build}
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "{company}"
+      VALUE "FileDescription", "{product}"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "{SHELL_BIN}"
+      VALUE "ProductName", "{product}"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
+32512 ICON "{icon}"
+1 24 "{manifest}"
+"#,
+        company = PUBLISHER,
+        icon = rc_path(&icon),
+        manifest = rc_path(&manifest),
+    );
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("scribe-native.rc");
+    std::fs::write(&out, rc).expect("the resource script is written");
+    embed_resource::compile_for(&out, [SHELL_BIN], embed_resource::NONE)
+        .manifest_required()
+        .expect("the Windows resources compile");
+
+    // Today's exe links the Visual C++ runtime statically and the Universal
+    // CRT dynamically (tauri-build's `static_vcruntime::metabuild`, Tauri's
+    // default `staticVCRuntime`), so it starts on a PC without the Visual
+    // C++ Redistributable; neither installer ships one. The same link
+    // arguments as static_vcruntime 3.0.0, for the shell's exe only.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for arg in [
+            "/NODEFAULTLIB:libvcruntimed.lib",
+            "/NODEFAULTLIB:vcruntime.lib",
+            "/NODEFAULTLIB:vcruntimed.lib",
+            "/NODEFAULTLIB:libcmtd.lib",
+            "/NODEFAULTLIB:msvcrt.lib",
+            "/NODEFAULTLIB:msvcrtd.lib",
+            "/NODEFAULTLIB:libucrt.lib",
+            "/NODEFAULTLIB:libucrtd.lib",
+            "/DEFAULTLIB:libcmt.lib",
+            "/DEFAULTLIB:libvcruntime.lib",
+            "/DEFAULTLIB:ucrt.lib",
+        ] {
+            println!("cargo:rustc-link-arg-bin={SHELL_BIN}={arg}");
+        }
+    }
+}
+
+/// `bundle.publisher` in tauri.conf.json: the CompanyName of today's exe.
+const PUBLISHER: &str = "n8builds.dev";
+
+/// A version's four numbers as tauri-build writes them
+/// (`to_winres_version`): major, minor, patch, and the build metadata when
+/// it is a number; a pre-release (`0.18.0-rc.1`, `0.16.4-57`) adds nothing.
+fn numeric_version(version: &str) -> [u16; 4] {
+    let (core, build) = match version.split_once('+') {
+        Some((core, build)) => (core, build.parse().unwrap_or(0)),
+        None => (version, 0),
+    };
+    let core = core.split('-').next().unwrap_or(core);
+    let mut parts = core.split('.').map(|part| {
+        part.parse::<u16>()
+            .unwrap_or_else(|_| panic!("`{version}` is not a version like 0.20.0"))
+    });
+    let mut next = || parts.next().unwrap_or(0);
+    [next(), next(), next(), build]
+}
+
+/// A path as a resource script string: backslashes doubled, without the
+/// `\\?\` prefix `canonicalize` gives on Windows (rc.exe does not take it).
+fn rc_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    text.replace('\\', r"\\")
 }
 
 /// `[package] version` of a Cargo.toml, read as text (a build script cannot

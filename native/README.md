@@ -18,7 +18,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | Path | What |
 |---|---|
 | `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
-| `build.rs` | Compiles `ui/shell.slint`, and fixes the version and flavor the shell reports. |
+| `build.rs` | Compiles `ui/shell.slint`, and fixes the version and flavor the shell reports. On Windows it gives the shell's exe (only) what tauri-build gives today's `Scribe.exe`: the version information (product name, publisher, version), the app icon, an application manifest (`windows/scribe.exe.manifest`: Common Controls v6, per-monitor DPI awareness v2, `asInvoker`) and the Visual C++ runtime linked in. `scripts/exe-resources.ps1` checks the built exe for all of it in CI. |
 | `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
@@ -130,7 +130,7 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
 - When the engine cannot copy a transcript, the Tauri pill writes the text with the web view's clipboard; this one logs the failure.
 - While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
   Today's app was not checked for the same.
-- The exe has no icon, version details or manifest of its own yet.
+- The exe is still named `scribe-native.exe`; an installer must put it in place as `Scribe.exe` (today's `mainBinaryName`, which the sign-in entry, the shortcuts and an update's restart name).
 - An update's setup is never started.
   If the engine ever hands one over, the shell logs an error and exits with a failure.
 
