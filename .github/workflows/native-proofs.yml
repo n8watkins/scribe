@@ -40,9 +40,12 @@ name: Native proofs (Windows)
 #
 # What runs (the `changes` job, .github/scripts/native-ci.mjs): the shell,
 # build and kit jobs on every run; a page's job when that page's own files
-# change; everything when anything shared changes (the kit, the frame, the
-# host, src/ outside one page's folder, the Cargo files, shared scripts,
-# this workflow). Main runs everything after any change to native/ or
+# change, also when they come with the few lines that wire a page in (the
+# registration files in native-ci.mjs) and a new name under NATIVE_PAGES;
+# everything when anything else shared changes (the kit, the frame,
+# src/ outside one page's folder, the Cargo files, shared scripts, the
+# registration files on their own, the rest of this workflow). Main runs
+# everything after any change to native/ or
 # crates/, and the `result` job fails the commit's check when anything
 # failed. native/README.md, "How the native checks run", has the rules and
 # how to add a page.
@@ -447,7 +450,8 @@ jobs:
   # then the page in each pictured state beside today's at 100, 125 and 150
   # percent (<page>.ps1 -Look, report-only so every scale is drawn, its
   # checks gating after: each picture there, every box within a device
-  # pixel). A page runs when its own files change, and on anything shared.
+  # pixel). A page runs when its own files change (with or without the lines
+# that wire it in), and on anything shared.
   page:
     name: Native proofs, ${{ matrix.page }} page (Windows)
     needs: [changes, build, shell, baseline]
