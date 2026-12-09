@@ -46,7 +46,7 @@ use crate::pages::{
     },
     general::{
         GeneralController, WeakGeneral,
-        engine::{CoreGeneral, GeneralEngine},
+        engine::{CoreGeneral, GeneralEngine, Switch},
         fixtures::FixtureGeneral,
     },
     history::{
@@ -83,14 +83,17 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// transcripts), `history-fail <message>` (its next command fails),
 /// `history-analysis on|off`, `history-disabled on|off`, `history-player
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
-/// `history-combine <id> <id>` and `history-delete <id>`; for the
-/// Appearance page `appearance-fail <message>` (its next command fails) and
+/// `history-combine <id> <id>` and `history-delete <id>`; for the General
+/// page `general-fail <message>` (its next save is refused) and
+/// `general-flip <setting key> on|off`; for the Appearance page
+/// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
-/// A proof run's update engine is [`FixtureEngine`], never the network, and
-/// its History engine [`FixtureHistory`], never a real history.
+/// A proof run's update engine is [`FixtureEngine`], never the network, its
+/// History engine [`FixtureHistory`], never a real history, and its General
+/// engine [`FixtureGeneral`], never the real settings.
 pub const REQUEST_FILE: &str = "frame-request.txt";
 /// Where a proof run's dialog answer goes: `confirm` or `cancel`.
 pub const ANSWER_FILE: &str = "frame-answer.txt";
@@ -411,6 +414,8 @@ struct Inner {
     dictation_page_events: Arc<Mutex<Option<WeakDictation>>>,
     dictation_page_source: RefCell<Option<Arc<dyn DictationEngine>>>,
     dictation_page_fixture: RefCell<Option<Arc<FixtureDictation>>>,
+    /// A proof run's General fixture, for its requests.
+    general_fixture: RefCell<Option<Arc<FixtureGeneral>>>,
     /// The same three for the Appearance page (`pages::appearance`), and a
     /// proof run's fixture engine, which its requests drive.
     appearance: RefCell<Option<AppearanceController>>,
@@ -482,6 +487,7 @@ impl MainWindow {
             dictation_page_events: Arc::default(),
             dictation_page_source: RefCell::new(None),
             dictation_page_fixture: RefCell::new(None),
+            general_fixture: RefCell::new(None),
             appearance: RefCell::new(None),
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
@@ -1048,9 +1054,11 @@ impl Inner {
             return Some(engine);
         }
         if let Some(requests) = &self.requests {
-            let fixture: Arc<dyn GeneralEngine> = Arc::new(FixtureGeneral::new(Some(
+            let fixture = Arc::new(FixtureGeneral::new(Some(
                 requests.with_file_name(GENERAL_CALLS_FILE),
             )));
+            *self.general_fixture.borrow_mut() = Some(fixture.clone());
+            let fixture: Arc<dyn GeneralEngine> = fixture;
             *self.general_source.borrow_mut() = Some(fixture.clone());
             return Some(fixture);
         }
@@ -1918,6 +1926,27 @@ impl Inner {
                 ("dictation-page-fail", words) => {
                     if let Some(fixture) = self.dictation_page_fixture() {
                         fixture.fail_next(&words.join(" "));
+                    }
+                }
+                // The General page's fixture: the next save is refused with
+                // this message.
+                ("general-fail", words) => {
+                    let message = words.join(" ");
+                    if self.general_fixture.borrow().is_none() {
+                        let _ = self.general_engine();
+                    }
+                    match self.general_fixture.borrow().as_ref() {
+                        Some(fixture) => fixture.fail_next(&message),
+                        None => log::warn!("Proof run: General has no fixture engine"),
+                    }
+                }
+                // A switch flipped through the open page's controller, as
+                // its click does (`general-flip launchAtStartup on`).
+                ("general-flip", [key, on]) => {
+                    let page = self.general.borrow().clone();
+                    match (page, Switch::ALL.into_iter().find(|s| s.key() == *key)) {
+                        (Some(page), Some(switch)) => page.flip(switch, *on == "on"),
+                        _ => log::warn!("Proof run: no open General page or no switch {key}"),
                     }
                 }
                 // The Your data page's fixture and states

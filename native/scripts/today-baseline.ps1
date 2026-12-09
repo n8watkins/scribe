@@ -10,10 +10,11 @@
 #                                 drawn over
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
 #                                 screens, the History scenes, the
-#                                 Appearance scenes, the Your data scenes
+#                                 General, Appearance and Your data scenes
 #                                 and the Dictation page's states
 #                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History scenes only
+#   <Out>\frame\today-125         the History and General scenes and the
+#                                 Dictation page's states only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -96,14 +97,14 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--appearance", "--your-data", "--dictation-page")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--appearance", "--your-data", "--dictation-page")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page")
 
-# 125%, the History page only, at Standard's 1120 x 760.
+# 125%, the History, General and Dictation pages only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page")

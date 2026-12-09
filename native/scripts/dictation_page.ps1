@@ -323,11 +323,11 @@ function Scene-Shown($h, [string]$scene) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  # Today's app pictures this page at 100 and 150 percent only (the brief's
-  # two scales; its 125 percent run is History's, `--only-history`).
-  # Today-Pictures notes 125 and returns nothing; at 100 and 150 a missing
-  # capture or its capture-failed.txt fails both look checks, and says why.
-  $todayDir = Today-Pictures "dictation_page" $pct @("dictation_page-look-$pct", "The Dictation page beside today's, at $pct%") @("dictation_page-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%")
+  # Today's app pictures this page at 100, 125 and 150 percent
+  # (today-baseline.ps1 passes --dictation-page at each), so at every scale
+  # a missing capture or its capture-failed.txt fails both look checks and
+  # says why (-pkAllScales).
+  $todayDir = Today-Pictures "dictation_page" $pct @("dictation_page-look-$pct", "The Dictation page beside today's, at $pct%") @("dictation_page-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%") -pkAllScales
   if (-not $todayDir) { return }
   $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
   Start-Shell "look" $Scale

@@ -4926,6 +4926,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tiny_http",
+ "unicode-segmentation",
  "uuid",
  "windows 0.58.0",
  "windows-registry",
@@ -4981,6 +4982,7 @@ dependencies = [
 name = "scribe-native-gallery"
 version = "0.0.0"
 dependencies = [
+ "i-slint-backend-testing",
  "i-slint-core",
  "png",
  "serde_json",
