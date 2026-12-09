@@ -247,8 +247,9 @@ function Run-Proofs {
   # and goes on with keys. So the keyboard walks go first, to the built
   # pages (Hotkeys, Microphone) before the placeholder (Models and
   # language); then a Tab is tried once more, reported and not judged, to
-  # say whether keys still reach the app after that Enter; the mouse and
-  # UI Automation's Invoke, which need no keys, come last.
+  # say whether keys still reach the app after that Enter (they did in run
+  # 48403732761, so the Enter alone is not the trigger); the mouse and UI
+  # Automation's Invoke, which need no keys, come last.
   Try-Check "A" "setup" "Setup's three buttons open their pages by keyboard (Tab and Enter), by mouse and by UI Automation" {
     $said = @(); $ok = $true
     $buttons = @("Open Models and language", "Open Microphone", "Open Hotkeys")
@@ -347,7 +348,7 @@ function Run-Proofs {
     $linksOpened = { if (Test-Path $updateCalls) { @(Get-Content $updateCalls | Where-Object { $_ -like "open https://github.com/n8watkins/scribe/*" -and $_ -ne "open $RELEASES" }).Count } else { 0 } }
     $linksBefore = & $linksOpened
     Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Tab"; $link = Focused; Press "Enter"
-    $linkOpened = [bool](try { Wait-Until "the link to open" { (& $linksOpened) -ge $linksBefore + 1 } 10 } catch { $false })
+    $linkOpened = try { [bool](Wait-Until "the link to open" { (& $linksOpened) -ge $linksBefore + 1 } 10) } catch { $false }
     Start-Sleep -Milliseconds 400
     $linkOpened = $linkOpened -and (& $linksOpened) -eq $linksBefore + 1
     # Then Tab past every link to the button.

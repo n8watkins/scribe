@@ -470,7 +470,7 @@ Do not define a function with one of these names in a page script: it replaces t
   The system key state read "up" in one run and "down" in two, so the logs cannot say where the key was lost.
   This is not a runner that drops keys now and then: it never hit the checks before and after it, or any other page's proof.
   No other proof presses Enter into an empty placeholder page and then goes on with keys; "Open General" by Enter, into a built page, does not cause it.
-- Cause: not named. The trigger is most likely the keyboard Enter into the empty placeholder page. Which part of Windows then holds the keys back is not known.
+- Cause: not named. The keyboard Enter into the empty placeholder is ruled out as the trigger on its own: in run 48403732761 a Tab sent after that Enter arrived at once. That run's Setup check walked the built pages by keyboard first, and every key arrived with none sent again. Only the old order was ever seen to fail. That order went keyboard into the placeholder, then mouse into the Microphone and Hotkeys placeholders, then keys again. Which step of it held the keys back is not known.
 - What the proof does now: the Setup check walks Hotkeys and Microphone (built pages) by keyboard before Models and language. It sends each key at most three times and counts it only when its effect shows (the focus moved, the page opened). The evidence says how many presses were sent again. A Tab after the placeholder visit is reported in a note, not judged. The three buttons are also pressed by mouse and by UI Automation's Invoke.
   The hook and the counters the earlier attempts added are gone.
   `focus-report` keeps the open page and Slint's focus, because UI Automation can lag behind a page change.
