@@ -56,6 +56,7 @@ on:
       - "!crates/scribe-core/src/platform/windows/**"
       - "!crates/scribe-desktop/src/hotkeys/windows.rs"
       - "!crates/scribe-desktop/src/instance/windows.rs"
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -81,7 +82,7 @@ jobs:
   # is otherwise never compiled, linted or tested for aarch64-apple-darwin.
   backend-macos:
     name: Desktop backend (macOS)
-    if: ${{ !inputs.release }}
+    if: ${{ (!inputs.release) && github.event.pull_request.draft != true }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -113,6 +114,7 @@ jobs:
     name: Build macOS bundle
     # Apple Silicon runner; the Intel slice is cross-compiled and tested under
     # Rosetta.
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: macos-latest
     timeout-minutes: 75
     steps:

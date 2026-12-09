@@ -770,13 +770,15 @@ def wait_until(describe: str, predicate, timeout: float = 30.0, interval: float 
         time.sleep(interval)
 
 
-def stays(describe: str, predicate, seconds: float = 1.5) -> None:
+def stays(describe: str, predicate, seconds: float = 1.5, seen=None) -> None:
     """Checks that `predicate` holds for a short observation window. Used only
-    for "nothing happened" checks, which have no event to wait for."""
+    for "nothing happened" checks, which have no event to wait for. `seen`,
+    when given, returns what was observed, for the failure message."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not predicate():
-            raise CheckFailed(f"Expected {describe}")
+            detail = f" (saw: {seen()})" if seen else ""
+            raise CheckFailed(f"Expected {describe}{detail}")
         time.sleep(0.05)
 
 
@@ -2312,6 +2314,11 @@ class Run:
                 lambda: status() in ("Idle", "Ready")
                 and log_text().count("Recording started") == started
                 and transcript_count() == count,
+                seen=lambda: (
+                    f"status {status()!r}, "
+                    f"{log_text().count('Recording started') - started} recordings started, "
+                    f"{transcript_count() - count} transcripts saved"
+                ),
             )
         finally:
             stop()

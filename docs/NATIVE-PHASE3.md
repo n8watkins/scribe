@@ -214,6 +214,15 @@ What keeping two interfaces costs afterwards:
 - Releases have one version line and two build paths, with a per-version go variable for stable.
 - `native-kit` needs a tag bump for each updater fix.
 
+## How the native checks run, and how to add a page's checks
+
+All native checks are in `.github/workflows/native-proofs.yml`; `native/README.md`, "How the native checks run, and how to add a page's checks", has the rules in full.
+The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
+A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof and look only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
+Main runs everything after any change to `native/` or `crates/`, and its "Native checks" job fails the commit's check when anything failed.
+A native-only pull request skips the app's jobs in `ci.yml`.
+Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus files named after the page (`native/scripts/<page>.ps1` and the others the README lists), so the 13 page pull requests touch the workflow by a line each.
+
 ## What is not known
 
 - True idle memory with the engine in the process on the owner's PC.
@@ -571,7 +580,7 @@ Measured on the pull request's own pictures (share of pixels that differ by more
 
 ### Differences from today's screens
 
-- **Inline marks in the notes.** `**bold**`, `` `code` `` and `[links](https://...)` show as plain text in the same color (a Slint text has one style).
+- **Inline marks in the notes.** `**bold**`, `` `code` `` and `[links](https://...)` show as plain text in the same color (a Slint text has one style). Built since: "Rich release notes" below.
   This is the largest visible difference (the card with the long notes is where it shows, and a link in a note is no longer clickable).
   The way to close it is a text made of one piece per word, as the kit's `FlowText` does, for the notes (a later change).
 - **Headings** are capitalized in Rust (`text-transform: uppercase` has no Slint property).
@@ -750,7 +759,7 @@ The Look job draws the line and the button (`topbar`) and each phase of the scre
 
 - The line, the button and Continue are within 0.7 logical px of today's places (at 150 percent today's line is 25.33 px tall, the native one 26).
 - The first run found the line 12 px left of today's (the top bar's own 12 px gap was missing) and the failure message on 3 lines where today has 4 (the `34ch` measure was rounded up per character); both are fixed.
-- What remains: glyphs (unhinted, as in Stage 3); the title is Segoe UI Bold where today's 600 is Segoe UI Semibold; the logo pulses on its own clock (today's is stopped at the start of its loop for the picture) and has no glow; the notes show inline marks as plain text.
+- What remains: glyphs (unhinted, as in Stage 3); the title is Segoe UI Bold where today's 600 is Segoe UI Semibold; the logo pulses on its own clock (today's is stopped at the start of its loop for the picture) and has no glow. (The notes showed inline marks as plain text at the time; they show bold, code and links since "Rich release notes" below.)
 
 ### Memory
 
@@ -770,7 +779,7 @@ The figures after the proofs are higher than the first opening's because the win
 
 ### Not done
 
-- **Inline marks in the notes.** Slint 1.19's `StyledText` draws bold, code and links, but has no line height, so the notes would lose today's 1.5 line spacing; doing it right needs a flow of one styled text per word (as the kit's `FlowText`), which is a change of its own.
+- **Inline marks in the notes.** Slint 1.19's `StyledText` draws bold, code and links, but has no line height, so the notes would lose today's 1.5 line spacing; doing it right needs a flow of one styled text per word (as the kit's `FlowText`), which is a change of its own. Built since: "Rich release notes" below.
 
 ### Not checked
 
@@ -778,3 +787,59 @@ The figures after the proofs are higher than the first opening's because the win
 - The button's accessible description through UI Automation: the proof read an empty `HelpText`, so Slint may not pass the description on; Narrator by ear was not tried.
 - Today's in-app toast for a new version has no native counterpart (the native window has no toasts yet).
 - Anything on the owner's PC.
+
+## Rich release notes (2026-12-08)
+
+The release notes in the Updates card (General and on its own) and on the full-window update screen now show **bold**, `code` and links as today's do, where Stage 5 showed them as plain text.
+
+### How it is built
+
+- `update_view::parse_inline` reads a line's marks exactly as today's `parseInline` pattern does (first match from the left, no nesting, https links only, anything else stays as written).
+- `update_view::words` splits the line into words at the places the browser may break a line: Unicode line breaking (UAX 14, the `unicode-linebreak` crate Slint already builds with) on the line's text with white space collapsed and each link as one object character, as Chromium treats an inline button.
+  So a line breaks after a space, after a hyphen before a letter and around a link, and never between a mark and the punctuation glued to it.
+- `ui/update/flow.slint` lays the words out in a `FlexboxLayout`, one item per word, a space's width apart; each word's runs are drawn with their own style (bold at 600 in the text color, code as today's chip in the monospace font with its accent border, links as underlined buttons).
+  A word's box leaves out the space after it, so a space at the end of a line takes no room, as in the browser, while a bold or code space keeps its own width.
+  The flexbox rounds every box to a whole pixel, which moved words by up to half a pixel and wrapped some lines early; it lays the words out 8 times larger than they are drawn, so the rounding is a sixteenth of a pixel.
+  A line's height is its lines counted, each 1.5 lines tall as today's.
+- `StyledText` was not used: Slint 1.19's has no line height (today's notes are 1.5 lines apart) and no keyboard focus for its links.
+- Links: a button named by its text, its address the description (today's `title`), opened in the default browser through the same command as the release page (`UpdateScreens::open_note_link`; only an address on Scribe's GitHub, and a refusal is only logged, as today's says nothing).
+  Tab reaches each link after the notes box (in reading order), Enter and Space open it, and a focused link is scrolled into the box's view.
+  The `NoteLinks` global carries the press to the shell, so the General page needed no change.
+- The notes box's border is `Theme.hairline` now (it was 1 logical px).
+- Today's: a `code` piece in the notes was drawn as a block on its own line, a full-width box, because the global `code` rule in `App.css` sets `display: block`; `release-notes.css` now keeps it in the line (`display: inline`), as the notes' own rule meant (a 1 x 5 px padded chip), and both shells show it so (the Tauri change landed on its own in pull request #230).
+
+### Proofs
+
+- Unit tests (`src/update_view/tests.rs`): the marks, malformed marks checked against today's `parseInline` (unclosed, empty, non-https, spaces in an address, HTML), marks that do not nest, where lines may break (spaces, hyphens, punctuation glued to a mark, a space inside bold or code), a link as one word, a code piece over several words with one left and one right edge, capitals in a heading, a long word.
+- Keyboard, pointer and screen reader (`tests/update_screens.rs`): links are buttons with their text and address, the mouse, Enter, Space and the default action open them, Tab reaches the link inside the notes after the notes box and scrolls it into view, a click on plain words does nothing, and each line reads as one text.
+- Golden pictures: two new scenes in every theme, `panel-notes-rich` (a heading with code, bold, code over two words, two links, a hyphen, a 64-character checksum) and `panel-notes-paragraph` (one long paragraph with marks and text that must not be read as markup); the other scenes with notes, and General's Updates card, were refreshed.
+- Word by word beside today's (`native/gallery/web/notes-boxes.mjs` with `SCRIBE_NOTES_BOXES` from `tests/update_pictures.rs`): today's card in headless Chromium and the native card, both in Inter, at 100, 125 and 150 percent, the notes box let out to hold every line.
+  For every run: where its text starts and the top of its line; for every line of notes: its box; and the box.
+  Headless Chromium draws a 1 px border as 1 CSS px at every scale (WebView2 and the shell draw one device pixel), so the native boxes are measured with 1 logical px borders for this comparison.
+
+| Scene | Runs | 100% | 125% | 150% |
+| --- | --- | --- | --- | --- |
+| `panel-available` (the Stage 5 notes) | 82 | all within 0.47 device px | 0.59 | 0.70 |
+| `panel-notes-rich` | 40 | 35 within 0.50; 5 differ (below) | 35 within 0.63 | 35 within 0.75 |
+| `panel-notes-paragraph` | 82 | 72 within 0.45; 10 differ (below) | 72 within 0.57 | 72 within 0.68 |
+
+Every line of notes and the box are within 0.5 device px, but for the long word below.
+Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 125 percent, the paragraph at 150).
+
+### Differences left
+
+- **A word wider than a whole line** (the 64-character checksum) wraps across lines as today's does, at the same places, but the words after it start on a new line; today's go on after it on its last line (`overflow-wrap: anywhere`).
+  A Slint text cannot say where its last line ends, so the flow cannot put the next word there.
+  It needs an unbroken word of about 45 characters or more at today's width; the notes of every release so far have none.
+  Accepted difference (2026-12-08): closing it would mean per-character items for such a word, a redesign of the flow that is not worth it for notes that never have one.
+- **Contextual forms across words.** Inter draws an asterisk between digits wider in a line shaped as a whole ("2 * 3 * 4"); the native flow shapes each word alone, so the words after it on that line sit 1.5 to 2.6 device px to the left.
+  Only that line of the paragraph fixture shows it, and only in Inter: Segoe UI, the shell's font on Windows (Regular, Semibold and Bold), has `calt` and `rclt` lookups, but none of them names the asterisk (read from the font files' GSUB tables, the same reading finds the asterisk in Inter's), so on Windows this difference does not occur.
+- A space between two words is the line's own (a regular space), also inside bold (today's: a bold space, about 0.1 px wider).
+- A code piece broken across two lines keeps its chip's trailing space at the end of the first line (today's drops it).
+- A link wider than a whole line stays one line and runs past the line's end (today's button wraps its text); no link in the notes so far is half that long.
+
+### Not checked
+
+- Windows: the notes in Segoe UI and Consolas were not measured beside today's in WebView2. The two new scenes were looked at in Segoe UI and Consolas in real windows on the runner (`scribe-update-proof`, artifact `native-proofs-update-windows`, Midnight and Daylight): bold, the code chips (one chip over "Check now"), the underlined links and the paragraph draw as in Inter, and the long-word tail shows as described above. Beside today's on Linux (`update-compare.mjs`, Inter) the paragraph has the same lines as today's, and the rich scene has one line more (the long-word tail), which fills the 180 px box so it scrolls where today's does not. Nothing was run on the owner's PC (a proof there takes focus).
+- Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation: no Windows job reads a note link through UI Automation (the frame proof's trees list the window's buttons, not the notes'), and Stage 5 found a button's description empty there, so the link's address may not reach a screen reader as its description.
+- The Tauri change (`display: inline`) in the About page's release history: the same `.release-notes` rule applies there; it was checked in the Updates card only.
