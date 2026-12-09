@@ -15,10 +15,15 @@
 // - app jobs (ci.yml) run unless every changed file is native-only: under
 //   native/, or this workflow and its docs. The Rust audit runs on any change
 //   to a lock file it reads, native/Cargo.lock included.
-// - a page's proof and look run when that page's own files change; anything
-//   else under native/ (kit, frame, host, shell, src outside a page's folder,
-//   Cargo files, shared scripts) and the workflow run every native check.
-//   Markdown under native/ changes no check.
+// - a page's proof and look run when that page's own files change. A page's
+//   own files may come with REGISTRATION_FILES (where a page is wired in)
+//   and with new names under the workflow's NATIVE_PAGES and nothing else
+//   changed in it: that still runs only those pages, not the window, frame,
+//   dictation and look proofs. Registration files without a page's own
+//   files beside them, anything else under native/ (kit, frame, src outside
+//   a page's folder and the list, Cargo files, shared scripts) and any other
+//   change to the workflow run every native check. Markdown under native/
+//   changes no check.
 // - on main and on a manual run, everything runs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,7 +33,25 @@ import { pathToFileURL } from "node:url";
 
 // The files that steer the native checks themselves: a change here runs all
 // of them, and the app's too (ci.yml's `changes` job runs this script).
-const WORKFLOW_FILES = [".github/workflows/native-proofs.yml", ".github/scripts/native-ci.mjs", ".github/scripts/native-ci.test.mjs"];
+const WORKFLOW = ".github/workflows/native-proofs.yml";
+const WORKFLOW_FILES = [WORKFLOW, ".github/scripts/native-ci.mjs", ".github/scripts/native-ci.test.mjs"];
+
+// Where a page is wired into the shell and into today's app's pictures: a
+// pull request that adds or changes a page adds a few lines to these. With a
+// page's own files beside them they run that page's checks only (main runs
+// everything after the merge); on their own they run everything. The kit,
+// the frame and the Cargo files are not here: a change to them can alter
+// every page, the frame and the pill.
+export const REGISTRATION_FILES = [
+  "native/ui/pages/host.slint", // the page in the main window's page host
+  "native/ui/shell.slint", // the page's types exported to Rust
+  "native/src/pages.rs", // the page's module and its PageKind
+  "native/src/window.rs", // the page's controller, built when it opens
+  "native/gallery/web/frame-capture.mjs", // today's page in the baseline's pictures
+  "native/gallery/web/mock-ipc.js", // the commands today's page calls there
+  "native/gallery/web/icons.mjs", // the icons the page needs, for whoever regenerates them
+  "native/scripts/today-baseline.ps1", // the page's fixtures handed to the capture
+];
 
 // Native-only besides native/ itself: the native workflow and the native
 // documents, which nothing outside native/ reads.
@@ -55,15 +78,43 @@ export function pagePatterns(page) {
 const ALL_THEMES = [/^native\/ui\/kit\//, /^native\/ui\/frame\//, /theme/i, /^native\/scripts\/frame\.ps1$/, /^native\/gallery\/web\/frame-capture\.mjs$/];
 
 /**
+ * How the workflow changed, when the only change is to its NATIVE_PAGES
+ * list: the names added and removed. null when anything else in it changed
+ * (or either text has no list). The rest of the file must be the same line
+ * for line; inside the list only the names count.
+ * @param {string} before  the workflow at the pull request's merge base
+ * @param {string} after   the workflow at its head
+ */
+export function pageListChange(before, after) {
+  const parse = (text) => {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const start = lines.findIndex((l) => /^\s*NATIVE_PAGES:\s*\|\s*$/.test(l));
+    if (start < 0) return null;
+    const indent = lines[start].search(/\S/);
+    let end = start + 1;
+    while (end < lines.length && (lines[end].trim() === "" || lines[end].search(/\S/) > indent)) end++;
+    const list = lines.slice(start + 1, end).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    return { list, rest: [...lines.slice(0, start + 1), ...lines.slice(end)].join("\n") };
+  };
+  const a = parse(before);
+  const b = parse(after);
+  if (!a || !b || a.rest !== b.rest) return null;
+  return { added: b.list.filter((p) => !a.list.includes(p)), removed: a.list.filter((p) => !b.list.includes(p)) };
+}
+
+/**
  * What runs, from the changed files.
  * @param {string[] | null} files  null when the list is not known
- * @param {{ full?: boolean, pages: string[] }} options  full: main or a manual run
+ * @param {{ full?: boolean, pages: string[], pageList?: { added: string[], removed: string[] } | null }} options
+ *   full: main or a manual run; pageList: pageListChange of the workflow,
+ *   when it is among the files
  */
-export function classify(files, { full = false, pages }) {
+export function classify(files, { full = false, pages, pageList = null }) {
   const everything = {
     app: true,
     rustAudit: true,
     shared: true,
+    sharedBy: [],
     pages: [...pages],
     allThemes: true,
     full: true,
@@ -71,24 +122,36 @@ export function classify(files, { full = false, pages }) {
   if (full || !files || files.length === 0) return everything;
 
   const nativeOnly = files.every((f) => f.startsWith("native/") || NATIVE_ONLY_EXTRA.some((re) => re.test(f)));
-  const steering = files.some((f) => WORKFLOW_FILES.includes(f));
+  // The workflow steers like the script, unless all it gained is names in
+  // NATIVE_PAGES: those pages then run as if their files had changed. A
+  // removed name runs everything (rare, and nothing else would check it).
+  const listOnly = !!pageList && pageList.removed.length === 0;
+  // The files that make everything run, for the log.
+  const sharedBy = files.filter((f) => WORKFLOW_FILES.includes(f) && !(f === WORKFLOW && listOnly));
+  const steering = sharedBy.length > 0;
   const app = !nativeOnly;
   const rustAudit = app || files.some((f) => AUDITED_LOCKS.includes(f));
 
   const patterns = Object.fromEntries(pages.map((p) => [p, pagePatterns(p)]));
-  const touched = new Set();
-  let shared = steering;
+  const touched = new Set(listOnly && files.includes(WORKFLOW) ? pageList.added.filter((p) => pages.includes(p)) : []);
+  const registration = [];
   for (const f of files) {
     if (!f.startsWith("native/")) continue;
     if (f.endsWith(".md")) continue;
     const owner = pages.find((p) => patterns[p].some((re) => re.test(f)));
     if (owner) touched.add(owner);
-    else shared = true;
+    else if (REGISTRATION_FILES.includes(f)) registration.push(f);
+    else sharedBy.push(f);
   }
+  // Registration files with no page beside them are a change to the shared
+  // wiring itself.
+  if (touched.size === 0) sharedBy.push(...registration);
+  const shared = sharedBy.length > 0;
   return {
     app,
     rustAudit,
     shared,
+    sharedBy,
     pages: shared ? [...pages] : pages.filter((p) => touched.has(p)),
     allThemes: steering || files.some((f) => f.startsWith("native/") && ALL_THEMES.some((re) => re.test(f))),
     full: false,
@@ -129,6 +192,25 @@ function changedFiles(event, payload, repo) {
   return null;
 }
 
+/**
+ * How a pull request changed the workflow's NATIVE_PAGES (pageListChange),
+ * from the workflow at its merge base and at its head; null when anything
+ * else changed or it cannot be read.
+ */
+function workflowPageList(payload, repo) {
+  try {
+    const { base, head } = payload.pull_request;
+    const mergeBase = gh(["api", `repos/${repo}/compare/${base.sha}...${head.sha}`, "--jq", ".merge_base_commit.sha"]).trim();
+    const read = (ref) => gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WORKFLOW}?ref=${ref}`]);
+    const change = pageListChange(read(mergeBase), read(head.sha));
+    console.log(change ? `The workflow changed only its page list: added ${JSON.stringify(change.added)}, removed ${JSON.stringify(change.removed)}` : "The workflow changed beyond its page list");
+    return change;
+  } catch (error) {
+    console.log(`::warning::Could not compare the workflow (${error.message.split("\n")[0]}); treating it as changed`);
+    return null;
+  }
+}
+
 function output(values) {
   const lines = Object.entries(values).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
   for (const line of lines) console.log(line);
@@ -142,13 +224,19 @@ function changes() {
   const pages = (process.env.NATIVE_PAGES ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   const files = event === "pull_request" || event === "push" ? changedFiles(event, payload, repo) : null;
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
+  const pageList = event === "pull_request" && files?.includes(WORKFLOW) ? workflowPageList(payload, repo) : null;
   let result;
   if (event === "pull_request" && payload.pull_request?.draft) {
     // A draft runs the quick checks only (the shell's jobs, which always
     // run); the proofs run once it is marked ready for review.
     console.log("A draft pull request: the proofs wait until it is marked ready for review");
-    result = { ...classify(files, { pages }), shared: false, pages: [], allThemes: false };
-  } else if (event === "pull_request") result = classify(files, { pages });
+    result = { ...classify(files, { pages, pageList }), shared: false, pages: [], allThemes: false };
+  } else if (event === "pull_request") {
+    result = classify(files, { pages, pageList });
+    if (result.full) console.log("Every native check runs: the changed files are not known");
+    else if (result.shared) console.log(`Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}`);
+    else if (result.pages.length) console.log(`Only these pages' checks run: ${result.pages.join(", ")}`);
+  }
   else if (event === "push" && files && !files.some(touchesNative)) {
     // A push to main that changes nothing the native checks build from:
     // the native shell's own jobs and the app's run, the proofs do not
