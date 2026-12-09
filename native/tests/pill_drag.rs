@@ -1,7 +1,10 @@
 //! A drag on the pill moves it by exactly how far the pointer went since
 //! the button went down, even when the press is handled after the pointer
 //! has already moved on. Its own test binary: the testing backend is set up
-//! on one thread only.
+//! on one thread only. Off Windows only: there the pill is told where the
+//! pointer is (`pill_window::set_pointer`); on Windows the proofs do it with
+//! a real mouse.
+#![cfg(not(windows))]
 
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
