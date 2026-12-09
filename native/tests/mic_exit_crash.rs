@@ -72,17 +72,29 @@ const VARIANTS: &[&str] = &[
     "com_held_notify_exit",
 ];
 
-/// Joins the multithreaded apartment on this thread and never leaves it.
+/// Joins the multithreaded apartment on this thread and never leaves it;
+/// COM still leaves it when the thread ends (run 48406020546). With
+/// `SCRIBE_EXIT_CRASH_HOLD=mta_usage`, one use of the multithreaded
+/// apartment for the process instead (`CoIncrementMTAUsage`, as
+/// `engine::start` does on feat/native-home-page), which no thread's end
+/// gives back.
 fn hold_com() {
     #[cfg(windows)]
     {
         #[link(name = "ole32")]
         unsafe extern "system" {
             fn CoInitializeEx(reserved: *const std::ffi::c_void, coinit: u32) -> i32;
+            fn CoIncrementMTAUsage(cookie: *mut *mut std::ffi::c_void) -> i32;
         }
-        // COINIT_MULTITHREADED.
-        let result = unsafe { CoInitializeEx(std::ptr::null(), 0) };
-        step(&format!("CoInitializeEx {result:#x}"));
+        if std::env::var("SCRIBE_EXIT_CRASH_HOLD").as_deref() == Ok("mta_usage") {
+            let mut cookie = std::ptr::null_mut();
+            let result = unsafe { CoIncrementMTAUsage(&mut cookie) };
+            step(&format!("CoIncrementMTAUsage {result:#x}"));
+        } else {
+            // COINIT_MULTITHREADED.
+            let result = unsafe { CoInitializeEx(std::ptr::null(), 0) };
+            step(&format!("CoInitializeEx {result:#x}"));
+        }
     }
 }
 
