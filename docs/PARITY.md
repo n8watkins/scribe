@@ -229,7 +229,7 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 
 Every behavior of today's Transcribe a file page (`TranscribeFilePage` in `views/pages.tsx`, `FileTranscribeCard` in `views/Transcribe.tsx`, `transcribe.css`, `.file-transcribe-card` in `App.css`, the `transcribe_file` and `save_text_file` commands in `app/src-tauri/src/commands/audio.rs`), and what the native page does.
 Built in one pass (2026-12-09); the Windows proof and the measured comparison with today's window come in the lane's second stage.
-"Proof" names where it is checked: "headless" is `native/tests/transcribe.rs`, "unit" is `native/src/pages/transcribe/tests.rs`, "real engine" is `native/tests/transcribe_engine.rs`, "pictures" is `native/tests/transcribe_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux).
+"Proof" names where it is checked: "headless" is `native/tests/transcribe.rs`, "unit" is `native/src/pages/transcribe/tests.rs`, "real engine" is `native/tests/transcribe_engine.rs`, "pictures" is `native/tests/transcribe_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux).
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
@@ -237,7 +237,8 @@ Built in one pass (2026-12-09); the Windows proof and the measured comparison wi
 | The sentence about formats (WAV, MP3, FLAC and OGG as they are; MP4, MKV, M4A need ffmpeg) | Done | pictures |
 | A path field ("Audio or video file path", placeholder `C:\Users\you\Videos\meeting.mp4`) and Transcribe, which waits until a path is typed | Done | headless, unit |
 | Transcribe, or Enter in the field, transcribes the trimmed path with the engine's `transcribe_file` (whisper-cli on its own, ffmpeg first for other formats, the resident model unloaded first) | Done: the same `scribe_core::file_transcribe::transcribe_file`, on a thread of its own | headless (mouse and Enter), unit, real engine |
-| While it runs: "Transcribing..." on the button, the field and the button wait, "Transcribing. Large files can take a while." | Done | headless, pictures (`busy`) |
+| While it runs: "Transcribing..." on the button, the field and the button wait, "Transcribing. Large files can take a while." | Done; the note is read out to a screen reader | headless, pictures (`busy`) |
+| The focus after Enter in the field | The field keeps it: it takes no keys while the transcription runs and takes them again after | headless |
 | A progress bar or percentage | Not in today's page; not built (the engine reports none) | |
 | Cancel | Not in today's page; not built: the engine's `transcribe_file` cannot be stopped once whisper-cli runs, and a Cancel button would change today's page. Left for the owner to decide | |
 | Choosing the file in a dialog | Not in today's page (the path is typed); not built | |
@@ -247,13 +248,16 @@ Built in one pass (2026-12-09); the Windows proof and the measured comparison wi
 | The page opened again after a finished transcription | Different: shows the typed path and the last result; today's starts empty | headless |
 | A refusal: the error line in today's words: the friendly sentence for the model, whisper, database and data-folder codes, else the engine's own (no file at the path, a folder, ffmpeg needed, ffmpeg's own failure line, could not write) | Done | unit, headless, real engine, pictures (`error`) |
 | Unsupported, huge, empty and unreadable files | Same: the engine's own checks and words; no size limit (a huge file takes long), an empty transcript shows an empty result, an unreadable file is whisper-cli's failure | real engine (no file, a folder, no model) |
+| A path pasted in quotes (Explorer's "Copy as path") | Today says no file was found at it. The engine's own fix (strip one pair of surrounding quotes, in `scribe_core::file_transcribe`, for both apps) is its own pull request, #264 | core unit test there |
+| Quitting while a file is transcribed | Same as today: the engine's shutdown waits at most 5 s and the app quits; whisper-cli or ffmpeg may run on to its end as an orphan, and ffmpeg's converted temporary WAV is left in the app's work folder. The page holds the engine weakly, so it never delays the shutdown, and a transcription asked for after it says Scribe is closing | real engine (asked after the shutdown) |
 | A new transcription clears the last result, error, "Copied" and "Saved to" | Done | unit, headless |
 | The result: a read-only text box six lines tall, and "Done in 3.2 s" at the heading's right (`formatMsReadable`) | Done | headless, unit, pictures (`done`) |
 | The result box's scroll bar (`scrollbar-gutter: stable`, at most 220 px tall) and its vertical resize | Different: the kit's `Editor` scrolls by wheel, keys and selection with no bar and no reserved gutter, so its text wraps 10 px wider; the grip is drawn but does not resize. A kit change (`Editor` with today's gutter and bar) would follow #238, which changes `Editor` too | pictures |
-| Copy writes the text to the clipboard and says "Copied" until the next transcription; a refused copy shows the error line | Done, off the interface thread | headless (Space, Enter, mouse), unit |
-| Save as .txt next to the file writes `<file>.txt` beside the file the result came from (also after the field is edited), "Saving..." while it writes, "Saved to <path>" after; a refused save shows the error line and keeps the result | Done, off the interface thread | headless, unit, real engine, pictures (`saved`) |
-| History | Same: a file transcription is not saved to History, today or here | real engine, headless |
-| Logs | The text and the file's path are never logged; a failure logs its code only | review |
+| Copy writes the text to the clipboard and says "Copied" until the next transcription; a refused copy shows the error line | Done, off the interface thread; a held Space or Enter copies once. A refused copy's words differ: today's line is the web view's own (such as "Document is not focused."), the native one "Could not write the clipboard." and the system's reason | headless (Space, Enter, held keys, mouse), unit |
+| Save as .txt next to the file writes `<file>.txt` beside the file the result came from (also after the field is edited), "Saving..." while it writes, "Saved to <path>" after; a refused save shows the error line and keeps the result | Done, off the interface thread; "Saved to" is read out to a screen reader. Through a slow save the focus stays on Save, so Enter there saves again | headless (a held save), unit, real engine, pictures (`saved`) |
+| Save when `<file>.txt` is already there | Same as today: it is written over with no question | real engine |
+| History | Same: a file transcription is not saved to History, today or here | real engine |
+| Logs | The text and the file's path are never logged; a failure logs its code only. A proof run's journal (`transcribe-calls.txt`) names the command and only whether the path was the fixture's own, never a path or a text | review, unit (the journal) |
 | Tab order: the field, Transcribe, the result, Copy, Save | Done; Shift+Tab as Windows sends it | headless |
 | "Transcribe a file" found by the settings search (Ctrl+K) | Opens the page | not checked |
 

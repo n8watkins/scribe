@@ -4,8 +4,11 @@
 //! wait, a second start does nothing), the transcription going on after the
 //! page and the window close and its text there when they open again, the
 //! error line in the engine's words, Copy and Save by keyboard and by mouse
-//! ("Copied", "Saved to ..."), the Tab order, and nothing of it in the
-//! history. One test, so the testing backend is set up once.
+//! ("Copied", "Saved to ..."), the Tab order, the focus after Enter and
+//! after a slow save, a held Space or Enter, and what the engine heard, in
+//! order (the real engine's own test, `transcribe_engine.rs`, shows nothing
+//! reaches the history). Every line is asserted through what a screen
+//! reader is told. One test, so the testing backend is set up once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +26,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 type Ui = scribe_native::ui::ScribeWindow;
 
 const WAIT: Duration = Duration::from_secs(10);
+const BUSY: &str = "Transcribing. Large files can take a while.";
 
 /// Lets the page's calls answer (unless the engine holds them), then runs
 /// what they queued for the interface thread, as the event loop would.
@@ -30,6 +34,7 @@ fn pump(main: &MainWindow) {
     for _ in 0..3 {
         if let Some(page) = main.transcribe()
             && !page.model().busy
+            && !page.model().saving
         {
             assert!(page.wait_idle(WAIT), "the page's calls answer");
         }
@@ -90,6 +95,20 @@ fn shift_tab(ui: &Ui) {
     });
 }
 
+/// A key held down: its press, `repeats` auto-repeats, and its release.
+fn held(ui: &Ui, text: impl Into<slint::SharedString>, repeats: usize) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    for _ in 0..repeats {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
 fn typed(ui: &Ui, text: &str) {
     for c in text.chars() {
         press(ui, c.to_string());
@@ -134,11 +153,11 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     engine.hold();
     button(&ui, "Transcribe").mock_single_click(PointerEventButton::Left);
     pump(&main);
-    assert_eq!(engine.calls(), vec![format!("transcribe {PATH}")]);
+    assert_eq!(engine.calls(), vec!["transcribe fixture path"]);
     let running = button(&ui, "Transcribing...");
     assert_eq!(running.accessible_enabled(), Some(false));
     assert_eq!(field(&ui).accessible_enabled(), Some(false));
-    assert!(ui.global::<TranscribeData>().get_busy());
+    assert!(says(&ui, BUSY));
     // A second start (what Enter in the field sends) while one runs.
     ui.global::<TranscribeData>().invoke_start();
     pump(&main);
@@ -169,6 +188,7 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     assert_eq!(text.accessible_value().as_deref(), Some(TEXT));
     assert_eq!(text.accessible_read_only(), Some(true));
     assert!(says(&ui, "Done in 3.2 s"));
+    assert!(!says(&ui, BUSY));
     assert_eq!(button(&ui, "Transcribe").accessible_enabled(), Some(true));
 
     // ---- the Tab order (field, Transcribe, result, Copy, Save), and Copy
@@ -191,23 +211,38 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     press(&ui, Key::Return);
     pump(&main);
     assert_eq!(copies(&engine), 2, "{:?}", engine.calls());
+    // ---- a held Space or Enter on Copy copies once ----
+    held(&ui, " ", 3);
+    pump(&main);
+    assert_eq!(copies(&engine), 3, "{:?}", engine.calls());
+    held(&ui, Key::Return, 3);
+    pump(&main);
+    assert_eq!(copies(&engine), 4, "{:?}", engine.calls());
+
+    // ---- a slow Save by keyboard: the focus stays on it ----
+    let saved = format!("Saved to {PATH}.txt");
+    assert!(!says(&ui, &saved));
+    engine.hold();
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
-    assert!(
-        engine
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("save {PATH} ")))
-    );
-    assert_eq!(
-        ui.global::<TranscribeData>().get_saved_path().as_str(),
-        format!("{PATH}.txt")
-    );
+    let saving = button(&ui, "Saving...");
+    assert_eq!(saving.accessible_enabled(), Some(false));
+    engine.release();
+    finish(&main);
+    assert!(says(&ui, &saved));
+    let saves = |e: &FixtureTranscribe| e.calls().iter().filter(|c| c.starts_with("save")).count();
+    assert_eq!(saves(&engine), 1, "{:?}", engine.calls());
+    // Enter again is on Save still, not lost and not in the field.
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(saves(&engine), 2, "{:?}", engine.calls());
+    assert_eq!(field(&ui).accessible_value().as_deref(), Some(PATH));
 
     // ---- Copy and Save by mouse ----
     let calls = engine.calls().len();
     button(&ui, "Copied").mock_single_click(PointerEventButton::Left);
+    pump(&main);
     button(&ui, "Save as .txt next to the file").mock_single_click(PointerEventButton::Left);
     pump(&main);
     assert_eq!(engine.calls().len(), calls + 2, "{:?}", engine.calls());
@@ -226,12 +261,15 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     field(&ui).mock_single_click(PointerEventButton::Left);
     press(&ui, Key::Return);
     finish(&main);
-    assert!(
-        engine
-            .calls()
-            .contains(&"transcribe C:\\Users\\you\\missing.wav".to_string())
+    assert_eq!(
+        engine.calls().last().map(String::as_str),
+        Some("transcribe other path")
     );
     assert!(says(&ui, missing));
+    assert!(
+        !says(&ui, &saved),
+        "the last save's line went with its result"
+    );
     assert!(!says(&ui, "Could not write the text file."));
     assert!(result(&ui).is_none(), "the last result went");
     assert!(!says(&ui, "Done in 3.2 s"));
@@ -245,12 +283,53 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
         "Whisper transcription failed. Try again or choose another model."
     ));
 
-    // ---- nothing but the file commands reach the engine (no history) ----
-    assert!(
-        engine.calls().iter().all(|c| c.starts_with("transcribe ")
-            || c.starts_with("copy ")
-            || c.starts_with("save ")),
-        "{:?}",
-        engine.calls()
+    // ---- the focus after Enter in the field: it stays in the field, which
+    // waits while the transcription runs and takes keys again after ----
+    engine.hold();
+    field(&ui).set_accessible_value(PATH);
+    field(&ui).mock_single_click(PointerEventButton::Left);
+    press(&ui, Key::End);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(says(&ui, BUSY));
+    typed(&ui, "x");
+    pump(&main);
+    assert_eq!(
+        field(&ui).accessible_value().as_deref(),
+        Some(PATH),
+        "the field waits"
+    );
+    engine.release();
+    finish(&main);
+    typed(&ui, "x");
+    pump(&main);
+    assert_eq!(
+        field(&ui).accessible_value().as_deref(),
+        Some(format!("{PATH}x").as_str()),
+        "the field has the focus again"
+    );
+
+    // ---- what the engine heard, in order: nothing but the page's commands,
+    // no path and no text ----
+    let characters = TEXT.chars().count();
+    let copy = format!("copy {characters} characters");
+    let save = format!("save fixture path, {characters} characters");
+    assert_eq!(
+        engine.calls(),
+        vec![
+            "transcribe fixture path".to_string(),
+            copy.clone(),
+            copy.clone(),
+            copy.clone(),
+            copy.clone(),
+            save.clone(),
+            save.clone(),
+            copy.clone(),
+            save.clone(),
+            save.clone(),
+            "transcribe other path".to_string(),
+            "transcribe other path".to_string(),
+            "transcribe fixture path".to_string(),
+        ]
     );
 }

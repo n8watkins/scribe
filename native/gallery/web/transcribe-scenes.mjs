@@ -58,7 +58,20 @@ export async function stage(page, scene, width, height) {
   await page.evaluate(() => document.fonts.ready);
   await page.mouse.move(width - 2, height - 2);
   await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
-  await page.waitForTimeout(900);
+  // A still page, without a guessed wait: every transition and animation
+  // at its end (an endless one at its start), then two frames drawn.
+  await page.evaluate(async () => {
+    for (const animation of document.getAnimations()) {
+      const { iterations } = animation.effect?.getComputedTiming() ?? {};
+      if (iterations === Infinity) {
+        animation.pause();
+        animation.currentTime = 0;
+      } else {
+        animation.finish();
+      }
+    }
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
 }
 
 // Where the page's parts are, in CSS pixels.

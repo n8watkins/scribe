@@ -1,5 +1,5 @@
 //! The golden pictures of the Transcribe a file page (Stage 4): the whole
-//! main window on the page, in Midnight and Pewter, drawn headless by
+//! main window on the page, in Midnight and Daylight, drawn headless by
 //! Slint's software renderer in the bundled Inter, on the fixture engine,
 //! against `native/tests/transcribe-goldens/<scene>-<theme>.png`. The same
 //! pattern and tolerance as General's (`tests/general_pictures.rs`): a pixel
@@ -226,27 +226,24 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, scene: &str, path: &Path
             found.insert(key.into(), at(&e));
         }
     };
-    let card = ElementHandle::find_by_accessible_label(ui, "Transcribe a file")
-        .find(|e| e.accessible_role() == Some(AccessibleRole::Groupbox))
-        .expect("the card");
-    // Only what is inside the card (the frame has kit pieces too).
-    let typed = |kind: &str| card.query_descendants().match_type_name(kind).find_all();
+    // Only what is inside the page (the frame has kit pieces too).
+    let page = ElementHandle::find_by_element_type_name(ui, "TranscribePage")
+        .next()
+        .expect("the page");
+    let typed = |kind: &str| page.query_descendants().match_type_name(kind).find_all();
     let button = |labels: &[&str]| {
         labels.iter().find_map(|l| {
             ElementHandle::find_by_accessible_label(ui, l)
                 .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
         })
     };
-    put(
-        "card",
-        ElementHandle::find_by_element_type_name(ui, "Card").next(),
-    );
+    put("card", typed("Card").into_iter().next());
     put("heading", typed("SectionHeading").into_iter().next());
     put(
         "done",
         ElementHandle::find_by_accessible_label(ui, "Done in 3.2 s").next(),
     );
-    let wraps = typed("WrapLabel");
+    let wraps = typed("SpokenLabel");
     put("description", wraps.first().cloned());
     match scene {
         "busy" => put("busy", wraps.get(1).cloned()),

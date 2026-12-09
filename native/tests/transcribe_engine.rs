@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use scribe_core::host::Flavor;
+use scribe_core::{core::CoreCell, host::Flavor};
 use scribe_native::{
     data_folder::Folders,
     engine,
@@ -39,7 +39,15 @@ fn the_page_runs_on_the_real_engine() {
         .unwrap(),
     );
     let core = engine::start(host).expect("the engine starts");
-    let page = CoreTranscribe(core.clone());
+    // Before the shell hands the engine over: a sentence, not a hang.
+    let early = CoreTranscribe::new(CoreCell::new());
+    assert_eq!(
+        early.transcribe("a.wav").unwrap_err().code,
+        "engine_starting"
+    );
+    let cell = CoreCell::new();
+    cell.fill(&core);
+    let page = CoreTranscribe::new(cell);
 
     // No file there (and a folder is no file): today's sentence.
     let missing = root.join("missing.wav");
@@ -81,6 +89,10 @@ fn the_page_runs_on_the_real_engine() {
         "Invented words."
     );
     assert_eq!(std::fs::read(&clip).unwrap(), tone_wav(0.25));
+    // A second save writes over the first, as today's does, with no question.
+    page.save_text(&clip.display().to_string(), "Newer words.")
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "Newer words.");
 
     // Nothing went to the history.
     let db = core.backend().db().unwrap();
@@ -89,4 +101,14 @@ fn the_page_runs_on_the_real_engine() {
 
     let shutdown = EngineShutdown::new(move || core.shutdown());
     let _ = shutdown.run("test");
+    drop(shutdown);
+
+    // The page holds the engine weakly: once the shell has let it go, a
+    // transcription says Scribe is closing.
+    assert_eq!(
+        page.transcribe(&clip.display().to_string())
+            .unwrap_err()
+            .code,
+        "engine_stopped"
+    );
 }

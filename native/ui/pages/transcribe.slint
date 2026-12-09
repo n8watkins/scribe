@@ -12,7 +12,7 @@
 // too; only the card's padding is tighter there). When it does not fit,
 // the page scrolls with today's bar in the frame's 10 px gutter.
 import {
-    Theme, IconName, Card, SectionHeading, Badge, BadgeKind, WrapLabel, TextField, Button,
+    Theme, IconName, Card, SectionHeading, Badge, BadgeKind, SpokenLabel, TextField, Button,
     ButtonKind, InlineNotice, NoticeKind, Editor, ScrollArea,
 } from "../kit/kit.slint";
 
@@ -97,7 +97,9 @@ export component TranscribePage {
                     text: "Done in " + TranscribeData.took;
                 }
             }
-            WrapLabel {
+            // The lines below are read out (`SpokenLabel`): today's are
+            // plain paragraphs a screen reader reaches.
+            SpokenLabel {
                 text: "Turn an audio or video file into text, on this computer. WAV, MP3, FLAC and OGG work as they are; other formats such as MP4, MKV and M4A need ffmpeg installed.";
                 color: Theme.p.text-muted;
             }
@@ -128,7 +130,7 @@ export component TranscribePage {
                     }
                 }
             }
-            if TranscribeData.busy: WrapLabel {
+            if TranscribeData.busy: SpokenLabel {
                 text: "Transcribing. Large files can take a while.";
                 color: Theme.p.text-muted;
             }
@@ -170,7 +172,7 @@ export component TranscribePage {
                     }
                 }
             }
-            if TranscribeData.has-result && TranscribeData.saved-path != "": WrapLabel {
+            if TranscribeData.has-result && TranscribeData.saved-path != "": SpokenLabel {
                 text: "Saved to " + TranscribeData.saved-path;
                 color: Theme.p.text-muted;
             }

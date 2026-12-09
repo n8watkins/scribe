@@ -89,7 +89,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe-fail <code> <message>` (its next
-/// command fails) and `transcribe-hold on|off` (its transcriptions wait). Read and
+/// command fails) and `transcribe-hold on|off` (its transcriptions and saves
+/// wait). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -983,7 +984,8 @@ impl Inner {
             let fixture = self.transcribe_fixture_for(requests);
             return Some(fixture);
         }
-        Some(Arc::new(CoreTranscribe(self.core()?)))
+        let cell = self.cell.borrow().clone()?;
+        Some(Arc::new(CoreTranscribe::new(cell)))
     }
 
     /// A proof run's fixture engine, made once.

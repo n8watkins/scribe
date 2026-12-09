@@ -3,12 +3,15 @@
 //! clipboard is not touched. A proof run (`--frame-proof`) gets it instead
 //! of the real engine; every command it hears is written, one per line, to
 //! its journal (`transcribe-calls.txt` in the data folder), so a proof can
-//! tell that a control reached the engine. Its answers are invented: the
-//! text below, "Done in 3.2 s", and `<path>.txt` for a save.
+//! tell that a control reached the engine. The journal never holds a path
+//! or a text: only the command, whether the path is the fixture's own
+//! ([`PATH`]) or another, and how many characters a text has. Its answers
+//! are invented: the text below, "Done in 3.2 s", and `<path>.txt` for a
+//! save.
 //!
-//! A transcription can be held (`hold`) until it is let go (`release`), so
-//! a proof and a test can see the page while one runs, leave the page and
-//! come back to it.
+//! A transcription or a save can be held (`hold`) until it is let go
+//! (`release`), so a proof and a test can see the page while one runs,
+//! leave the page and come back to it.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -33,7 +36,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct FixtureTranscribe {
     /// The next command fails with this code and message.
     fail_next: Mutex<Option<(String, String)>>,
-    /// Transcriptions wait while this is set.
+    /// Transcriptions and saves wait while this is set.
     held: Mutex<bool>,
     let_go: Condvar,
     calls: Mutex<Vec<String>>,
@@ -56,7 +59,7 @@ impl FixtureTranscribe {
         *lock(&self.fail_next) = Some((code.to_string(), message.to_string()));
     }
 
-    /// Transcriptions wait from now on, until [`Self::release`].
+    /// Transcriptions and saves wait from now on, until [`Self::release`].
     pub fn hold(&self) {
         *lock(&self.held) = true;
     }
@@ -72,8 +75,8 @@ impl FixtureTranscribe {
     }
 
     fn record(&self, verb: &str, call: String) -> Result<(), CommandError> {
-        // The log names the command only: a path typed in a proof is the
-        // proof's, but the rule is the same as for the real engine.
+        // The log names the command only, the journal the command and what
+        // kind of path it had: the rule is the same as for the real engine.
         log::info!("Fixture transcribe engine: {verb}");
         if let Some(path) = &self.journal {
             let written = std::fs::OpenOptions::new()
@@ -89,17 +92,7 @@ impl FixtureTranscribe {
         Ok(())
     }
 
-    fn failure(&self) -> Result<(), CommandError> {
-        match lock(&self.fail_next).take() {
-            Some((code, message)) => Err(CommandError::new(code, message)),
-            None => Ok(()),
-        }
-    }
-}
-
-impl TranscribeEngine for FixtureTranscribe {
-    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
-        self.record("transcribe", format!("transcribe {path}"))?;
+    fn wait_while_held(&self) {
         let mut held = lock(&self.held);
         while *held {
             held = self
@@ -108,7 +101,30 @@ impl TranscribeEngine for FixtureTranscribe {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        drop(held);
+    }
+
+    fn failure(&self) -> Result<(), CommandError> {
+        match lock(&self.fail_next).take() {
+            Some((code, message)) => Err(CommandError::new(code, message)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Which path a command had, for the journal: the fixture's own or
+/// another, never the path itself.
+fn which(path: &str) -> &'static str {
+    if path.trim() == PATH {
+        "fixture path"
+    } else {
+        "other path"
+    }
+}
+
+impl TranscribeEngine for FixtureTranscribe {
+    fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
+        self.record("transcribe", format!("transcribe {}", which(path)))?;
+        self.wait_while_held();
         self.failure()?;
         Ok(FileText {
             text: TEXT.to_string(),
@@ -117,13 +133,17 @@ impl TranscribeEngine for FixtureTranscribe {
     }
 
     fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError> {
-        self.record("save", format!("save {path} ({} characters)", text.len()))?;
+        self.record(
+            "save",
+            format!("save {}, {} characters", which(path), text.chars().count()),
+        )?;
+        self.wait_while_held();
         self.failure()?;
         Ok(format!("{}.txt", path.trim()))
     }
 
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
-        self.record("copy", format!("copy ({} characters)", text.len()))?;
+        self.record("copy", format!("copy {} characters", text.chars().count()))?;
         self.failure()
     }
 }

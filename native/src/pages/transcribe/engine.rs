@@ -9,7 +9,11 @@
 //! Nothing here goes to the history: today's file transcription is not
 //! saved as a transcript, and neither is this one.
 
-use scribe_core::{core::Core, error::CommandError, file_transcribe};
+use scribe_core::{
+    core::{CoreCell, CoreLookup},
+    error::CommandError,
+    file_transcribe,
+};
 
 /// A finished transcription: its text and how long it took.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,12 +34,37 @@ pub trait TranscribeEngine: Send + Sync + 'static {
     fn copy_text(&self, text: &str) -> Result<(), CommandError>;
 }
 
-/// The real engine's answers.
-pub struct CoreTranscribe(pub Core);
+/// The real engine's answers. It holds the engine weakly (the shell's
+/// [`CoreCell`]) and looks it up for each transcription, so a page kept for
+/// the shell's life never keeps the engine from shutting down.
+pub struct CoreTranscribe {
+    cell: CoreCell,
+}
+
+impl CoreTranscribe {
+    pub fn new(cell: CoreCell) -> Self {
+        Self { cell }
+    }
+}
 
 impl TranscribeEngine for CoreTranscribe {
     fn transcribe(&self, path: &str) -> Result<FileText, CommandError> {
-        let result = file_transcribe::transcribe_file(&self.0, path)?;
+        let core = match self.cell.lookup() {
+            CoreLookup::Ready(core) => core,
+            CoreLookup::NotFilled => {
+                return Err(CommandError::new(
+                    "engine_starting",
+                    "Scribe is still starting. Try again in a moment.",
+                ));
+            }
+            CoreLookup::Gone => {
+                return Err(CommandError::new(
+                    "engine_stopped",
+                    "Scribe is closing, so it cannot transcribe the file.",
+                ));
+            }
+        };
+        let result = file_transcribe::transcribe_file(&core, path)?;
         Ok(FileText {
             text: result.text,
             latency_ms: result.latency_ms,

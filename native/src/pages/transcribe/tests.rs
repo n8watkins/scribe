@@ -148,7 +148,7 @@ fn the_controller_transcribes_copies_and_saves_through_the_engine() {
     page.edit(&format!("  {PATH}  "));
     page.start();
     assert!(page.wait_idle(WAIT));
-    assert_eq!(engine.calls(), vec![format!("transcribe {PATH}")]);
+    assert_eq!(engine.calls(), vec!["transcribe fixture path"]);
     let model = page.model();
     assert_eq!(model.result.as_ref().map(|r| r.text.as_str()), Some(TEXT));
     assert_eq!(model.result.map(|r| r.latency_ms), Some(LATENCY_MS));
@@ -173,6 +173,37 @@ fn the_controller_transcribes_copies_and_saves_through_the_engine() {
         page.model().error.as_deref(),
         Some("This file format needs ffmpeg to decode.")
     );
+}
+
+#[test]
+fn the_fixture_s_journal_names_no_path_and_no_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let journal = folder.path().join("transcribe-calls.txt");
+    let engine = Arc::new(FixtureTranscribe::new(Some(journal.clone())));
+    let page = TranscribeController::new(engine);
+    let other = r"C:\Users\someone\Private\interview.wav";
+    for path in [PATH, other] {
+        page.edit(path);
+        page.start();
+        assert!(page.wait_idle(WAIT));
+        page.copy();
+        assert!(page.wait_idle(WAIT));
+        page.save();
+        assert!(page.wait_idle(WAIT));
+    }
+    let written = std::fs::read_to_string(&journal).unwrap();
+    let characters = TEXT.chars().count();
+    assert_eq!(
+        written,
+        format!(
+            "transcribe fixture path\ncopy {characters} characters\n\
+             save fixture path, {characters} characters\n\
+             transcribe other path\ncopy {characters} characters\n\
+             save other path, {characters} characters\n"
+        )
+    );
+    assert!(!written.contains("Users"));
+    assert!(!written.contains("kite"));
 }
 
 /// An engine whose clipboard write waits until let go, to show that a held
@@ -224,12 +255,13 @@ fn a_held_clipboard_does_not_hold_up_a_save_or_a_transcription() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!page.model().copied);
-    assert!(
-        engine
-            .inner
-            .calls()
-            .contains(&"transcribe b.wav".to_string())
-    );
+    let transcriptions = engine
+        .inner
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("transcribe "))
+        .count();
+    assert_eq!(transcriptions, 2, "the second transcription answered");
     *engine.held.lock().unwrap() = false;
     engine.let_go.notify_all();
     assert!(page.wait_idle(WAIT));
