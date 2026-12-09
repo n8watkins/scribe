@@ -331,6 +331,62 @@ fn inline_notice_is_a_live_region() {
     assert_eq!(live("Loading models"), Some(AccessibleLiveness::Polite));
 }
 
+/// A description that fits on one line (the text in one piece, the link
+/// placed after it): the link is found by its accessible name and is a Tab
+/// stop that Enter opens, as on a wrapped description.
+#[test]
+fn flow_text_one_line_link_takes_tab_and_is_found() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP, &split(KEEP), "More", LINK_NAME, 0);
+    ui.set_flow_width(600.0);
+    settle();
+    assert_eq!(ui.get_flow_height(), LINE, "one line at 600 px");
+    assert!(
+        word_boxes(&ui).is_empty(),
+        "drawn as one text, not word by word"
+    );
+    let link = link_button(&ui, LINK_NAME).expect("the one-line link by its accessible name");
+    let (lx, ly, lw, lh) = bounds(&link);
+    assert!(lw > 0.0 && lh > 0.0, "the link has a size: {lw} x {lh}");
+    assert!(
+        ly >= FLOW_Y - 1.0 && ly + lh.min(LINE) <= FLOW_Y + LINE + 1.0 && lx + lw <= 10.0 + 600.0,
+        "the link is inside the line: {lx}, {ly}, {lw} x {lh}"
+    );
+    // The link is the probe's first Tab stop.
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    assert_eq!(
+        ui.get_link_clicks(),
+        1,
+        "Tab reaches the one-line link and Enter opens it"
+    );
+}
+
+/// The same in a `SettingRow`, as pages use it: one line and wrapped.
+#[test]
+fn setting_row_link_takes_tab_and_is_found() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP, &split(KEEP), "More", LINK_NAME, 0);
+    ui.set_row_shown(true);
+    for (width, clicks) in [(600.0, 1), (250.0, 2)] {
+        ui.set_flow_width(width);
+        settle();
+        let link = link_button(&ui, LINK_NAME)
+            .unwrap_or_else(|| panic!("the row's link by its name at {width} px"));
+        let (_, _, lw, lh) = bounds(&link);
+        assert!(lw > 0.0 && lh > 0.0, "the link has a size at {width} px");
+        // The row's link is the first stop (at 250 px the one-line link
+        // that had the focus is gone, so Tab starts again).
+        press(&window, Key::Tab);
+        press(&window, Key::Return);
+        assert_eq!(
+            ui.get_row_more_clicks(),
+            clicks,
+            "Tab reaches the row's link and Enter opens it at {width} px"
+        );
+    }
+}
+
 fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
     let text = text.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
