@@ -408,25 +408,6 @@ $TR_SCENE_BOXES = [ordered]@{
   saved = @("card", "heading", "done", "description", "field", "transcribe", "result", "copy", "save", "saved")
   error = @("card", "heading", "description", "field", "transcribe", "error")
 }
-# Box edges held to a limit of their own instead of the 1.05 device px
-# every other edge is held to (native/README.md, lesson 9): the box's name
-# to the edge (0 left, 1 top, 2 right, 3 bottom), its limit and why. The
-# box's other edges stay at 1.05. The "Done in" pill is `inline-flex` at
-# the heading's right, so its left edge is where its text begins: today's
-# hinted Segoe UI draws "Done in 3.2 s" narrower as the scale grows, and
-# the kit's Badge still draws its 1 px border in whole logical pixels (1.5
-# device px each side at 150%, where WebView2 draws one). Run 48253986683
-# measured it 1.16 device px off at 125% and 1.14 at 150%. docs/PARITY.md
-# has the row.
-# TODO(#233): narrow to the normal limit when #233's Badge hairline is on
-# main (then only the text's width is left, about 0.14 px at 150%).
-$TR_EDGE_LIMITS = @{
-  done = @{ edge = 0; limit = 1.5; why = "the 'Done in' pill's left edge is its text's width (hinted Segoe UI narrows as the scale grows) plus the kit Badge's whole-pixel border (#233 fixes it), so it is held to 1.5 device px; its other edges to 1.05" }
-}
-$TR_EDGE_NAMES = @("left", "top", "right", "bottom")
-# The edges each such box compares at the common limit (all but its own).
-$TR_EDGES = @{}
-foreach ($trOwnBox in @($TR_EDGE_LIMITS.Keys)) { $TR_EDGES[$trOwnBox] = @(@(0, 1, 2, 3) | Where-Object { $_ -ne $TR_EDGE_LIMITS[$trOwnBox].edge }) }
 # The memory ceilings, in MB of private working set, taken from the Your
 # data page's run 48217766817 (8.53 on Home, 10.37 with its page open, 5.43
 # with the window closed) with about half as much again as headroom; this
@@ -478,13 +459,8 @@ function Run-Look {
   $fac = [double]$Scale
   $pct = [int][math]::Round($fac * 100)
   $sceneNames = @($TR_SCENE_BOXES.Keys)
-  # A scene with an edge held to its own limit says so in its check's
-  # title, with the limit and the reason.
   $boxChecks = @(foreach ($scene in $sceneNames) {
-      $ownLimits = @($TR_SCENE_BOXES[$scene] | Where-Object { $TR_EDGE_LIMITS.ContainsKey($_) } | ForEach-Object { "$_ $($TR_EDGE_NAMES[$TR_EDGE_LIMITS[$_].edge]) edge within $($TR_EDGE_LIMITS[$_].limit) device px: $($TR_EDGE_LIMITS[$_].why)" })
-      $boxTitle = "Every box of the $scene scene within one device pixel of today's, at $pct%"
-      if ($ownLimits.Count) { $boxTitle += "; except $($ownLimits -join '; ')" }
-      , @("transcribe-boxes-$scene-$pct", $boxTitle)
+      , @("transcribe-boxes-$scene-$pct", "Every box of the $scene scene within one device pixel of today's, at $pct%")
     })
   $todayDir = Today-Pictures "transcribe" $pct @("transcribe-look-$pct", "The Transcribe a file page beside today's, at $pct%") $boxChecks -pkAllScales
   if (-not $todayDir) { return }
@@ -551,47 +527,11 @@ function Run-Look {
     $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
     $result = $null
     if ($NativeGeometry -and (Test-Path $ngFile) -and $tg.$scene) {
-      $result = Compare-Boxes (Boxes-Of (Get-Content -Raw $ngFile | ConvertFrom-Json)) (Boxes-Of $tg.$scene) $fac $Height $TR_EDGES
+      $result = Compare-Boxes (Boxes-Of (Get-Content -Raw $ngFile | ConvertFrom-Json)) (Boxes-Of $tg.$scene) $fac $Height
       $report.look["boxes-$scene-$pct"] = $result
     } else { Note "no boxes for $scene at ${pct}%: native $ngFile there: $(Test-Path $ngFile); today's scene there: $([bool]$tg.$scene)" }
-    Tr-Box-Check $boxCheck[0] $boxCheck[1] $result @($TR_SCENE_BOXES[$scene])
+    Box-Check $boxCheck[0] $boxCheck[1] $result @($TR_SCENE_BOXES[$scene]).Count
   }
-}
-
-# The kit's Box-Check (proof-kit.ps1) with the same facts, plus one fact
-# per edge of $TR_EDGE_LIMITS in the scene: that box measured, and its edge
-# within its own limit. Arguments: id, title, the Compare-Boxes result (or
-# $null when no boxes were read), the scene's box names.
-function Tr-Box-Check($trId, $trTitle, $trResult, [string[]]$trNames) {
-  if (-not $trResult) {
-    Check-All $trId $trTitle ([ordered]@{ "boxes were read" = $false }) "" "L"
-    return
-  }
-  $trParts = foreach ($trKey in @($trResult.parts.Keys)) {
-    $trPart = $trResult.parts[$trKey]
-    if ($trPart.Contains("apart")) {
-      $trOnly = if (@($trPart.compared).Count -lt 4) { " (edges " + (@($trPart.compared) -join ",") + " at 1.05)" } else { "" }
-      "$trKey $($trPart.apart -join '/')$trOnly"
-    }
-  }
-  $trUnmeasured = @($trResult.unmeasured | ForEach-Object { "$_ ($($trResult.parts[$_].unmeasured))" })
-  $trExcused = @($trResult.excused | ForEach-Object { "$($_.box) ($($_.reason))" })
-  $trFacts = [ordered]@{}
-  $trFacts["compared $($trResult.compared) boxes of the $($trNames.Count) expected"] = ($trResult.compared -eq $trNames.Count)
-  $trFacts["unmeasured: $(if ($trUnmeasured.Count) { $trUnmeasured -join ', ' } else { 'none' })"] = ($trUnmeasured.Count -eq 0)
-  $trFacts["worst edge $($trResult.worstDevicePx) device px$(if ($trResult.worstBox) { ' (' + $trResult.worstBox + ')' }), at most 1.05"] = ([double]$trResult.worstDevicePx -le 1.05)
-  foreach ($trBox in @($trNames | Where-Object { $TR_EDGE_LIMITS.ContainsKey($_) })) {
-    $trRule = $TR_EDGE_LIMITS[$trBox]
-    $trPart = $trResult.parts[$trBox]
-    if ($trPart -and $trPart.Contains("apart")) {
-      $trApart = [math]::Abs([double]$trPart.apart[$trRule.edge])
-      $trFacts["$trBox $($TR_EDGE_NAMES[$trRule.edge]) edge $trApart device px, at most $($trRule.limit)"] = ($trApart -le $trRule.limit)
-    } else {
-      $trFacts["$trBox $($TR_EDGE_NAMES[$trRule.edge]) edge measured"] = $false
-    }
-  }
-  $trContext = "per box, left/top/right/bottom apart in device px: $(@($trParts) -join '; ')$(if ($trExcused.Count) { '; excused: ' + ($trExcused -join ', ') })"
-  Check-All $trId $trTitle $trFacts $trContext "L"
 }
 
 # ---- the run ---------------------------------------------------------------------
