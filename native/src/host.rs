@@ -332,6 +332,11 @@ impl Host for NativeHost {
             .is_some_and(|service| service.is_registered(shortcut))
     }
 
+    /// Without `--hotkeys` the engine starts no key watcher either.
+    fn hotkeys_enabled(&self) -> bool {
+        self.hotkeys.is_some()
+    }
+
     /// Real in the installed copy: whether the entry starts this exe and
     /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {
