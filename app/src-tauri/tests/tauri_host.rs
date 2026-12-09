@@ -76,6 +76,7 @@ fn emitting_a_core_event_sends_what_the_engine_sends_today() {
     });
     let payload = app_lib::dictation::DictationEmptyPayload {
         message: "Nothing heard.".into(),
+        recoverable: false,
     };
     app.emit("scribe:dictation-empty", &payload).unwrap();
     let event = CoreEvent::DictationEmpty(payload);

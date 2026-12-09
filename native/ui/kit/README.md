@@ -22,7 +22,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | File | Controls |
 |---|---|
 | `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
-| `base.slint` | `Label`, `WrapLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
+| `base.slint` | `Label`, `WrapLabel`, `SpokenLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
 | `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
 | `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
 | `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
@@ -44,6 +44,10 @@ The window puts one `TooltipLayer` last, so tooltips draw above everything.
 Appearance (Stage 4) added `boxed` to `ColorField` (today's color input box itself, 96 x 28 by default, the color inside as Chromium draws it, and the hex code to type in the palette, focused with the code selected when it opens; Enter and Escape close it), `opened` and `closed` on `ColorField`, palette swatches that are buttons named by their code (`swatch-names`), reached by Tab, picked by Enter, Space or a screen reader, with Escape closing the palette, `select-all()` on `TextField`, `large` on `ThemeCard` (the Large window's thicker card) with its borders and padding through `Theme.hairline`, `icon-size` on `Card` and `SectionHeading` (the 15 px palette of "Color theme"), and the `maximize` icon (Lucide's `maximize-2`); no golden picture changed.
 
 General (Stage 4) added `compact` to `Card` and `SettingRow` (the Compact window's `@media (max-height: 660px)`: 8 px card padding above and below, 6 px under the heading, rows 4 px apart, a row's 5 px padding, 32 px minimum and 12 px description on 1.3 lines), and a `Card` stretched taller than its rows keeps them at the top, as a block does (a grid row's two cards are as tall as the taller one); no golden picture changed.
+
+Your data (Stage 4) added three icons (`hard-drive`, `upload`, `file-json`), `ButtonKind.ghost-danger` (`.ghost-button.danger`: the ghost's clear face with the faint red text and border), `active` on `IconButton` (the accent icon and border of `.icon-button.is-copied`), and a fix to `FlowText`'s word-by-word paragraph: each word is one line box tall, where the flexbox had taken its height from `Label`'s hidden measuring text and put a second line about 117 px down, out of sight; no golden picture changed.
+It also made `Pressable` (every button, switch, check box and link) act on a key's first press only: a held Space or Enter repeats, and a repeat landed on the danger dialog the first press had opened and confirmed it.
+And it added `SpokenLabel`, a `WrapLabel` a screen reader says as a text of its own, for `SettingRow`'s amber `blocked` note, which no control's name or description carried (a plain `WrapLabel` is silent, as its text is usually a row's description already).
 
 Hotkeys (Stage 4) added the `rotate-ccw` icon, `dense` on `Button` (the Hotkeys toolbar's 26 px buttons: 9 px a side, 11.5 px text; specimen `button-dense`), and `dense` and `label` on `Segmented` (2 px of padding and 22 px options, 28 px in all, the Press and Release choice; specimen `segmented-dense`; `label` is the group's accessible name); no golden picture changed.
 
