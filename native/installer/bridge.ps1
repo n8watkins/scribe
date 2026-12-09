@@ -18,6 +18,11 @@
 #   nsis-running   the Tauri app and its WebView2 still running when the
 #                  setup starts (/S /UPDATE /R /ARGS): the setup stops them,
 #                  the WebView data folder still goes.
+#   shared folder  the release installed with /D= into a folder another tool
+#                  also uses (C:\SharedApps, its files in bin\ and bin\windows\ and
+#                  its program running from bin\), updated by the native
+#                  setup and uninstalled: the other tool's files and process
+#                  must outlive both.
 #   msi            the release's MSI upgraded by the native MSI as the plugin
 #                  runs one (AUTOLAUNCHAPP, LAUNCHAPPARGS).
 #
@@ -51,6 +56,12 @@ $webView = Join-Path $localData "EBWebView"
 $control = Join-Path $env:USERPROFILE ".scribe\control.json"
 $msiexec = Join-Path $env:SYSTEMROOT "System32\msiexec.exe"
 $programDir = Join-Path $env:ProgramFiles "Scribe"
+# A folder Scribe shares with another tool (typed on the folder page or
+# passed with /D=, so no \Scribe is added), and that tool's files.
+$sharedDir = Join-Path $env:SystemDrive "SharedApps"
+if (Test-Path $sharedDir) { throw "$sharedDir exists on this runner; the scenario needs a folder of its own" }
+$sharedTool = Join-Path $sharedDir "bin\other-tool.exe"
+$sharedFiles = @("bin\other-tool.exe", "bin\other.txt", "bin\windows\other.txt")
 $nativeHash = (Get-FileHash $NativeExe -Algorithm SHA256).Hash
 # What the native build installs besides Scribe.exe and uninstall.exe
 # (native/installer/stage.ps1).
@@ -89,15 +100,28 @@ function Stop-All {
   [void](Wait-Until { (WebView-Processes).Count -eq 0 } 20)
 }
 
+function Shared-Tool-Processes {
+  @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (Same-Path $_.ExecutablePath $sharedTool) })
+}
+
+# The other tool's files in the shared folder with their hashes.
+function Shared-Print {
+  @($sharedFiles | ForEach-Object {
+      $file = Join-Path $sharedDir $_
+      if (Test-Path -LiteralPath $file) { "$_ $((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)" } else { "$_ missing" }
+    }) -join "`n"
+}
+
 function Clean-All {
   Stop-All
+  Shared-Tool-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   foreach ($e in (Installed-Entries)) {
     if ($e.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
       Run-Wait $msiexec "/x $($Matches[1]) /quiet /norestart" | Out-Null
     }
   }
   Reset-Machine
-  foreach ($dir in @($programDir, (Join-Path $env:LOCALAPPDATA "$identifier.dev"), (Split-Path $control))) {
+  foreach ($dir in @($programDir, $sharedDir, (Join-Path $env:LOCALAPPDATA "$identifier.dev"), (Split-Path $control))) {
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
   }
   foreach ($lnk in @((Join-Path $machineStartMenu "Scribe"))) {
@@ -237,6 +261,7 @@ function Footprint([string] $folder) {
   $local = if (Test-Path $localData) { @(Get-ChildItem $localData -Name | Where-Object { $_ -notin "EBWebView", "EBWebViewKeep" } | Sort-Object) -join "," } else { "missing" }
   $roaming = if (Test-Path $roamingData) { "kept" } else { "missing" }
   [ordered]@{
+    "install folder"                  = if (Test-Path -LiteralPath $folder) { "kept" } else { "gone" }
     "files in the install folder"     = (Files-Under $folder) -join ","
     "Installed apps entries"          = (Installed-Entries).Count
     "n8builds.dev key"                = Test-Path -LiteralPath $newKey
@@ -250,13 +275,26 @@ function Footprint([string] $folder) {
 }
 $localKey = "local data folder (but EBWebView)"
 
+# Runs the uninstaller as Installed apps does: it copies itself to
+# %TEMP%\~nsu*.tmp and runs from there, so it can delete itself and the
+# folder, and the copy started here only hands over (its exit code is the
+# hand-over's). Whatever is left is the uninstaller's doing alone. The data
+# folders must come out of it byte for byte (silent, the delete-data box is
+# off).
 function Uninstall-Nsis([string] $folder) {
   Stop-All
-  $code = Run-Wait (Join-Path $folder "uninstall.exe") "/S _?=$folder"
-  Check "the uninstaller exit code is 0" ($code -eq 0) "(was $code)"
-  # In place (`_?=`) it cannot delete itself; the usual run does.
-  Remove-Item -LiteralPath (Join-Path $folder "uninstall.exe") -Force -ErrorAction SilentlyContinue
-  if ((Test-Path $folder) -and (Files-Under $folder).Count -eq 0) { Remove-Item -LiteralPath $folder -Recurse -Force }
+  $dataBefore = Data-Print
+  $uninstaller = Join-Path $folder "uninstall.exe"
+  $code = Run-Wait $uninstaller "/S"
+  Check "the uninstaller started (exit code 0)" ($code -eq 0) "(was $code)"
+  $done = Wait-Until {
+    (-not (Test-Path -LiteralPath $uninstaller)) -and
+    @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like "Un_*.exe" -or $_.Name -eq "Au_.exe" -or ($_.ExecutablePath -and $_.ExecutablePath -like "*\~nsu*") }).Count -eq 0
+  } 180
+  Check "the uninstall finished (uninstall.exe gone, its copy in %TEMP% exited)" ([bool]$done)
+  $dataAfter = Data-Print
+  $changed = @(Compare-Object @($dataBefore -split "`n") @($dataAfter -split "`n") | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } | Select-Object -First 6)
+  Check "the uninstall leaves the data folders byte for byte (but the WebView folder)" ($changed.Count -eq 0) "($($changed -join ' | '))"
 }
 
 $runner = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -291,9 +329,7 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
     Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value "`"$exe`" --minimized"
   }
   Plant-Neighbors
-  # An engine file a later build might drop, beside the release's own
-  # bin\windows\README.md, which the native build does not ship.
-  Set-Content (Join-Path $defaultDir "bin\windows\ggml-dropped.dll") "stale" -Encoding ascii
+  Check "$OldTag ships bin\windows\README.md (the retired file the native setup removes)" (Test-Path (Join-Path $defaultDir "bin\windows\README.md"))
   $startLnk = Join-Path $userStartMenu "Scribe\Scribe.lnk"
   $desktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Scribe.lnk"
   $hadDesktop = Test-Path -LiteralPath $desktopLnk
@@ -309,7 +345,6 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   Check "native setup exit code is 0" ($code -eq 0) "(was $code)"
   Check-NativeInstall $defaultDir @("uninstall.exe")
   Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $defaultDir "bin\windows\README.md")))
-  Check "the stale engine file is gone" (-not (Test-Path (Join-Path $defaultDir "bin\windows\ggml-dropped.dll")))
   Check "the n8builds.dev key records $defaultDir" (Same-Path (Default-Value $newKey) $defaultDir) "(was '$(Default-Value $newKey)')"
   $runAfter = Run-Value
   Check "the Run value is unchanged" ($runAfter -eq $runBefore) "(was '$runAfter', before '$runBefore')"
@@ -367,6 +402,39 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
 Nsis-Scenario "app closed" $false "/S /UPDATE" $true
 Nsis-Scenario "app and WebView2 running" $true "/S /UPDATE /R /ARGS" $false
 
+# ---- a folder shared with another tool --------------------------------------
+# The setup must stop and delete only what a Scribe build shipped, by name,
+# and remove a folder only once it is empty (native/installer/hooks.nsh).
+Scenario "NSIS $OldTag in a shared folder (/D=$sharedDir) -> native $Version (/S /UPDATE), then uninstalled"
+Clean-All
+New-Item -ItemType Directory -Force -Path (Join-Path $sharedDir "bin\windows") | Out-Null
+Set-Content (Join-Path $sharedDir "bin\other.txt") "another tool's file" -Encoding ascii
+Set-Content (Join-Path $sharedDir "bin\windows\other.txt") "another tool's file" -Encoding ascii
+# A program of its own (a copy of this runner's node.exe), left running.
+Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source $sharedTool
+$tool = Start-Process $sharedTool -ArgumentList "-e", "setInterval(()=>{},1000)" -PassThru -WindowStyle Hidden
+$toolAlive = { @(Shared-Tool-Processes | Where-Object { $_.ProcessId -eq $tool.Id }).Count -eq 1 }
+Check "the other tool runs from $sharedTool (pid $($tool.Id))" ([bool](Wait-Until $toolAlive 20))
+$sharedBefore = Shared-Print
+Note "the other tool's files: $($sharedBefore -replace "`n", '; ')"
+$code = Run-Wait $OldSetup "/S /D=$sharedDir"
+Check "$OldTag setup exit code is 0" ($code -eq 0) "(was $code)"
+Check "$OldTag is installed in $sharedDir" (Test-Path (Join-Path $sharedDir "Scribe.exe"))
+Check "the n8builds.dev key records $sharedDir" (Same-Path (Default-Value $newKey) $sharedDir) "(was '$(Default-Value $newKey)')"
+Note "$OldTag installed: $((Files-Under $sharedDir) -join ', ')"
+$code = Run-Wait $Setup "/S /UPDATE"
+Check "native setup exit code is 0" ($code -eq 0) "(was $code)"
+Check-NativeInstall $sharedDir (@("uninstall.exe") + $sharedFiles)
+Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $sharedDir "bin\windows\README.md")))
+Check "after the update, the other tool's files are byte for byte unchanged" ((Shared-Print) -eq $sharedBefore) "($((Shared-Print) -replace "`n", '; '))"
+Check "after the update, the other tool is still running (pid $($tool.Id))" (& $toolAlive)
+Uninstall-Nsis $sharedDir
+Check "after uninstall, no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
+$left = @(Files-Under $sharedDir)
+Check "after uninstall, $sharedDir holds only the other tool's files" (($left -join ",") -eq (@($sharedFiles | Sort-Object) -join ",")) "(left: $($left -join ', '))"
+Check "after uninstall, the other tool's files are byte for byte unchanged" ((Shared-Print) -eq $sharedBefore) "($((Shared-Print) -replace "`n", '; '))"
+Check "after uninstall, the other tool is still running (pid $($tool.Id))" (& $toolAlive)
+
 # ---- MSI --------------------------------------------------------------------
 Scenario "MSI $OldTag -> native $Version (AUTOLAUNCHAPP, --minimized)"
 Clean-All
@@ -386,11 +454,13 @@ Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path 
 Note "the MSI has no hooks: the WebView2 folder is $(if (Test-Path $webView) { 'left' } else { 'gone' }) after the upgrade"
 Check-Answers $exe $true
 Stop-All
+$dataBefore = Data-Print
 $entry = (Installed-Entries) | Select-Object -First 1
 if ($entry -and $entry.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
   $code = Run-Wait $msiexec "/x $($Matches[1]) /qn /norestart"
   Check "the MSI uninstall exit code is 0" ($code -eq 0) "(was $code)"
 }
+Check "the MSI uninstall leaves the data folders byte for byte (but the WebView folder)" ((Data-Print) -eq $dataBefore)
 Check "no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
 Check "the Program Files folder is gone" (-not (Test-Path $programDir)) "(left: $((Files-Under $programDir) -join ', '))"
 

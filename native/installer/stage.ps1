@@ -36,7 +36,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 # What release.yml builds into resources/bin/windows (its "Build reviewed
-# whisper.cpp source with Vulkan" step); keep the two lists equal.
+# whisper.cpp source with Vulkan" step). native/installer/check-engine-lists.ps1
+# fails when this list, release.yml's and native/installer/hooks.nsh's differ.
 $engineFiles = @(
   "whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe", "whisper-vad-speech-segments.exe",
   "whisper.dll", "parakeet.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll"

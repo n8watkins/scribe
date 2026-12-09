@@ -1,57 +1,114 @@
 ; The native build's NSIS hooks (Phase 4, docs/NATIVE-PHASE4.md). The config
-; the native installer is bundled with (native/installer/make-config.ps1)
-; names this file; it defines the native-only steps, then includes the shared
-; hooks file of the Tauri build, whose hooks call these steps at their end.
-; The Tauri build never sees this file, so nothing here changes its installer.
+; the native installer is bundled with (native/installer/stage.ps1) names this
+; file; it defines the native-only steps, then includes the shared hooks file
+; of the Tauri build, whose hooks call these steps at their end. The Tauri
+; build never sees this file, so nothing here changes its installer.
+;
+; The install folder is not Scribe's own: the folder page and /D= take any
+; folder (typing one does not add \Scribe), and SCRIBE_ADOPT_OLD_INSTALL_DIR
+; can bring such a folder back. Scribe can live in D:\Apps beside other tools
+; that keep D:\Apps\bin. So nothing here deletes or stops anything by folder:
+; only the files any Scribe build has shipped under bin\windows, by name, and
+; a folder only when it is empty (RMDir without /r). Nothing at all runs when
+; $INSTDIR is empty or a drive root.
 ;
 ; Keep this file ASCII.
 
-; PREINSTALL, after the shared step (the old publisher's folder adopted, the
-; speech engines in bin\windows stopped): the installer owns $INSTDIR\bin
-; (spikes/bundle-bridge/RESULTS.md, "What this means for the real switch").
-; It is emptied before this build's files are written, so only what this build
-; ships is left: the update never runs the old uninstaller, and the new one
-; deletes only its own files, so nothing else would ever remove a file an
-; earlier build had there and this one does not ship.
-; 1. Stop the app first, with the template's own check (it runs again right
-;    after this hook and then finds nothing): a running app could start an
-;    engine again.
-; 2. Stop anything still running from under $INSTDIR\bin, by full path (the
-;    shared step names three engines; this also covers the voice detector
-;    and any engine a later build drops).
-; 3. Empty it. Nothing the user owns lives under bin: models, settings and
-;    history are in the data folders.
-!macro SCRIBE_NATIVE_PREINSTALL
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$root = [IO.Path]::GetFullPath($$dir).TrimEnd('\') + '\'; Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath).StartsWith($$root, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin"`
-  Sleep 300
-  RMDir /r "$INSTDIR\bin"
+; Every file a Scribe build has shipped under bin\windows. The engine files
+; are release.yml's list (its "Build reviewed whisper.cpp source with Vulkan"
+; step), which native/installer/stage.ps1 copies; native/installer/
+; check-engine-lists.ps1 fails when the three differ. A name a later build
+; drops moves to SCRIBE_NATIVE_DELETE_RETIRED, never out of this file.
+!define SCRIBE_NATIVE_ENGINE_EXES "'whisper-cli.exe', 'whisper-server.exe', 'scribe-parakeet.exe', 'whisper-vad-speech-segments.exe'"
+
+!macro SCRIBE_NATIVE_DELETE_ENGINE_FILES
+  Delete "$INSTDIR\bin\windows\whisper-cli.exe"
+  Delete "$INSTDIR\bin\windows\whisper-server.exe"
+  Delete "$INSTDIR\bin\windows\scribe-parakeet.exe"
+  Delete "$INSTDIR\bin\windows\whisper-vad-speech-segments.exe"
+  Delete "$INSTDIR\bin\windows\whisper.dll"
+  Delete "$INSTDIR\bin\windows\parakeet.dll"
+  Delete "$INSTDIR\bin\windows\ggml.dll"
+  Delete "$INSTDIR\bin\windows\ggml-base.dll"
+  Delete "$INSTDIR\bin\windows\ggml-cpu.dll"
+  Delete "$INSTDIR\bin\windows\ggml-vulkan.dll"
 !macroend
 
-; POSTINSTALL: the Tauri build's WebView2 data folder is left over (N8 Tray's
-; D47). Tauri 2 gives WebView2 the app's local data folder,
-; %LOCALAPPDATA%\<identifier>, and WebView2 keeps its data in EBWebView there.
-; Only that one folder goes, only for this build's identifier (${BUNDLEID}):
-; the same folder holds the app's cache and logs, which stay, and another
-; flavor's (Scribe Dev's) folder is never named.
-; The old app has exited (the updater plugin exits right after starting the
-; setup, and the template's check stops a running copy), but its WebView2
-; processes can outlive it for a moment and hold files open, so the ones
-; started for this folder (their --user-data-dir names it) are stopped first;
-; any other WebView2 process is left alone.
+; Shipped by an earlier build, not by this one: the Tauri releases' copy of
+; the repository placeholder app/src-tauri/resources/bin/windows/README.md.
+!macro SCRIBE_NATIVE_DELETE_RETIRED
+  Delete "$INSTDIR\bin\windows\README.md"
+!macroend
+
+; Leaves $0 > 3 when $INSTDIR is a folder below a drive root (NSIS keeps the
+; trailing backslash only on a root, so "C:\" is 3 long).
+!macro SCRIBE_NATIVE_INSTDIR_LENGTH
+  StrLen $0 "$INSTDIR"
+!macroend
+
+; PREINSTALL, after the shared step (the old publisher's folder adopted, three
+; engines in bin\windows stopped): every engine this or an earlier build
+; shipped is stopped by its full path, so the voice detector and any engine a
+; later build adds are covered too. The app itself is stopped first with the
+; template's own check (it runs again right after this hook and then finds
+; nothing), since a running app could start an engine again.
+; Nothing is deleted here: an install that fails or is cancelled from here on
+; leaves the old app's files where they were (the ones this build ships are
+; overwritten one by one, as in today's update).
+!macro SCRIBE_NATIVE_PREINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  Push $0
+  !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
+  ${If} $0 > 3
+    nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$names = ${SCRIBE_NATIVE_ENGINE_EXES}; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows"`
+    Sleep 300
+  ${EndIf}
+  Pop $0
+!macroend
+
+; POSTINSTALL, once this build's files are written:
+; 1. The files an earlier build shipped and this one does not go (the update
+;    never runs the old uninstaller, and the new one deletes only its own
+;    files, so nothing else would ever remove them).
+; 2. The Tauri build's WebView2 data folder is left over (N8 Tray's D47).
+;    Tauri 2 gives WebView2 the app's local data folder,
+;    %LOCALAPPDATA%\<identifier>, and WebView2 keeps its data in EBWebView
+;    there. Only that one folder goes, only for this build's identifier
+;    (${BUNDLEID}): the same folder holds the app's cache and logs, which
+;    stay, and another flavor's (Scribe Dev's) folder is never named.
+;    The old app has exited (the updater plugin exits right after starting
+;    the setup, and the template's check stops a running copy), but its
+;    WebView2 processes can outlive it for a moment and hold files open, so
+;    the ones started for this folder (their --user-data-dir names it) are
+;    stopped first; any other WebView2 process is left alone.
 !macro SCRIBE_NATIVE_POSTINSTALL
+  Push $0
+  !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
+  ${If} $0 > 3
+    !insertmacro SCRIBE_NATIVE_DELETE_RETIRED
+  ${EndIf}
+  Pop $0
   nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$want = [IO.Path]::GetFullPath($$dir).TrimEnd('\'); Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'msedgewebview2.exe' -and (($$_.CommandLine -replace [char]34, '') -match '--user-data-dir=(.+?)(\s--|$$)') -and [IO.Path]::GetFullPath($$Matches[1]).TrimEnd('\') -ieq $$want } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$LOCALAPPDATA\${BUNDLEID}\EBWebView"`
   Sleep 300
   RMDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"
 !macroend
 
 ; POSTUNINSTALL: on a real uninstall (not the uninstall step of an update),
-; whatever is left under bin goes too (files of an earlier build), so the
-; folder itself can go.
+; every file any Scribe build shipped under bin\windows goes (an earlier
+; build's, or one this build lacks), then bin\windows, bin and the install
+; folder, each only if that leaves it empty.
 !macro SCRIBE_NATIVE_POSTUNINSTALL
   ${If} $UpdateMode <> 1
-    RMDir /r "$INSTDIR\bin"
-    RMDir "$INSTDIR"
+    Push $0
+    !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
+    ${If} $0 > 3
+      !insertmacro SCRIBE_NATIVE_DELETE_ENGINE_FILES
+      !insertmacro SCRIBE_NATIVE_DELETE_RETIRED
+      RMDir "$INSTDIR\bin\windows"
+      RMDir "$INSTDIR\bin"
+      RMDir "$INSTDIR"
+    ${EndIf}
+    Pop $0
   ${EndIf}
 !macroend
 

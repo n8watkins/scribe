@@ -24,10 +24,16 @@ The installer job identifies the installed native exe by its hash, so it does no
 - **The speech engine still ships.**
   The native shell runs the same engine (`crates/scribe-core`), which finds `bin\windows\whisper-cli.exe`, `whisper-server.exe`, `whisper-vad-speech-segments.exe`, `scribe-parakeet.exe` and their DLLs beside the exe (`paths.rs`, `whisper.rs`, `voice.rs`, `parakeet.rs`), and `models\ggml-silero-v5.1.2.bin`.
   So the native setup ships the same ten engine files and the models folder, in today's layout; only `bin\windows\README.md`, a repository placeholder, is dropped.
-- **"Empty the bin folder"** means: the installer owns `$INSTDIR\bin`.
-  On every install and update it stops the app (the template's own check, run early), stops anything running from under `bin` by full path, and removes `bin` before this build's files are written; on a real uninstall it removes what is left under `bin` and the folder.
-  Nothing the user owns is under `bin`.
-  This is the spike's rule made real; the spike's stub shipped nothing under `bin`, the real build ships the engine again.
+- **The old engine files go, by name only.**
+  The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`spikes/bundle-bridge/RESULTS.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
+  So `native/installer/hooks.nsh` names every file a Scribe build has shipped under `bin\windows` (the ten engine files, and `README.md`, the only one retired), and never deletes or stops anything by folder:
+  - PREINSTALL stops the app (the template's own check, run early) and every engine exe by its full path in `bin\windows`, and deletes nothing.
+  - POSTINSTALL, once this build's files are written, deletes the retired files (`README.md`).
+  - A real uninstall deletes every listed file, then `bin\windows`, `bin` and the install folder, each only if that leaves it empty (`RMDir` without `/r`).
+  - Each step does nothing when `$INSTDIR` is empty or a drive root.
+  - A name a later build drops moves to the retired list, never out of the file; `native/installer/check-engine-lists.ps1` fails the job when the hooks' list, `stage.ps1`'s and `release.yml`'s (its build and its smoke test) differ.
+  An install that fails or is cancelled leaves the old app's files where they were, as today's update does: nothing is deleted before this build's files are written.
+  The job's shared-folder scenario installs the release with `/D=` into a folder holding another tool's files in `bin\` and `bin\windows\` and its program running from `bin\`; all of them must outlive the native update and the uninstall.
 - **The leftover WebView2 data folder.**
   Tauri 2 gives WebView2 the app's local data folder, so today's app keeps its WebView data in `%LOCALAPPDATA%\com.natkins.scribe\EBWebView` (the job finds it there after starting the real release).
   The native setup's POSTINSTALL stops only the WebView2 processes whose `--user-data-dir` names that folder, then removes that one folder, for this build's identifier only; the app's cache and logs beside it stay, and Scribe Dev's folder is never named.
@@ -95,7 +101,7 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 | Where the WebView2 folder is deleted | In the setup (built here), for NSIS installs; the native shell does nothing. | The setup runs once, after the old app has stopped; the shell would need a first-start step in `main.rs`, which three other lanes own. Traybay deletes it in the shell at each start until it is gone. |
 | MSI copies and the WebView2 folder | Leave it (about the size of a browser profile) for MSI copies. | The MSI has no hooks, and MSI copies never update through the feed. If wanted, the native shell's first start can remove it later. |
 | `smoke-install` transcription | Add a `--self-test-transcribe` flag to the native shell. | One flag keeps the release's end-to-end check as it is today. |
-| The single-copy guard between a Tauri and a native copy | None needed. | An update runs only after the old copy exited; the native guard is per data folder. |
+| The single-copy guard between a Tauri and a native copy | None needed. | An update runs only after the old copy exited; the native guard is per data folder. The case it leaves: a Tauri MSI copy in Program Files and a native NSIS copy in the user's folder are two installs, and both can run at once on one database and one set of hotkeys (the Tauri guard and the native guard do not see each other). |
 | Pin the MSI UpgradeCode | Pin `bundle.windows.wix.upgradeCode` to `ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54`. | It derives from `productName` alone today; pinning keeps it if the name ever changes. |
 | An MSI copy updated through the feed | Unchanged (it gets a download link). | `spikes/bundle-bridge/RESULTS.md`, "Findings outside the bridge itself". |
 
@@ -104,3 +110,9 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 - Signing: the job builds and installs unsigned setups; the updater signature of a native setup was proved by the spike with a throwaway key, and the real key is used only by `release.yml`'s approved job.
 - The real updater flow end to end (a published Tauri copy downloading the native setup from the real feed) needs a release signed with the real key: the beta over the owner's copy is that proof.
 - `/R` relaunch for a non-elevated user (`RunAsUser`), SmartScreen, Authenticode and antivirus: the runner is elevated, and no build is Authenticode-signed today either.
+- Interactive and per-machine runs: every scenario is a silent per-user NSIS run or a quiet MSI run.
+- Install folders beyond the job's: the default folder, Program Files for the MSI, and one shared folder (`C:\SharedApps`, with another tool's files and program under `bin`). Not run: a drive root or an empty `$INSTDIR` (the hooks skip every step there, checked by reading the script only), a folder on another drive, a network folder, or an NSIS folder with spaces in its path.
+- Whether `RMDir /r` follows junctions: the only recursive delete left is the WebView2 folder's (`%LOCALAPPDATA%\com.natkins.scribe\EBWebView`), and no scenario puts a junction in it.
+- The voice detector tool: the newest release (v0.20.0) predates `whisper-vad-speech-segments.exe`, so the tested setup lacks it (`stage.ps1 -AllowMissing`) until a release ships it; its model is in the tested setup.
+- The stable flavor's version information and the installed exe's: the exe resources draft checks the Dev flavor's on the built exe; once both drafts are merged, this job runs `native/scripts/exe-resources.ps1 -Flavor stable -Version 0.99.0` on the exe it installs.
+- The uninstaller's own exit code: it hands over to its copy in `%TEMP%`, as from Installed apps, so the job checks what it leaves, not its code.

@@ -14,16 +14,28 @@ name: Native installer
 # no release workflow calls it. The exe is built with the installed-data
 # switch (native/src/data_folder.rs), which no release turns on. It runs on
 # draft pull requests too, since only the files below start it.
+#
+# The paths: what decides the installer (the hooks, the configs, the
+# engine lists in release.yml) and what decides whether the installed exe
+# starts on the real data and exits cleanly: the shell's own modules
+# (native/src/*.rs: start, arguments, data folder, host, engine, shutdown,
+# tray, windows), its build script and manifest, and scribe-core's paths.rs,
+# which picks the installed Scribe's folders. Left out, so the 10-minute
+# Windows job does not run on most native pull requests: the pages
+# (native/src/pages, native/src/update_view, native/ui), the goldens, and
+# native/Cargo.lock. A dependency bump or a page that breaks the start is
+# caught by native-proofs.yml, whose release build starts and stops the exe.
 on:
   pull_request:
     paths:
       - "native/installer/**"
-      - "native/src/data_folder.rs"
+      - "native/src/*.rs"
       - "native/build.rs"
       - "native/Cargo.toml"
-      - "native/Cargo.lock"
+      - "crates/scribe-core/src/paths.rs"
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
+      - ".github/workflows/release.yml"
       - "spikes/bundle-bridge/scripts/common.ps1"
       - ".github/workflows/native-installer.yml"
     types: [opened, synchronize, reopened, ready_for_review]
@@ -56,6 +68,12 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
+      # The setup stops and the uninstaller deletes engine files by name
+      # only, so its list must be the one release.yml builds and checks.
+      - name: The engine file lists agree
+        shell: pwsh
+        run: ./native/installer/check-engine-lists.ps1
+
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
       # The native jobs' cache (saved from main by native-proofs.yml).
@@ -82,6 +100,23 @@ jobs:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data
+
+      # The shell's own tests with the switch on (native-proofs.yml runs
+      # them without it), so the switch's test runs somewhere; it must be
+      # among the passed ones.
+      - name: The native shell's tests with the installed-data switch
+        shell: pwsh
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+        run: |
+          $out = cargo test --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data --lib --bins 2>&1
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          if ($code -ne 0) { throw "cargo test failed (exit code $code)" }
+          $line = @($out | Where-Object { "$_" -match 'the_switch_runs_in_the_installed_scribes_folders \.\.\. ok' })
+          if ($line.Count -ne 1) { throw "the_switch_runs_in_the_installed_scribes_folders did not run and pass" }
+          Write-Host "Ran and passed with the switch on: $($line[0])"
 
       - name: Download the newest published release's setup and MSI
         id: old
@@ -309,7 +344,6 @@ jobs:
           path: |
             ${{ runner.temp }}/native-installer-results.md
             ${{ runner.temp }}/logs/
-            ${{ runner.temp }}/candidate/*
             ${{ runner.temp }}/native-bundle/tauri.conf.json
             ${{ runner.temp }}/native-bundle/target/release/nsis/x64/installer.nsi
             ${{ runner.temp }}/hooks-check/*-ppo.*
