@@ -363,13 +363,11 @@ export component SettingBlock {
             if root.blocked != "": VerticalLayout {
                 padding-top: 3px;
                 // Today's `role="note"`: read by a screen reader.
-                WrapLabel {
+                SpokenLabel {
                     text: root.blocked;
                     font-size: Theme.text-button;
                     line-height: 1.35;
                     color: Theme.p.warning;
-                    accessible-role: text;
-                    accessible-label: root.blocked;
                 }
             }
         }
