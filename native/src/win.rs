@@ -28,6 +28,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::place::Rect;
 
+/// Takes one lasting use of COM's multithreaded apartment, so COM stays
+/// loaded in the process however its threads come and go (the engine's
+/// `keep_com_loaded` says why). Never given back. The failing HRESULT when
+/// Windows refuses.
+pub fn hold_mta() -> Result<(), i32> {
+    let mut cookie: windows_sys::Win32::System::Com::CO_MTA_USAGE_COOKIE = std::ptr::null_mut();
+    // SAFETY: the out pointer is a valid local; the cookie is kept (never
+    // decremented) on purpose.
+    let result = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+    if result < 0 { Err(result) } else { Ok(()) }
+}
+
 /// Says `text` in a message box and waits for the user to close it. A
 /// release build has no console, so this is the only way a refusal to start
 /// reaches the person who started the exe. It writes nothing to disk. Never

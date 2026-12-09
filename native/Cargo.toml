@@ -109,6 +109,8 @@ windows-sys = { version = "0.61", features = [
     # The main window's frame (src/win.rs, `frame_proc`): the Windows build,
     # for the Windows 11 border.
     "Win32_System_SystemInformation",
+    # COM kept loaded for the engine's microphone list (src/engine.rs).
+    "Win32_System_Com",
     "Wdk_System_SystemServices",
     # A proof run's keyboard hook on the UI thread (src/win.rs, `keys`).
     "Win32_System_Threading",
