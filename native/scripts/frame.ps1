@@ -114,6 +114,7 @@ function Steady-Edges($hw, [string]$shot, [double]$scaleOf) {
   if ($look1.ok) { return $look1 }
   Start-Sleep -Milliseconds 1500
   $look2 = Edge-Check $hw "$shot-again" $scaleOf
+  if ($look2.ok) { Note "edges $shot passed only on the second look, 1.5 s after the first (edges-$shot.png): $($look1.said)" }
   [ordered]@{ ok = $look2.ok; said = "first look: $($look1.said); looked again 1.5 s later: $($look2.said)" }
 }
 function Update-Calls { $f = Join-Path $script:dataDir "update-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }

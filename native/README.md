@@ -236,7 +236,7 @@ To add a page's checks (one page per pull request):
    Write it with the helpers in "Helpers every page proof uses" below (`Today-Pictures`, `Compare-Boxes`, `Box-Check`, `Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
-   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario)`, and pass the flag in `today-baseline.ps1`.
+   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario, extraMock)`, and pass the flag in `today-baseline.ps1`.
 6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
 
 ## What Windows does differently (read before writing a page's proof)
@@ -262,7 +262,9 @@ The fixes below that every page needs are helpers now; call them instead of copy
 - `Check-All <id> <title> ([ordered]@{ <fact> = <bool or @(bool, string)> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
 - `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
   Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
-- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario)` (lessons 21 and 22).
+  A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
+- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
   A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
 Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Today` or `$h` gets the page's.
@@ -384,13 +386,13 @@ Do not define a function with one of these names in a page script: it replaces t
 **21. A reload drops the page's size (Your data).**
 - Symptom: the "today's app's pictures" job found today's page at the window's own 960 x 660 after a reload (run 48166875636).
 - Cause: `page.reload()` can drop the CDP `Emulation.setDeviceMetricsOverride`.
-- Fix: one `reload()` that asks for the size again, used by every scene loop (`frame-capture.mjs:93`, c2e31cc).
+- Fix: one `reload(scenario, extraMock)` that asks for the size again, used by every scene loop (`frame-capture.mjs`).
 
 **22. A page's capture block that can fail every page's baseline (Appearance, Words, About, Your data).**
 - Symptom: the "today's app's pictures" job fails, and with it every page's look, for one page's capture error; each of the four lanes found it in review and fixed it separately.
 - Cause: a page's block in `frame-capture.mjs` ran on every capture, with no flag and no `try`, so its exception ended the whole script.
-- Fix: behind the page's own flag and outside `--only-history`, in a `try` that writes why to a file the page's `-Look` reports as a failure: `if (YOUR_DATA && !ONLY_HISTORY) { try { await captureYourData(dir); } catch (error) { writeFileSync(path.join(dir, "capture-failed.txt"), ...) } }` (`frame-capture.mjs:284`, af91a6e).
-  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About writes none; use `capture-failed.txt`.
+- Fix: `await capturePage("<page>", <its flag>, fn)` (`gallery/web/capture-page.mjs`): only the page's own flag gates it, so a page captured at 125% passes its flag beside `--only-history`; a failure is tried once more, and a second one is written to `<page>/capture-failed.txt`, which the page's `-Look` reports through `Today-Pictures` and which keeps the baseline job from caching those pictures.
+  The four lanes chose three file names (`capture-error.txt`, `error.txt`, `capture-failed.txt`) and About wrote none; `capture-failed.txt` is the one.
 
 **23. No pictures of today's page at 125% (Appearance, Words, Your data).**
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
@@ -402,6 +404,13 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
 - Cause: Chromium keeps zero-size boxes, or boxes under the summary, for a closed `details`' rows; the native page does not build them.
 - Fix: skip today's boxes of zero width or height, and those below the summary in the closed scene (`microphone.ps1:464` to `:466`, 87e908c).
+
+### The screen around the window
+
+**25. Something passes over the window's edge for a moment (Frame, General).**
+- Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
+- Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
+- Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
 
 ### Before asking for review
 

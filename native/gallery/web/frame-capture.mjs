@@ -35,13 +35,25 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
-// Each page is captured through `capturePage` behind its own flag, and a
-// page whose capture fails twice gets <out>/<page>/capture-failed.txt instead of
-// stopping the others; its -Look then fails and says why.
+// With --your-data, also the Your data page in Midnight and Daylight, fed
+// the answers the native page's fixture engine gives, in each state the
+// native proof pictures at this window size (native/scripts/your_data.ps1
+// -Look; your_data-scenes.mjs):
+//
+//   <out>/your_data/<scene>-<theme>.png  default, history-off, error,
+//                                        exported, restore, restore-replace,
+//                                        clear;
+//   <out>/your_data/geometry.json        where the page's parts are, in CSS
+//                                        pixels, per scene;
+//
+// Each page is captured through `capturePage` behind its own flag (a page
+// captured at 125 percent is given its flag beside --only-history), and a
+// page whose capture fails twice gets <out>/<page>/capture-failed.txt
+// instead of stopping the others; its -Look then fails and says why.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--your-data]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +61,7 @@ import { attach } from "./frontend.mjs";
 import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -63,6 +76,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Your data page's scenes (native/scripts/your_data.ps1 -Look).
+const YOUR_DATA = args.includes("--your-data");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -87,17 +102,18 @@ const METRICS = { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: fa
 await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
 
 let script = null;
-// Loads the window again on the fixture `scenario` (mock-ipc.js reads it),
-// asks for the page's size again (a reload can drop the override, and the
-// page is then the window's own size: native/README.md, lesson 21), and
-// waits for the sidebar. Every scene loop reloads through this.
-async function reload(scenario) {
+// Loads the window again on the fixture `scenario` (mock-ipc.js reads it,
+// with a page's own `extraMock` after it), asks for the page's size again
+// (a reload can drop the override, and the page is then the window's own
+// size: run 48166875636, native/README.md lesson 21), and waits for the
+// sidebar. Every scene loop reloads through this.
+async function reload(scenario, extraMock = "") {
   if (scenario) {
     if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-    const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+    const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}${extraMock ? `\n${extraMock}` : ""}`;
     script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
   }
-  await page.reload();
+  await page.reload({ waitUntil: "load" });
   await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
   await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
 }
@@ -293,5 +309,24 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --your-data (described at the top). Not passed at 125 percent
+// (today-baseline.ps1), whose look the page skips.
+await capturePage("your_data", YOUR_DATA, captureYourData);
+
+async function captureYourData(dir) {
+  const yourDataGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of YOUR_DATA_SCENES) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }, YOUR_DATA_MOCK);
+      await yourDataStage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") yourDataGeometry[scene] = await yourDataGeometryOf(page);
+      console.log(`today's Your data, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 await browser.close().catch(() => {});

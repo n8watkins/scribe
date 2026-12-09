@@ -258,7 +258,15 @@ function Drag-From([int]$x, [int]$y, [int]$dx, [int]$dy) {
   Start-Sleep -Milliseconds 200
   [K]::MouseButton($false); Start-Sleep -Milliseconds 500
 }
-function Mouse-Away { [K]::MouseTo(1915, 1075); Start-Sleep -Milliseconds 200 }
+# The pointer parked where it hovers nothing: the empty left part of the
+# runner's taskbar (1920 x 1080, the taskbar 48 px at the bottom with its
+# buttons centered from x 738 and its tray from x 1693, as the Dictation
+# proof's taskbar-tree.txt reads it), below every window's client area
+# (a maximized one ends at y 1032), so it is outside every edge the proofs
+# compare and raises no tooltip. The old spot, the screen's bottom-right
+# corner, is "Show Desktop", whose tooltip covered a maximized window's
+# corner in a frame-edges picture.
+function Mouse-Away { [K]::MouseTo(360, 1056); Start-Sleep -Milliseconds 200 }
 
 # ---- the shell ---------------------------------------------------------------
 $script:proc = $null
@@ -695,12 +703,20 @@ function Box-Check($pkId, $pkTitle, $pkResult, [int]$pkExpected, [double]$pkLimi
 #
 # Arguments: the folder's name, the percent, then the look check and the
 # boxes check the page records, each @(id, title), so the failure lands on
-# the same check a good run records. -pkAllScales: today-baseline.ps1
-# passes the page's flag at 125 percent too, so a missing folder fails
-# there as well.
-function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [string[]]$pkBoxes, [switch]$pkAllScales) {
+# the same check a good run records; a page with one boxes check per scene
+# gives them all, @(@(id, title), @(id, title)). -pkAllScales:
+# today-baseline.ps1 passes the page's flag at 125 percent too, so a
+# missing folder fails there as well.
+function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [object[]]$pkBoxes, [switch]$pkAllScales) {
   if (-not $script:Today) { throw "Today-Pictures reads the page script's -Today, which is empty" }
-  if (@($pkLook).Count -ne 2 -or @($pkBoxes).Count -ne 2) { throw "Today-Pictures '$pkFolder': give the look check and the boxes check, each @(id, title)" }
+  # A list of pairs, kept a list of pairs (an `if` as an expression would
+  # unroll a list of one pair into the pair).
+  $pkBoxChecks = New-Object System.Collections.ArrayList
+  if (@($pkBoxes).Count -gt 0 -and @($pkBoxes)[0] -is [array]) { foreach ($pkOne in $pkBoxes) { [void]$pkBoxChecks.Add(@($pkOne)) } }
+  else { [void]$pkBoxChecks.Add(@($pkBoxes)) }
+  $pkBadBoxes = 0
+  foreach ($pkOne in $pkBoxChecks) { if ($pkOne.Count -ne 2 -or -not ($pkOne[0] -is [string]) -or -not ($pkOne[1] -is [string])) { $pkBadBoxes++ } }
+  if (@($pkLook).Count -ne 2 -or @($pkBoxes).Count -eq 0 -or $pkBadBoxes) { throw "Today-Pictures '$pkFolder': give the look check and the boxes check, each @(id, title), or the boxes checks as @(@(id, title), ...)" }
   $pkDir = Join-Path $script:Today $pkFolder
   $pkFailed = Join-Path $pkDir "capture-failed.txt"
   $pkGeometry = Join-Path $pkDir "geometry.json"
@@ -714,6 +730,6 @@ function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [stri
   if (Test-Path $pkFailed) { $pkWhy = "the capture failed twice: " + (Get-Content -Raw $pkFailed).Trim() }
   if ($pkWhy.Length -gt 4000) { $pkWhy = $pkWhy.Substring(0, 4000) + " ..." }
   Check "L" $pkLook[0] $pkLook[1] "fail" "no pictures of today's page in ${pkDir}: $pkWhy"
-  Check "L" $pkBoxes[0] $pkBoxes[1] "fail" "no boxes of today's page in ${pkDir}: $pkWhy"
+  foreach ($pkBox in $pkBoxChecks) { Check "L" $pkBox[0] $pkBox[1] "fail" "no boxes of today's page in ${pkDir}: $pkWhy" }
   $null
 }

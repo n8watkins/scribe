@@ -227,6 +227,15 @@ Reset-Report
 $got = Today-Pictures "dictation_page" 100 @("dictation-look-100", "The Dictation page beside today's, at 100%") @("dictation-boxes-100", "Every box of the Dictation page, at 100%")
 Expect "Today-Pictures records the page's own check ids and titles, whatever its folder is called" ($null -eq $got -and $report.checks[0].id -eq "dictation-look-100" -and $report.checks[0].title -eq "The Dictation page beside today's, at 100%" -and $report.checks[1].id -eq "dictation-boxes-100") "$(@($report.checks | ForEach-Object { $_.id + ' ' + $_.title }) -join ' | ')"
 
+Reset-Report
+$perScene = @(foreach ($scene in @("default", "custom")) { , @("appearance-boxes-$scene-100", "Every box of the $scene scene, at 100%") })
+$got = Today-Pictures "appearance" 100 @("appearance-look-100", "The Appearance page beside today's, at 100%") $perScene
+Expect "Today-Pictures fails every boxes check a page with one per scene gives" ($null -eq $got -and (@($report.checks | ForEach-Object { $_.id }) -join ",") -eq "appearance-look-100,appearance-boxes-default-100,appearance-boxes-custom-100") "$(@($report.checks | ForEach-Object { $_.id }) -join ', ')"
+Reset-Report
+$got = Today-Pictures "appearance" 100 @("appearance-look-100", "look") @(, @("appearance-boxes-default-100", "boxes"))
+Expect "Today-Pictures takes a list of one boxes check" ((@($report.checks | ForEach-Object { $_.id }) -join ",") -eq "appearance-look-100,appearance-boxes-default-100") "$(@($report.checks | ForEach-Object { $_.id }) -join ', ')"
+Expect "Today-Pictures refuses a boxes check that is not (id, title)" (Throws { Today-Pictures "appearance" 100 @("a", "b") @(@("c", "d"), @("e")) } "*give the look check and the boxes check*") $script:THROWN
+
 Reset-Report; $Today = Join-Path $scratch "today-150"
 $ck = Checks-Of "your-data" 150
 $got = Today-Pictures "your_data" 150 $ck[0] $ck[1]
