@@ -7,6 +7,8 @@
 //! ended and the last step it reached. It runs only with
 //! `SCRIBE_EXIT_CRASH=1` on a CI runner (no microphone there); the ordinary
 //! test run skips it.
+// One FFI call, `hold_com`, to keep COM initialized on the test's thread.
+#![allow(unsafe_code)]
 
 use std::io::{Read as _, Write as _};
 use std::process::{Command, Stdio};
@@ -50,7 +52,48 @@ const VARIANTS: &[&str] = &[
     "notify_only_exit",
     // No engine: one notification, 5 s, then end.
     "notify_only_wait",
+    // Run 48363639503's shape: the device list on a thread of its own, then
+    // a test clip on another, then the shutdown.
+    "threads_list_then_record",
+    // The same with COM kept initialized on the test's own thread, as an
+    // app's window thread keeps it.
+    "threads_list_then_record_com_held",
+    // Two device lists, each on a thread of its own: no cue, no
+    // notification.
+    "threads_list_then_list",
+    "threads_list_then_list_com_held",
 ];
+
+/// Joins the multithreaded apartment on this thread and never leaves it.
+fn hold_com() {
+    #[cfg(windows)]
+    {
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoInitializeEx(reserved: *const std::ffi::c_void, coinit: u32) -> i32;
+        }
+        // COINIT_MULTITHREADED.
+        let result = unsafe { CoInitializeEx(std::ptr::null(), 0) };
+        step(&format!("CoInitializeEx {result:#x}"));
+    }
+}
+
+/// Runs `call` on a thread of its own and waits for it to end.
+fn on_thread<R: Send + 'static>(call: impl FnOnce() -> R + Send + 'static) -> R {
+    std::thread::spawn(call).join().expect("the call's thread")
+}
+
+fn list_on_thread(core: &Core) {
+    let page = CoreMicrophone(core.clone());
+    let list = on_thread(move || page.microphones().map(|l| l.len()));
+    step(&format!("microphones on a thread {list:?}"));
+}
+
+fn record_on_thread(core: &Core) {
+    let page = CoreMicrophone(core.clone());
+    let answer = on_thread(move || page.record_test(1_600).map_err(|e| e.code));
+    step(&format!("record_test on a thread {answer:?}"));
+}
 
 fn on_ci() -> bool {
     std::env::var("CI").is_ok_and(|v| v == "true")
@@ -157,6 +200,24 @@ fn run(variant: &str) {
         "notify_only_wait" => {
             notify();
             std::thread::sleep(Duration::from_secs(5));
+        }
+        "threads_list_then_record" | "threads_list_then_record_com_held" => {
+            if variant.ends_with("com_held") {
+                hold_com();
+            }
+            let (_dir, core) = started();
+            list_on_thread(&core);
+            record_on_thread(&core);
+            stop(core);
+        }
+        "threads_list_then_list" | "threads_list_then_list_com_held" => {
+            if variant.ends_with("com_held") {
+                hold_com();
+            }
+            let (_dir, core) = started();
+            list_on_thread(&core);
+            list_on_thread(&core);
+            stop(core);
         }
         other => panic!("no variant {other}"),
     }

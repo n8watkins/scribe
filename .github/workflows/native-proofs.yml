@@ -196,7 +196,7 @@ jobs:
       - name: Diagnosis - the exit crash under the debugger
         continue-on-error: true
         shell: pwsh
-        run: native\scripts\mic-exit-crash.ps1 -Variants refused_exit,refused_sounds_off_exit,sound_only_exit,notify_only_exit -Runs 4
+        run: native\scripts\mic-exit-crash.ps1 -Variants threads_list_then_list,threads_list_then_record,refused_exit,notify_only_exit -Runs 3
 
       - name: Run the native shell's tests
         run: cargo test --manifest-path native/Cargo.toml --locked
