@@ -338,7 +338,9 @@ async function captureGeneral(dir) {
         throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${width} x ${height} at ${SCALE * 100}%`);
       }
       await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
-      if (theme === "midnight") generalGeometry[scene] = { size: [width, height], ...(await general.geometry(page)) };
+      // With the scene's box count and today's boxes no native box pairs
+      // with, so general.ps1 -Look takes them from general-scenes.mjs too.
+      if (theme === "midnight") generalGeometry[scene] = { size: [width, height], expected: general.EXPECTED[scene], unpaired: general.UNPAIRED, ...(await general.geometry(page)) };
       console.log(`today's General, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
     }
   }

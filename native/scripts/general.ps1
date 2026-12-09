@@ -133,6 +133,7 @@ function Update-Count([string]$call) { @(Update-Calls | Where-Object { $_ -eq $c
 # Waits until the window's picture stops changing: two grabs of its client
 # area, 150 ms apart, the same to the pixel.
 # A picture that never settles is noted, and the scene is pictured as it is.
+# True when it settled.
 function Wait-Still($h, [string]$what, [int]$seconds = 5) {
   $c = Client $h
   $until = (Get-Date).AddSeconds($seconds)
@@ -143,8 +144,8 @@ function Wait-Still($h, [string]$what, [int]$seconds = 5) {
       $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
       $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
       $last.Dispose(); $last = $now
-      if ($same) { return }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return }
+      if ($same) { return $true }
+      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
     }
   } finally { $last.Dispose() }
 }
@@ -336,13 +337,9 @@ function Look-Scene($h, [string]$scene) {
     [void](Wait-Until "the error line" { Has-Text $h $LOOK_ERROR } 10)
   }
 }
-# How many boxes each scene compares, and today's boxes with no native box
-# to compare with (gallery/web/general-scenes.mjs, `EXPECTED`, `UNPAIRED`).
-$LOOK_EXPECTED = @{ default = 18; update = 20; error = 20; compact = 18; narrow = 18 }
-$LOOK_UNPAIRED = [ordered]@{
-  grid = "today's two-card grid, a layout box with no accessible node natively; its edges are the cards'"
-  block = "today's updates block inside the card, a layout box with no accessible node natively; its edges are its buttons' and the notes'"
-}
+# How many boxes each scene compares (`expected`) and today's boxes with no
+# native box (`unpaired`) come with today's geometry, from
+# gallery/web/general-scenes.mjs (`EXPECTED`, `UNPAIRED`): one source.
 # Today's box and the native one (by the name tests/general_pictures.rs
 # gives it) for each part, as gallery/web/general-scenes.mjs pairs them.
 # With -All, also the parts today's scene does not show (no box of today's).
@@ -372,7 +369,7 @@ function Look-Pairs($g, $n, [switch]$All) {
 function Look-LeftOut($g) {
   $all = Look-Pairs $g ([pscustomobject]@{}) -All
   $out = @(foreach ($k in $all.Keys) { if (-not $all[$k][0]) { "${k}: not shown in this scene" } })
-  foreach ($k in $LOOK_UNPAIRED.Keys) { $out += "${k}: $($LOOK_UNPAIRED[$k])" }
+  if ($g.unpaired) { foreach ($p in $g.unpaired.PSObject.Properties) { $out += "$($p.Name): $($p.Value)" } }
   $out
 }
 function Run-Look {
@@ -399,10 +396,10 @@ function Run-Look {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES) {
       Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; Wait-Still $h "the $scene scene in $theme"
+      [void](Bring-Front $h); Mouse-Away; $settled = Wait-Still $h "the $scene scene in $theme"
       $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
       $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
+      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
       $g = if ($tg) { $tg.$scene } else { $null }
       if (Test-Path $tf) {
         $tb = [Drawing.Bitmap]::FromFile($tf)
@@ -442,7 +439,7 @@ function Run-Look {
             foreach ($a in $apart) { $eworst = [math]::Max($eworst, [math]::Abs($a)) }
             $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
           }
-          $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; compared = $eb.Count; expected = $LOOK_EXPECTED[$scene]; unmeasured = $emissing; leftOut = @(Look-LeftOut $g); parts = $eb }
+          $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; compared = $eb.Count; expected = $g.expected; unmeasured = $emissing; leftOut = @(Look-LeftOut $g); parts = $eb }
         }
         # UI Automation's boxes of the switches and buttons in the real
         # window (whole pixels, so good to about a pixel), beside them.
@@ -469,7 +466,7 @@ function Run-Look {
   }
   $report.look["general$pct"] = $pairs
   $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
+  $said = ($pairs | ForEach-Object { $p = $_; $still = if (-not $p.settled) { " (pictured still changing: it had not settled after 5 s)" } else { "" }; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)$still" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") + $still } }) -join "; "
   Check "L" "general-look-$pct" "The General page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $worst = 0.0; $bad = @(); $lines = @()
   foreach ($scene in $LOOK_SCENES) {
@@ -477,7 +474,8 @@ function Run-Look {
     if (-not $b) { $bad += "$scene not measured"; continue }
     $worst = [math]::Max($worst, $b.worstDevicePx)
     if ($b.unmeasured.Count) { $bad += "$scene has no native box for $($b.unmeasured -join ', ')" }
-    if ($b.compared -ne $b.expected) { $bad += "$scene compared $($b.compared) boxes, not $($b.expected)" }
+    if (-not $b.expected) { $bad += "$scene has no expected box count in today's geometry" }
+    elseif ($b.compared -ne $b.expected) { $bad += "$scene compared $($b.compared) boxes, not $($b.expected)" }
     $far = @($b.parts.Keys | Where-Object { @($b.parts[$_].apart | Where-Object { [math]::Abs($_) -gt 1.05 }).Count })
     $lines += "${scene}: $($b.compared) of $($b.expected) boxes ($(@($b.parts.Keys) -join ', ')), worst $($b.worstDevicePx)$(if ($far.Count) { ' (' + (($far | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join '; ') + ')' }); left out: $($b.leftOut -join '; ')"
   }
