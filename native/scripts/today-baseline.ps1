@@ -11,10 +11,11 @@
 #   <Out>\frame\today-100, -150   the whole window in every theme, the update
 #                                 screens, the History scenes, the
 #                                 General, Appearance, Your data and
-#                                 Transcribe a file scenes
+#                                 Transcribe a file scenes and the
+#                                 Dictation page's states
 #                                 (gallery/web/frame-capture.mjs)
 #   <Out>\frame\today-125         the History, General and Transcribe a file
-#                                 scenes only
+#                                 scenes and the Dictation page's states only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -97,15 +98,15 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--transcribe")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--transcribe", "--dictation-page")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--transcribe")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--transcribe", "--dictation-page")
 
-# 125%, the History, General and Transcribe a file pages only, at Standard's
-# 1120 x 760.
+# 125%, the History, General, Transcribe a file and Dictation pages only, at
+# Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--transcribe")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--transcribe", "--dictation-page")

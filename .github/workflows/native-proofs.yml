@@ -71,6 +71,7 @@ env:
     history
     general
     appearance
+    dictation_page
     your_data
     transcribe
 
