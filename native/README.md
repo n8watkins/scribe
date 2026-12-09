@@ -209,8 +209,13 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 - Every run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
 - When a page's own files change: that page's job (proof and look) and its comparison in Chromium.
   A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures), `scripts/<page>.ps1` and `gallery/web/<page>-*.mjs`.
-- When anything else under `native/` changes (the kit, the frame, the host, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the gallery), or the workflow or `native-ci.mjs`: everything, every page included.
+- A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/frame-capture.mjs`, `gallery/web/mock-ipc.js`, `gallery/web/icons.mjs`, `scripts/today-baseline.ps1`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
+  The window, frame, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
+  The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
+- When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
+  A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
   Markdown under `native/` runs no proof.
+  The `changes` job's log says which files made everything run.
 - On main: everything, after any change to `native/` or `crates/`; the runs on main are never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
   A push to main that touches neither runs the shell's jobs and refreshes today's app's pictures.
 - A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs, the looks and the comparisons run once it is marked ready for review, and on every push after that.
@@ -224,8 +229,8 @@ Rust caches are one per system, `shared-key: native`, saved from main only (by t
 
 To add a page's checks (one page per pull request):
 
-1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow.
-2. Name the page's files as above, so a change to them runs only this page.
+1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow (any other change to it runs everything).
+2. Name the page's files as above, so a change to them runs only this page; wire it in through the registration files only, and land any kit, frame or Cargo change it needs in an earlier pull request of its own.
 3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
 4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
 5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.

@@ -124,6 +124,161 @@ test("page names are taken literally", () => {
   assert.equal(pagePatterns("a.b").some((re) => re.test("native/scripts/aXb.ps1")), false);
 });
 
+// The changed files of real pull requests (2026-12-08), and the pages their
+// workflow lists.
+const realPages = ["history", "general", "appearance", "microphone", "about"];
+const goldens = (page, scenes) => scenes.flatMap((s) => [`native/tests/${page}-goldens/${s}-daylight.png`, `native/tests/${page}-goldens/${s}-midnight.png`]);
+const pageFiles = (page) => [
+  `native/src/pages/${page}.rs`,
+  ...["engine", "fixtures", "model", "show", "tests"].map((m) => `native/src/pages/${page}/${m}.rs`),
+  `native/tests/${page}.rs`,
+  `native/tests/${page}_pictures.rs`,
+  `native/ui/pages/${page}.slint`,
+  `native/scripts/${page}.ps1`,
+];
+// #235: the General page's proof on Windows, with its capture wired in.
+const pr235 = [
+  "native/gallery/web/frame-capture.mjs",
+  "native/gallery/web/general-boxes.mjs",
+  "native/gallery/web/general-scenes.mjs",
+  "native/gallery/web/mock-ipc.js",
+  "native/scripts/general.ps1",
+  "native/scripts/today-baseline.ps1",
+  "native/src/window.rs",
+  "native/tests/general.rs",
+  "native/tests/general_pictures.rs",
+];
+// #236: the About page, with new kit icons and changes to buttons and nav.
+const pr236 = [
+  ".github/workflows/native-proofs.yml",
+  "docs/PARITY.md",
+  "native/gallery/web/about-boxes.mjs",
+  "native/gallery/web/about-scenes.mjs",
+  "native/gallery/web/frame-capture.mjs",
+  "native/gallery/web/icons.mjs",
+  "native/src/pages.rs",
+  "native/src/window.rs",
+  ...pageFiles("about"),
+  ...goldens("about", ["compact-details", "compact-releases", "copied", "details", "error", "features", "releases", "setup"]),
+  "native/ui/kit/README.md",
+  "native/ui/kit/base.slint",
+  "native/ui/kit/buttons.slint",
+  ...["arrow-up-right", "clipboard-copy", "clock", "replace", "scroll-text", "sticky-note"].map((i) => `native/ui/kit/icons/${i}.svg`),
+  "native/ui/kit/nav.slint",
+  "native/ui/pages/host.slint",
+  "native/ui/shell.slint",
+];
+// #233: the Microphone page, with a new dependency and kit changes.
+const pr233 = [
+  ".github/workflows/native-proofs.yml",
+  "docs/PARITY.md",
+  "native/Cargo.lock",
+  "native/Cargo.toml",
+  "native/gallery/web/frame-capture.mjs",
+  "native/gallery/web/microphone-compare.mjs",
+  "native/gallery/web/microphone-scenes.mjs",
+  "native/gallery/web/mock-ipc.js",
+  "native/scripts/today-baseline.ps1",
+  "native/src/pages.rs",
+  "native/src/window.rs",
+  ...pageFiles("microphone"),
+  ...goldens("microphone", ["advanced", "blocked", "compact", "default", "error", "fallback", "narrow", "testing"]),
+  "native/ui/kit/README.md",
+  "native/ui/kit/layout.slint",
+  "native/ui/kit/select.slint",
+  "native/ui/kit/status.slint",
+  "native/ui/pages/host.slint",
+  "native/ui/shell.slint",
+];
+// #232: the Appearance page, which also changes the frame.
+const pr232 = [
+  ".github/workflows/native-proofs.yml",
+  "docs/PARITY.md",
+  "native/gallery/web/appearance-compare.mjs",
+  "native/gallery/web/appearance-scenes.mjs",
+  "native/gallery/web/frame-capture.mjs",
+  "native/gallery/web/icons.mjs",
+  "native/src/pages.rs",
+  "native/src/window.rs",
+  ...pageFiles("appearance"),
+  ...goldens("appearance", ["compact", "default", "error", "large", "narrow"]),
+  "native/tests/appearance-goldens/custom-custom.png",
+  "native/ui/frame/frame.slint",
+  "native/ui/kit/README.md",
+  "native/ui/kit/base.slint",
+  "native/ui/kit/color.slint",
+  "native/ui/kit/fields.slint",
+  "native/ui/kit/icons/maximize-2.svg",
+  "native/ui/kit/layout.slint",
+  "native/ui/kit/nav.slint",
+  "native/ui/pages/host.slint",
+  "native/ui/shell.slint",
+];
+const realRun = (files, pageList = null) => classify(files, { pages: realPages, pageList });
+const isKitFrameOrCargo = (f) => /^native\/(ui\/kit\/|ui\/frame\/|Cargo\.)/.test(f);
+
+test("a page with its registration lines runs that page only (#235)", () => {
+  const r = realRun(pr235);
+  assert.equal(r.shared, false);
+  assert.deepEqual(r.pages, ["general"]);
+  assert.equal(r.app, false);
+});
+
+test("a new page listed in the workflow, with its registration and no kit change, runs that page only", () => {
+  // #236 as it would be with its kit changes landed first.
+  const files = pr236.filter((f) => !isKitFrameOrCargo(f));
+  const r = realRun(files, { added: ["about"], removed: [] });
+  assert.equal(r.shared, false);
+  assert.deepEqual(r.pages, ["about"]);
+  // The same files with the workflow changed beyond its list: everything.
+  assert.equal(realRun(files, null).shared, true);
+});
+
+test("a page that changes the kit, the frame or the Cargo files runs everything (#232, #233, #236)", () => {
+  const list = (page) => ({ added: [page], removed: [] });
+  for (const [n, files, page] of [[232, pr232, "appearance"], [233, pr233, "microphone"], [236, pr236, "about"]]) {
+    const r = realRun(files, list(page));
+    assert.equal(r.shared, true, `#${n}`);
+    assert.deepEqual(r.pages, realPages, `#${n}`);
+  }
+  // Any one of those files is enough.
+  const base = pr236.filter((f) => !isKitFrameOrCargo(f));
+  for (const f of ["native/ui/kit/base.slint", "native/ui/kit/icons/clock.svg", "native/ui/frame/frame.slint", "native/Cargo.toml", "native/Cargo.lock"]) {
+    const r = realRun([...base, f], list("about"));
+    assert.equal(r.shared, true, f);
+    assert.deepEqual(r.sharedBy, [f], f);
+  }
+});
+
+test("registration files without a page's own files run everything", () => {
+  const registration = ["native/ui/pages/host.slint", "native/ui/shell.slint", "native/src/pages.rs", "native/src/window.rs", "native/gallery/web/frame-capture.mjs", "native/gallery/web/mock-ipc.js", "native/gallery/web/icons.mjs", "native/scripts/today-baseline.ps1"];
+  assert.equal(realRun(registration).shared, true);
+  for (const f of registration) assert.equal(realRun([f]).shared, true, f);
+  // ...and with Markdown or the native docs only beside them.
+  assert.equal(realRun(["native/src/window.rs", "native/README.md", "docs/PARITY.md"]).shared, true);
+});
+
+test("a name added to the page list runs that page; a removed one runs everything", () => {
+  const added = realRun([".github/workflows/native-proofs.yml"], { added: ["about"], removed: [] });
+  assert.equal(added.shared, false);
+  assert.deepEqual(added.pages, ["about"]);
+  assert.equal(added.allThemes, false);
+  assert.equal(realRun([".github/workflows/native-proofs.yml", ...pageFiles("about")], { added: [], removed: ["words"] }).shared, true);
+  // The script beside a list-only workflow change still steers everything.
+  assert.equal(realRun([".github/workflows/native-proofs.yml", ".github/scripts/native-ci.mjs"], { added: ["about"], removed: [] }).shared, true);
+});
+
+test("the page list change is read from the workflow's text", async () => {
+  const { pageListChange } = await import("./native-ci.mjs");
+  const wf = (pages, extra = "") => `name: Native proofs\n\nenv:\n  # The pages.\n  NATIVE_PAGES: |\n${pages.map((p) => `    ${p}\n`).join("")}\n  SAVE_CACHE: x\n\njobs:\n  shell:\n    runs-on: windows-latest${extra}\n`;
+  assert.deepEqual(pageListChange(wf(["history", "general"]), wf(["history", "general", "about"])), { added: ["about"], removed: [] });
+  assert.deepEqual(pageListChange(wf(["history", "general"]), wf(["history"])), { added: [], removed: ["general"] });
+  assert.deepEqual(pageListChange(wf(["history"]), wf(["history", "about"]).replace(/\n/g, "\r\n")), { added: ["about"], removed: [] });
+  assert.equal(pageListChange(wf(["history"]), wf(["history", "about"], "\n    timeout-minutes: 5")), null);
+  assert.equal(pageListChange(wf(["history"]), wf(["history"]).replace("SAVE_CACHE: x", "SAVE_CACHE: y")), null);
+  assert.equal(pageListChange("name: x\n", wf(["history"])), null);
+});
+
 test("the result check fails on a failed, cancelled or, on a full run, skipped job", async () => {
   const { problems } = await import("./native-ci.mjs");
   const ok = { shell: { result: "success" }, page: { result: "skipped" } };
