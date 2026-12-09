@@ -71,12 +71,14 @@ Each of these would act on the installed Scribe or the user's system instead of 
 - **Updates** are never checked or installed, and the start counter and safe mode are off.
   A test copy must never run a real signed setup over the real install.
 - **The pre-rebrand data migration** is not run: it reads the real data folder.
+- **The installed Scribe's GitHub sign-in** is never read, refreshed or deleted.
+  The engine keeps the token in the system's credential store under `Host::credential_service`: the flavor's identifier for the Tauri app, and `<identifier>.native` for this shell, an entry of its own.
+  Sharing one entry would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
 
-Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
-Nothing in the shell starts a GitHub action.
+Still shared with an installed Scribe: the microphone.
 A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
 
-## The 19 `Host` calls
+## The 20 `Host` calls
 
 Real means the call does on this shell what it does on the Tauri shell.
 Stub means a clearly named function that does nothing or refuses.
@@ -102,8 +104,15 @@ Stub means a clearly named function that does nothing or refuses.
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
 | 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
 | 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
+| 20 | `credential_service` | Real | `<identifier>.native` before the switch: the GitHub sign-in's own entry in the credential store, never the installed Scribe's. |
 
-Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
+Eighteen are real (three of them only with `--hotkeys`) and two are stubs.
+
+### Switching over: the GitHub sign-in
+
+At the switch, when this shell becomes the installed Scribe, `NativeHost::credential_service` returns the plain identifier, the entry the Tauri app has always used, so the user's existing sign-in is already there.
+Then, once and best-effort, the shell deletes the stale `<identifier>.native` entry its test copies may have left.
+It never copies a `.native` token over the plain one: that token belongs to a test copy, and the plain entry holds the user's real sign-in.
 
 ## Known gaps
 
@@ -111,16 +120,13 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
   Settings can move future data to a custom folder (`settings.data_dir`, `data_hygiene::effective_data_dir`).
   That folder is known only from the installed app's database, and the shell does not open that database, not even to read it: opening a live SQLite file can create files beside it, and the installed app's data is exactly what this copy must not touch.
   So do not pass such a folder as `--data-dir`.
-- **The GitHub credential is shared with the installed app.**
-  The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
-  This must be solved before any stage that lets the user sign in to GitHub or set a repository.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
 - A second launch that arrives while the first copy is still starting is dropped with a log line.
   The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
-- History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
+- History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
   The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.

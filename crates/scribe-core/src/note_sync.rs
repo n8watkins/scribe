@@ -23,13 +23,13 @@ const DEBOUNCE: Duration = Duration::from_secs(3);
 /// so callers run it off the main thread. The DB lock is dropped before any
 /// network call.
 ///
-/// The sign-in is looked up under the Core's flavour, which is the app's
-/// identifier.
+/// The sign-in is looked up under the shell's credential service
+/// ([`Core::credential_service`]).
 pub fn collect_and_sync(core: &Core) -> Result<SyncReport, CommandError> {
     collect_notes(
         core.backend(),
         core.replacements(),
-        core.flavor().identifier(),
+        &core.credential_service(),
     )
 }
 
@@ -167,7 +167,7 @@ fn clear_token_if_unauthorized(
 /// network call. A no-op (empty report) when the setting is off or there are no
 /// dictation transcripts.
 pub fn collect_and_sync_all_transcripts(core: &Core) -> Result<SyncReport, CommandError> {
-    collect_transcripts(core.backend(), core.flavor().identifier())
+    collect_transcripts(core.backend(), &core.credential_service())
 }
 
 fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport, CommandError> {
