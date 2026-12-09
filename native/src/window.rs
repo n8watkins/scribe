@@ -70,6 +70,11 @@ use crate::pages::{
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
     },
+    transcribe::{
+        TranscribeController,
+        engine::{CoreTranscribe, TranscribeEngine},
+        fixtures::FixtureTranscribe,
+    },
     words::{
         WeakWords, WordsController,
         engine::{CoreWords, WordsEngine},
@@ -111,7 +116,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
 /// `hotkeys-local-ai on|off` (Transform selection registered); for the
 /// Your data page `your-data <request>`
-/// (`pages::your_data::show::proof_request` lists them); for the Developer
+/// (`pages::your_data::show::proof_request` lists them); for the
+/// Transcribe a file page `transcribe <request>`
+/// (`pages::transcribe::show::proof_request` lists them); for the Developer
 /// page `developer-fail <message>`, `developer-unregistered <count>`,
 /// `developer-hotkeys on|off`, `developer-flavor dev|stable`,
 /// `developer-load` and `developer-idle`. Read and
@@ -148,6 +155,9 @@ pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
 /// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
 /// command it hears.
 pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
+/// Where a proof run's Transcribe a file engine ([`FixtureTranscribe`])
+/// writes each command it hears.
+pub const TRANSCRIBE_CALLS_FILE: &str = "transcribe-calls.txt";
 /// Where a proof run's Microphone engine and player ([`FixtureMicrophone`])
 /// write each command they hear; its requests are `microphone…` lines
 /// (`pages::microphone::fixtures::request`).
@@ -476,6 +486,14 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The Transcribe a file page's controller, made when the page first
+    /// opens and kept while the shell runs (a transcription outlives the
+    /// page and the window), whether the page is drawn now, an engine a
+    /// test gives it, and a proof run's fixture engine.
+    transcribe: RefCell<Option<TranscribeController>>,
+    transcribe_shown: Cell<bool>,
+    transcribe_source: RefCell<Option<Arc<dyn TranscribeEngine>>>,
+    transcribe_fixture: RefCell<Option<Arc<FixtureTranscribe>>>,
     /// The same four for the Hotkeys page (`pages::hotkeys`).
     hotkeys: RefCell<Option<HotkeysController>>,
     hotkeys_events: Arc<Mutex<Option<WeakHotkeys>>>,
@@ -570,6 +588,10 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            transcribe: RefCell::new(None),
+            transcribe_shown: Cell::new(false),
+            transcribe_source: RefCell::new(None),
+            transcribe_fixture: RefCell::new(None),
             hotkeys: RefCell::new(None),
             hotkeys_events: Arc::default(),
             hotkeys_source: RefCell::new(None),
@@ -901,6 +923,17 @@ impl MainWindow {
         self.inner.appearance.borrow().clone()
     }
 
+    /// The Transcribe a file page runs on `engine` from its first opening
+    /// on (a test's), instead of the real engine.
+    pub fn use_transcribe(&self, engine: Arc<dyn TranscribeEngine>) {
+        *self.inner.transcribe_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Transcribe a file page's controller, once the page has opened.
+    pub fn transcribe(&self) -> Option<TranscribeController> {
+        self.inner.transcribe.borrow().clone()
+    }
+
     /// The Microphone page runs on `engine` and `player` from its next
     /// opening on (a test's), instead of the real engine.
     pub fn use_microphone(&self, engine: Arc<dyn MicrophoneEngine>, player: Arc<dyn ClipPlayer>) {
@@ -1056,6 +1089,7 @@ impl Inner {
         self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_transcribe(ui);
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         self.sync_microphone(ui);
@@ -1283,8 +1317,61 @@ impl Inner {
         self.drop_appearance();
         self.drop_hotkeys();
         self.drop_your_data();
+        self.transcribe_shown.set(false);
         self.drop_microphone();
         self.developer.borrow_mut().take();
+    }
+
+    /// Transcribe a file: its controller is made when the page first opens
+    /// and kept, so a transcription goes on and its text stays after the
+    /// page or the window closes; each opening draws it again.
+    fn sync_transcribe(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::TranscribeFile;
+        if wanted && !self.transcribe_shown.get() {
+            let existing = self.transcribe.borrow().clone();
+            let controller = match existing {
+                Some(controller) => controller,
+                None => {
+                    let Some(engine) = self.transcribe_engine() else {
+                        log::warn!("The Transcribe a file page has no engine yet");
+                        return;
+                    };
+                    let controller = TranscribeController::new(engine);
+                    *self.transcribe.borrow_mut() = Some(controller.clone());
+                    controller
+                }
+            };
+            pages::transcribe::show::bind(ui, &controller);
+            self.transcribe_shown.set(true);
+        } else if !wanted {
+            self.transcribe_shown.set(false);
+        }
+    }
+
+    /// What the Transcribe a file page runs on: a test's engine, a proof
+    /// run's fixture, or the real engine once it runs.
+    fn transcribe_engine(&self) -> Option<Arc<dyn TranscribeEngine>> {
+        if let Some(engine) = self.transcribe_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = self.transcribe_fixture_for(requests);
+            return Some(fixture);
+        }
+        let cell = self.cell.borrow().clone()?;
+        Some(Arc::new(CoreTranscribe::new(cell)))
+    }
+
+    /// A proof run's fixture engine, made once.
+    fn transcribe_fixture_for(&self, requests: &std::path::Path) -> Arc<FixtureTranscribe> {
+        self.transcribe_fixture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(FixtureTranscribe::new(Some(
+                    requests.with_file_name(TRANSCRIBE_CALLS_FILE),
+                )))
+            })
+            .clone()
     }
 
     /// The same for Words: built when it opens, dropped when it closes,
@@ -2289,6 +2376,17 @@ impl Inner {
                 ("history-fail", words) => {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
+                }
+                ("transcribe", words) => {
+                    if let Some(requests) = &self.requests {
+                        let fixture = self.transcribe_fixture_for(requests);
+                        let controller = self.transcribe.borrow().clone();
+                        pages::transcribe::show::proof_request(
+                            controller.as_ref(),
+                            &fixture,
+                            words,
+                        );
+                    }
                 }
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),

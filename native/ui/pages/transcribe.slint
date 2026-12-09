@@ -1,0 +1,181 @@
+// The Transcribe a file page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `TranscribeFilePage` (app/src/views/pages.tsx), the one card of
+// `FileTranscribeCard` (app/src/views/Transcribe.tsx, `.file-transcribe-card`
+// in App.css), built from the kit.
+//
+// The page draws what `TranscribeData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/transcribe/show.rs`, `window.rs`) fills it.
+//
+// The card sits 8 px under the top bar (`margin-top: 8px`) across the
+// page's width, its parts in a column 8 px apart (`gap: 8px`, in Compact
+// too; only the card's padding is tighter there). When it does not fit,
+// the page scrolls with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Card, SectionHeading, Badge, BadgeKind, SpokenLabel, TextField, Button,
+    ButtonKind, InlineNotice, NoticeKind, Editor, ScrollArea,
+} from "../kit/kit.slint";
+
+export global TranscribeData {
+    // The path field (`input`); it sets its own text as the user types.
+    in-out property <string> path;
+    // A transcription runs: the field and Transcribe wait.
+    in property <bool> busy;
+    // Transcribe can be pressed: a path is typed and nothing runs.
+    in property <bool> can-start;
+    // The error line (today's `error`), empty when there is none.
+    in property <string> error;
+    // A result is shown, its text, and how long it took ("3.2 s").
+    in property <bool> has-result;
+    in property <string> result;
+    in property <string> took;
+    // Copy worked ("Copied" until the next transcription).
+    in property <bool> copied;
+    in property <bool> saving;
+    // Where the last save wrote, empty before one.
+    in property <string> saved-path;
+    callback edited(string);
+    callback start();
+    callback copy();
+    callback save();
+}
+
+export component TranscribePage {
+    // The Compact window's tighter card (`@media (max-height: 660px)`).
+    in property <bool> compact;
+
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding: the scroll area does too, as
+    // General's (16 px left and right, the bar in the right padding's 10 px
+    // gutter, to the window's bottom and up to the top bar).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    // `.file-transcribe-card { margin-top: 8px }`.
+    property <length> margin: 8px;
+    // `textarea` with `rows={6}`: six 13 px lines at 1.45, its 7 px padding
+    // above and below and its border.
+    property <length> result-height: 6 * Theme.text-body * Theme.line-height + 14px + 2 * Theme.hairline;
+
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.margin + card.preferred-height + root.below;
+        card := Card {
+            x: root.left;
+            y: root.above + root.margin;
+            width: root.width;
+            height: self.preferred-height;
+            // No title: the heading carries "Done in" at its right, which
+            // the kit's own heading has no place for.
+            accessible-label: "Transcribe a file";
+            compact: root.compact;
+            // The card's rows are 8 px apart in both sizes; the kit's
+            // Compact takes 2 px off its `spacing`.
+            spacing: root.compact ? 10px : 8px;
+
+            // `.section-heading.compact`: the title at the left, "Done in"
+            // at the right, centered on one another (the row is the
+            // taller of the two).
+            heading := Rectangle {
+                height: TranscribeData.has-result ? max(title.height, done.height) : title.height;
+                title := SectionHeading {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    title: "Transcribe a file";
+                    icon: IconName.file-audio;
+                }
+                done := Badge {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    visible: TranscribeData.has-result;
+                    kind: BadgeKind.preserve;
+                    text: "Done in " + TranscribeData.took;
+                }
+            }
+            // The lines below are read out (`SpokenLabel`): today's are
+            // plain paragraphs a screen reader reaches.
+            SpokenLabel {
+                text: "Turn an audio or video file into text, on this computer. WAV, MP3, FLAC and OGG work as they are; other formats such as MP4, MKV and M4A need ffmpeg installed.";
+                color: Theme.p.text-muted;
+            }
+            // `.toolbar-row`: the field takes the room the button leaves.
+            HorizontalLayout {
+                spacing: 8px;
+                field := TextField {
+                    horizontal-stretch: 1;
+                    label: "Audio or video file path";
+                    placeholder: "C:\\Users\\you\\Videos\\meeting.mp4";
+                    enabled: !TranscribeData.busy;
+                    text <=> TranscribeData.path;
+                    edited(text) => {
+                        TranscribeData.edited(text);
+                    }
+                    accepted => {
+                        TranscribeData.start();
+                    }
+                }
+                Button {
+                    kind: ButtonKind.primary;
+                    icon: IconName.play;
+                    icon-size: 15px;
+                    text: TranscribeData.busy ? "Transcribing..." : "Transcribe";
+                    enabled: TranscribeData.can-start;
+                    clicked => {
+                        TranscribeData.start();
+                    }
+                }
+            }
+            if TranscribeData.busy: SpokenLabel {
+                text: "Transcribing. Large files can take a while.";
+                color: Theme.p.text-muted;
+            }
+            // `.inline-error`, with its own 8 px under it beside the gap.
+            if TranscribeData.error != "": VerticalLayout {
+                padding-bottom: 8px;
+                InlineNotice {
+                    kind: NoticeKind.error;
+                    text: TranscribeData.error;
+                }
+            }
+            if TranscribeData.has-result: Editor {
+                height: root.result-height;
+                label: "File transcription result";
+                read-only: true;
+                text: TranscribeData.result;
+            }
+            // `.button-row`.
+            if TranscribeData.has-result: HorizontalLayout {
+                spacing: 7px;
+                alignment: start;
+                Button {
+                    kind: ButtonKind.secondary;
+                    icon: IconName.copy;
+                    icon-size: 15px;
+                    text: TranscribeData.copied ? "Copied" : "Copy";
+                    clicked => {
+                        TranscribeData.copy();
+                    }
+                }
+                Button {
+                    kind: ButtonKind.secondary;
+                    icon: IconName.download;
+                    icon-size: 15px;
+                    text: TranscribeData.saving ? "Saving..." : "Save as .txt next to the file";
+                    enabled: !TranscribeData.saving;
+                    clicked => {
+                        TranscribeData.save();
+                    }
+                }
+            }
+            if TranscribeData.has-result && TranscribeData.saved-path != "": SpokenLabel {
+                text: "Saved to " + TranscribeData.saved-path;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+}
