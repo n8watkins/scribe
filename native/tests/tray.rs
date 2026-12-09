@@ -11,7 +11,7 @@ use scribe_native::{
     engine,
     host::{NativeHost, NoWindow},
     state::ShellState,
-    tray_menu::{TrayAction, perform},
+    tray_menu::{TrayAction, follow_windows_switch, perform},
 };
 
 fn host_in(root: &Path) -> Arc<NativeHost> {
@@ -92,6 +92,17 @@ fn generals_switch_and_the_tray_write_launch_at_startup_one_way() {
     let from_general = general.set(Switch::LaunchAtStartup, true).unwrap_err();
     assert_eq!(from_general.code, from_tray.code);
     assert_eq!(from_general.message, from_tray.message);
+    assert!(!general.settings().unwrap().launch_at_startup);
+
+    // The re-read of Windows' Startup apps switch (tray hover, window focus)
+    // starts nothing without an engine, and on Windows reads the entry only
+    // in the installed copy; here, off Windows, it starts nothing at all.
+    assert!(follow_windows_switch(None).is_none());
+    let reading = follow_windows_switch(Some(core.clone()));
+    #[cfg(windows)]
+    reading.expect("a thread checks and reads").join().unwrap();
+    #[cfg(not(windows))]
+    assert!(reading.is_none());
     assert!(!general.settings().unwrap().launch_at_startup);
     core.shutdown();
 }

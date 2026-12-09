@@ -155,6 +155,36 @@ fn set_launch_at_startup(core: Core, wanted: bool) -> Option<std::thread::JoinHa
     }
 }
 
+/// Copies Windows' Startup apps switch into "Launch at startup" (and so the
+/// tray's tick and General's switch), as the Tauri tray does before its menu
+/// opens and its window does when it comes to the front
+/// (`settings_store::sync_launch_at_startup`, which never writes the entry).
+/// Only in the installed copy on Windows (`host::may_keep_sign_in`): any
+/// other copy never reads the entry (outside Windows, or with no engine yet,
+/// it returns `None` without starting anything). The check and the read run
+/// on a thread of their own, returned so a test can wait for it.
+pub fn follow_windows_switch(core: Option<Core>) -> Option<std::thread::JoinHandle<()>> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let core = core?;
+    std::thread::Builder::new()
+        .name("launch-at-startup".into())
+        .spawn(move || {
+            // A registry read of the install folders, so not on the UI thread.
+            if !crate::host::may_keep_sign_in(core.host().flavor()) {
+                return;
+            }
+            if let Err(error) = settings_store::sync_launch_at_startup(&core) {
+                log::warn!(
+                    "Could not follow Windows' Startup apps switch. {}",
+                    error.message
+                );
+            }
+        })
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

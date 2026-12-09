@@ -19,7 +19,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::host::NativeHost;
 use crate::state::View;
-use crate::tray_menu::{Entry, MENU, TrayAction, perform, tooltip_text};
+use crate::tray_menu::{Entry, MENU, TrayAction, follow_windows_switch, perform, tooltip_text};
 
 /// The app's own icon, the one the Tauri tray shows (its window icon).
 const ICON_PNG: &[u8] = include_bytes!("../../app/src-tauri/icons/32x32.png");
@@ -114,6 +114,20 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
         } = &event
         {
             log::debug!("Tray icon: {button:?} button {button_state:?}");
+        }
+        // Before the menu opens (on hover, and on the right button going
+        // down; the menu opens when it comes up), refresh the "Launch at
+        // startup" tick from Windows' Startup apps switch, as the Tauri tray.
+        if matches!(
+            event,
+            TrayIconEvent::Enter { .. }
+                | TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Down,
+                    ..
+                }
+        ) {
+            follow_windows_switch(click_host.cell().get());
         }
         if let TrayIconEvent::Click {
             button: MouseButton::Left,

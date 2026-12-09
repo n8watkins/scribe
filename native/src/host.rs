@@ -206,6 +206,14 @@ impl NativeHost {
     }
 }
 
+/// Whether this copy may read and write the sign-in entry at all: on
+/// Windows only, and only when this exe is the installed copy of `flavor`.
+/// The one rule behind [`sign_in_for_this_copy`] and the re-reads of
+/// Windows' Startup apps switch (`tray_menu::follow_windows_switch`).
+pub fn may_keep_sign_in(flavor: Flavor) -> bool {
+    cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor)
+}
+
 /// The sign-in entry this copy may keep: on Windows, when this exe is the
 /// installed copy of its flavor (an installer recorded its folder, the rule
 /// `autostart::reconcile_at_launch` writes by), the real `Run` value named
@@ -215,7 +223,7 @@ impl NativeHost {
 /// never points the installed Scribe's entry at itself.
 pub fn sign_in_for_this_copy(flavor: Flavor) -> SignInEntry {
     #[cfg(windows)]
-    if scribe_core::autostart::is_installed_copy(flavor) {
+    if may_keep_sign_in(flavor) {
         let entry = Entry::for_this_app(
             flavor.product_name(),
             &[scribe_core::autostart::SIGN_IN_FLAG],
@@ -444,16 +452,21 @@ mod tests {
         let tauri = r"C:\Users\A User\AppData\Local\Scribe\Scribe.exe --minimized";
         keys.put_command("Scribe", tauri);
         let exe = r"C:\Program Files\Scribe\scribe-native.exe";
-        let host = host().with_sign_in(SignInEntry::new(
-            Entry::new(
-                Flavor::Stable.product_name(),
-                exe,
-                &[scribe_core::autostart::SIGN_IN_FLAG],
-            ),
-            keys.clone(),
-        ));
+        let host = host().with_sign_in(
+            SignInEntry::new(
+                Entry::new(
+                    Flavor::Stable.product_name(),
+                    exe,
+                    &[scribe_core::autostart::SIGN_IN_FLAG],
+                ),
+                keys.clone(),
+            )
+            // The Tauri exe is still there (an invented path).
+            .with_program_check(|path| path.ends_with(r"\Scribe\Scribe.exe")),
+        );
         assert!(host.sign_in_allowed());
-        // Another program's entry is not this copy's, and "off" leaves it.
+        // Another existing program's entry is not this copy's, and "off"
+        // leaves it.
         assert_eq!(host.launch_at_login(), Ok(false));
         assert_eq!(host.set_launch_at_login(false), Ok(()));
         assert_eq!(

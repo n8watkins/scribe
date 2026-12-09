@@ -230,10 +230,11 @@ impl RunKeys for MemoryRunKeys {
 /// turning it on over the Tauri app's entry replaces that entry and never
 /// adds a second one.
 ///
-/// It never removes a value that starts another program: turning it off
-/// removes the value only when it starts this executable (with any
-/// arguments, quoted or not, any case), and leaves another copy's entry,
-/// or one pointing at a program that is gone, where it is.
+/// It never removes a value that starts another program that exists:
+/// turning it off removes the value when it starts this executable (with
+/// any arguments, quoted or not, any case) or a program that no longer
+/// exists (as the Tauri app does, `scribe_core::autostart::entry_for_toggle`),
+/// and leaves another existing copy's entry where it is.
 ///
 /// A refused entry ([`SignInEntry::refused`]) reads as off and refuses to
 /// write or remove anything, with the reason; the native shell uses one
@@ -242,10 +243,15 @@ pub struct SignInEntry {
     state: SignIn,
 }
 
+/// Whether a program path names a file; [`SignInEntry::with_program_check`]
+/// replaces it in tests, where the paths are invented.
+type ProgramExists = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 enum SignIn {
     Allowed {
         entry: Entry,
         keys: Box<dyn RunKeys>,
+        program_exists: ProgramExists,
     },
     Refused(String),
 }
@@ -257,8 +263,21 @@ impl SignInEntry {
             state: SignIn::Allowed {
                 entry,
                 keys: Box::new(keys),
+                program_exists: Box::new(|path| std::path::Path::new(path).is_file()),
             },
         }
+    }
+
+    /// The same entry, deciding whether another entry's program still
+    /// exists with `exists` instead of the file system (for tests).
+    pub fn with_program_check(
+        mut self,
+        exists: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        if let SignIn::Allowed { program_exists, .. } = &mut self.state {
+            *program_exists = Box::new(exists);
+        }
+        self
     }
 
     /// An entry that is never read, written or removed, and says why.
@@ -278,7 +297,7 @@ impl SignInEntry {
     /// Another program's value under the same name is not this copy's, so
     /// it reads as off. A refused entry reads as off.
     pub fn is_enabled(&self) -> io::Result<bool> {
-        let SignIn::Allowed { entry, keys } = &self.state else {
+        let SignIn::Allowed { entry, keys, .. } = &self.state else {
             return Ok(false);
         };
         let Some(command) = keys.command(&entry.name)? else {
@@ -292,24 +311,31 @@ impl SignInEntry {
     /// Writes the entry for this copy, replacing whatever value had its name.
     pub fn enable(&self) -> io::Result<()> {
         match &self.state {
-            SignIn::Allowed { entry, keys } => enable_with(keys.as_ref(), entry),
+            SignIn::Allowed { entry, keys, .. } => enable_with(keys.as_ref(), entry),
             SignIn::Refused(reason) => Err(io::Error::other(reason.clone())),
         }
     }
 
-    /// Removes the entry when it starts this executable; a value that starts
-    /// another program is left alone (that is not an error). There being no
-    /// value is not an error either.
+    /// Removes the entry when it starts this executable or a program that no
+    /// longer exists; a value that starts another existing program is left
+    /// alone (that is not an error). There being no value is not an error
+    /// either.
     pub fn disable(&self) -> io::Result<()> {
-        let (entry, keys) = match &self.state {
-            SignIn::Allowed { entry, keys } => (entry, keys),
+        let (entry, keys, program_exists) = match &self.state {
+            SignIn::Allowed {
+                entry,
+                keys,
+                program_exists,
+            } => (entry, keys, program_exists),
             SignIn::Refused(reason) => return Err(io::Error::other(reason.clone())),
         };
         let Some(command) = keys.command(&entry.name)? else {
             return Ok(());
         };
-        let registration = classify(Some(&command), None, &entry.exe, |_| true);
-        if starts_this_copy(registration.kind) {
+        let registration = classify(Some(&command), None, &entry.exe, |path| {
+            program_exists(path)
+        });
+        if starts_this_copy(registration.kind) || registration.kind == Kind::Broken {
             keys.remove_command(&entry.name)
         } else {
             log::info!(
@@ -1062,8 +1088,11 @@ mod tests {
     /// A native exe somewhere else, with spaces.
     const NATIVE_EXE: &str = r"C:\Program Files\Scribe Native\scribe-native.exe";
 
+    /// The entry on the fake registry, where both invented exes exist and
+    /// nothing else does.
     fn native(name: &str, exe: &str, keys: &MemoryRunKeys) -> SignInEntry {
         SignInEntry::new(Entry::new(name, exe, &["--minimized"]), keys.clone())
+            .with_program_check(|path| path == TAURI_EXE || path == NATIVE_EXE)
     }
 
     #[test]
@@ -1151,6 +1180,42 @@ mod tests {
                 "Scribe".to_string(),
                 format!("\"{NATIVE_EXE}\" --minimized")
             )])
+        );
+    }
+
+    /// As the Tauri app: turning it off removes a value of this product's
+    /// name whose program no longer exists (quoted or not, with or without
+    /// the flag), and still never one that starts another existing program.
+    #[test]
+    fn an_entry_whose_program_is_gone_is_removed_when_turned_off() {
+        let gone = r"C:\Users\A User\AppData\Local\Scribe\app.exe";
+        for left in [
+            format!("{gone} "),
+            format!("{gone} --minimized"),
+            format!("\"{gone}\" --minimized"),
+        ] {
+            let keys = MemoryRunKeys::with_startup_list();
+            keys.put_command("Scribe", &left);
+            let entry = native("Scribe", NATIVE_EXE, &keys);
+            // Not this copy's, so it reads as off.
+            assert!(!entry.is_enabled().unwrap(), "{left}");
+            entry.disable().unwrap();
+            assert!(keys.commands().is_empty(), "{left}");
+        }
+
+        // The same value with its program there is another copy's: kept.
+        let keys = MemoryRunKeys::with_startup_list();
+        let other = format!("\"{gone}\" --minimized");
+        keys.put_command("Scribe", &other);
+        let entry = SignInEntry::new(
+            Entry::new("Scribe", NATIVE_EXE, &["--minimized"]),
+            keys.clone(),
+        )
+        .with_program_check(move |path| path == gone);
+        entry.disable().unwrap();
+        assert_eq!(
+            keys.commands(),
+            BTreeMap::from([("Scribe".to_string(), other)])
         );
     }
 
