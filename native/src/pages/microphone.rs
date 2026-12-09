@@ -31,10 +31,12 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
 use scribe_core::app_state::AppStatus;
+use scribe_core::error::CommandError;
 use scribe_core::events::CoreEvent;
 
 use crate::pages::history::player::ClipPlayer;
@@ -53,15 +55,36 @@ enum Queue {
     Devices,
 }
 
+/// The answer a page job gets when the engine call behind it panicked.
+const STOPPED: &str = "Something went wrong. Try again.";
+
+/// Runs the engine call `call`, turning a panic into a refusal the page
+/// shows like any other, so a test clip, a save or a list read never stays
+/// half done. The log names the call only: a panic's own words can name a
+/// device.
+fn contained<R>(what: &str, call: impl FnOnce() -> Result<R, CommandError>) -> Result<R, CommandError> {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(answer) => answer,
+        Err(_) => {
+            log::error!("The Microphone page's {what} stopped unexpectedly");
+            Err(CommandError::new("unexpected_panic", STOPPED))
+        }
+    }
+}
+
 /// A thread named `name` that runs what is sent to it, in order; it ends
-/// when the sender goes (the controller dropped, its jobs done).
+/// when the sender goes (the controller dropped, its jobs done). A job that
+/// panics is logged and the next one still runs.
 fn queue(name: &str) -> mpsc::Sender<Job> {
     let (send, receive) = mpsc::channel::<Job>();
+    let label = name.to_string();
     let spawned = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
             for job in receive {
-                job();
+                if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                    log::error!("A Microphone page job on {label} stopped unexpectedly");
+                }
             }
         });
     if let Err(error) = spawned {
@@ -221,15 +244,28 @@ impl MicrophoneController {
 
     /// Runs `job` on a thread of its own (a test clip recording or
     /// starting to play); it keeps the page's state alive until it ends.
-    fn side(&self, name: &str, job: impl FnOnce(&MicrophoneController) + Send + 'static) {
+    /// Should `job` panic past its contained engine calls, `recover` puts
+    /// the page back (Record test or Play test usable again).
+    fn side(
+        &self,
+        name: &str,
+        job: impl FnOnce(&MicrophoneController) + Send + 'static,
+        recover: impl FnOnce(&mut MicrophoneModel) + Send + 'static,
+    ) {
         let this = self.clone();
         let side = self.inner.side.clone();
         *lock(&side.0) += 1;
         let ended = side.clone();
+        let label = name.to_string();
         let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                job(&this);
+                if catch_unwind(AssertUnwindSafe(|| job(&this))).is_err() {
+                    log::error!("The Microphone page's {label} stopped unexpectedly");
+                    if catch_unwind(AssertUnwindSafe(|| this.change(recover))).is_err() {
+                        log::error!("The Microphone page's {label} could not put the page back");
+                    }
+                }
                 *lock(&ended.0) -= 1;
                 ended.1.notify_all();
             });
@@ -292,7 +328,9 @@ impl MicrophoneController {
 
     /// Refresh on the error line: the stored settings again.
     pub fn refresh(&self) {
-        self.run(Queue::Settings, |this| match this.inner.engine.settings() {
+        self.run(Queue::Settings, |this| match contained("settings read", || {
+            this.inner.engine.settings()
+        }) {
             Ok(settings) => this.change(|m| m.follow(settings)),
             Err(error) => {
                 log::warn!(
@@ -316,7 +354,7 @@ impl MicrophoneController {
             m.mics_loading = true;
             m.mics_error = None;
         });
-        let answer = self.inner.engine.microphones();
+        let answer = contained("device list", || self.inner.engine.microphones());
         self.change(|m| {
             match answer {
                 Ok(list) => m.mics = list,
@@ -343,7 +381,7 @@ impl MicrophoneController {
         self.send(
             Queue::Settings,
             Box::new(move || {
-                let answer = engine.save(&save.change);
+                let answer = contained("save", || engine.save(&save.change));
                 if let Err(error) = &answer {
                     log::warn!("Could not change {} ({})", save.change.key(), error.code);
                 }
@@ -360,12 +398,12 @@ impl MicrophoneController {
         self.save(save);
     }
 
-    /// The user chose option `index` of the microphone drop-down.
-    pub fn choose(&self, index: usize) {
-        let Some(id) = self.model().option_id(index) else {
-            return;
-        };
-        self.set(Change::Mic(id));
+    /// The user chose a row of the microphone drop-down: the id the row was
+    /// drawn with ([`MicrophoneModel::option_ids`], "" for the default
+    /// device), as today's `select` saves its option's value. Not its place
+    /// in the list now: the devices may have been read again since.
+    pub fn choose(&self, id: &str) {
+        self.set(Change::Mic((!id.is_empty()).then(|| id.to_string())));
     }
 
     /// A millisecond field's text as typed: digits only.
@@ -398,14 +436,16 @@ impl MicrophoneController {
         if !start {
             return;
         }
-        self.side("microphone-test", |this| {
-            let answer = this.inner.engine.record_test(TEST_CLIP_MS);
+        self.side(
+            "microphone-test",
+            |this| {
+            let answer = contained("test clip", || this.inner.engine.record_test(TEST_CLIP_MS));
             match answer {
                 Ok(()) => {
                     this.change(|m| m.has_clip = true);
                     // In order on this thread, as today's awaits them.
                     this.list_now();
-                    if let Ok(settings) = this.inner.engine.settings() {
+                    if let Ok(settings) = contained("settings read", || this.inner.engine.settings()) {
                         this.change(|m| m.follow(settings));
                     }
                 }
@@ -418,7 +458,9 @@ impl MicrophoneController {
                 }
             }
             this.change(|m| m.testing = false);
-        });
+            },
+            |m| m.testing = false,
+        );
     }
 
     /// Play test: the last test clip, through the shell's clip player.
@@ -434,27 +476,46 @@ impl MicrophoneController {
         if !start {
             return;
         }
-        self.side("microphone-play", |this| {
-            let played = this.inner.engine.test_clip().map_err(|e| error_text(&e));
-            let played = played.and_then(|wav| {
-                let weak = this.downgrade();
-                this.inner.player.play(
-                    wav,
-                    Box::new(move || {
-                        if let Some(page) = weak.upgrade() {
-                            page.change(|m| m.playing = false);
-                        }
-                    }),
-                )
-            });
-            if let Err(message) = played {
-                log::warn!("The test clip did not play: {message}");
-                this.change(|m| {
-                    m.clip_error = Some(message);
-                    m.playing = false;
-                });
-            }
-        });
+        self.side(
+            "microphone-play",
+            |this| {
+                let played = match contained("test clip read", || this.inner.engine.test_clip()) {
+                    Err(error) => {
+                        // The code only: a message can name a device.
+                        log::warn!("The test clip could not be read ({})", error.code);
+                        Err(error_text(&error))
+                    }
+                    Ok(wav) => {
+                        let weak = this.downgrade();
+                        let started = contained("clip player", || {
+                            this.inner
+                                .player
+                                .play(
+                                    wav,
+                                    Box::new(move || {
+                                        if let Some(page) = weak.upgrade() {
+                                            page.change(|m| m.playing = false);
+                                        }
+                                    }),
+                                )
+                                .map_err(|message| CommandError::new("clip_not_played", message))
+                        });
+                        started.map_err(|error| {
+                            // Not the player's words: they can name a device.
+                            log::warn!("The test clip did not play ({})", error.code);
+                            error.message
+                        })
+                    }
+                };
+                if let Err(message) = played {
+                    this.change(|m| {
+                        m.clip_error = Some(message);
+                        m.playing = false;
+                    });
+                }
+            },
+            |m| m.playing = false,
+        );
     }
 
     /// One frame of the waveform: the bars' scales, and whether they still

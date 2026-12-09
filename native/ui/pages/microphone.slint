@@ -42,8 +42,12 @@ export global MicrophoneData {
     // The waveform's 15 bars (their `scaleY`) and the meter (0 to 1).
     in property <[float]> bars: [0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14];
     in property <float> level: 0.04;
-    // The microphone drop-down.
+    // The microphone drop-down, and the device id of each row as drawn ("" for
+    // the default device): a click saves the row it landed on, as today's
+    // `select` whose values are the ids, even when the list was read again
+    // in between.
     in property <[string]> options;
+    in property <[string]> option-ids;
     in-out property <int> current;
     in property <string> record-label;
     in property <bool> record-enabled;
@@ -74,7 +78,7 @@ export global MicrophoneData {
     // "Advanced timing" is open.
     in-out property <bool> advanced;
     callback flipped(MicSwitch, bool);
-    callback chosen(int);
+    callback chosen(string);
     callback record();
     callback play();
     // Refresh on the page's error line (the settings) and on the Input
@@ -259,7 +263,7 @@ component InputCard inherits Card {
             font-weight: 760;
             enabled: !MicrophoneData.saving;
             selected(index) => {
-                MicrophoneData.chosen(index);
+                MicrophoneData.chosen(MicrophoneData.option-ids[index]);
             }
         }
     }

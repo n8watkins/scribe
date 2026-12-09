@@ -10,7 +10,7 @@ use scribe_core::{
 };
 
 use super::MicrophoneController;
-use super::engine::{Change, Field, Mic, MicSettings, Switch};
+use super::engine::{Change, Field, Mic, MicSettings, MicrophoneEngine, Switch};
 use super::fixtures::{self, FixtureMicrophone, LIST_FAILURE};
 use super::model::{
     Badge, MicrophoneModel, Resolved, bounds, clean_mic_name, error_text, field_blocked,
@@ -321,7 +321,8 @@ fn the_controller_lists_saves_and_reads_the_devices_again() {
     // Choosing the headset saves it and reads the devices again.
     let reads = |e: &FixtureMicrophone| e.calls().iter().filter(|c| *c == "microphones").count();
     let before = reads(&engine);
-    page.choose(2);
+    assert_eq!(page.model().option_ids(), ["", "default", "usb"]);
+    page.choose("usb");
     page.wait_idle();
     page.wait_idle();
     assert_eq!(engine.stored().selected_mic_id.as_deref(), Some("usb"));
@@ -332,7 +333,7 @@ fn the_controller_lists_saves_and_reads_the_devices_again() {
     );
     assert_eq!(reads(&engine), before + 1);
     assert_eq!(page.model().current(), 2);
-    page.choose(0);
+    page.choose("");
     page.wait_idle();
     assert!(
         engine
@@ -438,7 +439,7 @@ fn a_hung_device_list_does_not_hold_up_a_save() {
     let (engine, page) = page();
     engine.hold_list();
     // Choosing a device reads the list again; that read hangs.
-    page.choose(2);
+    page.choose("usb");
     eventually("the device save", || {
         engine.stored().selected_mic_id.as_deref() == Some("usb")
     });
@@ -577,6 +578,117 @@ fn the_engine_events_reach_the_page() {
 }
 
 #[test]
+fn a_row_clicked_after_the_devices_changed_saves_the_device_it_showed() {
+    let (engine, page) = page();
+    // The list as drawn: the default, the Realtek device, the headset; the
+    // drop-down keeps each row's id.
+    let drawn = page.model().option_ids()[2].clone();
+    // The devices are read again in another order before the click lands
+    // on the third row: the headset's row as drawn, the Realtek device's
+    // place now.
+    let mut swapped = fixtures::devices();
+    swapped.reverse();
+    engine.set_devices(swapped);
+    page.load_microphones();
+    page.wait_idle();
+    assert_eq!(page.model().option_ids()[2], "default");
+    page.choose(&drawn);
+    page.wait_idle();
+    assert_eq!(engine.stored().selected_mic_id.as_deref(), Some("usb"));
+}
+
+/// An engine whose every call panics once (`armed`), then answers as the
+/// fixture does.
+struct Panicky {
+    fixture: FixtureMicrophone,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl Panicky {
+    fn trip(&self) {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            panic!("an engine call panicked (on purpose)");
+        }
+    }
+    fn arm(&self) {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl MicrophoneEngine for Panicky {
+    fn settings(&self) -> Result<MicSettings, CommandError> {
+        self.trip();
+        self.fixture.settings()
+    }
+    fn save(&self, change: &Change) -> Result<MicSettings, CommandError> {
+        self.trip();
+        self.fixture.save(change)
+    }
+    fn microphones(&self) -> Result<Vec<Mic>, CommandError> {
+        self.trip();
+        self.fixture.microphones()
+    }
+    fn record_test(&self, ms: u64) -> Result<(), CommandError> {
+        self.trip();
+        self.fixture.record_test(ms)
+    }
+    fn test_clip(&self) -> Result<Vec<u8>, CommandError> {
+        self.trip();
+        self.fixture.test_clip()
+    }
+}
+
+#[test]
+fn a_panic_in_the_engine_leaves_the_page_usable() {
+    let fixture = FixtureMicrophone::new(None);
+    fixture.set_record_ms(5);
+    let player = fixture.player();
+    let engine = Arc::new(Panicky {
+        fixture,
+        armed: Default::default(),
+    });
+    let page = MicrophoneController::new(engine.clone(), player);
+    page.start();
+    page.wait_idle();
+
+    // A save that panics: the switch goes back with an error line, the
+    // page is not left saving, and the next save is made.
+    engine.arm();
+    page.set(Change::Switch(Switch::SilenceTrim, false));
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.saving, "not left saving");
+    assert!(model.settings.silence_trim, "the switch went back");
+    assert!(model.error.is_some(), "the error line says so");
+    page.set(Change::Switch(Switch::Live, false));
+    page.wait_idle();
+    assert!(!engine.settings().unwrap().live, "the next save was made");
+
+    // A test clip that panics: Record test comes back.
+    engine.arm();
+    page.record();
+    page.wait_idle();
+    assert!(!page.model().testing, "not left testing");
+
+    // A device read that panics: the list says so and lists again.
+    engine.arm();
+    page.load_microphones();
+    page.wait_idle();
+    assert!(!page.model().mics_loading, "not left scanning");
+    page.load_microphones();
+    page.wait_idle();
+    assert_eq!(page.model().mics, fixtures::devices());
+
+    // A play that panics: Play test comes back.
+    page.record();
+    page.wait_idle();
+    engine.arm();
+    page.play();
+    page.wait_idle();
+    assert!(!page.model().playing, "not left playing");
+}
+
+#[test]
 fn calls_heard_at_once_on_two_threads_keep_a_line_each() {
     // The device list and a save are heard on two threads; the proof reads
     // the journal line by line (a run had "settingsmicrophones").
@@ -604,5 +716,71 @@ fn calls_heard_at_once_on_two_threads_keep_a_line_each() {
             .iter()
             .all(|line| *line == "microphones" || *line == "set selectedMicId=usb"),
         "a line ran into another"
+    );
+}
+
+/// Every line logged by the page's own threads (named `microphone…`), for
+/// the test below; installed once for the whole test binary.
+fn page_log() -> &'static std::sync::Mutex<Vec<String>> {
+    struct Keep(&'static std::sync::Mutex<Vec<String>>);
+    impl log::Log for Keep {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            let on_page = std::thread::current()
+                .name()
+                .is_some_and(|n| n.starts_with("microphone"));
+            if on_page {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+    static LINES: std::sync::OnceLock<&'static std::sync::Mutex<Vec<String>>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let lines: &'static std::sync::Mutex<Vec<String>> =
+            Box::leak(Box::new(std::sync::Mutex::new(Vec::new())));
+        if log::set_boxed_logger(Box::new(Keep(lines))).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+        lines
+    })
+}
+
+/// A player that refuses every clip with words that name a device.
+struct Refusing;
+
+const DEVICE_WORDS: &str = "Speakers (Private Brand X200) is busy";
+
+impl crate::pages::history::player::ClipPlayer for Refusing {
+    fn play(&self, _wav: Vec<u8>, _finished: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        Err(DEVICE_WORDS.into())
+    }
+    fn stop(&self) {}
+}
+
+#[test]
+fn a_clip_the_player_refuses_is_logged_by_code_only() {
+    let log = page_log();
+    let engine = Arc::new(FixtureMicrophone::new(None));
+    engine.set_record_ms(5);
+    let page = MicrophoneController::new(engine, Arc::new(Refusing));
+    page.start();
+    page.record();
+    page.wait_idle();
+    page.play();
+    page.wait_idle();
+    // The page shows the player's words, as today's shows the error.
+    assert_eq!(page.model().clip_error.as_deref(), Some(DEVICE_WORDS));
+    let lines = log.lock().unwrap().clone();
+    assert!(
+        lines.iter().any(|l| l.contains("did not play")),
+        "the refusal is logged: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.contains("Private Brand")),
+        "a logged line names the device: {lines:?}"
     );
 }

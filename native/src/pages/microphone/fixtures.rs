@@ -278,6 +278,12 @@ impl FixtureMicrophone {
         true
     }
 
+    /// The devices the next list gives (a device plugged in, pulled or
+    /// listed in another order).
+    pub fn set_devices(&self, devices: Vec<Mic>) {
+        *lock(&self.devices) = Ok(devices);
+    }
+
     pub fn set_settings(&self, settings: MicSettings) {
         *lock(&self.settings) = settings;
     }

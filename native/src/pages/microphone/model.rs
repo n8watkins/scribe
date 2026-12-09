@@ -560,12 +560,13 @@ impl MicrophoneModel {
         }
     }
 
-    /// The device of option `index` (none for the default).
-    pub fn option_id(&self, index: usize) -> Option<Option<String>> {
-        match index {
-            0 => Some(None),
-            i => self.mics.get(i - 1).map(|m| Some(m.id.clone())),
-        }
+    /// The device id of each option, beside [`Self::options`]: "" for the
+    /// default device (today's `<option value="">`). The drop-down keeps
+    /// them with the rows it drew, so a click saves the row's own device.
+    pub fn option_ids(&self) -> Vec<String> {
+        std::iter::once(String::new())
+            .chain(self.mics.iter().map(|m| m.id.clone()))
+            .collect()
     }
 
     pub fn can_record(&self) -> bool {

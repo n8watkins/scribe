@@ -50,6 +50,7 @@ pub fn show(ui: &ScribeWindow, model: &MicrophoneModel) {
     data.set_list_error(model.mics_error.as_deref().unwrap_or_default().into());
     data.set_level(model.meter());
     data.set_options(strings(model.options()));
+    data.set_option_ids(strings(model.option_ids()));
     data.set_current(model.current() as i32);
     data.set_record_label(
         if model.testing {
@@ -195,9 +196,9 @@ pub fn bind(ui: &ScribeWindow, controller: &MicrophoneController) {
         }
     });
     let w = controller.downgrade();
-    data.on_chosen(move |index| {
+    data.on_chosen(move |id| {
         if let Some(c) = w.upgrade() {
-            c.choose(index.max(0) as usize);
+            c.choose(&id);
         }
     });
     let w = controller.downgrade();
