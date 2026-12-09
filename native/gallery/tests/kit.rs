@@ -6,7 +6,8 @@
 //! element tree. Each test runs on its own thread, so each has its own
 //! Slint platform.
 
-use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementRoot};
+use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -475,4 +476,91 @@ fn tabs_focus_follows_each_arrow() {
         );
     }
     assert_eq!(ui.get_before_clicks() + ui.get_after_clicks(), 0);
+}
+
+/// A description that wraps to several lines, as Models' "Keep the speech
+/// model loaded".
+const KEEP_LOADED: &str = "Keeps the speech model in memory between dictations, so each one starts at once. It uses more memory while Scribe runs.";
+
+/// Whether walking every element of the tree (not the search by name)
+/// meets a button named `label`. (One item can be met more than once, at
+/// each level of the components it is the root of.)
+fn walk_finds_button(ui: &KitProbe, label: &str) -> bool {
+    ui.root_element()
+        .visit_descendants(|e| {
+            if e.accessible_role() == Some(AccessibleRole::Button)
+                && e.accessible_label().as_deref() == Some(label)
+            {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// A row whose description wraps to several lines: its link is in the
+/// element tree, by name and by walking every element, and Tab reaches it.
+#[test]
+fn setting_row_multi_line_link_is_in_the_tree() {
+    let (ui, window) = kit_probe();
+    set_flow(&ui, KEEP_LOADED, &split(KEEP_LOADED), "More", LINK_NAME, 0);
+    ui.set_row_shown(true);
+    ui.set_flow_width(300.0);
+    settle();
+    // The bare paragraph beside the row has the same text at the same width.
+    let lines = ui.get_flow_height() / ui.get_flow_line();
+    assert!(
+        lines >= 2.9,
+        "the description takes three lines or more: {lines}"
+    );
+    assert!(
+        link_button(&ui, LINK_NAME).is_some(),
+        "the multi-line row's link by its name"
+    );
+    assert!(
+        walk_finds_button(&ui, LINK_NAME),
+        "the multi-line row's link, walking every element"
+    );
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    assert_eq!(
+        ui.get_row_more_clicks(),
+        1,
+        "Tab reaches the multi-line row's link and Enter opens it"
+    );
+}
+
+/// The same on Slint's testing backend with its stand-in font metrics, the
+/// platform the shell's page tests (`native/tests`) run on.
+#[test]
+fn setting_row_multi_line_link_is_in_the_tree_on_the_testing_backend() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = KitProbe::new().unwrap();
+    ui.show().unwrap();
+    let words: Vec<SharedString> = split(KEEP_LOADED)
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    ui.set_flow_text(KEEP_LOADED.into());
+    ui.set_flow_words(ModelRc::new(VecModel::from(words)));
+    ui.set_flow_link("More".into());
+    ui.set_flow_link_label(LINK_NAME.into());
+    ui.set_row_shown(true);
+    for width in [600.0, 400.0, 300.0, 200.0] {
+        ui.set_flow_width(width);
+        slint::platform::update_timers_and_animations();
+        println!(
+            "{width} px: {} lines",
+            ui.get_flow_height() / ui.get_flow_line()
+        );
+        assert!(
+            walk_finds_button(&ui, LINK_NAME),
+            "the row's link at {width} px, walking every element"
+        );
+        assert!(
+            link_button(&ui, LINK_NAME).is_some(),
+            "the row's link by its name at {width} px"
+        );
+    }
 }
