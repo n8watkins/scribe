@@ -12,6 +12,7 @@ pub mod dictation_page;
 pub mod general;
 pub mod history;
 pub mod hotkeys;
+pub mod settings_sync;
 pub mod words;
 pub mod your_data;
 

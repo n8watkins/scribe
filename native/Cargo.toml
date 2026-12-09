@@ -136,6 +136,9 @@ global-hotkey = "0.8"
 png = "0.18.1"
 # The window test runs on Slint's headless platform.
 i-slint-backend-testing = "=1.19.1"
+# A test makes the engine's database refuse a step (tests/settings_events.rs);
+# the engine's version.
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

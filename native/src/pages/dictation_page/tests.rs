@@ -1,15 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use crate::pages::settings_sync::pause::{Pause, stopped};
 use scribe_core::{
     error::CommandError,
     events::CoreEvent,
     settings::{AppSettings, OutputMode, PasteMethod, PillDisplayMode},
 };
 
-use super::DictationController;
 use super::engine::{After, Change, DictationSettings, Method, PILL_STYLES};
 use super::fixtures::{FixtureDictation, SCENES, scene};
 use super::model::{DictationModel, after_description, format_hotkey, method_description};
+use super::{DictationController, WeakDictation};
 
 /// An engine whose settings read waits until the test lets it go, so a
 /// save can be queued behind it.
@@ -295,4 +296,123 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
         page.model().after_description(),
         "Your words go on the clipboard for you to paste. Ctrl + Shift + F7 also pastes the last one."
     );
+}
+
+/// An engine that stores in memory and announces every save to the page,
+/// as the real engine does (in the order of the saves), and can stop once
+/// after a read or a save, with its answer made.
+#[derive(Default)]
+struct Announcing {
+    settings: Mutex<AppSettings>,
+    page: Mutex<Option<WeakDictation>>,
+    after_read: Pause,
+    after_save: Pause,
+    /// The next save is refused, storing and announcing nothing.
+    refuse_next: Mutex<bool>,
+}
+
+impl Announcing {
+    fn page() -> (Arc<Announcing>, DictationController) {
+        let engine = Arc::new(Announcing::default());
+        let page = DictationController::new(engine.clone());
+        *engine.page.lock().unwrap() = Some(page.downgrade());
+        (engine, page)
+    }
+
+    /// A save, this page's or another window's (the tray, the Hotkeys
+    /// page): stored and announced.
+    fn store(&self, patch: &serde_json::Map<String, serde_json::Value>) -> DictationSettings {
+        let mut settings = self.settings.lock().unwrap();
+        *settings = scribe_core::settings_store::merge_patch(&settings, patch).unwrap();
+        let open = self.page.lock().unwrap().as_ref().and_then(|p| p.upgrade());
+        if let Some(page) = open {
+            page.on_event(&CoreEvent::SettingsChanged(settings.clone()));
+        }
+        DictationSettings::from_settings(&settings)
+    }
+
+    /// Another window saves `key` = `value`.
+    fn other_window_saves(&self, key: &str, value: &str) {
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.into(), value.into());
+        self.store(&patch);
+    }
+
+    fn stored(&self) -> DictationSettings {
+        DictationSettings::from_settings(&self.settings.lock().unwrap())
+    }
+}
+
+impl super::engine::DictationEngine for Announcing {
+    fn settings(&self) -> Result<DictationSettings, CommandError> {
+        let read = self.stored();
+        self.after_read.here();
+        Ok(read)
+    }
+    fn save(
+        &self,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<DictationSettings, CommandError> {
+        if std::mem::take(&mut *self.refuse_next.lock().unwrap()) {
+            return Err(CommandError::new("db", "The settings could not be saved."));
+        }
+        let answer = self.store(patch);
+        self.after_save.here();
+        Ok(answer)
+    }
+}
+
+/// The page's read (it opened, or Refresh) made before the tray saves
+/// Output mode must not put the old mode back when it lands after.
+#[test]
+fn a_late_read_does_not_undo_another_windows_change() {
+    let (engine, page) = Announcing::page();
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    engine.other_window_saves("outputMode", "copy_clipboard");
+    assert_eq!(page.model().after(), After::Copy, "the event is shown");
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().after(), After::Copy, "the older read lost");
+}
+
+/// A change saved here while another window saves Paste method: this
+/// save's answer was made before, so the other window's change is shown.
+#[test]
+fn a_saves_older_answer_does_not_undo_another_windows_change() {
+    let (engine, page) = Announcing::page();
+    page.start();
+    page.wait_idle();
+    let (stop, go) = engine.after_save.arm();
+    page.change(Change::ShowPill(false));
+    stopped(&stop);
+    engine.other_window_saves("pasteMethod", "direct_insert");
+    go.send(()).unwrap();
+    page.wait_idle();
+    assert!(!page.model().saving);
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().method(), Method::Type);
+    assert!(!page.model().settings.show_pill);
+}
+
+/// A change made before the page's first read lands drops that read; when
+/// the save is refused and no event came, the page reads again rather than
+/// keep showing the defaults.
+#[test]
+fn a_refused_save_reads_again_when_it_dropped_the_first_read() {
+    let (engine, page) = Announcing::page();
+    engine.settings.lock().unwrap().output_mode = OutputMode::SaveOnly;
+    let (stop, go) = engine.after_read.arm();
+    page.start();
+    stopped(&stop);
+    *engine.refuse_next.lock().unwrap() = true;
+    page.change(Change::ShowPill(false));
+    go.send(()).unwrap();
+    page.wait_idle();
+    page.wait_idle();
+    assert!(page.model().error.is_some());
+    assert_eq!(page.model().settings, engine.stored());
+    assert_eq!(page.model().after(), After::Save);
 }
