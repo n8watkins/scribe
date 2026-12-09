@@ -94,8 +94,14 @@ export component Tabs {
     callback changed-to(int);
     accessible-role: tab-list;
     property <int> count: root.tabs.length;
+    // The tab the arrow keys just opened, which takes the keyboard focus
+    // (as `Segmented` does); -1 for none. Without it the focus stayed on
+    // the old tab, no longer a Tab stop: its ring showed on a closed tab,
+    // Enter reopened it, and Tab stopped on the open one next.
+    property <int> focus-next: -1;
     function step(by: int) {
         root.current = Math.mod(root.current + by + root.count, root.count);
+        root.focus-next = root.current;
         root.changed-to(root.current);
     }
 
@@ -121,6 +127,13 @@ export component Tabs {
         alignment: start;
         for tab[i] in root.tabs: tb := Rectangle {
             property <bool> on: i == root.current;
+            property <bool> takes-focus: root.focus-next == i && self.on;
+            changed takes-focus => {
+                if self.takes-focus {
+                    root.focus-next = -1;
+                    press.focus-now();
+                }
+            }
             height: 28px;
             width: row.preferred-width;
             accessible-role: AccessibleRole.tab;
@@ -132,6 +145,7 @@ export component Tabs {
                 height: 100%;
                 tab-stop: tb.on;
                 clicked => {
+                    root.focus-next = -1;
                     root.current = i;
                     root.changed-to(i);
                 }
