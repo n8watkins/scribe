@@ -218,6 +218,10 @@ pub struct FixtureMicrophone {
     record_ms: Mutex<u64>,
     /// How long reading the settings takes (tests: a save queued behind it).
     read_ms: Mutex<u64>,
+    /// While set, listing the devices does not answer (a hung driver;
+    /// `release_list` ends it).
+    list_hold: Mutex<bool>,
+    list_held: Condvar,
     has_clip: Mutex<bool>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
@@ -235,6 +239,8 @@ impl FixtureMicrophone {
             held: Condvar::new(),
             record_ms: Mutex::new(u64::MAX),
             read_ms: Mutex::new(0),
+            list_hold: Mutex::new(false),
+            list_held: Condvar::new(),
             has_clip: Mutex::new(false),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -305,6 +311,16 @@ impl FixtureMicrophone {
         *lock(&self.read_ms) = ms;
     }
 
+    /// Listing the devices hangs until [`Self::release_list`].
+    pub fn hold_list(&self) {
+        *lock(&self.list_hold) = true;
+    }
+
+    pub fn release_list(&self) {
+        *lock(&self.list_hold) = false;
+        self.list_held.notify_all();
+    }
+
     pub fn calls(&self) -> Vec<String> {
         lock(&self.calls).clone()
     }
@@ -337,6 +353,14 @@ impl MicrophoneEngine for FixtureMicrophone {
 
     fn microphones(&self) -> Result<Vec<Mic>, CommandError> {
         self.record("microphones".into())?;
+        let mut hold = lock(&self.list_hold);
+        while *hold {
+            hold = self
+                .list_held
+                .wait(hold)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(hold);
         lock(&self.devices)
             .clone()
             .map_err(|message| CommandError::new("microphone_unavailable_list", message))

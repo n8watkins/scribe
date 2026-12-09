@@ -920,7 +920,12 @@ impl Inner {
     }
 
     fn drop_microphone(&self) {
-        self.microphone.borrow_mut().take();
+        // A test clip still recording keeps the old controller alive: it
+        // must draw nothing on the page opened next.
+        let controller = self.microphone.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.detach();
+        }
         pages::microphone::show::unbind();
         *self
             .microphone_events

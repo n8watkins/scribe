@@ -136,15 +136,16 @@ function Run-Proofs {
     # test is off, so the stops back are Record test, then the drop-down.
     Click-El (Control $h "Silence trim"); [void](Heard "set silenceTrimEnabled=false")
     Click-El (Control $h "Silence trim"); [void](Heard "set silenceTrimEnabled=true"); Mouse-Away
-    Press "Tab" @("Shift"); Press "Tab" @("Shift"); $f = Focused
+    Press "Tab" @("Shift"); Press "Tab" @("Shift")
+    $f = try { Wait-Until "the drop-down focused" { $x = Focused; if ($x.name -eq "Microphone") { $x } } 5 } catch { Focused }
     $reads = Count-Calls "microphones"
     Press "Down"; $one = Heard "set selectedMicId=default"
     Press "Down"; $two = Heard "set selectedMicId=usb"
     $reread = try { [void](Wait-Until "the devices read again" { (Count-Calls "microphones") -ge $reads + 2 } 10); $true } catch { $false }
     $shows = try { [void](Wait-Until "the headset's name" { Has-Text $h $HEADSET } 10); $true } catch { $false }
     Press "Up"; Press "Up"; $three = Heard "set selectedMicId=null"
-    Start-Sleep -Milliseconds 500
-    Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone, and the devices are read again" (Verdict ($f.name -eq "Microphone" -and $one -and $two -and $reread -and $shows -and $three -and (Value (Find-El $h "Microphone" "ComboBox")) -eq $DEFAULT_NAME)) "Shift+Tab twice from the first switch reached $(Short $f); Down saved the Realtek device: $one, Down the headset: $two; the devices read again: $reread; the line says the headset: $shows; Up twice saved the default (null): $three"
+    $shown = try { [void](Wait-Until "the drop-down back on the default" { (Value (Find-El $h "Microphone" "ComboBox")) -eq $DEFAULT_NAME } 10); $true } catch { $false }
+    Check "H" "choose-keys" "The arrow keys on the drop-down choose a microphone, and the devices are read again" (Verdict ($f.name -eq "Microphone" -and $one -and $two -and $reread -and $shows -and $three -and $shown)) "Shift+Tab twice from the first switch reached $(Short $f); Down saved the Realtek device: $one, Down the headset: $two; the devices read again: $reread; the line says the headset: $shows; Up twice saved the default (null): $three, shown: $shown"
   }
 
   Try-Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it" {
@@ -220,10 +221,14 @@ function Run-Proofs {
     Click-El (Btn $h "Refresh"); Mouse-Away
     [void](Wait-Until "Ready" { Has-Text $h "Ready" } 10)
     Request "microphone-record-fail microphone_muted Your microphone is muted in Windows."
+    $records = Count-Calls "record 1600"
     Click-El (Btn $h "Record test"); Mouse-Away
-    Start-Sleep -Seconds 1
-    $quiet = -not (Has-Text $h "Your microphone is muted in Windows.") -and (Has-Text $h "Ready")
-    Check "H" "record-fails" "A refused test says why, unless the engine already announced an off microphone" (Verdict ($said -and $attention -and $quiet)) "a failed recording said '$words': $said (Needs attention: $attention); a muted one said nothing more: $quiet"
+    # Asserted only once the test has ended (the fixture records 1.6 s):
+    # the engine heard it and "Record test" is back.
+    $heardIt = Heard "record 1600" ($records + 1)
+    $ended = try { [void](Wait-Until "Record test back after the muted test" { Enabled (Btn $h "Record test") } 10); $true } catch { $false }
+    $quiet = $heardIt -and $ended -and -not (Has-Text $h "Your microphone is muted in Windows.") -and (Has-Text $h "Ready")
+    Check "H" "record-fails" "A refused test says why, unless the engine already announced an off microphone" (Verdict ($said -and $attention -and $quiet)) "a failed recording said '$words': $said (Needs attention: $attention); the muted test ran ($heardIt) and ended ($ended), then said nothing more: $quiet"
   }
 
   Try-Check "H" "level" "The engine's level moves the meter, and it rests when the recording ends" {
@@ -231,10 +236,10 @@ function Run-Proofs {
     $meter = Find-El $h "Microphone level" "ProgressBar"
     $rest = Value $meter
     Request "microphone-level 0.6"
-    $up = Value (Find-El $h "Microphone level" "ProgressBar")
+    $up = try { Wait-Until "the meter up" { $v = Value (Find-El $h "Microphone level" "ProgressBar"); if ($v -and $v -ne $rest) { $v } } 5 } catch { Value (Find-El $h "Microphone level" "ProgressBar") }
     Shot-Client $h "level" | ForEach-Object { $_.Dispose() }
     Request "microphone-rest"
-    $down = Value (Find-El $h "Microphone level" "ProgressBar")
+    $down = try { Wait-Until "the meter at rest" { $v = Value (Find-El $h "Microphone level" "ProgressBar"); if ($v -eq $rest) { $v } } 5 } catch { Value (Find-El $h "Microphone level" "ProgressBar") }
     Check "H" "level" "The engine's level moves the meter, and it rests when the recording ends" (Verdict ($meter -and $up -ne $rest -and $down -eq $rest)) "at rest '$rest', at 0.6 '$up', after the recording '$down' (UI Automation's value of the meter)"
   }
 
@@ -280,10 +285,11 @@ function Run-Proofs {
     $count = @(& $mores).Count
     # The fields check left the focus on the link after Shortest
     # recording's field (Tab from it): Enter opens that one.
-    $f = Focused; Press "Enter"; Start-Sleep -Milliseconds 400
-    $afterKey = @(& $mores)
-    Click-El (Btn $h "More about Split on pause"); Mouse-Away; Start-Sleep -Milliseconds 400
-    $afterClick = @(& $mores)
+    $f = Focused; Press "Enter"
+    $afterKey = try { Wait-Until "one link gone" { $m = @(& $mores); if ($m.Count -lt $count) { , $m } } 5 } catch { @(& $mores) }
+    Click-El (Btn $h "More about Split on pause"); Mouse-Away
+    $afterClick = try { Wait-Until "a second link gone" { $m = @(& $mores); if ($m.Count -lt $afterKey.Count) { , $m } } 5 } catch { @(& $mores) }
+    $afterKey = @($afterKey); $afterClick = @($afterClick)
     # Slint passes no accessible description to UI Automation (HelpText is
     # empty, as the update button's in Stage 5), so the words themselves
     # are seen in the picture and each link's going is checked here.
@@ -356,13 +362,22 @@ function Run-Proofs {
     $m5 = Sample "window closed, 5 s after"
     foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5)) { [void]$report.memory.Add($m) }
     $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m2.windowExists
-    Check "M" "memory" "Memory: never opened, Microphone open, after a test, after leaving it, after closing" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
+    # Judged: the never-opened shell at most 2.6 MB, the window there while
+    # the page is open and gone after closing. The sizes in between are
+    # report-only (no budget is set for an open page yet).
+    Check "M" "memory" "Memory: never opened, Microphone open, after a test, after leaving it, after closing" (Verdict $ok) ("judged: never opened at most 2.6 MB, the window gone after closing; report-only: the rest. " + (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; "))
     Stop-Shell
   }
 }
 
 # ---- the look ------------------------------------------------------------------
 $LOOK_SCENES = @("default", "advanced", "blocked", "fallback", "error", "testing")
+# How many of Box-Pairs' 28 boxes each scene compares, at the look's window
+# size per scale (native-proofs.yml): the default scene builds no Advanced
+# rows (8 parts, 3 rows, 3 switches); the advanced scene all but what lies
+# below the window's bottom (Hard stop's row and field at 100 and 125%, and
+# Silence stops' too at 150%'s 960 x 660). Any other count fails the check.
+$BOXES_EXPECTED = @{ "default 100" = 14; "default 125" = 14; "default 150" = 14; "advanced 100" = 26; "advanced 125" = 26; "advanced 150" = 24 }
 # The levels of the testing scene (tests/microphone_pictures.rs `LEVELS`),
 # as the engine's level (RMS / 0.07).
 $LEVELS = @(0.010, 0.022, 0.035, 0.050, 0.065, 0.040, 0.028, 0.055, 0.070, 0.045, 0.030, 0.060, 0.048, 0.025, 0.043)
@@ -468,17 +483,17 @@ function Run-Look {
         if ($NativeGeometry -and (Test-Path $ngFile)) {
           $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
           $exact = Box-Pairs $g $ng
-          $eb = [ordered]@{}; $eworst = 0.0; $ewhere = ""; $emissing = @()
+          $eb = [ordered]@{}; $eworst = 0.0; $ewhere = ""; $emissing = @(); $excused = @()
           foreach ($k in $exact.Keys) {
             $nb2 = $exact[$k][0]; $t = $exact[$k][1]
             # A row below the window's bottom: Slint leaves what a scroll
             # area hides out of the tree the boxes are read from.
-            if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { continue }
+            if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { $excused += "${k}: below the window's bottom (today's ends at $([math]::Round($t[1] + $t[3], 1)) of $Height)"; continue }
             # Rows inside today's closed `details` (the default scene): the
             # native page does not build them, and Chromium keeps a box for
             # them under the summary.
-            if (-not $nb2 -and $t -and ($t[2] -eq 0 -or $t[3] -eq 0)) { continue }
-            if (-not $nb2 -and $t -and $scene -eq "default" -and $g.summary -and $t[1] -ge ($g.summary[1] + $g.summary[3] - 0.5)) { continue }
+            if (-not $nb2 -and $t -and ($t[2] -eq 0 -or $t[3] -eq 0)) { $excused += "${k}: today's box has no size (inside the closed Advanced timing)"; continue }
+            if (-not $nb2 -and $t -and $scene -eq "default" -and $g.summary -and $t[1] -ge ($g.summary[1] + $g.summary[3] - 0.5)) { $excused += "${k}: under the closed Advanced timing (not built natively)"; continue }
             if (-not $nb2 -or -not $t) { $emissing += $k; continue }
             $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
             $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
@@ -493,7 +508,8 @@ function Run-Look {
             foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhere = $k } }
             $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
           }
-          $boxReports[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; unmeasured = $emissing; parts = $eb }
+          $want = $BOXES_EXPECTED["$scene $pct"]
+          $boxReports[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; compared = $eb.Count; expected = $want; of = $exact.Count; excused = $excused; unmeasured = $emissing; parts = $eb }
         }
       }
       $nb.Dispose()
@@ -506,13 +522,16 @@ function Run-Look {
   $report.look["boxes$pct"] = $boxReports
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "microphone-look-$pct" "The Microphone page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 12)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  # The verdict is that all 12 pictures exist; the pixel shares are
+  # report-only (glyph rasterizing differs everywhere text is; the boxes
+  # below are what is judged).
+  Check "L" "microphone-look-$pct" "The Microphone page beside today's, at $pct% (all 12 pictures; pixel shares report-only)" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 12)) "share of pixels more than 24 of 255 apart in a channel, per region (report-only): $said"
   $ok = $boxReports.Count -eq 2
   $boxSaid = @()
   foreach ($scene in $boxReports.Keys) {
     $b = $boxReports[$scene]
-    if ($b.unmeasured.Count -or $b.worstDevicePx -gt 1.05) { $ok = $false }
-    $boxSaid += "$scene worst $($b.worstDevicePx) device px ($($b.worstBox)); " + ((@($b.parts.Keys) | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join "; ") + $(if ($b.unmeasured.Count) { "; not measured: " + ($b.unmeasured -join ", ") } else { "" })
+    if ($b.unmeasured.Count -or $b.worstDevicePx -gt 1.05 -or $b.compared -ne $b.expected) { $ok = $false }
+    $boxSaid += "$scene $($b.compared) of $($b.of) boxes compared (expected $($b.expected)), worst $($b.worstDevicePx) device px ($($b.worstBox)); " + ((@($b.parts.Keys) | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join "; ") + $(if ($b.excused.Count) { "; excused: " + ($b.excused -join ", ") } else { "" }) + $(if ($b.unmeasured.Count) { "; not measured: " + ($b.unmeasured -join ", ") } else { "" })
   }
   Check "L" "microphone-boxes-$pct" "Every measured box of the page within one device pixel of today's, at $pct%" (Verdict $ok) "$(if ($boxSaid.Count) { $boxSaid -join ' | ' } else { 'no boxes measured' })"
   Stop-Shell

@@ -152,7 +152,7 @@ Built in one pass (2026-12-08) without the Windows proof or the comparison with 
 
 Every behavior of today's Microphone page (`MicrophonePage` in `views/pages.tsx`, `MicrophoneView` in `views/Audio.tsx`, `Waveform` in `components/transcript.tsx`, `MsInput` and `Toggle` in `components/primitives.tsx`, `SettingRow` and `BlockedNote` in `components/layout.tsx`, the save in `updateSettings` of `App.tsx`, `App.css`), and what the native page does.
 Built in one pass (2026-12-08).
-"Proof" names where it is checked: `H`, `K`, `M` are the Windows proof's groups (`native/scripts/microphone.ps1`), "headless" is `native/tests/microphone.rs`, "unit" is `native/src/pages/microphone/tests.rs`, "pictures" is `native/tests/microphone_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux), "Chromium" is `native/gallery/web/microphone-compare.mjs` (today's page in headless Chromium beside the golden pictures, every box within 0.26 px), "look" is `microphone.ps1 -Look`.
+"Proof" names where it is checked: `H`, `K`, `M` are the Windows proof's groups (`native/scripts/microphone.ps1`), "headless" is `native/tests/microphone.rs`, "unit" is `native/src/pages/microphone/tests.rs`, "pictures" is `native/tests/microphone_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux), "Chromium" is `native/gallery/web/microphone-compare.mjs` (today's page in headless Chromium beside the golden pictures, every box within 0.26 px), "look" is `microphone.ps1 -Look`.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
@@ -172,13 +172,14 @@ Built in one pass (2026-12-08).
 | Choosing saves `selectedMicId` (null for the default), reads the devices again, and waits while a save runs | Done | H choose-mouse, H choose-keys, headless, unit |
 | A device the engine marks unavailable is a disabled option | Not built: the engine never lists one (`is_available` is always true), and the kit's list has no disabled option | |
 | The open list | Different (approved): the kit's own list, not Chromium's | H choose-mouse |
-| Choosing in the open list with the mouse, or with the arrow keys and Enter inside it | Not working yet on Windows: a click on an option of the kit's open list does not reach it (the shell's log has no save after the click), and the open list does not take the keyboard; the kit's `DropDown` fix in pull request #234 (the Dictation page) makes the list take the focus and the clicks. The closed drop-down's arrow keys choose, which is how the keyboard proof chooses | H choose-mouse (fails until #234), H choose-keys |
+| Choosing in the open list with the mouse, or with the arrow keys and Enter inside it | Done with the kit's `DropDown` fix from pull request #234 (the Dictation page), which this page takes from main: before it, a click on an option saved nothing and the open list did not take the keyboard. The closed drop-down's arrow keys choose too | H choose-mouse, headless (a click on an option saves it), H choose-keys |
 | Record test: a 1.6 s clip, "Testing..." while it records, off while testing, while the devices are read or after an error | Done | H record-play, headless, unit, pictures (`testing`) |
 | Record test also waits while the top bar's Start or Stop runs (`recordingBusy`) | Different: the native top bar has no busy state, so Record test does not wait on it; the engine refuses a test during a recording and the error line says so | not checked |
 | After a test, the devices and the settings are read again | Done | unit |
 | An off microphone (muted, blocked, missing, silent, lost) adds nothing: the engine already gave its cue and notification | Done | H record-fails, headless, unit |
 | Play test: the last clip, "Playing..." until it ends, off until a test was recorded on this visit of the page | Different: the clip plays through the shell's clip player on cpal, the engine's sound library (owner decision, "Clip playback" in `docs/NATIVE-PHASE3.md`), not the web view's audio element; not heard on a runner, whose player is the fixture's | H record-play, headless, unit |
-| A clip that cannot be played says why under the buttons | Done | not checked |
+| A clip that cannot be read or started says why under the buttons | Done | not checked |
+| A clip the player cannot decode | Different: the native player decodes before it starts, so the page says why under the buttons; today's audio element fails later, in `audio.onerror`, which only puts Play test back and says nothing | not checked |
 | Leaving the page while a clip plays lets it finish | Done (the page does not stop the player) | not checked |
 | Silence trim, Auto-stop on silence, Live transcription: a flip shows at once and saves only that setting; every setting waits while a save runs | Done | H switches, headless, unit |
 | A refused save puts the setting back and shows the error line with Refresh until the next save | Done; the line is on the page above the cards, where today's sits under the top bar for every page (as General) | H save-error, headless, unit |
@@ -191,6 +192,8 @@ Built in one pass (2026-12-08).
 | "More" is named "More about <setting>" for a screen reader | Done (the kit's `SettingRow` takes `more-label`) | H more, K tab-order, headless |
 | A save the page shows is made even when the page closes before the engine answers | Done | unit |
 | A test clip recording does not hold up a save | Done (the test records on a thread of its own) | unit |
+| Reading the devices does not hold up a save (`loadMicrophones` is a call of its own) | Done (the list is read on a thread of its own) | unit |
+| A test clip that ends after the page closed changes nothing on the page opened next | Done (the closed page's controller is detached) | headless, unit |
 | A change made elsewhere (another window, the tray) moves the controls | Done (the engine's `SettingsChanged`) | headless, unit |
 | Each setting found by the settings search (Ctrl+K) | Opens Microphone and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order | Built: the drop-down, Record test, Play test, the three switches, Advanced timing, then each row's field, "More" and switch | K tab-order |

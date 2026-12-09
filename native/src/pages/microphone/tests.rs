@@ -182,13 +182,17 @@ fn the_meter_and_the_waveform_follow_the_level_and_rest_after() {
     assert_eq!(model.level, 62);
     assert!((model.meter() - 0.62).abs() < 1e-6);
     let mut scales = model.bars.tick();
+    assert!(!model.bars.settled(), "the bars rise over several frames");
     for _ in 0..10 {
         scales = model.bars.tick();
     }
     // The newest level enters on the right, tapered by the envelope.
     assert!(scales[14] > 0.14, "{scales:?}");
-    assert!(!model.bars.settled());
     model.rest();
+    assert!(
+        !model.bars.settled(),
+        "the bars ease back over several frames"
+    );
     assert_eq!(model.level, 0);
     for _ in 0..200 {
         model.bars.tick();
@@ -427,6 +431,97 @@ fn saves_queued_when_the_page_closes_are_still_made() {
             .calls()
             .contains(&"set silenceTrimEnabled=false".to_string())
     );
+}
+
+#[test]
+fn a_hung_device_list_does_not_hold_up_a_save() {
+    let (engine, page) = page();
+    engine.hold_list();
+    // Choosing a device reads the list again; that read hangs.
+    page.choose(2);
+    eventually("the device save", || {
+        engine.stored().selected_mic_id.as_deref() == Some("usb")
+    });
+    eventually("the list read", || {
+        engine
+            .calls()
+            .iter()
+            .filter(|c| *c == "microphones")
+            .count()
+            >= 2
+    });
+    assert!(page.model().mics_loading, "the list read still hangs");
+    // A switch saves while the list still hangs.
+    page.set(Change::Switch(Switch::SilenceTrim, false));
+    eventually("the switch save", || !engine.stored().silence_trim);
+    assert!(!page.model().saving);
+    engine.release_list();
+    page.wait_idle();
+    assert!(!page.model().mics_loading);
+}
+
+#[test]
+fn the_waveform_comes_to_rest_after_a_test_clip() {
+    // A test clip's levels arrive, then stop, with no dictation state
+    // change: the frames still end, the bars held at the last levels.
+    let mut model = MicrophoneModel::default();
+    for _ in 0..40 {
+        model.set_level(0.5, 0.05);
+    }
+    let mut frames = 0;
+    while !model.bars.settled() {
+        model.bars.tick();
+        frames += 1;
+        assert!(frames < 600, "the bars never came to rest");
+    }
+    assert!(model.bars.scales()[14] > 0.2, "held at the last levels");
+}
+
+#[test]
+fn a_closed_page_draws_nothing() {
+    let (engine, page) = page();
+    let drawn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = drawn.clone();
+    page.on_change(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    engine.hold();
+    page.record();
+    let before = drawn.load(std::sync::atomic::Ordering::SeqCst);
+    page.detach();
+    engine.release();
+    page.wait_idle();
+    assert!(page.model().has_clip, "the test still ended");
+    assert_eq!(
+        drawn.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "nothing drawn after the page closed"
+    );
+}
+
+#[test]
+fn a_level_changes_only_the_meter() {
+    let (_engine, page) = page();
+    let drawn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let leveled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (d, l) = (drawn.clone(), leveled.clone());
+    page.on_change(move || {
+        d.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    page.on_level(move || {
+        l.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    for _ in 0..25 {
+        page.on_event(&CoreEvent::AudioLevel(AudioLevelEvent {
+            session_id: "s".into(),
+            level: 0.5,
+            peak: 0.6,
+            rms: 0.04,
+        }));
+    }
+    assert_eq!(drawn.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(leveled.load(std::sync::atomic::Ordering::SeqCst), 25);
+    assert_eq!(page.meter(), 0.5);
 }
 
 #[test]

@@ -363,6 +363,53 @@ fn the_microphone_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(count(&engine, "settings"), reads + 1);
 
+    // ---- a test clip that ends after the page closed draws nothing on the
+    // page opened next ----
+    ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0));
+    pump(&main);
+    engine.set_record_ms(5);
+    engine.hold();
+    button(&ui, "Record test").invoke_accessible_default_action();
+    pump_ui();
+    assert!(with_role(&ui, "Testing...", AccessibleRole::Button).is_some());
+    let old = main.microphone().expect("the open page");
+    main.navigate(Page::Home);
+    pump_ui();
+    main.navigate(Page::Microphone);
+    pump_ui();
+    engine.release();
+    old.wait_idle();
+    assert!(old.model().has_clip, "the old page's test ended");
+    drop(old);
+    pump(&main);
+    assert_eq!(
+        button(&ui, "Play test").accessible_enabled(),
+        Some(false),
+        "the new page has no clip of its own"
+    );
+    assert!(with_role(&ui, "Record test", AccessibleRole::Button).is_some());
+
+    // ---- the microphone by mouse: a click on an option of the open list
+    // saves it ----
+    let saves = count(&engine, "set selectedMicId=usb");
+    click(&with_role(&ui, "Microphone", AccessibleRole::Combobox).expect("the drop-down"));
+    pump(&main);
+    let option = with_role(
+        &ui,
+        "Headset Microphone (HyperX Cloud II)",
+        AccessibleRole::ListItem,
+    )
+    .expect("the headset in the open list");
+    click(&option);
+    pump(&main);
+    assert_eq!(
+        count(&engine, "set selectedMicId=usb"),
+        saves + 1,
+        "a click on the headset saves it: {:?}",
+        engine.calls()
+    );
+    assert!(says(&ui, "Headset Microphone (HyperX Cloud II)"));
+
     // ---- the page's state goes with the page ----
     let _ = Switch::ALL;
     main.navigate(Page::Home);

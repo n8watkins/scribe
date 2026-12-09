@@ -273,8 +273,7 @@ impl Bars {
     /// One animation frame; returns the scales, rounded as `toFixed(3)`.
     pub fn tick(&mut self) -> [f32; BAR_COUNT] {
         for i in 0..BAR_COUNT {
-            let target = BAR_MIN_SCALE
-                + self.history.get(i).copied().unwrap_or(0.0) * self.env[i] * (1.0 - BAR_MIN_SCALE);
+            let target = self.target(i);
             let current = self.display[i];
             let rate = if target > current {
                 BAR_ATTACK
@@ -290,13 +289,17 @@ impl Bars {
         self.display.map(|v| (v * 1000.0).round() / 1000.0)
     }
 
-    /// Nothing moves any more: every bar drawn at its resting height.
+    /// Where bar `i` eases to: its level in the history, shaped.
+    fn target(&self, i: usize) -> f32 {
+        BAR_MIN_SCALE
+            + self.history.get(i).copied().unwrap_or(0.0) * self.env[i] * (1.0 - BAR_MIN_SCALE)
+    }
+
+    /// Nothing moves any more: every bar within half a drawn step
+    /// (`toFixed(3)`) of where it eases to, whether at rest or held at the
+    /// last levels (a test clip ends with no dictation state change).
     pub fn settled(&self) -> bool {
-        self.history.iter().all(|v| *v == 0.0)
-            && self
-                .scales()
-                .iter()
-                .all(|v| (*v - BAR_MIN_SCALE).abs() < 0.0005)
+        (0..BAR_COUNT).all(|i| (self.display[i] - self.target(i)).abs() < 0.0005)
     }
 
     /// Drawn at rest from the start (what the first frames reach).

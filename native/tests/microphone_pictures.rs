@@ -1,6 +1,6 @@
 //! The golden pictures of the Microphone page (Stage 4): the whole main
 //! window on Microphone in each state the proofs picture beside today's
-//! (`scripts/microphone.ps1 -Look`), in Midnight and Pewter, drawn headless
+//! (`scripts/microphone.ps1 -Look`), in Midnight and Daylight, drawn headless
 //! by Slint's software renderer in the bundled Inter, on the fixture engine,
 //! against `native/tests/microphone-goldens/<scene>-<theme>.png`. The same
 //! pattern and tolerance as History's (`tests/history_pictures.rs`): a pixel
@@ -188,9 +188,9 @@ fn settle(
     if scene != "testing" {
         page.wait_idle();
     } else {
-        // The record job holds the engine thread; what it changed first is
-        // in the model already.
-        std::thread::sleep(Duration::from_millis(100));
+        // The held test clip records on a thread of its own (and set
+        // "Testing..." before it started); the reads are waited for.
+        page.wait_jobs();
     }
     show::show(ui, &page.model());
     let mut scales = page.tick().0;

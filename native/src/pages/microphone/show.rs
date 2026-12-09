@@ -144,7 +144,8 @@ fn animate(ui: &ScribeWindow, controller: &MicrophoneController) {
     FRAMES.with(|frames| *frames.borrow_mut() = Some(timer));
 }
 
-/// Stops the waveform's frames (the page closed).
+/// Stops the waveform's frames (the page closed). The window detaches the
+/// controller too ([`MicrophoneController::detach`]).
 pub fn unbind() {
     FRAMES.with(|frames| frames.borrow_mut().take());
 }
@@ -161,6 +162,16 @@ pub fn bind(ui: &ScribeWindow, controller: &MicrophoneController) {
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
             if let Some(controller) = weak.upgrade() {
                 show(&ui, &controller.model());
+            }
+        });
+    });
+    let weak_ui = ui.as_weak();
+    let weak = controller.downgrade();
+    controller.on_level(move || {
+        let weak = weak.clone();
+        let _ = weak_ui.upgrade_in_event_loop(move |ui| {
+            if let Some(controller) = weak.upgrade() {
+                ui.global::<MicrophoneData>().set_level(controller.meter());
             }
         });
     });

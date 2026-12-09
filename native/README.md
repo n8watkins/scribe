@@ -342,10 +342,10 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 - Cause: the fixture update engine records an install and never moves on, so the button stays busy, disabled and out of the Tab order for the rest of that shell's run.
 - Fix: press the one-way action last in each check, and run the next check in a fresh shell (`general.ps1:238` to `:258`, 529c13c).
 
-**19. Read what a change shows only after waiting for it (Microphone, not solved).**
-- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094).
-- Cause: not found; waiting up to 10 seconds with `Wait-Until` (`microphone.ps1:157`, 87e908c) did not make it pass.
-- Fix: always `Wait-Until` on the shown text after an action, never one read; this case is still open on #233.
+**19. A count of calls without a "before" passes on an earlier check's call (Microphone).**
+- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094), then `saved selectedMicId=usb: False` once the count was fixed (run 48209043104).
+- Cause: the "saved" half counted any `set selectedMicId=usb` in the journal, and the keyboard check before had made one; the click itself saved nothing, because the kit `DropDown`'s open list has an unfocused `FocusScope` over its rows that swallows the press (fixed in #234).
+- Fix: count only the calls made after the action (`$before = Count-Calls ...`, then `Heard $call ($before + 1)`, `microphone.ps1:155`), and when the save is missing, look for the product fault before changing the check.
 
 **20. The native fixture's data must be today's capture's (Appearance).**
 - Symptom: the custom scene differed in about 18% of its pixels (run 48166445718).
