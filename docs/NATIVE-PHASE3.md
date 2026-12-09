@@ -728,7 +728,7 @@ What the comparisons found and this pull request fixed: the list's rows centered
 
 Pull request #223.
 Stage 3's three slots (`native/ui/frame/slots.slint`) now hold Stage 5's components, fed by the real engine (`CoreUpdates`, started in `main.rs` through `MainWindow::start_updates`): the "What's new" line beside the page's name, an "Update v…" button first in the top bar (opens General; today's `title` is its accessible description), and the full-window screen over everything.
-The screen keeps the keyboard: it takes the focus from the page when it appears and again when its phase changes, Tab and Shift+Tab stay on its one stop (Continue on a failure, the notes box while it scrolls), Escape does nothing, and Ctrl+K does not reach the search; when it goes, the window takes the focus back.
+The screen keeps the keyboard: it takes the focus from the page when it appears and again when its phase changes, Tab and Shift+Tab stay on its one stop (Continue on a failure, the notes box while it scrolls; since "Rich release notes", they walk the links in the notes too), Escape does nothing, and Ctrl+K does not reach the search; when it goes, the window takes the focus back.
 The failure screen no longer focuses Continue by itself: today's does not, and one Tab reaches it.
 The window coming to the front asks the engine for a check, as today's `focus` event does.
 The update screens are now in `shell.slint`'s compile unit (`build.rs`), so the frame and the proof window share one set of generated types.
@@ -797,13 +797,14 @@ The release notes in the Updates card (General and on its own) and on the full-w
 - `update_view::parse_inline` reads a line's marks exactly as today's `parseInline` pattern does (first match from the left, no nesting, https links only, anything else stays as written).
 - `update_view::words` splits the line into words at the places the browser may break a line: Unicode line breaking (UAX 14, the `unicode-linebreak` crate Slint already builds with) on the line's text with white space collapsed and each link as one object character, as Chromium treats an inline button.
   So a line breaks after a space, after a hyphen before a letter and around a link, and never between a mark and the punctuation glued to it.
+  The white space it collapses is CSS's own (space, tab, line breaks): a no-break space (U+00A0), a narrow one (U+202F) and a figure space (U+2007) stay in the text and keep the words around them together, as in the browser ("10 MB" with a no-break space never breaks).
 - `ui/update/flow.slint` lays the words out in a `FlexboxLayout`, one item per word, a space's width apart; each word's runs are drawn with their own style (bold at 600 in the text color, code as today's chip in the monospace font with its accent border, links as underlined buttons).
   A word's box leaves out the space after it, so a space at the end of a line takes no room, as in the browser, while a bold or code space keeps its own width.
   The flexbox rounds every box to a whole pixel, which moved words by up to half a pixel and wrapped some lines early; it lays the words out 8 times larger than they are drawn, so the rounding is a sixteenth of a pixel.
   A line's height is its lines counted, each 1.5 lines tall as today's.
 - `StyledText` was not used: Slint 1.19's has no line height (today's notes are 1.5 lines apart) and no keyboard focus for its links.
-- Links: a button named by its text, its address the description (today's `title`), opened in the default browser through the same command as the release page (`UpdateScreens::open_note_link`; only an address on Scribe's GitHub, and a refusal is only logged, as today's says nothing).
-  Tab reaches each link after the notes box (in reading order), Enter and Space open it, and a focused link is scrolled into the box's view.
+- Links: a button named by its text, its address the description (today's `title`), opened in the default browser through the same command as the release page (`UpdateScreens::open_note_link`; only a page of Scribe's repository on GitHub, `scribe_desktop::open::release_link`, which both shells' release page command runs, and a refusal is only logged, as today's says nothing).
+  Tab reaches each link after the notes box (in reading order), in the Updates card and on the full-window screen, Enter and Space open it, and a focused link is scrolled into the box's view.
   The `NoteLinks` global carries the press to the shell, so the General page needed no change.
 - The notes box's border is `Theme.hairline` now (it was 1 logical px).
 - Today's: a `code` piece in the notes was drawn as a block on its own line, a full-width box, because the global `code` rule in `App.css` sets `display: block`; `release-notes.css` now keeps it in the line (`display: inline`), as the notes' own rule meant (a 1 x 5 px padded chip), and both shells show it so (the Tauri change landed on its own in pull request #230).
@@ -829,17 +830,39 @@ Pictures at each scale: `docs/native-release-notes/` (the rich notes at 100 and 
 ### Differences left
 
 - **A word wider than a whole line** (the 64-character checksum) wraps across lines as today's does, at the same places, but the words after it start on a new line; today's go on after it on its last line (`overflow-wrap: anywhere`).
-  A Slint text cannot say where its last line ends, so the flow cannot put the next word there.
+  Since the review fixes below the word is drawn one character at a time in its own style, but it is still one item of the line's flow, so the next word still cannot start on its last line.
   It needs an unbroken word of about 45 characters or more at today's width; the notes of every release so far have none.
-  Accepted difference (2026-12-08): closing it would mean per-character items for such a word, a redesign of the flow that is not worth it for notes that never have one.
+  Accepted difference (2026-12-08): closing it would mean laying out such a word's characters in the line's own flow, a redesign that is not worth it for notes that never have one.
 - **Contextual forms across words.** Inter draws an asterisk between digits wider in a line shaped as a whole ("2 * 3 * 4"); the native flow shapes each word alone, so the words after it on that line sit 1.5 to 2.6 device px to the left.
   Only that line of the paragraph fixture shows it, and only in Inter: Segoe UI, the shell's font on Windows (Regular, Semibold and Bold), has `calt` and `rclt` lookups, but none of them names the asterisk (read from the font files' GSUB tables, the same reading finds the asterisk in Inter's), so on Windows this difference does not occur.
 - A space between two words is the line's own (a regular space), also inside bold (today's: a bold space, about 0.1 px wider).
 - A code piece broken across two lines keeps its chip's trailing space at the end of the first line (today's drops it).
 - A link wider than a whole line stays one line and runs past the line's end (today's button wraps its text); no link in the notes so far is half that long.
+- A link's address is its accessible description (today's `title`); no tooltip shows it on hover.
+
+### Review fixes (2026-12-08)
+
+An independent review of pull request #228 found six problems; one pull request fixed them all.
+
+- **A link could leave the repository.** Both shells' release page command checked only that an address started with `https://github.com/n8watkins/scribe/`, so `https://github.com/n8watkins/scribe/../../other/repo` passed and the browser opened `github.com/other/repo`.
+  The rule is now one function both shells call, `scribe_desktop::open::release_link`: the address is parsed as the browser parses it (the `url` crate, WHATWG), must be https on `github.com` with no user information and no port but https's own, must not hold `%2e`, `%2f`, `%5c` or a backslash, and its resolved path must be under `/n8watkins/scribe/`; the resolved address is what opens.
+  The bare repository address is refused, as before.
+- **Tab did not reach the links on the full-window screen.** The frame's focus trap sent every Tab to the screen's one stop.
+  It now lets the window's own Tab order walk the screen's stops (the notes box while it scrolls, each link, Continue) and sends the walk round at either end through two empty focus guards around the screen; from the trap itself, Tab goes to the first stop and Shift+Tab to the last.
+  Each link has its number among the notes' links, so the screen can focus the first or the last one.
+  Notes that did not change are handed to the screens as the same Slint model: before, every state change (a download's percent) rebuilt every line, and a focused link lost the focus.
+  `tests/update_trap.rs` walks the screen in the main window over General and fails on the old trap and without the model kept.
+- **A code or bold piece longer than a line lost its style.** The long word is now laid out one character (grapheme) at a time, each drawn as a run of its own style, so a `code` checksum keeps its chip (one left edge, one right edge) and a long bold name its weight.
+  The characters are measured at 64 times their size, so the per-character rounding adds up to under a pixel a line and the plain checksum breaks where it broke before.
+  New scene `panel-notes-long` (a backticked 64-character checksum and a long bold name), in every theme.
+- **A no-break space was a break.** See "How it is built" above.
+- **A fixture link the real engine refused** (`https://github.com/n8watkins/scribe`) is now a page the rule accepts, and a unit test runs every fixture link through the real rule.
+- **The notes-boxes writer asserted nothing in CI.** `the_notes_boxes_are_written_for_the_web_comparison` is `#[ignore]` with its reason; run it with `SCRIBE_NOTES_BOXES=<folder> cargo test --test update_pictures -- --ignored the_notes_boxes`.
+- New unit tests: a link in a heading, empty and marks-only lines (`** **`, `****`, `` ` ` ``), `words` with non-ASCII text (accents, a word that grows in capitals, emoji, combining marks, CJK).
 
 ### Not checked
 
 - Windows: the notes in Segoe UI and Consolas were not measured beside today's in WebView2. The two new scenes were looked at in Segoe UI and Consolas in real windows on the runner (`scribe-update-proof`, artifact `native-proofs-update-windows`, Midnight and Daylight): bold, the code chips (one chip over "Check now"), the underlined links and the paragraph draw as in Inter, and the long-word tail shows as described above. Beside today's on Linux (`update-compare.mjs`, Inter) the paragraph has the same lines as today's, and the rich scene has one line more (the long-word tail), which fills the 180 px box so it scrolls where today's does not. Nothing was run on the owner's PC (a proof there takes focus).
+- The review fixes: the long `code` and bold words and the trap's walk were not looked at on Windows (Segoe UI, Consolas, real keys), and `notes-boxes.mjs` was not run again, so the table above is from before them (the plain checksum is now drawn one character at a time; its line breaks did not move in the golden pictures).
 - Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation: no Windows job reads a note link through UI Automation (the frame proof's trees list the window's buttons, not the notes'), and Stage 5 found a button's description empty there, so the link's address may not reach a screen reader as its description.
 - The Tauri change (`display: inline`) in the About page's release history: the same `.release-notes` rule applies there; it was checked in the Updates card only.
