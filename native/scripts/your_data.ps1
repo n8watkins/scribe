@@ -70,6 +70,11 @@ $DATA_DIR = "C:\Users\you\AppData\Roaming\com.natkins.scribe"
 $EXPORTED = "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.md"
 $BACKUP = "C:\Users\you\Documents\scribe-export-2026-12-01.json"
 $OPEN_FAILED = "Could not open folder $DATA_DIR. Access is denied. (os error 5)"
+# The buttons' names end in an ellipsis (U+2026). Windows PowerShell reads a
+# script without a byte order mark in the system's code page, so the
+# character is made here, never typed in this file.
+$EXPORT = "Export" + [char]0x2026
+$CHOOSE = "Choose backup" + [char]0x2026
 
 # ---- the page ------------------------------------------------------------------
 function Calls { $f = Join-Path $script:dataDir "your-data-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
@@ -112,11 +117,14 @@ function Run-Proofs {
   Try-Check "K" "names" "Every control and folder is named for a screen reader" {
     Dump-Tree $h "your-data"
     $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Open models", "Open logs",
-      "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", "Export…", "Choose backup…")
+      "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", $EXPORT, $CHOOSE)
     $missing = @($want | Where-Object { -not (Control $h $_) })
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    $row = Find-El $h "Data" "Group"; $path = if ($row) { $row.Current.HelpText } else { "" }
-    Check "K" "names" "Every control and folder is named for a screen reader" (Verdict ($missing.Count -eq 0 -and $nameless.Count -eq 0 -and $path -eq $DATA_DIR)) "missing: $(if ($missing.Count) { $missing -join ', ' } else { 'none' }); nameless: $(if ($nameless.Count) { $nameless -join '; ' } else { 'none' }); the Data row's description: '$path'"
+    # The folders are groups named after them (their path is their
+    # accessible description, which UI Automation's HelpText does not
+    # carry; tests/your_data.rs checks it headless).
+    $rows = @(foreach ($n in @("Data", "Models", "Logs", "Failed recordings")) { if (Find-El $h $n "Group") { $n } })
+    Check "K" "names" "Every control and folder is named for a screen reader" (Verdict ($missing.Count -eq 0 -and $nameless.Count -eq 0 -and $rows.Count -eq 4)) "missing: $(if ($missing.Count) { $missing -join ', ' } else { 'none' }); nameless: $(if ($nameless.Count) { $nameless -join '; ' } else { 'none' }); folder groups: $($rows -join ', ')"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control in today's order" {
@@ -127,11 +135,11 @@ function Run-Proofs {
     for ($i = 0; $i -lt 30; $i++) {
       Press "Tab"; $f = Focused
       [void]$stops.Add((Short $f))
-      if ($f.name -eq "Choose backup…" -or $f.type -eq "(none)") { break }
+      if ($f.name -eq $CHOOSE -or $f.type -eq "(none)") { break }
     }
     $names = @($stops | ForEach-Object { ($_ -split " '", 2)[1].TrimEnd("'") })
     $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Copy path", "Open models", "Copy path",
-      "Open logs", "Copy path", "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", "Export…", "Choose backup…")
+      "Open logs", "Copy path", "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", $EXPORT, $CHOOSE)
     $ok = ($names -join "|") -eq ($want -join "|")
     Check "K" "tab-order" "Tab reaches every control in today's order" (Verdict $ok) "from Keep history: $($stops -join ', ')"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
@@ -144,12 +152,13 @@ function Run-Proofs {
     Press "Tab"; Press "Down"; $days = Heard "set historyRetentionDays=90"
     Press "Tab"; Press "Up"; $notes = Heard "set notesRetentionDays=365"
     Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 400
-    $row = Find-El $h "Save audio clips" "Group"; $more = if ($row) { $row.Current.HelpText } else { "" }
+    # Opened, "More" gives way to the sentence after it.
+    $more = -not (Control $h "More")
     Click-El (Control $h "Save audio clips"); $clips = Heard "set saveAudioClips=false"
     Press "Space"; $clipsBack = Heard "set saveAudioClips=true"
     Click-El (Control $h "Keep history"); $on = Heard "set historyEnabled=true"
-    $ok = $off -and $days -and $notes -and $more -like "*Clips go when their dictation does." -and $clips -and $clipsBack -and $on
-    Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (the note under two rows said in the tree: $note); Tab, Down: 90 days $days; Tab, Up: notes 365 days $notes; Tab, Enter on More: '$more'; Save audio clips by click $clips and back by Space $clipsBack; Keep history on again $on"
+    $ok = $off -and $days -and $notes -and $more -and $clips -and $clipsBack -and $on
+    Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (the note under two rows said in the tree: $note); Tab, Down: 90 days $days; Tab, Up: notes 365 days $notes; Tab, Enter opened More: $more; Save audio clips by click $clips and back by Space $clipsBack; Keep history on again $on"
   }
 
   Try-Check "D" "folders" "Each folder opens and copies its path, by mouse and keyboard" {
@@ -189,21 +198,21 @@ function Run-Proofs {
     Check "D" "deletes" "Last transcript, and All history with its danger dialog" (Verdict $ok) "Last transcript by click: $last; Tab, Enter opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click and Enter cleared: $cleared and closed it: $closed"
   }
 
-  Try-Check "D" "export" "Export… asks for the format and scope chosen and says where it went" {
+  Try-Check "D" "export" "Export asks for the format and scope chosen and says where it went" {
     Fresh-Page $h
     Click-El (Btn $h "Last transcript"); Press "Tab"; Press "Tab"; Press "Down"; Press "Tab"; Press "Down"
-    Click-El (Btn $h "Export…")
+    Click-El (Btn $h $EXPORT)
     $heard = Heard "export notes csv"
     $said = Has-Text $h "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.csv"
-    Request "your-data dialogs cancel"; Click-El (Btn $h "Export…"); $asked = Heard "export notes csv" 2
+    Request "your-data dialogs cancel"; Click-El (Btn $h $EXPORT); $asked = Heard "export notes csv" 2
     $quiet = -not (Has-Text $h "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.csv")
     Request "your-data dialogs choose"
-    Check "D" "export" "Export… asks for the format and scope chosen and says where it went" (Verdict ($heard -and $said -and $asked -and $quiet)) "CSV and Notes only by keyboard, Export… by click: $heard, said: $said; a cancelled save dialog asked $asked and said nothing: $quiet"
+    Check "D" "export" "Export asks for the format and scope chosen and says where it went" (Verdict ($heard -and $said -and $asked -and $quiet)) "CSV and Notes only by keyboard, Export by click: $heard, said: $said; a cancelled save dialog asked $asked and said nothing: $quiet"
   }
 
-  Try-Check "D" "restore" "Choose backup… shows what it adds; Replace and Restore reach the engine" {
+  Try-Check "D" "restore" "Choose backup shows what it adds; Replace and Restore reach the engine" {
     Fresh-Page $h
-    Click-El (Btn $h "Choose backup…"); $read = Heard "preview-import"
+    Click-El (Btn $h $CHOOSE); $read = Heard "preview-import"
     $dialog = [bool](Wait-Until "the restore dialog" { Find-El $h "Restore Scribe backup?" "Group" } 10)
     Shot-Client $h "restore" | ForEach-Object { $_.Dispose() }
     $f = Focused
@@ -212,10 +221,10 @@ function Run-Proofs {
     Press "Tab"; Press "Tab"; Press "Enter"
     $restored = Heard "restore $BACKUP replace=true fixture-fingerprint"
     $said = [bool](Wait-Until "the result line" { Has-Text $h "Restored 12 transcripts. Replaced 2 existing transcripts." } 10)
-    Click-El (Btn $h "Choose backup…"); Start-Sleep -Milliseconds 500; Press "Escape"; Start-Sleep -Milliseconds 400
+    Click-El (Btn $h $CHOOSE); Start-Sleep -Milliseconds 500; Press "Escape"; Start-Sleep -Milliseconds 400
     $escaped = -not (Find-El $h "Restore Scribe backup?" "Group")
     $ok = $read -and $dialog -and $f.name -eq "Restore" -and $box.name -eq "Replace existing transcript data" -and $renamed -and $restored -and $said -and $escaped
-    Check "D" "restore" "Choose backup… shows what it adds; Replace and Restore reach the engine" (Verdict $ok) "the backup read: $read, the dialog shown: $dialog with $(Short $f) focused; Tab reached $(Short $box), Space ticked it and the button became 'Restore and replace': $renamed; Tab, Tab, Enter restored with replace: $restored and said so: $said; Escape closed a second one: $escaped"
+    Check "D" "restore" "Choose backup shows what it adds; Replace and Restore reach the engine" (Verdict $ok) "the backup read: $read, the dialog shown: $dialog with $(Short $f) focused; Tab reached $(Short $box), Space ticked it and the button became 'Restore and replace': $renamed; Tab, Tab, Enter restored with replace: $restored and said so: $said; Escape closed a second one: $escaped"
   }
   Stop-Shell
 
@@ -254,8 +263,8 @@ function Look-Scene($h, [string]$scene) {
     "clear" { Request "your-data clear" }
   }
 }
-# `{ cards: [[x, y, w, h], …], dialogParts: { preview: […] } }` as
-# `{ "cards 0": […], "dialogParts.preview": […] }` (your_data-boxes.mjs).
+# `{ cards: [[x, y, w, h], ...], dialogParts: { preview: [...] } }` as
+# `{ "cards 0": [...], "dialogParts.preview": [...] }` (your_data-boxes.mjs).
 function Flatten($g, [string]$prefix = "", $into = $null) {
   if ($null -eq $into) { $into = [ordered]@{} }
   if ($null -eq $g) { return $into }

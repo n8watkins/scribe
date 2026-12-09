@@ -166,7 +166,7 @@ Built in one pass (2026-12-08).
 | "More" after Save audio clips' sentence opens "Clips go when their dictation does." | Done (the kit's `FlowText`, whose second line this page found misplaced and fixed) | headless, D settings |
 | A change made elsewhere moves the settings | Done (the engine's `SettingsChanged`) | headless, unit |
 | Data, Models, Logs, Failed recordings: the name, what it holds, Open and Copy path; Models is the data folder's `models`, with its separator | Done | headless, D folders, unit |
-| The full path as the row's tooltip (`title`) | Different: the path is the row's accessible description (a screen reader says it), with no tooltip drawn, as the native window's other `title`s | headless, K names |
+| The full path as the row's tooltip (`title`) | Different: the path is the row's accessible description (a screen reader says it), with no tooltip drawn, as the native window's other `title`s | headless (UI Automation's HelpText does not carry it, so the Windows proof cannot read it) |
 | Copy path shows a check ("Path copied", accent) for 1.6 s; a copy that fails is quiet; no path yet, no copy | Done | headless, D folders |
 | A folder that cannot be opened, or a data folder that cannot be read: the card's error line with Refresh, which reloads and keeps the line until the next open or clear | Done | headless, D error, pictures (`error`) |
 | Last transcript ("Clearing..." while it runs); a failure goes to the window's error line | Done | headless, D deletes, unit |
