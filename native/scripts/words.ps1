@@ -70,12 +70,21 @@ $report = [ordered]@{
 
 # ---- the page ------------------------------------------------------------------
 function Calls { $f = Join-Path $script:dataDir "words-calls.txt"; if (Test-Path $f) { @(Get-Content $f -Encoding utf8) } else { @() } }
-function Heard([string]$call) {
-  try { [void](Wait-Until "the Words engine to hear '$call'" { @(Calls | Where-Object { $_ -eq $call }).Count -ge 1 } 10); $true } catch { $false }
+# How many commands the fixture engine has heard so far: take it before an
+# action and hand it to `Heard`. The journal only grows and earlier checks
+# wrote the same calls, so only lines after the mark prove the action, and
+# exactly one of them: `Heard` waits for the first, then looks again a
+# moment later for a second (as Dictation's `Mark` and `Heard` do, with the
+# count added).
+function Mark { @(Calls).Count }
+function Calls-Since([int]$since, [scriptblock]$match) { @(Calls | Select-Object -Skip $since | Where-Object $match) }
+function Heard-Once([int]$since, [scriptblock]$match, [string]$what) {
+  try { [void](Wait-Until "the Words engine to hear $what" { (Calls-Since $since $match).Count -ge 1 } 10) } catch { return $false }
+  Start-Sleep -Milliseconds 400
+  (Calls-Since $since $match).Count -eq 1
 }
-function Heard-Like([string]$pattern) {
-  try { [void](Wait-Until "the Words engine to hear '$pattern'" { @(Calls | Where-Object { $_ -like $pattern }).Count -ge 1 } 10); $true } catch { $false }
-}
+function Heard([string]$call, [int]$since) { Heard-Once $since { $_ -eq $call } "'$call'" }
+function Heard-Like([string]$pattern, [int]$since) { Heard-Once $since { $_ -like $pattern } "'$pattern'" }
 # An element by its name, whatever UI Automation calls its type.
 function Named($h, [string]$name) { foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
 function Btn($h, [string]$name) { Find-El $h $name "Button" }
@@ -179,24 +188,26 @@ function Run-Proofs {
 
   Try-Check "W" "custom-words" "Custom words typed by keyboard: the counter follows, saved when left" {
     Fresh-Words $h
+    $m = Mark
     Retype $h "Custom words" "Tauri, Claude"
     $count = Wait-Says $h "13 / 450"
-    $early = @(Calls | Where-Object { $_ -like "set vocabularyPrompt=*" }).Count
+    $early = (Calls-Since $m { $_ -like "set vocabularyPrompt=*" }).Count
     Press "Tab"
-    $saved = Heard 'set vocabularyPrompt="Tauri, Claude"'
+    $saved = Heard 'set vocabularyPrompt="Tauri, Claude"' $m
     Check "W" "custom-words" "Custom words typed by keyboard: the counter follows, saved when left" (Verdict ($count -and $early -eq 0 -and $saved)) "the counter said 13 / 450: $count; saves while typing: $early; Tab left it and it saved: $saved"
   }
 
   Try-Check "W" "sentence" "Write it as a sentence by mouse, Keep what fits by keyboard" {
+    $m = Mark
     Click-El (Btn $h "Write it as a sentence")
-    $sentence = Heard 'set vocabularyPrompt="My notes mention Tauri and Claude."'
+    $sentence = Heard 'set vocabularyPrompt="My notes mention Tauri and Claude."' $m
     Fresh-Words $h "busy"
     $over = Wait-Says $h "Keep what fits"
     $warned = [bool](@(Find-All $h "Text" | Where-Object { $_.Current.Name -like "Over by * characters.*" }).Count)
     $keep = Btn $h "Keep what fits"
     # From the words, two Tabs: Write it as a sentence, then Keep what fits.
-    Click-El (Edit-Of $h "Custom words"); Press "Tab"; Press "Tab"; $f = Focused; Press "Enter"
-    $kept = Heard-Like "set vocabularyPrompt=*"
+    Click-El (Edit-Of $h "Custom words"); Press "Tab"; Press "Tab"; $f = Focused; $m = Mark; Press "Enter"
+    $kept = Heard-Like "set vocabularyPrompt=*" $m
     Check "W" "sentence" "Write it as a sentence by mouse, Keep what fits by keyboard" (Verdict ($sentence -and [bool]$keep -and $warned -and $kept -and $f.name -eq "Keep what fits")) "the sentence saved: $sentence; over the limit the warning shows: $warned and Keep what fits: $([bool]$keep); keyboard reached $(Short $f) and Enter saved: $kept"
   }
 
@@ -204,8 +215,8 @@ function Run-Proofs {
     Fresh-Words $h
     $switch = Named $h "Remove filler words" | Where-Object { (Type-Name $_) -ne "Group" }
     if (-not $switch) { $switch = @(All-Els $h | Where-Object { $_.Current.Name -eq "Remove filler words" -and (Type-Name $_) -ne "Group" })[0] }
-    Click-El $switch; $on = Heard "set fillerSuppressionEnabled=true"
-    Press "Space"; $off = Heard "set fillerSuppressionEnabled=false"
+    $m = Mark; Click-El $switch; $on = Heard "set fillerSuppressionEnabled=true" $m
+    $m = Mark; Press "Space"; $off = Heard "set fillerSuppressionEnabled=false" $m
     $mores = @(Mores $h | Sort-Object { (Rect-Of $_).y })
     $named = @($mores | ForEach-Object { $_.Current.Name })
     Click-El $mores[0]
@@ -215,8 +226,8 @@ function Run-Proofs {
     $left = @(Mores $h | ForEach-Object { $_.Current.Name })
     $more = ($named -join "|") -eq "More about Remove filler words|More about Filler words" -and ($left -join "|") -eq "More about Filler words"
     Shot-Client $h "words-more" | ForEach-Object { $_.Dispose() }
-    Retype $h "Filler words, comma-separated" "um uh Like"; Press "Tab"
-    $words = Heard 'set fillerWords=["um","uh","like"]'
+    $m = Mark; Retype $h "Filler words, comma-separated" "um uh Like"; Press "Tab"
+    $words = Heard 'set fillerWords=["um","uh","like"]' $m
     $shown = (Value-Of (Edit-Of $h "Filler words, comma-separated")) -eq "um, uh, like"
     Check "W" "filler" "Remove filler words by mouse and Space, More, the words saved when left" (Verdict ($on -and $off -and $more -and $words -and $shown)) "a click turned it on: $on; Space off: $off; the links before: $($named -join ', '); after the first was clicked: $($left -join ', '); More showed the rest: $more; the words saved: $words and show as stored: $shown"
   }
@@ -229,12 +240,12 @@ function Run-Proofs {
     # Off (and said so under the row) while removal is off.
     $blocked = $opened -and -not (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled
     $switch = Filler-Switch $h
-    Click-El $switch; [void](Heard "set fillerSuppressionEnabled=true")
-    [void](Waited "the pause field on" { (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled })
-    Retype $h "Pause length before removing a filler, in milliseconds" "2000"; Press "Enter"
-    $saved = Heard "set fillerPauseThresholdMs=1500"
+    $m = Mark; Click-El $switch; $on = Heard "set fillerSuppressionEnabled=true" $m
+    $enabled = Waited "the pause field on" { (Edit-Of $h "Pause length before removing a filler, in milliseconds").Current.IsEnabled }
+    $m = Mark; Retype $h "Pause length before removing a filler, in milliseconds" "2000"; Press "Enter"
+    $saved = Heard "set fillerPauseThresholdMs=1500" $m
     $value = Value-Of (Edit-Of $h "Pause length before removing a filler, in milliseconds")
-    Check "W" "pause" "Advanced opens the pause; it keeps digits, holds the range and saves on Enter" (Verdict ($hidden -and $blocked -and $saved -and $value -eq "1500")) "hidden while closed: $hidden; off while removal was off: $blocked; 2000 and Enter saved 1500: $saved, the field shows '$value'"
+    Check "W" "pause" "Advanced opens the pause; it keeps digits, holds the range and saves on Enter" (Verdict ($hidden -and $blocked -and $on -and $enabled -and $saved -and $value -eq "1500")) "hidden while closed: $hidden; off while removal was off: $blocked; the switch turned removal on: $on and the field on: $enabled; 2000 and Enter saved 1500: $saved, the field shows '$value'"
   }
 
   Try-Check "W" "error" "A refused save puts the value back and says why; Refresh reads again" {
@@ -242,8 +253,9 @@ function Run-Proofs {
     Request "words fail The settings could not be saved."
     $switch = Filler-Switch $h
     $before = Toggle-State $switch
+    $m = Mark
     Click-El $switch
-    $tried = Heard "set fillerSuppressionEnabled=true"
+    $tried = Heard "set fillerSuppressionEnabled=true" $m
     $said = Wait-Says $h "The settings could not be saved."
     $after = Toggle-State (Filler-Switch $h)
     Shot-Client $h "words-error" | ForEach-Object { $_.Dispose() }
@@ -255,8 +267,9 @@ function Run-Proofs {
 
   Try-Check "W" "add" "Add by keyboard and by mouse: added, then a duplicate" {
     Fresh-Words $h
+    $m = Mark
     Retype $h "Heard" "get hub"; Retype $h "Written" "GitHub"; Press "Enter"
-    $added = (Heard "add get hub -> GitHub") -and (Wait-Says $h "Added 1.") -and (Wait-Says $h "7 replacements in replacements.txt")
+    $added = (Heard "add get hub -> GitHub" $m) -and (Wait-Says $h "Added 1.") -and (Wait-Says $h "7 replacements in replacements.txt")
     $cleared = -not (Value-Of (Edit-Of $h "Heard"))
     Retype $h "Heard" "Get Hub"; Retype $h "Written" "GitHub"; Click-El (Btn $h "Add")
     $dup = Wait-Says $h "Added 0; 1 you already had."
@@ -271,17 +284,19 @@ function Run-Proofs {
     $none = Wait-Says $h "No match." 5
     Retype $h "Find a replacement" ""
     [void](Waited "the six rows back" { @(Find-All $h "ListItem").Count -eq 6 })
+    $m = Mark
     Click-El (Btn $h "Remove clawed")
-    $removed = (Heard "remove clawed -> Claude") -and (Wait-Says $h "5 replacements in replacements.txt")
+    $removed = (Heard "remove clawed -> Claude" $m) -and (Wait-Says $h "5 replacements in replacements.txt")
     Check "W" "find-remove" "Find filters the list, none says so; remove by mouse" (Verdict ($one -and $none -and $removed)) "'claude' left one row: $one; no match said: $none; the remove button removed it: $removed"
   }
 
   Try-Check "W" "copy-open" "Copy all says Copied; Open file goes to the engine's opener" {
     Fresh-Words $h
+    $m = Mark
     Click-El (Btn $h "Copy all")
-    $copied = [bool](Wait-Until "Copied" { Btn $h "Copied" } 5) -and (Heard-Like "copy nate builds -> n8builds | *")
+    $copied = [bool](Wait-Until "Copied" { Btn $h "Copied" } 5) -and (Heard-Like "copy nate builds -> n8builds | *" $m)
     $back = [bool](Wait-Until "Copy all again" { Btn $h "Copy all" } 5)
-    Click-El (Btn $h "Open file"); $open = Heard "open-file"
+    $m = Mark; Click-El (Btn $h "Open file"); $open = Heard "open-file" $m
     Check "W" "copy-open" "Copy all says Copied; Open file goes to the engine's opener" (Verdict ($copied -and $back -and $open)) "Copied: $copied, then Copy all again: $back; Open file: $open"
   }
 
@@ -295,7 +310,7 @@ function Run-Proofs {
     $seen = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt 3; $i++) { Press "Tab"; [void]$seen.Add((Short (Focused))) }
     $inside = @($seen | Where-Object { $_ -notin @("Button 'Close'", "Button 'Full guide'") }).Count -eq 0
-    Click-El (Btn $h "Full guide"); $guide = Heard "open https://github.com/n8watkins/scribe/blob/main/docs/REPLACEMENTS.md"
+    $m = Mark; Click-El (Btn $h "Full guide"); $guide = Heard "open https://github.com/n8watkins/scribe/blob/main/docs/REPLACEMENTS.md" $m
     Press "Escape"
     $closed = Waited "the format guide to close" { -not (Find-El $h "How to write replacements" "Group") }
     Check "W" "format" "The format guide: Close has the focus, Tab stays inside, Full guide, Escape closes" (Verdict ([bool]$dialog -and $f.name -eq "Close" -and $inside -and $guide -and $closed)) "the dialog: $([bool]$dialog), focus on $(Short $f); Tabs went $($seen -join ', '); Full guide: $guide; Escape closed it: $closed"
@@ -309,10 +324,11 @@ function Run-Proofs {
     Type-Keys "get hub -> GitHub"; Press "Enter"; Type-Keys "not a pair"
     $preview = Wait-Says $h "1 new, 1 not understood"
     Shot-Client $h "words-paste" | ForEach-Object { $_.Dispose() }
-    Click-El (Btn $h "Add 1"); $added = Heard "add get hub -> GitHub"
+    $m = Mark; Click-El (Btn $h "Add 1"); $added = Heard "add get hub -> GitHub" $m
     $closed = [bool](Wait-Until "the box to close" { Btn $h "Paste a list" } 5)
+    $m = Mark
     Click-El (Btn $h "Import file")
-    $picked = (Heard "pick-file") -and [bool](Wait-Until "the picked file" { Edit-Of $h "Replacements to add, one per line" } 5)
+    $picked = (Heard "pick-file" $m) -and [bool](Wait-Until "the picked file" { Edit-Of $h "Replacements to add, one per line" } 5)
     $value = Value-Of (Edit-Of $h "Replacements to add, one per line")
     Click-El (Btn $h "Cancel")
     $gone = Waited "the paste box to close" { -not (Edit-Of $h "Replacements to add, one per line") }
@@ -342,9 +358,10 @@ function Run-Proofs {
 
   Try-Check "W" "leave" "What was typed is saved when the page is left" {
     Fresh-Words $h
+    $m = Mark
     Retype $h "Custom words" "typed and left"
     Click-El (Entry $h "Home")
-    $saved = Heard 'set vocabularyPrompt="typed and left"'
+    $saved = Heard 'set vocabularyPrompt="typed and left"' $m
     Check "W" "leave" "What was typed is saved when the page is left" (Verdict $saved) "leaving for Home saved it: $saved"
   }
   Stop-Shell
@@ -386,13 +403,12 @@ $MEASURED = [ordered]@{
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  # Today's pictures (proof-kit's Today-Pictures): at 125 percent, which
-  # today-baseline.ps1 does not capture for Words, a note and no look; at
-  # 100 and 150 percent a missing folder or geometry, or a
-  # capture-failed.txt, fails the look check and every box check with the
-  # reason.
+  # Today's pictures (proof-kit's Today-Pictures), taken at 100, 125 and
+  # 150 percent (today-baseline.ps1 passes --words at every scale): a
+  # missing folder or geometry, or a capture-failed.txt, fails the look
+  # check and every box check with the reason, at every scale.
   $boxChecks = @(foreach ($scene in $MEASURED.Keys) { , @("words-boxes-$scene-$pct", "Every measured box of the $scene scene within one device pixel of today's, at $pct%") })
-  $todayDir = Today-Pictures "words" $pct @("words-look-$pct", "The Words page beside today's, at $pct%") $boxChecks
+  $todayDir = Today-Pictures "words" $pct @("words-look-$pct", "The Words page beside today's, at $pct%") $boxChecks -pkAllScales
   if (-not $todayDir) { return }
   $geoFile = Join-Path $todayDir "geometry.json"
   $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }

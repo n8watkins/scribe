@@ -196,6 +196,10 @@ public static class Px {
 # ---- the report ----------------------------------------------------------
 function Log($text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Write-Host $line; Add-Content (Join-Path $out $LOG_NAME) $line -Encoding utf8 }
 function Note($text) { [void]$report.notes.Add($text); Log "note: $text" }
+# A look run that compares nothing at this scale, and says why (today's app
+# is not pictured at it): the gate (look-gate.ps1) accepts its report with
+# no check; any other report with no check fails (lesson 27).
+function Not-Compared([string]$pkWhy) { $report["notCompared"] = $pkWhy; Note $pkWhy }
 function Check($proof, $id, $title, $result, $evidence) {
   [void]$report.checks.Add([ordered]@{ proof = $proof; id = $id; title = $title; result = $result; evidence = "$evidence" })
   Log ("{0,-7} {1} {2}: {3}" -f $result.ToUpper(), $proof, $title, $evidence)
@@ -746,7 +750,7 @@ function Today-Pictures([string]$pkFolder, [int]$pkPct, [string[]]$pkLook, [obje
   $pkGeometry = Join-Path $pkDir "geometry.json"
   if ((Test-Path $pkDir) -and -not (Test-Path $pkFailed) -and (Test-Path $pkGeometry)) { return $pkDir }
   if ($pkPct -eq 125 -and -not $pkAllScales -and -not (Test-Path $pkDir)) {
-    Note "no pictures of today's $pkFolder page at $pkPct% ($pkDir): today-baseline.ps1 does not capture it at 125%, so it is not compared at this scale"
+    Not-Compared "no pictures of today's $pkFolder page at $pkPct% ($pkDir): today-baseline.ps1 does not capture it at 125%, so it is not compared at this scale"
     return $null
   }
   $pkWhy = "the folder has no geometry.json"

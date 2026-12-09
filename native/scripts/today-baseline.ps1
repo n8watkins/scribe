@@ -13,8 +13,8 @@
 #                                 General, Appearance, Your data and Words
 #                                 scenes and the Dictation page's states
 #                                 (gallery/web/frame-capture.mjs)
-#   <Out>\frame\today-125         the History and General scenes and the
-#                                 Dictation page's states only
+#   <Out>\frame\today-125         the History, General and Words scenes and
+#                                 the Dictation page's states only
 #
 # The pictures depend only on today's app (app/, crates/, the root lock),
 # the capture scripts, this script, the fixtures given and the runner image,
@@ -109,6 +109,7 @@ $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
 Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--your-data", "--dictation-page", "--words", $wordsFixtures)
 
-# 125%, the History, General and Dictation pages only, at Standard's 1120 x 760.
+# 125%, the History, General, Dictation and Words pages only, at Standard's
+# 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--dictation-page", "--words", $wordsFixtures)

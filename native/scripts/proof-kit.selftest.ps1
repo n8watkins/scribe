@@ -33,7 +33,7 @@ function Expect([string]$what, [bool]$ok, [string]$seen = "") {
   if ($ok) { Write-Host "ok      $what" } else { Write-Host "FAILED  $what$(if ($seen) { ': ' + $seen })"; [void]$SELFTEST_FAILED.Add($what) }
 }
 function Last-Check { $report.checks[$report.checks.Count - 1] }
-function Reset-Report { $report.checks.Clear(); $report.notes.Clear() }
+function Reset-Report { $report.checks.Clear(); $report.notes.Clear(); $report.Remove("notCompared") }
 # Whether the body throws with a message like the pattern; the message is
 # kept in $script:THROWN for the failure's text.
 function Throws([scriptblock]$body, [string]$like) {
@@ -203,6 +203,7 @@ Reset-Report; $Today = Join-Path $scratch "today-125"
 $ck = Checks-Of "appearance" 125
 $got = Today-Pictures "appearance" 125 $ck[0] $ck[1]
 Expect "Today-Pictures at 125% with no folder notes and records nothing" ($null -eq $got -and $report.checks.Count -eq 0 -and $report.notes.Count -eq 1 -and $report.notes[0] -like "*125%*")
+Expect "Today-Pictures at 125% with no folder says the scale is not compared (lesson 27)" ("$($report['notCompared'])" -like "*not compared at this scale*") "notCompared: '$($report['notCompared'])'"
 
 Reset-Report
 $ck = Checks-Of "history" 125
@@ -287,6 +288,33 @@ try {
 Expect "Request-Taken: a deleted request file is taken" ((Request-Taken $requestFile) -eq $true)
 Expect "Request-Write moves the next request in once the deletion is done" ((Request-Write $requestFile "page Home") -eq $true -and [IO.File]::ReadAllText($requestFile) -eq "page Home")
 Remove-Item $requestFile
+
+# ---- look-gate.ps1's Look-Failures (lesson 27) ----
+. (Join-Path $PSScriptRoot "look-gate.ps1")
+function Gate-Report([string]$pkLookDir, [string]$pct, $content) {
+  $dir = Join-Path $pkLookDir $pct; New-Item -ItemType Directory -Force $dir | Out-Null
+  [IO.File]::WriteAllText((Join-Path $dir "report.json"), ($content | ConvertTo-Json -Depth 6))
+}
+$pass = [ordered]@{ checks = @([ordered]@{ id = "x-look"; result = "pass"; evidence = "ok" }); notes = @() }
+$gate = Join-Path $scratch "gate-pass"
+foreach ($pct in @("100", "125", "150")) { Gate-Report $gate $pct $pass }
+$got = @(Look-Failures "x" $gate)
+Expect "Look-Failures passes three reports whose checks pass" ($got.Count -eq 0) "$($got -join '; ')"
+$gate = Join-Path $scratch "gate-empty"
+Gate-Report $gate "100" $pass; Gate-Report $gate "150" $pass
+Gate-Report $gate "125" ([ordered]@{ checks = @(); notes = @() })
+$got = @(Look-Failures "x" $gate)
+Expect "Look-Failures fails a scale whose report has no check" ($got.Count -eq 1 -and $got[0] -like "125%*ran no check*") "$($got -join '; ')"
+$gate = Join-Path $scratch "gate-not-compared"
+Gate-Report $gate "100" $pass; Gate-Report $gate "150" $pass
+Gate-Report $gate "125" ([ordered]@{ checks = @(); notes = @("not pictured"); notCompared = "today's page is not pictured at 125%" })
+$got = @(Look-Failures "x" $gate)
+Expect "Look-Failures accepts no check where the page said the scale is not compared" ($got.Count -eq 0) "$($got -join '; ')"
+$gate = Join-Path $scratch "gate-fail"
+Gate-Report $gate "100" ([ordered]@{ checks = @([ordered]@{ id = "x-boxes-100"; result = "fail"; evidence = "off" }); stopped = "boom" })
+Gate-Report $gate "150" $pass
+$got = @(Look-Failures "x" $gate)
+Expect "Look-Failures names a failed check, a stopped run and a missing report" ($got.Count -eq 3 -and ($got -join "|") -like "*100% x-boxes-100*" -and ($got -join "|") -like "*100%: the run stopped: boom*" -and ($got -join "|") -like "*no x look report at 125%*") "$($got -join '; ')"
 
 # ---- every proof script is ASCII (lesson 1) ----
 foreach ($file in (Get-ChildItem $PSScriptRoot -Filter *.ps1)) {

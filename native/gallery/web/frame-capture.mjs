@@ -324,8 +324,8 @@ await capturePage("history", HISTORY, async (dir) => {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 });
 
-// With --words (described at the top). Not passed at 125 percent
-// (today-baseline.ps1), whose look the page skips.
+// With --words (described at the top), at every scale (today-baseline.ps1
+// passes it at 125 percent beside --only-history too).
 await capturePage("words", WORDS, captureWords);
 
 async function captureWords(dir) {
