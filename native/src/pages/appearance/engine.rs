@@ -38,17 +38,6 @@ impl CustomColor {
         CustomColor::TextMuted,
     ];
 
-    /// The field's name on the page.
-    pub fn label(self) -> &'static str {
-        match self {
-            CustomColor::Background => "Background",
-            CustomColor::Surface => "Surface",
-            CustomColor::Accent => "Accent",
-            CustomColor::Text => "Text",
-            CustomColor::TextMuted => "Muted text",
-        }
-    }
-
     pub fn get(self, custom: &CustomTheme) -> &str {
         match self {
             CustomColor::Background => &custom.background,
@@ -89,33 +78,6 @@ impl PillColor {
             PillColor::Normal => "pillColorNormal",
             PillColor::Note => "pillColorNote",
             PillColor::Background => "pillColorBackground",
-        }
-    }
-
-    /// The row's name.
-    pub fn label(self) -> &'static str {
-        match self {
-            PillColor::Normal => "Pill color",
-            PillColor::Note => "Note pill color",
-            PillColor::Background => "Pill background",
-        }
-    }
-
-    /// The color input's accessible name (`aria-label`).
-    pub fn field_label(self) -> &'static str {
-        match self {
-            PillColor::Normal => "Pill color",
-            PillColor::Note => "Note pill color",
-            PillColor::Background => "Pill background color",
-        }
-    }
-
-    /// The words under the row's name.
-    pub fn description(self) -> &'static str {
-        match self {
-            PillColor::Normal => "Waveform and dot color while you dictate.",
-            PillColor::Note => "Waveform and dot color while you take a note.",
-            PillColor::Background => "Background color of the pill.",
         }
     }
 }
@@ -229,11 +191,13 @@ pub trait AppearanceEngine: Send + Sync + 'static {
     fn settings(&self) -> Result<AppearanceSettings, CommandError>;
     /// `patch_settings` with the change: the stored settings after it.
     fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError>;
-    /// `save_window_size`: the window's size as Scribe's opening size, in
-    /// logical pixels: the preset the window was just given, or (Keep the
-    /// current size) the size the window has, which the page follows
-    /// (today's command asks the host for it; the native host's answer is
-    /// the same number, from the same resize).
+    /// `save_window_size`: `size`, the window's size in logical pixels as
+    /// the window reported it after its last resize, as Scribe's opening
+    /// size. After a preset that is the size the window really got (Windows
+    /// can make it smaller than asked, on a small screen), not the preset's
+    /// numbers. Today's command reads the size from the host instead; the
+    /// page is handed the window's own resize events and saves once the
+    /// resize has arrived.
     fn save_window_size(&self, size: (u32, u32)) -> Result<(), CommandError>;
 }
 

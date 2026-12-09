@@ -52,22 +52,28 @@ export global AppearanceData {
     // The last refused save (today's `saveError`), with Refresh.
     in property <string> error;
 
-    // Each color field: its color, the code it shows (typed into, so both
-    // ways), and whether that code is no color yet.
+    // Each color field: its color, the code its palette shows (typed into,
+    // so both ways), and whether that code is no color yet; a custom
+    // color's stored code, beside it on the page.
     in property <color> background;
     in-out property <string> background-hex;
+    in property <string> background-code;
     in property <bool> background-invalid;
     in property <color> surface;
     in-out property <string> surface-hex;
+    in property <string> surface-code;
     in property <bool> surface-invalid;
     in property <color> accent;
     in-out property <string> accent-hex;
+    in property <string> accent-code;
     in property <bool> accent-invalid;
     in property <color> text;
     in-out property <string> text-hex;
+    in property <string> text-code;
     in property <bool> text-invalid;
     in property <color> muted;
     in-out property <string> muted-hex;
+    in property <string> muted-code;
     in property <bool> muted-invalid;
     in property <color> pill-normal;
     in-out property <string> pill-normal-hex;
@@ -91,6 +97,8 @@ export global AppearanceData {
     callback pick-theme(string);
     callback color-edited(AppearanceField, string);
     callback color-picked(AppearanceField, color);
+    // A color's palette opened or closed.
+    callback palette(AppearanceField);
     callback retry();
     callback preset(string);
     callback keep-size();
@@ -142,6 +150,7 @@ component CustomField {
     in property <AppearanceField> field;
     in property <color> value;
     in-out property <string> hex;
+    in property <string> code;
     in property <bool> invalid;
     preferred-height: 2 * (10px + Theme.hairline) + 12px * Theme.line-height + 5px + 2 * (7px + Theme.hairline) + 12px * Theme.line-height;
     Rectangle {
@@ -178,9 +187,15 @@ component CustomField {
                 picked(c) => {
                     AppearanceData.color-picked(root.field, c);
                 }
+                opened => {
+                    AppearanceData.palette(root.field);
+                }
+                closed => {
+                    AppearanceData.palette(root.field);
+                }
             }
             CodeChip {
-                text: root.hex;
+                text: root.code;
             }
         }
     }
@@ -204,6 +219,12 @@ component PillSetting inherits SettingRow {
         }
         picked(c) => {
             AppearanceData.color-picked(root.field, c);
+        }
+        opened => {
+            AppearanceData.palette(root.field);
+        }
+        closed => {
+            AppearanceData.palette(root.field);
         }
     }
 }
@@ -333,6 +354,7 @@ component ThemeCardList inherits Card {
                     field: AppearanceField.background;
                     value: AppearanceData.background;
                     hex <=> AppearanceData.background-hex;
+                    code: AppearanceData.background-code;
                     invalid: AppearanceData.background-invalid;
                 }
                 CustomField {
@@ -344,6 +366,7 @@ component ThemeCardList inherits Card {
                     field: AppearanceField.surface;
                     value: AppearanceData.surface;
                     hex <=> AppearanceData.surface-hex;
+                    code: AppearanceData.surface-code;
                     invalid: AppearanceData.surface-invalid;
                 }
                 CustomField {
@@ -355,6 +378,7 @@ component ThemeCardList inherits Card {
                     field: AppearanceField.accent;
                     value: AppearanceData.accent;
                     hex <=> AppearanceData.accent-hex;
+                    code: AppearanceData.accent-code;
                     invalid: AppearanceData.accent-invalid;
                 }
                 CustomField {
@@ -366,6 +390,7 @@ component ThemeCardList inherits Card {
                     field: AppearanceField.text;
                     value: AppearanceData.text;
                     hex <=> AppearanceData.text-hex;
+                    code: AppearanceData.text-code;
                     invalid: AppearanceData.text-invalid;
                 }
                 CustomField {
@@ -377,6 +402,7 @@ component ThemeCardList inherits Card {
                     field: AppearanceField.muted;
                     value: AppearanceData.muted;
                     hex <=> AppearanceData.muted-hex;
+                    code: AppearanceData.muted-code;
                     invalid: AppearanceData.muted-invalid;
                 }
             }

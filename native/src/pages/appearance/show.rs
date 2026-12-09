@@ -109,30 +109,38 @@ pub fn show(ui: &ScribeWindow, model: &AppearanceModel) {
         let view = model.field(field);
         let value = color(field.stored(&model.settings));
         let text = SharedString::from(view.text.as_str());
+        // The code beside a custom color is the stored one, never a code
+        // half typed in its palette.
+        let code = SharedString::from(field.stored(&model.settings));
         match field {
             Field::Custom(CustomColor::Background) => {
                 data.set_background(value);
                 data.set_background_hex(text);
+                data.set_background_code(code);
                 data.set_background_invalid(view.invalid);
             }
             Field::Custom(CustomColor::Surface) => {
                 data.set_surface(value);
                 data.set_surface_hex(text);
+                data.set_surface_code(code);
                 data.set_surface_invalid(view.invalid);
             }
             Field::Custom(CustomColor::Accent) => {
                 data.set_accent(value);
                 data.set_accent_hex(text);
+                data.set_accent_code(code);
                 data.set_accent_invalid(view.invalid);
             }
             Field::Custom(CustomColor::Text) => {
                 data.set_text(value);
                 data.set_text_hex(text);
+                data.set_text_code(code);
                 data.set_text_invalid(view.invalid);
             }
             Field::Custom(CustomColor::TextMuted) => {
                 data.set_muted(value);
                 data.set_muted_hex(text);
+                data.set_muted_code(code);
                 data.set_muted_invalid(view.invalid);
             }
             Field::Pill(PillColor::Normal) => {
@@ -243,8 +251,26 @@ pub fn bind(ui: &ScribeWindow, controller: &AppearanceController) {
             return;
         };
         if let Some(preset) = c.preset(&id) {
+            // The size saved is the one the window reports after this
+            // resize (`resized`), which Windows may have made smaller; if
+            // none comes (it was already at that size), the size it has.
             crate::window::set_seen_size(&ui, preset.width as f32, preset.height as f32);
-            c.save_window_size((preset.width, preset.height));
+            let w = c.downgrade();
+            slint::Timer::single_shot(RESIZE_WAIT, move || {
+                if let Some(c) = w.upgrade() {
+                    c.resize_settled();
+                }
+            });
+        }
+    });
+    let w = controller.downgrade();
+    data.on_palette(move |field| {
+        if let Some(c) = w.upgrade() {
+            c.palette(field_of(field));
         }
     });
 }
+
+/// How long a preset waits for its resize before it saves the size the
+/// window has.
+pub const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(400);

@@ -125,6 +125,29 @@ impl AppearanceController {
         }
     }
 
+    /// Runs a save on the page's engine thread, after what was asked
+    /// before. The save holds the engine, so it reaches the engine even when
+    /// the page closes before its turn (a change the user made is never
+    /// dropped); only showing its answer needs the page.
+    fn run_save(
+        &self,
+        save: impl FnOnce(&dyn AppearanceEngine) -> Box<dyn FnOnce(&AppearanceController) + Send>
+        + Send
+        + 'static,
+    ) {
+        let engine = self.inner.engine.clone();
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+            let show = save(engine.as_ref());
+            if let Some(inner) = weak.upgrade() {
+                show(&AppearanceController { inner });
+            }
+        }));
+        if sent.is_err() {
+            log::warn!("The Appearance page's thread is gone; a save was dropped");
+        }
+    }
+
     /// Waits until every job asked for so far has run (tests and proofs).
     pub fn wait_idle(&self) {
         let (done, wait) = mpsc::channel::<()>();
@@ -151,8 +174,8 @@ impl AppearanceController {
             self.change(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.change(&save.change);
+        self.run_save(move |engine| {
+            let answer = engine.change(&save.change);
             if let Err(error) = &answer {
                 log::warn!(
                     "Could not save {}. {}",
@@ -160,7 +183,7 @@ impl AppearanceController {
                     error.message
                 );
             }
-            this.change(|m| m.saved(save, answer));
+            Box::new(move |this| this.change(|m| m.saved(save, answer)))
         });
     }
 
@@ -182,18 +205,36 @@ impl AppearanceController {
         self.save(save);
     }
 
-    /// The window's size changed (logical pixels).
+    /// A color's palette opened or closed: a code half typed in it goes.
+    pub fn palette(&self, field: Field) {
+        self.change(|m| m.drop_draft(field));
+    }
+
+    /// The window's size changed (logical pixels). A preset waiting for
+    /// this resize saves the size the window got.
     pub fn resized(&self, size: (u32, u32)) {
-        if self.model().size != size {
-            self.change(|m| m.resized(size));
+        if self.model().size != size
+            && let Some(size) = self.change(|m| m.resized(size))
+        {
+            self.save_window_size(size);
         }
     }
 
     /// A preset was clicked: the size the window is to be given now, or
-    /// `None` while the card is saving. The caller resizes the window, then
-    /// calls [`Self::save_window_size`] with it.
+    /// `None` while the card is saving. The caller resizes the window; the
+    /// size it gets is saved when its resize arrives ([`Self::resized`]),
+    /// or by [`Self::resize_settled`] when none comes (the window was
+    /// already at that size).
     pub fn preset(&self, id: &str) -> Option<WindowPreset> {
         self.change(|m| m.preset(id))
+    }
+
+    /// A preset's resize had its time: if it never came, the window's size
+    /// now is saved.
+    pub fn resize_settled(&self) {
+        if let Some(size) = self.change(AppearanceModel::resize_arrived) {
+            self.save_window_size(size);
+        }
     }
 
     /// Keep the current size was clicked.
@@ -206,16 +247,19 @@ impl AppearanceController {
 
     /// Saves `size` (logical pixels) as the size Scribe opens at.
     pub fn save_window_size(&self, size: (u32, u32)) {
-        self.run(move |this| {
-            let answer = this.inner.engine.save_window_size(size);
+        self.run_save(move |engine| {
+            let answer = engine.save_window_size(size);
             if let Err(error) = &answer {
                 log::warn!("Could not save the window size. {}", error.message);
             }
-            this.change(|m| m.window_saved(answer));
             // Today's card reloads everything after it saved.
-            if let Ok(settings) = this.inner.engine.settings() {
-                this.change(|m| m.follow(settings));
-            }
+            let settings = engine.settings().ok();
+            Box::new(move |this| {
+                this.change(|m| m.window_saved(answer));
+                if let Some(settings) = settings {
+                    this.change(|m| m.follow(settings));
+                }
+            })
         });
     }
 

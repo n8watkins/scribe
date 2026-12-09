@@ -51,6 +51,10 @@ fn radio(ui: &Ui, label: &str) -> ElementHandle {
     with_role(ui, label, AccessibleRole::RadioButton).unwrap_or_else(|| panic!("the {label} radio"))
 }
 
+fn button_opt(ui: &Ui, label: &str) -> Option<ElementHandle> {
+    with_role(ui, label, AccessibleRole::Button)
+}
+
 fn button(ui: &Ui, label: &str) -> ElementHandle {
     with_role(ui, label, AccessibleRole::Button).unwrap_or_else(|| panic!("the {label} button"))
 }
@@ -185,9 +189,20 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     click(&button(&ui, "Background color: choose a color"));
     pump(&main);
     assert!(code_field(&ui).is_some(), "the palette opened");
+    // A code half typed goes with the palette: the code beside the color
+    // stays the stored one, and the palette opens on it again.
+    let data = ui.global::<scribe_native::ui::AppearanceData>();
+    let stored = engine.stored().custom_theme.background;
+    typed(&ui, "#ab");
+    pump(&main);
+    assert_eq!(data.get_background_hex(), "#ab");
+    assert_eq!(data.get_background_code(), stored.as_str());
     press(&ui, Key::Escape);
     pump(&main);
     assert!(code_field(&ui).is_none(), "Escape closed the palette");
+    assert_eq!(data.get_background_hex(), stored.as_str(), "the draft went");
+    assert_eq!(data.get_background_code(), stored.as_str());
+    assert!(!data.get_background_invalid());
     // By keyboard: Enter on the swatch opens it again; a code typed over the
     // old one is saved once it is a color; Enter closes it.
     press(&ui, Key::Return);
@@ -224,10 +239,11 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     // ---- a pill color by mouse: a swatch of the palette ----
     click(&button(&ui, "Pill color: choose a color"));
     pump(&main);
-    let swatch = ElementHandle::find_by_accessible_label(&ui, "Color 6")
-        .next()
-        .expect("the palette's seventh swatch");
-    click(&swatch);
+    // Every swatch is a button named by its code.
+    for name in ["#fbbf24", "#38bdf8", "#000000"] {
+        assert!(button_opt(&ui, name).is_some(), "the {name} swatch");
+    }
+    click(&button(&ui, "#38bdf8"));
     pump(&main);
     assert_eq!(engine.stored().pill_color_normal, "#38bdf8");
     assert!(
@@ -235,6 +251,45 @@ fn the_appearance_page_works_on_the_fixture_engine() {
             .calls()
             .contains(&"set pillColorNormal=#38bdf8".to_string())
     );
+    assert!(button_opt(&ui, "#38bdf8").is_none(), "the palette closed");
+
+    // ---- a swatch by keyboard: Enter opens, Tab from the code field
+    // reaches the swatches in order, Space or Enter picks one ----
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        button_opt(&ui, "#000000").is_some(),
+        "Enter opened the palette"
+    );
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(engine.stored().pill_color_normal, "#fb923c");
+    assert!(
+        button_opt(&ui, "#000000").is_none(),
+        "Space closed the palette"
+    );
+    // Escape on a swatch closes the palette without picking.
+    press(&ui, Key::Return);
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(button_opt(&ui, "#000000").is_none(), "Escape closed it");
+    assert_eq!(engine.stored().pill_color_normal, "#fb923c");
+    press(&ui, Key::Return);
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(engine.stored().pill_color_normal, "#fbbf24");
+    // A screen reader's default action picks one too.
+    click(&button(&ui, "Pill color: choose a color"));
+    pump(&main);
+    button(&ui, "#0b0e14").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(engine.stored().pill_color_normal, "#0b0e14");
 
     // ---- a refused save: the value goes back, the error line says why ----
     engine.fail_next("The settings could not be saved.");
@@ -316,6 +371,24 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     click(&button(&ui, "Keep the current size"));
     pump(&main);
     assert!(says(&ui, "Could not read the window size."));
+
+    // A preset the window is already at sends no resize: its size is saved
+    // when the wait is over. (A preset Windows cannot give in full is the
+    // unit test `the_controller_saves_the_size_a_clamped_window_got`: this
+    // headless window always takes the size it is asked for.)
+    ui.window().set_size(slint::LogicalSize::new(960.0, 660.0));
+    pump(&main);
+    let compact = |e: &FixtureAppearance| {
+        e.calls()
+            .iter()
+            .filter(|c| *c == "window-size 960x660")
+            .count()
+    };
+    let before = compact(&engine);
+    click(&radio(&ui, "Compact 960 x 660"));
+    pump(&main);
+    pump(&main);
+    assert_eq!(compact(&engine), before + 1);
 
     // ---- another window's change moves the page ----
     let settings = AppSettings {

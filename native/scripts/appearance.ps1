@@ -174,6 +174,20 @@ function Run-Proofs {
     Check "A" "swatch" "A swatch picked in the pill's palette is saved at once" (Verdict $heard) "the engine heard 'set pillColorNormal=#38bdf8': $heard"
   }
 
+  Try-Check "A" "swatch-keys" "The palette's swatches by keyboard, each named by its code" {
+    # The focus is back on the swatch button: Enter opens the palette,
+    # whose code field has the focus; Tab, Tab is the second swatch.
+    Press "Enter"; Start-Sleep -Milliseconds 500
+    $named = @("#fbbf24", "#38bdf8", "#000000" | Where-Object { Find-Anywhere $h $_ "Button" })
+    Press "Tab"; $first = Focused
+    Press "Tab"; $second = Focused
+    Press "Space"
+    $heard = Heard "set pillColorNormal=#fb923c"
+    Start-Sleep -Milliseconds 400
+    $closed = -not (Find-Anywhere $h "#fb923c" "Button")
+    Check "A" "swatch-keys" "The palette's swatches by keyboard, each named by its code" (Verdict ($named.Count -eq 3 -and $first.name -eq "#fbbf24" -and $second.name -eq "#fb923c" -and $heard -and $closed)) "swatches named: $($named -join ', '); Tab from the code field reached $(Short $first), then $(Short $second); Space saved '#fb923c': $heard; the palette closed: $closed"
+  }
+
   Try-Check "A" "error" "A refused save goes back and says why, with Refresh" {
     Request "appearance-fail The settings could not be saved."
     Click-El (Radio $h "Ocean"); Mouse-Away; Start-Sleep -Milliseconds 600
@@ -209,7 +223,7 @@ function Run-Proofs {
     Press "Tab"; Press "Tab"; $f = Focused; Press "Enter"
     $heard = Heard "window-size 1000x700"
     Request "size 1120 760"
-    Check "A" "keep" "Keep the current size saves the window's own size; off at a preset" (Verdict ($heard -and $hint -eq "The size Scribe opens at. Now 1000 x 700." -and $f.name -eq "Keep the current size")) "off at Standard (UI Automation's IsEnabled, said only; the headless test checks it): $off; Tab from Standard skipped it (K tab-order); '$hint'; Tab, Tab reached $(Short $f); Enter saved: $heard"
+    Check "A" "keep" "Keep the current size saves the window's own size; off at a preset" (Verdict ($off -and $heard -and $hint -eq "The size Scribe opens at. Now 1000 x 700." -and $f.name -eq "Keep the current size")) "off at Standard (UI Automation's IsEnabled false): $off; '$hint'; Tab, Tab reached $(Short $f); Enter saved: $heard"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -251,9 +265,15 @@ function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
   $todayDir = Join-Path $Today "appearance"
-  if (-not (Test-Path $todayDir)) {
-    # The 125 percent baseline pictures History only (today-baseline.ps1).
-    Note "no pictures of today's Appearance page at $pct% ($todayDir): not compared at this scale"
+  if (-not (Test-Path (Join-Path $todayDir "geometry.json"))) {
+    if ($pct -eq 125) {
+      # The 125 percent baseline pictures History only (today-baseline.ps1).
+      Note "no pictures of today's Appearance page at $pct% ($todayDir): not compared at this scale"
+      return
+    }
+    # frame-capture.mjs writes why it could not capture the page.
+    $why = Join-Path $todayDir "capture-error.txt"
+    Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
     return
   }
   $geoFile = Join-Path $todayDir "geometry.json"

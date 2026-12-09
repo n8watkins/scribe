@@ -1,9 +1,10 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use scribe_core::{error::CommandError, events::CoreEvent, settings::AppSettings};
 
 use super::AppearanceController;
-use super::engine::{AppearanceSettings, Change, CustomColor, PillColor};
+use super::engine::{AppearanceEngine, AppearanceSettings, Change, CustomColor, PillColor};
 use super::fixtures::FixtureAppearance;
 use super::model::{
     AppearanceModel, CUSTOM_KEY, Field, THEMES, WINDOW_PRESETS, WindowJob, active_preset,
@@ -314,4 +315,137 @@ fn the_controller_saves_through_the_engine_and_follows_its_events() {
     };
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert_eq!(page.model().active(), "violet");
+}
+
+#[test]
+fn a_preset_saves_the_size_the_window_got() {
+    let mut model = AppearanceModel::default();
+    model.resized((1000, 700));
+    // No preset waiting: a resize saves nothing.
+    assert_eq!(model.resized((1010, 700)), None);
+    // Large on a screen too small for it: Windows gives the window less,
+    // and that is what is saved, not 1320 x 880.
+    model.preset("large").unwrap();
+    assert_eq!(model.resized((1280, 845)), Some((1280, 845)));
+    // Saved once.
+    assert_eq!(model.resize_arrived(), None);
+    model.window_saved(Ok(()));
+    // A preset the window is already at sends no resize: its size now is
+    // saved when the wait is over.
+    model.resized((1120, 760));
+    model.preset("standard").unwrap();
+    assert_eq!(model.resize_arrived(), Some((1120, 760)));
+    assert_eq!(model.resized((1120, 760)), None);
+}
+
+#[test]
+fn the_controller_saves_the_size_a_clamped_window_got() {
+    let engine = Arc::new(FixtureAppearance::new(None));
+    let page = AppearanceController::new(engine.clone());
+    page.resized((1000, 700));
+    // Large asked of a window on a 1920 x 1080 screen at 150 percent: the
+    // screen holds 1280 x 720 logical pixels, and Windows gives the window
+    // that, not 1320 x 880; the window reports its real size.
+    let preset = page.preset("large").unwrap();
+    assert_eq!((preset.width, preset.height), (1320, 880));
+    page.wait_idle();
+    assert!(
+        !engine.calls().iter().any(|c| c.starts_with("window-size")),
+        "nothing is saved before the window says what it got"
+    );
+    page.resized((1280, 720));
+    page.wait_idle();
+    assert_eq!(engine.calls().last().map(String::as_str), Some("settings"));
+    assert!(engine.calls().contains(&"window-size 1280x720".to_string()));
+    assert!(!engine.calls().contains(&"window-size 1320x880".to_string()));
+    let stored = engine.stored();
+    assert_eq!(
+        (stored.window_width, stored.window_height),
+        (Some(1280), Some(720))
+    );
+    // The wait running out after the resize saves nothing more.
+    page.resize_settled();
+    page.wait_idle();
+    let saves = engine
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("window-size"))
+        .count();
+    assert_eq!(saves, 1);
+}
+
+#[test]
+fn a_half_typed_code_goes_with_its_palette() {
+    let mut model = AppearanceModel::default();
+    let field = Field::Custom(CustomColor::Surface);
+    let stored = model.settings.custom.surface.clone();
+    assert!(model.edit(field, "#12").is_none());
+    assert_eq!(model.field(field).text, "#12");
+    model.drop_draft(field);
+    let view = model.field(field);
+    assert_eq!(view.text, stored);
+    assert!(!view.invalid);
+}
+
+/// An engine that holds every save until it is let go, to queue saves
+/// behind the first.
+struct Held {
+    inner: FixtureAppearance,
+    gate: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl AppearanceEngine for Held {
+    fn settings(&self) -> Result<AppearanceSettings, CommandError> {
+        self.inner.settings()
+    }
+    fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+        self.inner.change(change)
+    }
+    fn save_window_size(&self, size: (u32, u32)) -> Result<(), CommandError> {
+        self.inner.save_window_size(size)
+    }
+}
+
+#[test]
+fn saves_queued_when_the_page_closes_still_reach_the_engine() {
+    let (open, gate) = mpsc::channel();
+    let engine = Arc::new(Held {
+        inner: FixtureAppearance::new(None),
+        gate: Mutex::new(Some(gate)),
+    });
+    let page = AppearanceController::new(engine.clone());
+    page.pick_theme("ocean");
+    page.edit(Field::Pill(PillColor::Note), "#010203");
+    page.pick_color(Field::Custom(CustomColor::Accent), "#a78bfa".into());
+    page.resized((1000, 700));
+    page.keep_size();
+    // The page closes while the first save is held and the rest wait.
+    drop(page);
+    open.send(()).unwrap();
+    let mut calls = Vec::new();
+    for _ in 0..200 {
+        // The reads after a save do not count.
+        calls = engine.inner.calls();
+        calls.retain(|c| c != "settings");
+        if calls.len() >= 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        calls,
+        [
+            "set theme=ocean",
+            "set pillColorNote=#010203",
+            "set customTheme=#0b0e14 #151a23 #a78bfa #f1f5f9 #94a3b8",
+            "window-size 1000x700",
+        ]
+    );
+    let stored = engine.inner.stored();
+    assert_eq!(stored.theme, "ocean");
+    assert_eq!(stored.custom_theme.accent, "#a78bfa");
+    assert_eq!(stored.window_width, Some(1000));
 }

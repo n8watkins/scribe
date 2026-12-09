@@ -68,9 +68,6 @@ pub const CUSTOM_KEY: &str = "custom";
 pub const CUSTOM_NAME: &str = "Custom";
 pub const CUSTOM_DESCRIPTION: &str = "Your own colors";
 
-pub const THEME_HINT: &str = "For this window. The floating pill has its own colors below.";
-pub const CUSTOM_HINT: &str = "Pick a background, surface, accent, text, and muted-text color. The rest of the palette (borders, secondary text, glows) is derived to match.";
-
 /// The custom card's swatches: the user's five colors, as today's.
 pub fn custom_swatches(custom: &CustomTheme) -> [String; 5] {
     [
@@ -199,14 +196,6 @@ impl Field {
             Field::Pill(color) => Change::Pill(color, value),
         }
     }
-
-    /// The field's accessible name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Field::Custom(color) => color.label(),
-            Field::Pill(color) => color.field_label(),
-        }
-    }
 }
 
 /// What a color field shows: its text, and whether that text is no color.
@@ -248,6 +237,10 @@ pub struct AppearanceModel {
     /// `innerHeight`).
     pub size: (u32, u32),
     pub window_job: Option<WindowJob>,
+    /// A preset was given to the window and its resize has not arrived:
+    /// the size saved is the one the window reports next, which Windows
+    /// may have made smaller than the preset.
+    awaiting_resize: bool,
     /// The "Window size" card's own error (`dataError`), with Refresh.
     pub window_error: Option<String>,
 }
@@ -261,6 +254,7 @@ impl Default for AppearanceModel {
             drafts: Default::default(),
             size: (1120, 760),
             window_job: None,
+            awaiting_resize: false,
             window_error: None,
         }
     }
@@ -362,6 +356,12 @@ impl AppearanceModel {
         }
     }
 
+    /// A color's palette opened or closed: a code half typed in it goes,
+    /// so the page shows the stored color and the palette opens on it.
+    pub fn drop_draft(&mut self, field: Field) {
+        self.drafts[field.index()] = None;
+    }
+
     /// A field's half-typed text stays while it is what the field was left
     /// at; a stored color that differs from it replaces it.
     fn settle_drafts(&mut self) {
@@ -376,9 +376,18 @@ impl AppearanceModel {
         }
     }
 
-    /// The window was resized.
-    pub fn resized(&mut self, size: (u32, u32)) {
+    /// The window was resized: the size to save now, when a preset was
+    /// waiting for this resize.
+    pub fn resized(&mut self, size: (u32, u32)) -> Option<(u32, u32)> {
         self.size = size;
+        self.resize_arrived()
+    }
+
+    /// A preset's resize is taken to have arrived (it did, or the window was
+    /// already at the size and none will): the size to save, if a preset
+    /// was waiting.
+    pub fn resize_arrived(&mut self) -> Option<(u32, u32)> {
+        std::mem::take(&mut self.awaiting_resize).then_some(self.size)
     }
 
     pub fn active_preset(&self) -> Option<WindowPreset> {
@@ -399,6 +408,7 @@ impl AppearanceModel {
         let preset = WINDOW_PRESETS.into_iter().find(|p| p.id == id)?;
         self.window_error = None;
         self.window_job = Some(WindowJob::Preset(preset.id));
+        self.awaiting_resize = true;
         Some(preset)
     }
 

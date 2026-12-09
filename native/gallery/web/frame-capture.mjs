@@ -37,7 +37,7 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]]
+//          [--history <file> [--only-history]] [--appearance]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +56,8 @@ const UPDATE_STATES = arg("--update-states");
 const HISTORY = arg("--history");
 // Only the History page (the 125 percent look, which has no frame pictures).
 const ONLY_HISTORY = args.includes("--only-history");
+// The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
+const APPEARANCE = args.includes("--appearance");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -254,18 +256,29 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-// The Appearance page, with every frame capture (not the History-only 125
-// percent one), in each scene the native proof pictures
-// (native/scripts/appearance.ps1 -Look): the page as it opens in Midnight
-// and Daylight, and with Custom chosen in the custom theme above.
+// With --appearance, the Appearance page in each scene the native proof
+// pictures (native/scripts/appearance.ps1 -Look): the page as it opens in
+// Midnight and Daylight, and with Custom chosen in the custom theme above.
 //
 //   <out>/appearance/<scene>-<theme>.png   default-midnight, default-daylight,
 //                                          custom-custom;
 //   <out>/appearance/geometry.json         where the page's parts are, in CSS
 //                                          pixels, by scene.
-if (!ONLY_HISTORY) {
+// A failure here is written to <out>/appearance/capture-error.txt and does
+// not fail the capture of the frame and the other pages; the Appearance look
+// fails on the missing pictures instead.
+if (APPEARANCE) {
   const dir = path.join(OUT, "appearance");
   mkdirSync(dir, { recursive: true });
+  try {
+    await captureAppearance(dir);
+  } catch (error) {
+    console.error(`today's Appearance page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-error.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureAppearance(dir) {
   const appearanceGeometry = {};
   for (const { scene, themes } of APPEARANCE_SCENES) {
     for (const theme of themes) {
