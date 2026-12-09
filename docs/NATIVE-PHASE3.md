@@ -956,7 +956,25 @@ When all eight are done, say "desktop ok", with anything that looked or sounded 
 
 ### Found
 
-The first runs' findings are listed here with their evidence.
+Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch's scripts), artifacts `native-proofs-stage6` and `native-proofs-e2e`:
+
+- **A click on the pill over a full-screen app takes the foreground.**
+  The native pill has `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and is drawn over the stand-in game; a click on it stops the dictation and the game gets no click, but 16 ms after the click the pill is the foreground window, Scribe's active window and the keyboard focus ("Over a full-screen game: a click on the pill goes to the game", its focus timeline).
+  Over a real full-screen game that can drop the game out of full screen.
+  The pill lane owns it (`native/src/pill_window.rs`, `native/src/win.rs`); listed in `run.py`'s `NATIVE_KNOWN`, with the drag scenario after it, which then starts with the pill still active.
+- **Escape gives the focus to the window, not to the control that opened the dialog**, on History (Clear all), Your data (All history) and Words (Format), with and without High Contrast: after Escape the focus is on Window 'Scribe Dev'.
+  The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`); it would have to remember the opener.
+  The frame lane owns it; listed in `$STAGE6_KNOWN`.
+- **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
+  Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
+- **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
+  Fixed here: the page now gives it its `label` (one line in `dictation_page.slint`).
+- **The switches and Appearance's cards are not keyboard-focusable in UI Automation's tree**: every kit switch (a 38 x 20 Button, on General, Dictation, Your data, Words and Microphone) and every Appearance theme and size card say `IsKeyboardFocusable` false, because the kit's `Toggle` forwards its focus to an inner element.
+  Whether Tab still reaches them is what the Tab round's "every control a person can operate was a stop" says.
+- Home's error line is announced: its LiveRegionChanged event is heard, assertive, as it appears, and nothing before it.
+- The lost keys of pull request #236 did not come back: Enter into Models and language, clicks into Local AI and GitHub backup, then 12 Tabs and a Tab after Enter into GitHub backup: 13 keys sent, 0 lost, 0 resent.
+- End to end on the native exe: 30 scenarios passed, 15 skipped with why (they need the web view or the Tauri app), and the two pill scenarios above failed.
+  The DPI scenario read the Tauri single-copy plugin's window; on the native shell it now reads every top-level window of the process.
 
 ### Not checked
 

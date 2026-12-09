@@ -88,10 +88,21 @@ $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ }
 # Checks that fail on a fault another lane owns, by check id, with the
 # fault: reported as "known" while they fail, and failed once they pass.
 $STAGE6_KNOWN = [ordered]@{}
+# A dialog that closes gives the focus to the window, not to the control
+# that opened it (native/ui/frame/frame.slint, `keys.focus()` as a dialog
+# closes): the frame would have to remember the opener. Frame lane.
+foreach ($STAGE6_ID in @("dialog-history", "dialog-your-data", "dialog-words")) {
+  $STAGE6_KNOWN[$STAGE6_ID] = $STAGE6_KNOWN["$STAGE6_ID-hc"] = "Escape gives the focus to the window, not to the opener (frame.slint keys.focus() when a dialog closes; frame lane)"
+}
+# Slint 1.19 has no heading role (AccessibleRole), so no page has headings
+# where today's has its title at level 1 and its cards' titles at level 2.
+$STAGE6_KNOWN["headings"] = "Slint 1.19 has no heading role; needs Slint (upstream) before any page can say it"
 # UI Automation control types a person can operate (and the scroll area
 # that is a Tab stop when it holds nothing focusable, lesson 14).
 $STAGE6_CONTROLS = @("Button", "CheckBox", "Edit", "ComboBox", "TabItem", "ListItem", "Hyperlink", "Slider", "RadioButton",
   "MenuItem", "Spinner", "List", "Document", "Tab", "Tree", "TreeItem", "DataItem", "ScrollBar", "Group")
+# The controls a person operates: each must be a Tab stop.
+$STAGE6_OPERABLE = @("Button", "CheckBox", "Edit", "ComboBox", "TabItem", "Hyperlink", "Slider", "RadioButton", "MenuItem", "Spinner")
 # A focus drawn: at least this many pixels of a stop (and the 4 px around
 # it) differ by more than 40 in a channel between the stop with the focus
 # and the stop after the focus left.
@@ -177,7 +188,9 @@ function S6-InPage($s6E, [string]$s6Page) {
 function S6-Key([string]$s6Name, [string[]]$s6Mods, [string]$s6Prev, $s6Window, [string]$s6Where) {
   for ($s6Try = 0; $s6Try -lt 2; $s6Try++) {
     $s6Hooked = [S6]::Downs
-    Press $s6Name $s6Mods
+    # No modifiers: Press's own default (an empty list); an empty list handed
+    # on arrives as $null, which Press cannot reverse.
+    if (@($s6Mods | Where-Object { $_ }).Count) { Press $s6Name $s6Mods } else { Press $s6Name }
     $report.keys.sent++
     $s6End = (Get-Date).AddMilliseconds(1500)
     do {
@@ -215,7 +228,7 @@ function S6-Grab($s6Rect, $s6Client) {
 # moved as the focus left, so not judged).
 function S6-Round($s6Window, [string]$s6Page, [switch]$back, [switch]$pictures, [string]$s6Tag = "", [int]$s6Most = 300) {
   $s6Client = Client $s6Window
-  $s6Mods = if ($back) { @("Shift") } else { @() }
+  [string[]]$s6Mods = @(); if ($back) { $s6Mods = @("Shift") }
   $s6Start = S6-Focus
   $s6Res = [ordered]@{ start = (S6-Short $s6Start); startRid = $s6Start.rid; stops = New-Object System.Collections.ArrayList
     closed = $false; trap = ""; lost = 0; resent = 0; ringDrawn = 0; ringMissing = New-Object System.Collections.ArrayList; ringMoved = 0 }
@@ -372,6 +385,8 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
   Start-Sleep -Milliseconds 800
   Mouse-Away
   $s6Before = @(S6-Focusables $h $s6Page)
+  # Every control a person can operate, focusable or not as the tree says.
+  $s6Operable = @(S6-PageElements $h $s6Page | Where-Object { $STAGE6_OPERABLE -contains $_.type })
 
   # The Tab round, with the focus judged at every page stop.
   $s6Fwd = $null
@@ -384,6 +399,10 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
     $s6OutOfView = @($s6InPage | Where-Object { -not $_.inView } | ForEach-Object { "$($_.type) '$($_.name)' at $($_.rect -join ',')" })
     $s6Reached = @{}; foreach ($s6S in $s6Fwd.stops) { $s6Reached[$s6S.rid] = $true; $s6Reached["$($s6S.type)|$($s6S.name)"] = $true }
     $s6Missed = @($s6Before | Where-Object { -not $s6Reached[$_.rid] -and -not $s6Reached["$($_.type)|$($_.name)"] } | ForEach-Object { "$($_.type) '$($_.name)'" })
+    # Radio buttons: arrows move inside a group, so one stop in it is enough
+    # (one radio button reached counts for the page's radio buttons).
+    $s6RadioReached = @($s6Fwd.stops | Where-Object { $_.type -eq "RadioButton" }).Count -gt 0
+    $s6Unreached = @($s6Operable | Where-Object { -not $s6Reached["$($_.type)|$($_.name)"] -and -not ($_.type -eq "RadioButton" -and $s6RadioReached) } | ForEach-Object { "$($_.type) '$($_.name)'" })
     $s6Info.stops = $s6InPage.Count; $s6Info.frameStops = $s6Fwd.stops.Count - $s6InPage.Count
     $s6Info.order = @($s6InPage | ForEach-Object { "$($_.type) '$($_.name)'" })
     S6-Check "tab-$s6Slug" "$s6Page`: Tab reaches every control once, named, in view, and comes back round" ([ordered]@{
@@ -393,6 +412,7 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
       "every stop a control" = @(($s6NotControl.Count -eq 0), $(if ($s6NotControl.Count) { $s6NotControl -join "; " } else { "all" }))
       "every page stop in view when it had the focus" = @(($s6OutOfView.Count -eq 0), $(if ($s6OutOfView.Count) { $s6OutOfView -join "; " } else { "all $($s6InPage.Count)" }))
       "every keyboard-focusable control the page's tree listed ($($s6Before.Count)) was a stop" = @(($s6Missed.Count -eq 0), $(if ($s6Missed.Count) { "missed: " + ($s6Missed -join "; ") } else { "all" }))
+      "every control a person can operate ($($s6Operable.Count)) was a stop" = @(($s6Unreached.Count -eq 0), $(if ($s6Unreached.Count) { "$($s6Unreached.Count) never reached: " + ($s6Unreached -join "; ") } else { "all" }))
       "no key lost ($($s6Fwd.lost) lost, $($s6Fwd.resent) resent)" = ($s6Fwd.lost -eq 0)
     }) "the round: $(S6-Path $s6Fwd)" $s6Proof
   }
@@ -455,8 +475,14 @@ function S6-Escape-Dialog($h, [string]$s6Page, [string]$s6Opener, [string]$s6Id,
   Press Escape
   $s6Back = Wait-Shown $h { param($w) [bool]((S6-Focus).rid -eq $s6O.rid) } "the focus back on '$s6Opener'" 4
   $s6After = S6-Focus
+  # Gone: no element in the window has the runtime id of the dialog's
+  # control that had the focus (a name alone could be the title bar's Close).
   $s6Gone = $true
-  try { if ($s6In.el -and -not $s6In.el.Current.IsOffscreen -and $s6In.rid -ne $s6O.rid) { $s6Gone = -not (Find-El $h $s6In.d.name $s6In.d.type) } } catch { $s6Gone = $true }
+  if ($s6In.rid -and $s6In.rid -ne $s6O.rid) {
+    foreach ($s6E in @((Root $h).FindAll($Desc, [Windows.Automation.Condition]::TrueCondition))) {
+      try { if ((S6-Rid $s6E) -eq $s6In.rid -and -not $s6E.Current.IsOffscreen) { $s6Gone = $false; break } } catch {}
+    }
+  }
   S6-Check $s6Id "$s6Page`: Escape closes its dialog and the focus goes back to '$s6Opener'" ([ordered]@{
     "Tab reached '$s6Opener'" = @(($s6O.d.name -eq $s6Opener), (S6-Short $s6O))
     "Enter opened a dialog that took the focus" = @($s6Took, (S6-Short $s6In))
@@ -480,9 +506,19 @@ function Run-Proofs {
     # What a screen reader reads on the page.
     $s6Page = $s6Line.page; $s6Slug = $s6Page.ToLower() -replace '[^a-z]', '-'
     S6-Try "S" "names-$s6Slug" "$s6Page`: every element has a name and a role" {
+      # A dialog the keyboard checks left open would be read with the page.
+      Press Escape; Press Escape; Mouse-Away
       if ((Page-Title $h) -ne $s6Page) { [void](S6-Open-By-Mouse $h $s6Page) }
       if (-not (Find-El $h $s6Page "Group")) { throw "no group named '$s6Page' in the window" }
-      $s6Els = @(S6-PageElements $h $s6Page)
+      # An element that goes away while the tree is read (a closing dialog, a
+      # toast) is not the page's: read again, at most three times, and say so.
+      $s6Reads = 0
+      do {
+        if ($s6Reads) { Start-Sleep -Milliseconds 700 }
+        $s6Els = @(S6-PageElements $h $s6Page); $s6Reads++
+        $s6Away = @($s6Els | Where-Object { $_.type -eq "(went away)" }).Count
+      } while ($s6Away -and $s6Reads -lt 3)
+      if ($s6Away) { Log "names-$s6Slug`: $s6Away element(s) went away while read $s6Reads times" }
       $s6Lines = @($s6Els | ForEach-Object { "{0} | '{1}' | said as: {2} | focusable: {3} | {4}" -f $_.type, $_.name, $_.said, $_.focusable, ($_.rect -join ",") })
       Set-Content (Join-Path $out "tree-$s6Slug.txt") $s6Lines -Encoding utf8
       $s6Nameless = @($s6Els | Where-Object { -not $_.name } | ForEach-Object { "$($_.type) at $($_.rect -join ',')" })

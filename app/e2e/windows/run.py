@@ -883,7 +883,14 @@ NATIVE_SKIPS = {
 }
 # Scenarios that fail on the native shell for a fault recorded elsewhere:
 # reported as KNOWN while they fail, and failed once they pass.
-NATIVE_KNOWN: dict[str, str] = {}
+NATIVE_KNOWN: dict[str, str] = {
+    # The click stops the dictation and the game gets no click, but the pill
+    # becomes the foreground window and takes the keyboard focus, although it
+    # has WS_EX_NOACTIVATE (docs/NATIVE-PHASE3.md, "Stage 6 results"; pill lane).
+    "pill_click_over_a_game_goes_to_the_game": "a click on the native pill takes the foreground from the game (pill lane)",
+    # Left behind by the click: the pill is still Scribe's active window.
+    "pill_drag_over_a_game_goes_to_the_game": "the pill is still Scribe's active window after the click before it (pill lane)",
+}
 
 
 def log_mark() -> int:
@@ -2145,6 +2152,20 @@ class Run:
         user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
         user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         user32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+        if NATIVE:
+            # The native shell has no single-copy plugin window: every
+            # top-level window of its process is read (the dashboard, the
+            # pill, the tray's and winit's own hidden windows).
+            windows = top_windows(window_pid(self.dashboard))
+            check(len(windows) >= 2, f"the native shell has {len(windows)} top-level window(s), not the dashboard and its helpers")
+            for hwnd in windows:
+                awareness = user32.GetWindowDpiAwarenessContext(hwnd)
+                check(
+                    bool(user32.AreDpiAwarenessContextsEqual(awareness, per_monitor_v2)),
+                    f"window {hwnd} ('{window_title(hwnd)}') is not per-monitor DPI aware (V2): its awareness context is {awareness}",
+                )
+            print(f"all {len(windows)} top-level windows: per-monitor DPI aware (V2)")
+            return
         user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
         user32.FindWindowW.restype = wintypes.HWND
         guard = user32.FindWindowW("com.natkins.scribe.dev-sic", "com.natkins.scribe.dev-siw")
