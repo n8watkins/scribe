@@ -455,7 +455,11 @@ function Run-Look {
         [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
         Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
         $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
+      } else {
+        # frame-capture.mjs writes why it could not capture the page.
+        $why = Join-Path $todayDir "capture-error.txt"
+        $pair.missing = "no picture of today's $scene in $theme$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
+      }
       # The page's boxes as Slint lays them out in the shell's own font at
       # this scale and size (tests/microphone_pictures.rs), edge by edge
       # against today's, in device pixels.

@@ -34,6 +34,11 @@ use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
     self,
+    appearance::{
+        AppearanceController, WeakAppearance,
+        engine::{AppearanceEngine, CoreAppearance},
+        fixtures::FixtureAppearance,
+    },
     general::{
         GeneralController, WeakGeneral,
         engine::{CoreGeneral, GeneralEngine},
@@ -71,7 +76,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// transcripts), `history-fail <message>` (its next command fails),
 /// `history-analysis on|off`, `history-disabled on|off`, `history-player
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
-/// `history-combine <id> <id>` and `history-delete <id>`. Read and
+/// `history-combine <id> <id>` and `history-delete <id>`; for the
+/// Appearance page `appearance-fail <message>` (its next command fails) and
+/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -87,6 +94,9 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
+/// command it hears.
+pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
 /// Where a proof run's Microphone engine and player ([`FixtureMicrophone`])
 /// write each command they hear; its requests are `microphone…` lines
 /// (`pages::microphone::fixtures::request`).
@@ -385,6 +395,12 @@ struct Inner {
     /// An engine a test or a proof run gives the General page instead of
     /// the real one.
     general_source: RefCell<Option<Arc<dyn GeneralEngine>>>,
+    /// The same three for the Appearance page (`pages::appearance`), and a
+    /// proof run's fixture engine, which its requests drive.
+    appearance: RefCell<Option<AppearanceController>>,
+    appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
+    appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
+    appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
     /// The same for the Microphone page (`pages::microphone`), and a proof
     /// run's fixture engine, which its requests drive.
     microphone: RefCell<Option<MicrophoneController>>,
@@ -446,6 +462,10 @@ impl MainWindow {
             general: RefCell::new(None),
             general_events: Arc::default(),
             general_source: RefCell::new(None),
+            appearance: RefCell::new(None),
+            appearance_events: Arc::default(),
+            appearance_source: RefCell::new(None),
+            appearance_fixture: RefCell::new(None),
             microphone: RefCell::new(None),
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
@@ -474,6 +494,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakGeneral::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Appearance.
+        let appearance = inner.appearance_events.clone();
+        state.on_event(move |event| {
+            let open = appearance
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakAppearance::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -672,6 +704,17 @@ impl MainWindow {
         self.inner.general.borrow().clone()
     }
 
+    /// The Appearance page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
+        *self.inner.appearance_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Appearance page's controller while the page is open.
+    pub fn appearance(&self) -> Option<AppearanceController> {
+        self.inner.appearance.borrow().clone()
+    }
+
     /// The Microphone page runs on `engine` and `player` from its next
     /// opening on (a test's), instead of the real engine.
     pub fn use_microphone(&self, engine: Arc<dyn MicrophoneEngine>, player: Arc<dyn ClipPlayer>) {
@@ -768,6 +811,7 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_appearance(ui);
         self.sync_microphone(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
@@ -816,6 +860,28 @@ impl Inner {
         }
     }
 
+    /// The same for Appearance.
+    fn sync_appearance(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Appearance;
+        let open = self.appearance.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.appearance_engine() else {
+                log::warn!("The Appearance page has no engine yet");
+                return;
+            };
+            let controller = AppearanceController::new(engine);
+            pages::appearance::show::bind(ui, &controller);
+            *self
+                .appearance_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.appearance.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_appearance();
+        }
+    }
+
     /// The same for Microphone.
     fn sync_microphone(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::Microphone;
@@ -841,7 +907,16 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_appearance();
         self.drop_microphone();
+    }
+
+    fn drop_appearance(&self) {
+        self.appearance.borrow_mut().take();
+        *self
+            .appearance_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn drop_microphone(&self) {
@@ -879,6 +954,27 @@ impl Inner {
             Arc::new(pages::microphone::engine::CoreMicrophone(core)),
             player,
         ))
+    }
+
+    /// What the Appearance page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; it announces its
+    /// saves through the shell's state, as the real engine's host does), or
+    /// the real engine once it runs.
+    fn appearance_engine(&self) -> Option<Arc<dyn AppearanceEngine>> {
+        if let Some(engine) = self.appearance_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let state = self.state.clone();
+            let fixture = Arc::new(
+                FixtureAppearance::new(Some(requests.with_file_name(APPEARANCE_CALLS_FILE)))
+                    .with_emit(move |event| state.apply(event)),
+            );
+            *self.appearance_fixture.borrow_mut() = Some(fixture.clone());
+            *self.appearance_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreAppearance(self.core()?)))
     }
 
     fn drop_history(&self) {
@@ -1654,6 +1750,23 @@ impl Inner {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
                 }
+                ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
+                    Some(fixture) => fixture.fail_next(&words.join(" ")),
+                    None => log::warn!("Proof run: the Appearance page has not opened yet"),
+                },
+                ("appearance-custom", [background, surface, accent, text, muted]) => {
+                    // The fixture is made here if the page has not opened.
+                    let _ = self.appearance_engine();
+                    if let Some(fixture) = self.appearance_fixture.borrow().as_ref() {
+                        fixture.set_custom(CustomTheme {
+                            background: (*background).to_string(),
+                            surface: (*surface).to_string(),
+                            accent: (*accent).to_string(),
+                            text: (*text).to_string(),
+                            text_muted: (*muted).to_string(),
+                        });
+                    }
+                }
                 ("history-analysis" | "history-disabled", [on]) => {
                     let on = *on == "on";
                     self.history_fixture_do(|engine, _| {
@@ -1800,8 +1913,9 @@ fn watch_window_events(ui: &ScribeWindow) {
 }
 
 /// Sizes the window so what is seen of it is `w` by `h` logical pixels:
-/// winit is given the invisible borders too (`win::frame_window`).
-fn set_seen_size(ui: &ScribeWindow, w: f32, h: f32) {
+/// winit is given the invisible borders too (`win::frame_window`). Also
+/// Appearance's window size presets.
+pub fn set_seen_size(ui: &ScribeWindow, w: f32, h: f32) {
     #[cfg(windows)]
     if let Some(window) = crate::win::hwnd_of(ui.window()) {
         let scale = ui.window().scale_factor();
