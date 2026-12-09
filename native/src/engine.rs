@@ -63,6 +63,29 @@ fn failed(what: &str, error: impl std::fmt::Display) -> StartError {
     StartError(format!("{what}: {error}"))
 }
 
+/// Keeps COM loaded in this process for as long as it runs (Windows).
+///
+/// The microphone list (cpal) makes its device enumerator once, on the
+/// first thread that asks, in that thread's apartment, and keeps it for the
+/// process. The engine asks from short-lived threads (a page's reads), and
+/// when the last apartment in the process closes COM unloads the audio
+/// library under that enumerator, so the next list crashes the process
+/// (an access violation; seen on a CI runner, where nothing else held
+/// COM). One lasting use of the multithreaded apartment keeps COM, and the
+/// enumerator, alive; it is never given back (`win::hold_mta`).
+#[cfg(windows)]
+fn keep_com_loaded() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        if let Err(result) = crate::win::hold_mta() {
+            log::warn!("COM could not be kept loaded (HRESULT {result:#x})");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn keep_com_loaded() {}
+
 /// What a start may do beyond building the engine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StartOptions {
@@ -77,12 +100,32 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     start_with(host, StartOptions::default())
 }
 
+/// How long [`stop`] waits for running model downloads to end.
+pub const DOWNLOADS_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The native shell's exit: a model download still running is cancelled
+/// and waited for (up to [`DOWNLOADS_STOP_WAIT`]) so it removes its `.part`
+/// file and its "downloading" record, and none starts after; then
+/// `Core::shutdown`. Today's app leaves both behind (docs/PARITY.md,
+/// "Model downloads at quit"). Safe to call more than once.
+pub fn stop(core: &Core) {
+    let left = core
+        .backend()
+        .model_downloads()
+        .cancel_all(DOWNLOADS_STOP_WAIT);
+    if left > 0 {
+        log::warn!("{left} model download(s) did not stop before quitting");
+    }
+    core.shutdown();
+}
+
 /// Builds the engine on `host` and returns it running: the database open,
 /// the workers started, the dictation-state server up when it can be, the
 /// status file saying Idle. The caller owns the exit: it must call
-/// `Core::shutdown` once on its way out.
+/// [`stop`] once on its way out.
 pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, StartError> {
     let dyn_host: Arc<dyn Host> = host.clone();
+    keep_com_loaded();
     // The test-only audio input in place of the microphone, for the hands-off
     // dictation run on a CI runner (`scripts/dictation.ps1`): compiled in
     // only with the `e2e-audio` feature, and on only in the Dev flavor with

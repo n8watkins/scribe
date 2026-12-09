@@ -78,6 +78,7 @@ env:
     microphone
     hotkeys
     developer
+    home
     models
 
   # Rust caches are saved from main only, one per system for all the native

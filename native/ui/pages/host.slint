@@ -34,9 +34,11 @@ import { DeveloperPage, DeveloperData } from "developer.slint";
 export { DeveloperData }
 import { MicrophonePage, MicrophoneData, MicSwitch } from "microphone.slint";
 export { MicrophoneData, MicSwitch }
+import { HomePage, HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy } from "home.slint";
+export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, transcribe, dictation, developer, microphone, models }
+export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, transcribe, dictation, developer, microphone, home, models }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -100,6 +102,13 @@ export component PageHost {
         width: 100%;
         height: 100%;
         compact: root.compact;
+    }
+    if root.kind == PageKind.home: HomePage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+        window-width: root.window-width;
     }
     if root.kind == PageKind.developer: DeveloperPage {
         width: 100%;
