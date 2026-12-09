@@ -160,7 +160,7 @@ function Home-Tree($h, $name) {
 # "Unsupported Property" for it, so it is read through the COM client
 # (UIAutomationCore's CUIAutomation), as a screen reader reads it. Only the
 # methods used are declared; the others hold their places in the tables.
-Add-Type -TypeDefinition @"
+Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -207,7 +207,7 @@ public static class HmLive {
     return found.ToArray();
   }
 }
-"@
+'@
 # The live setting, as a word, of the element named `$name` in the window
 # `$h` that has one, else of the first so named (a label and its region can
 # share a name); "missing" when none is so named.
