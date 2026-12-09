@@ -146,6 +146,15 @@ All nineteen are real; three only with `--hotkeys`, and two only in the installe
   The update test job (`.github/workflows/updater.yml`) runs the Tauri app only; `--features test-updates` builds this shell for such a job.
 - The start is healthy (the counter goes back to zero) once setup is done and the event loop has run once, where today's waits for the main window's page to ask the engine for the update state; a sign-in start with the window hidden counts in both.
 
+## Showing an error on a page
+
+Show every refused command (a `CommandError`) through `friendly_error::friendly_message` (`src/friendly_error.rs`), wherever today's page calls `commandErrorMessage`.
+It gives the friendly text of the error's code (the 21 codes `backend.ts` maps, in their Windows wording), else the engine's message, else the code.
+Do not write a page-local version or show `error.message` yourself, and do not copy the texts: they live once in `FRIENDLY`.
+A test reads `app/src/backend.ts` and fails if its map and `FRIENDLY` differ.
+Where today's page shows a raw message on purpose (not through `commandErrorMessage`), keep it raw and say so in `docs/PARITY.md`.
+Log the error's code, not its message.
+
 ## Build and test
 
 Run every build and test through `devguard slot -- <command>` on the owner's PC.

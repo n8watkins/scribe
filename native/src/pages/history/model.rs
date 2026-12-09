@@ -251,14 +251,9 @@ impl Default for HistoryModel {
     }
 }
 
-/// `commandErrorMessage`: the engine's message (no History error has a
-/// friendlier wording in `backend.ts`), else its code.
+/// `commandErrorMessage`.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 impl HistoryModel {

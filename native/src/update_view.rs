@@ -1082,13 +1082,7 @@ impl UpdateModel {
 
 /// The sentence for a command's refusal (`commandErrorMessage`).
 fn error_text(error: &CommandError) -> String {
-    if !error.message.is_empty() {
-        error.message.clone()
-    } else if !error.code.is_empty() {
-        error.code.clone()
-    } else {
-        "Something went wrong.".to_string()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 // ---- the engine's commands ------------------------------------------------------

@@ -51,6 +51,9 @@ test-updates = ["scribe-core/test-updates"]
 # The bundled fonts of the update screens' golden pictures (Stage 5). Only
 # the tests turn it on, through the dev-dependency below.
 update-pictures = []
+# The notices' engine events and fixture engine (src/toasts/fixtures.rs),
+# for the tests only, through the same dev-dependency.
+toast-fixtures = []
 
 [dependencies]
 scribe-core = { path = "../crates/scribe-core" }
@@ -120,7 +123,7 @@ rfd = { version = "0.15", default-features = false }
 [dev-dependencies]
 # This crate with the pictures' fonts, for its own tests only (a build
 # nobody runs tests with never has them).
-scribe-native = { path = ".", features = ["update-pictures"] }
+scribe-native = { path = ".", features = ["update-pictures", "toast-fixtures"] }
 # The engine's test hooks (`autostart::let_debug_builds_reach_the_host`, for
 # tests/tray.rs), for this crate's tests only: the shell built to run has
 # them off.
