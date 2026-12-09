@@ -47,8 +47,13 @@ export component Pressable {
             root.clicking = false;
         }
         key-pressed(event) => {
+            // Activated by a key's first press only: a held Space or Enter
+            // repeats, and a repeat must not reach what the first press
+            // opened (a danger dialog's focused confirm button).
             if event.text == " " || event.text == Key.Return {
-                root.clicked();
+                if !event.repeat {
+                    root.clicked();
+                }
                 return accept;
             }
             return root.key(event);

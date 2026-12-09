@@ -39,6 +39,9 @@ export global YourDataData {
     // The four folders' paths (data, models, logs, failed recordings), ""
     // while unknown: the row's copy button waits.
     in property <[string]> paths: ["", "", "", ""];
+    // How many times each folder's path went to the clipboard: each new
+    // one shows that row's check.
+    in property <[int]> copies: [0, 0, 0, 0];
     in property <bool> clearing-last;
     in property <bool> clearing-history;
     // The export card's two drop-downs: Markdown, CSV, JSON; All
@@ -66,8 +69,8 @@ export global YourDataData {
     callback retry();
     // A folder by its row: 0 data, 1 models, 2 logs, 3 failed recordings.
     callback open-folder(int);
-    // Its path to the clipboard; true when it went there.
-    callback copy-path(int) -> bool;
+    // Its path to the clipboard (`copies` says when it got there).
+    callback copy-path(int);
     callback clear-last();
     callback clear-history();
     callback export-format-changed(int);
@@ -157,8 +160,14 @@ component FolderRow {
     in property <string> label;
     in property <string> note;
     in property <string> path;
-    // The copy button's check, for 1.6 s after a copy.
+    // The copies so far; each new one shows the check for 1.6 s.
+    in property <int> copies;
     property <bool> copied;
+    changed copies => {
+        root.copied = true;
+        tick.running = true;
+        tick.restart();
+    }
     min-height: 40px;
     preferred-height: 40px;
     accessible-role: groupbox;
@@ -219,19 +228,18 @@ component FolderRow {
                     enabled: root.path != "";
                     tip-leftward: true;
                     clicked => {
-                        if YourDataData.copy-path(root.index) {
-                            root.copied = true;
-                        }
+                        YourDataData.copy-path(root.index);
                     }
                 }
             }
         }
     }
-    Timer {
+    tick := Timer {
         interval: 1600ms;
-        running: root.copied;
+        running: false;
         triggered => {
             root.copied = false;
+            self.stop();
         }
     }
 }
@@ -352,24 +360,28 @@ component DeviceCard inherits Card {
             label: "Data";
             note: "Database and audio clips";
             path: YourDataData.paths[0];
+            copies: YourDataData.copies[0];
         }
         FolderRow {
             index: 1;
             label: "Models";
             note: "Downloaded speech models";
             path: YourDataData.paths[1];
+            copies: YourDataData.copies[1];
         }
         FolderRow {
             index: 2;
             label: "Logs";
             note: "For bug reports";
             path: YourDataData.paths[2];
+            copies: YourDataData.copies[2];
         }
         FolderRow {
             index: 3;
             label: "Failed recordings";
             note: "Up to 20, kept so you can retry";
             path: YourDataData.paths[3];
+            copies: YourDataData.copies[3];
         }
         }
     }

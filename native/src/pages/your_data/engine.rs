@@ -46,16 +46,6 @@ impl Change {
             Change::SaveClips(on) => ("saveAudioClips", on.into()),
         }
     }
-
-    /// The setting's row name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Change::KeepHistory(_) => "Keep history",
-            Change::KeepDictations(_) => "Keep dictations for",
-            Change::KeepNotes(_) => "Keep notes for",
-            Change::SaveClips(_) => "Save audio clips",
-        }
-    }
 }
 
 /// The settings the page shows.
@@ -93,7 +83,8 @@ impl Default for DataSettings {
     }
 }
 
-/// The folders of "On this device" that open from the page.
+/// The folders of "On this device" that open from the page, in the page's
+/// order (their words are `ui/pages/your_data.slint`'s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Folder {
     Data,
@@ -104,26 +95,6 @@ pub enum Folder {
 
 impl Folder {
     pub const ALL: [Folder; 4] = [Folder::Data, Folder::Models, Folder::Logs, Folder::Failed];
-
-    /// The row's name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Folder::Data => "Data",
-            Folder::Models => "Models",
-            Folder::Logs => "Logs",
-            Folder::Failed => "Failed recordings",
-        }
-    }
-
-    /// What it holds, beside the name.
-    pub fn note(self) -> &'static str {
-        match self {
-            Folder::Data => "Database and audio clips",
-            Folder::Models => "Downloaded speech models",
-            Folder::Logs => "For bug reports",
-            Folder::Failed => "Up to 20, kept so you can retry",
-        }
-    }
 
     /// The word a journal and a proof use.
     pub fn key(self) -> &'static str {
@@ -156,14 +127,6 @@ impl ExportScope {
             ExportScope::Dictation => "dictation",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ExportScope::All => "All transcripts",
-            ExportScope::Notes => "Notes only",
-            ExportScope::Dictation => "Dictation only",
-        }
-    }
 }
 
 /// "Export format", in today's order.
@@ -190,14 +153,6 @@ impl ExportFormat {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            ExportFormat::Markdown => "Markdown",
-            ExportFormat::Csv => "CSV",
-            ExportFormat::Json => "JSON",
-        }
-    }
-
     fn extension(self) -> &'static str {
         match self {
             ExportFormat::Markdown => "md",
@@ -208,9 +163,9 @@ impl ExportFormat {
 }
 
 /// The engine's commands behind the page. Every call blocks; the page runs
-/// them on a thread of its own (`YourDataController`), except
-/// [`YourDataEngine::copy_text`], which the copy button waits for as
-/// today's `navigator.clipboard` does.
+/// them off the interface thread (`YourDataController`), the file dialogs
+/// ([`YourDataEngine::export`], [`YourDataEngine::preview_import`]) each on
+/// a thread of its own.
 pub trait YourDataEngine: Send + Sync + 'static {
     /// `get_settings`.
     fn settings(&self) -> Result<DataSettings, CommandError>;
@@ -430,7 +385,10 @@ pub fn write_export(path: &Path, contents: &str) -> Result<(), CommandError> {
 
 /// The system's save and open dialogs, as today's commands show them
 /// (`rfd`, the library the Tauri app uses, on Windows only; elsewhere
-/// today's refusals).
+/// today's refusals). Each is shown on a thread of its own (the controller's
+/// `run_dialog`, as today's `on_dialog_thread`), and, as today's, with no
+/// parent window: an owner would be disabled by Windows while the dialog is
+/// open, and its handle would have to cross from the interface thread.
 mod pick {
     use std::path::{Path, PathBuf};
 

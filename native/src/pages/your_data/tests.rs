@@ -9,9 +9,7 @@ use super::engine::{
     Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, default_export_name,
 };
 use super::fixtures::{self, Dialogs, FixtureYourData};
-use super::model::{
-    YourDataModel, count, import_message, report_text, retention_index, retention_label,
-};
+use super::model::{YourDataModel, count, import_message, report_text, retention_index};
 
 #[test]
 fn every_change_names_a_stored_setting() {
@@ -36,13 +34,11 @@ fn every_change_names_a_stored_setting() {
     }
 }
 
+/// What the drop-downs show is checked on the page (`tests/your_data.rs`);
+/// here, the stored values' rows.
 #[test]
-fn retention_words_and_rows_are_todays() {
-    let labels: Vec<String> = RETENTIONS.iter().map(|r| retention_label(*r)).collect();
-    assert_eq!(
-        labels,
-        ["7 days", "30 days", "90 days", "365 days", "Forever"]
-    );
+fn retention_rows_are_todays() {
+    assert_eq!(RETENTIONS, [Some(7), Some(30), Some(90), Some(365), None]);
     assert_eq!(retention_index(Some(30)), 1);
     assert_eq!(retention_index(None), 4);
     // A value the drop-down does not list shows as 30 days, as today's.
@@ -175,12 +171,20 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.open(Folder::Models);
     page.wait_idle();
     assert!(page.model().data_error.is_none());
-    assert!(page.copy(Folder::Failed));
+    page.copy(Folder::Failed);
+    page.wait_idle();
     assert!(
         engine
             .calls()
             .contains(&format!("copy {}", fixtures::FAILED_DIR))
     );
+    assert_eq!(page.model().copies, [0, 0, 0, 1], "the check shows");
+    // A copy that fails is quiet: no check, no error line.
+    engine.fail_next("The clipboard is busy.");
+    page.copy(Folder::Failed);
+    page.wait_idle();
+    assert_eq!(page.model().copies, [0, 0, 0, 1]);
+    assert!(page.model().error.is_none() && page.model().data_error.is_none());
 
     // The two deletes.
     page.clear_last();
@@ -240,8 +244,14 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.wait_idle();
     assert!(page.model().preview.is_some(), "the dialog stays");
     assert!(page.model().sync_error.is_some());
+    let reads = engine.calls().iter().filter(|c| *c == "settings").count();
     page.restore();
     page.wait_idle();
+    assert_eq!(
+        engine.calls().iter().filter(|c| *c == "settings").count(),
+        reads + 1,
+        "a restore reads the settings again"
+    );
     assert!(
         engine
             .calls()
@@ -270,4 +280,97 @@ fn the_controller_reaches_the_engine_for_every_control() {
     };
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert!(!page.model().settings.save_clips);
+}
+
+/// Waits (a little) for `ready`.
+fn soon(ready: impl Fn() -> bool) -> bool {
+    for _ in 0..500 {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn an_open_file_dialog_holds_up_no_save_and_no_clear() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    let page = YourDataController::new(engine.clone());
+    page.start();
+    page.wait_jobs();
+    // The save dialog stays open.
+    engine.hold_dialogs(true);
+    page.export();
+    assert!(soon(|| engine
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("export "))));
+    assert!(page.model().exporting);
+    // A setting saves meanwhile, and the controls wait no longer than that.
+    page.set(Change::KeepHistory(false));
+    page.wait_jobs();
+    assert!(
+        engine
+            .calls()
+            .contains(&"set historyEnabled=false".to_string())
+    );
+    assert!(!page.model().saving, "the settings are free again");
+    // A confirmed clear runs and says it is done.
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.clear_history(move |ok| tx.send(ok).unwrap());
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true),
+        "the clear ran while the dialog was open"
+    );
+    // The open dialog for a backup too.
+    page.choose_backup();
+    assert!(soon(|| engine
+        .calls()
+        .contains(&"preview-import".to_string())));
+    page.clear_last();
+    page.wait_jobs();
+    assert!(engine.calls().contains(&"clear-last".to_string()));
+    // The dialogs answer once closed.
+    engine.hold_dialogs(false);
+    page.wait_idle();
+    let m = page.model();
+    assert!(!m.exporting && !m.importing);
+    assert!(
+        m.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Exported to "))
+    );
+    assert!(m.preview.is_some(), "the restore dialog opens");
+}
+
+#[test]
+fn what_was_asked_reaches_the_engine_after_the_page_closed() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    let page = YourDataController::new(engine.clone());
+    // The engine is slow: everything asked waits in the queue.
+    engine.hold_calls(true);
+    page.set(Change::SaveClips(false));
+    page.clear_last();
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.clear_history(move |ok| tx.send(ok).unwrap());
+    // The page closes before any of it ran.
+    drop(page);
+    engine.hold_calls(false);
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true),
+        "the confirmed clear ran and said so"
+    );
+    assert!(soon(|| {
+        let calls = engine.calls();
+        ["set saveAudioClips=false", "clear-last", "clear-history"]
+            .iter()
+            .all(|c| calls.contains(&c.to_string()))
+    }));
+    assert!(
+        !engine.stored().save_clips,
+        "the setting shown off was saved"
+    );
 }

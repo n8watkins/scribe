@@ -54,6 +54,8 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
         .map(|f| model.path(*f).unwrap_or_default().into())
         .collect();
     data.set_paths(ModelRc::new(VecModel::from(paths)));
+    let copies: Vec<i32> = model.copies.iter().map(|n| *n as i32).collect();
+    data.set_copies(ModelRc::new(VecModel::from(copies)));
     data.set_clearing_last(model.clearing_last);
     data.set_clearing_history(model.clearing_history);
     data.set_export_format(index_of(&ExportFormat::ALL, &model.export_format));
@@ -180,9 +182,10 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
         }
     });
     let w = controller.downgrade();
-    data.on_copy_path(move |i| match (with(&w), folder(i)) {
-        (Some(c), Some(f)) => c.copy(f),
-        _ => false,
+    data.on_copy_path(move |i| {
+        if let (Some(c), Some(f)) = (with(&w), folder(i)) {
+            c.copy(f);
+        }
     });
     let w = controller.downgrade();
     data.on_clear_last(move || {

@@ -9,7 +9,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
@@ -55,9 +55,38 @@ pub enum Dialogs {
     Cancel,
 }
 
+/// Holds callers until it is opened (a dialog someone has not answered
+/// yet, an engine call that takes long).
+#[derive(Default)]
+struct Gate {
+    held: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn hold(&self, on: bool) {
+        *lock(&self.held) = on;
+        self.opened.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut held = lock(&self.held);
+        while *held {
+            held = self
+                .opened
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
 pub struct FixtureYourData {
     settings: Mutex<DataSettings>,
     dialogs: Mutex<Dialogs>,
+    /// The save and open dialogs stay open while held.
+    dialog_gate: Gate,
+    /// Every command waits while held.
+    call_gate: Gate,
     /// The backup has no transcript that is already here.
     no_conflicts: Mutex<bool>,
     /// The next command fails with this message.
@@ -78,6 +107,8 @@ impl FixtureYourData {
                 save_clips: true,
             }),
             dialogs: Mutex::new(Dialogs::Choose),
+            dialog_gate: Gate::default(),
+            call_gate: Gate::default(),
             no_conflicts: Mutex::new(false),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
@@ -97,6 +128,17 @@ impl FixtureYourData {
         *lock(&self.dialogs) = dialogs;
     }
 
+    /// While true, the save and open dialogs stay open (their call is
+    /// recorded, and answers once released).
+    pub fn hold_dialogs(&self, on: bool) {
+        self.dialog_gate.hold(on);
+    }
+
+    /// While true, every command waits before it is recorded.
+    pub fn hold_calls(&self, on: bool) {
+        self.call_gate.hold(on);
+    }
+
     pub fn set_no_conflicts(&self, none: bool) {
         *lock(&self.no_conflicts) = none;
     }
@@ -111,6 +153,7 @@ impl FixtureYourData {
     }
 
     fn record(&self, call: String) -> Result<(), CommandError> {
+        self.call_gate.pass();
         log::info!("Fixture Your data engine: {call}");
         if let Some(path) = &self.journal {
             let written = std::fs::OpenOptions::new()
@@ -186,6 +229,7 @@ impl YourDataEngine for FixtureYourData {
         format: ExportFormat,
     ) -> Result<Option<String>, CommandError> {
         self.record(format!("export {} {}", scope.key(), format.key()))?;
+        self.dialog_gate.pass();
         if !self.chosen() {
             return Ok(None);
         }
@@ -198,6 +242,7 @@ impl YourDataEngine for FixtureYourData {
 
     fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
         self.record("preview-import".into())?;
+        self.dialog_gate.pass();
         if !self.chosen() {
             return Ok(None);
         }

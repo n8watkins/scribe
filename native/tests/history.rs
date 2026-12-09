@@ -282,6 +282,29 @@ fn the_history_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(find(&ui, "The database is busy.").is_none());
 
+    // ---- a held Space on Clear all opens its dialog and confirms nothing:
+    // the key's repeats land on the focused confirm button and are ignored
+    // (the kit's `Pressable` acts on a key's first press only) ----
+    with_role(&ui, "Search transcripts", AccessibleRole::TextInput)
+        .unwrap()
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    press(&ui, Key::Tab);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "Space on Clear all opens its dialog");
+    for _ in 0..5 {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: " ".into() });
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: " ".into() });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "the held key confirmed nothing");
+    assert!(!engine.calls().contains(&"clear-history".to_string()));
+    press(&ui, Key::Escape);
+    pump(&main);
+
     // ---- Clear all ----
     with_role(&ui, "Clear all", AccessibleRole::Button)
         .unwrap()

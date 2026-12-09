@@ -84,7 +84,8 @@ function Capture-Web([string]$exe, [string]$percent, [string]$scale) {
 
 function Capture-Frame([string]$exe, [string]$percent, [string]$scale, [int]$width, [int]$height, [string[]]$extra) {
   With-App $exe {
-    # Every scale also pictures the Your data page (frame-capture.mjs --your-data).
+    # The Your data page too (frame-capture.mjs --your-data), at 100 and 150
+    # percent (not under --only-history); its failure fails only its look.
     node native/gallery/web/frame-capture.mjs --cdp $cdp --out (Join-Path $Out "frame\today-$percent") --width $width --height $height --scale $scale --history $HistoryFixtures --your-data @extra
     if ($LASTEXITCODE -ne 0) { throw "Capturing today's frame failed ($percent%)" }
   }

@@ -44,7 +44,11 @@
 //                                        exported, restore, restore-replace,
 //                                        clear;
 //   <out>/your_data/geometry.json        where the page's parts are, in CSS
-//                                        pixels, per scene.
+//                                        pixels, per scene;
+//   <out>/your_data/capture-failed.txt   why, when it failed (the rest of
+//                                        the capture goes on).
+//
+// Not with --only-history.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
@@ -273,9 +277,22 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
-if (YOUR_DATA) {
+// Not under --only-history (the 125 percent capture, whose look the Your
+// data page skips). A failure here is the Your data page's alone: it is
+// written to your_data/capture-failed.txt, which its look reports
+// (native/scripts/your_data.ps1 -Look), and the other pictures stand.
+if (YOUR_DATA && !ONLY_HISTORY) {
   const dir = path.join(OUT, "your_data");
   mkdirSync(dir, { recursive: true });
+  try {
+    await captureYourData(dir);
+  } catch (error) {
+    writeFileSync(path.join(dir, "capture-failed.txt"), `${error.stack || error}`);
+    console.error(`Capturing today's Your data page failed: ${error.message}`);
+  }
+}
+
+async function captureYourData(dir) {
   const yourDataGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of YOUR_DATA_SCENES) {

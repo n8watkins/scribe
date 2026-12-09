@@ -161,6 +161,31 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         "{:?}",
         engine.calls()
     );
+    // Every row of the retention drop-downs (both list the same): the
+    // words shown, and the value stored for them.
+    let data = ui.global::<scribe_native::ui::YourDataData>();
+    for (i, (words, days)) in [
+        ("7 days", Some(7)),
+        ("30 days", Some(30)),
+        ("90 days", Some(90)),
+        ("365 days", Some(365)),
+        ("Forever", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        data.set_keep_notes(i as i32);
+        data.invoke_keep_notes_changed(i as i32);
+        pump(&main);
+        assert_eq!(
+            with_role(&ui, "Keep notes for", AccessibleRole::Combobox)
+                .unwrap()
+                .accessible_value()
+                .as_deref(),
+            Some(words)
+        );
+        assert_eq!(engine.stored().keep_notes, days, "{words}");
+    }
     // Tab: "More" after Save audio clips' sentence; Enter opens it.
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
@@ -241,6 +266,29 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     click(&button(&ui, "Last transcript"));
     pump(&main);
     assert!(heard(&engine, "clear-last"));
+    // A held Space on All history opens the dialog and confirms nothing:
+    // its repeats land on the focused "Clear history" and are ignored.
+    press(&ui, Key::Tab);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
+    pump(&main);
+    assert!(
+        ui.get_dialog_open(),
+        "Space on All history opens its dialog"
+    );
+    for _ in 0..5 {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: " ".into() });
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: " ".into() });
+    pump(&main);
+    assert!(ui.get_dialog_open(), "the held key confirmed nothing");
+    assert!(!heard(&engine, "clear-history"));
+    press(&ui, Key::Escape);
+    pump(&main);
+    click(&button(&ui, "Last transcript"));
+    pump(&main);
     // Keyboard: Tab from Last transcript to All history, Enter: the danger
     // dialog; Escape cancels and nothing is cleared.
     press(&ui, Key::Tab);

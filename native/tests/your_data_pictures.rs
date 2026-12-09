@@ -1,7 +1,7 @@
 //! The golden pictures of the Your data page (Stage 4): the whole main
 //! window on Your data in each state the proofs picture beside today's
 //! (`scripts/your_data.ps1 -Look`, `gallery/web/your_data-compare.mjs`), in
-//! Midnight and Pewter, drawn headless by Slint's software renderer in the
+//! Midnight and Daylight, drawn headless by Slint's software renderer in the
 //! bundled Inter, on the fixture engine, against
 //! `native/tests/your_data-goldens/<scene>-<theme>.png`. The same pattern and
 //! tolerance as History's: a pixel differs when a channel moves by more than

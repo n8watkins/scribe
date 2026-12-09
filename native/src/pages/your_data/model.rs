@@ -22,15 +22,8 @@ pub fn error_text(error: &CommandError) -> String {
     }
 }
 
-/// A retention choice's words in the drop-down.
-pub fn retention_label(retention: Retention) -> String {
-    match retention {
-        Some(days) => format!("{days} days"),
-        None => "Forever".into(),
-    }
-}
-
-/// The drop-down's row for a stored retention. A value the drop-down does
+/// The drop-down's row (`ui/pages/your_data.slint` lists the words, in
+/// [`RETENTIONS`]' order) for a stored retention. A value the drop-down does
 /// not list (the settings refuse one) shows as 30 days, as today's
 /// `retentionFromValue` falls back.
 pub fn retention_index(retention: Retention) -> usize {
@@ -85,10 +78,6 @@ pub const CLEAR_TITLE: &str = "Clear transcript history?";
 pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes are kept. This can't be undone.";
 pub const CLEAR_CONFIRM: &str = "Clear history";
 
-/// The note under "Keep dictations for" and "Save audio clips" while Keep
-/// history is off.
-pub const BLOCKED: &str = "Keep history is off: new dictations aren't saved, notes still are.";
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct YourDataModel {
     pub settings: DataSettings,
@@ -122,6 +111,9 @@ pub struct YourDataModel {
     /// The export and restore cards' last result line, and their error.
     pub notice: Option<String>,
     pub sync_error: Option<String>,
+    /// How many times each folder's path went to the clipboard, in
+    /// [`Folder::ALL`]'s order: each new one shows the copy button's check.
+    pub copies: [u32; 4],
 }
 
 /// What a setting change asks of the engine, if anything.
@@ -189,5 +181,12 @@ impl YourDataModel {
     pub fn sync_started(&mut self) {
         self.notice = None;
         self.sync_error = None;
+    }
+
+    /// `folder`'s path went to the clipboard.
+    pub fn copied(&mut self, folder: Folder) {
+        if let Some(i) = Folder::ALL.iter().position(|f| *f == folder) {
+            self.copies[i] = self.copies[i].wrapping_add(1);
+        }
     }
 }

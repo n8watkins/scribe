@@ -10,10 +10,14 @@
 //! - `show`: the model handed to Slint (`ui/pages/your_data.slint`) and its
 //!   controls wired back, with the frame's danger dialog for "All history".
 //!
-//! [`YourDataController`] holds the model and runs every engine call on one
-//! thread of its own, in order, so the interface never waits on the
-//! database, a folder or a file dialog. The window builds one when the page
-//! opens and drops it when the page or the window closes.
+//! [`YourDataController`] holds the model and runs every engine call off
+//! the interface thread: one job thread, in order, for the settings, the
+//! folders, the clipboard and the deletes; and a thread of its own for each
+//! file dialog (export, choose a backup), as today's `on_dialog_thread`
+//! does, so an open dialog never holds up a save or a clear. The window
+//! builds one when the page opens and drops it when the page or the window
+//! closes; what was already asked of the engine still reaches it then (a
+//! queued job holds the engine, and only the page's model weakly).
 
 pub mod engine;
 pub mod fixtures;
@@ -23,6 +27,7 @@ pub mod show;
 mod tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use scribe_core::events::CoreEvent;
@@ -38,6 +43,8 @@ struct Inner {
     model: Mutex<YourDataModel>,
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
+    /// The file dialogs' threads, each until it is waited for.
+    dialogs: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -56,6 +63,23 @@ impl WeakYourData {
     }
 }
 
+/// What a job reaches: the engine, held, so that a job asked for before
+/// the page closed still runs; and the page, if it is still open, to show
+/// the answer.
+struct Task {
+    engine: Arc<dyn YourDataEngine>,
+    page: Weak<Inner>,
+}
+
+impl Task {
+    /// Changes what the page shows, if it is still open.
+    fn change(&self, edit: impl FnOnce(&mut YourDataModel)) {
+        if let Some(inner) = self.page.upgrade() {
+            YourDataController { inner }.change(edit);
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -63,7 +87,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl YourDataController {
     pub fn new(engine: Arc<dyn YourDataEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
-        // The page's one engine thread; it ends when the controller goes.
+        // The page's job thread. It runs what is queued, also after the
+        // page closed, and ends when nothing more can be asked.
         let spawned = std::thread::Builder::new()
             .name("your-data".into())
             .spawn(move || {
@@ -80,6 +105,7 @@ impl YourDataController {
                 model: Mutex::new(YourDataModel::default()),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
+                dialogs: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -107,21 +133,36 @@ impl YourDataController {
         result
     }
 
-    /// Runs `job` on the page's engine thread, after what was asked before.
-    fn run(&self, job: impl FnOnce(&YourDataController) + Send + 'static) {
-        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let sent = lock(&self.inner.jobs).send(Box::new(move || {
-            if let Some(inner) = weak.upgrade() {
-                job(&YourDataController { inner });
-            }
-        }));
+    fn task(&self) -> Task {
+        Task {
+            engine: self.inner.engine.clone(),
+            page: Arc::downgrade(&self.inner),
+        }
+    }
+
+    /// Runs `job` on the page's job thread, after what was asked before.
+    fn run(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let task = self.task();
+        let sent = lock(&self.inner.jobs).send(Box::new(move || job(&task)));
         if sent.is_err() {
             log::warn!("The Your data page's thread is gone; an action was dropped");
         }
     }
 
-    /// Waits until every job asked for so far has run (tests and proofs).
-    pub fn wait_idle(&self) {
+    /// Runs `job`, which shows a file dialog, on a thread of its own.
+    fn run_dialog(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let task = self.task();
+        match std::thread::Builder::new()
+            .name("your-data-dialog".into())
+            .spawn(move || job(&task))
+        {
+            Ok(handle) => lock(&self.inner.dialogs).push(handle),
+            Err(error) => log::warn!("The Your data page's dialog could not start: {error}"),
+        }
+    }
+
+    /// Waits until every job queued so far has run (tests and proofs).
+    pub fn wait_jobs(&self) {
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_| {
             let _ = done.send(());
@@ -129,17 +170,33 @@ impl YourDataController {
         let _ = wait.recv_timeout(Duration::from_secs(20));
     }
 
+    /// Waits until every job queued so far has run and every file dialog
+    /// asked for has closed (tests and proofs).
+    pub fn wait_idle(&self) {
+        self.wait_jobs();
+        loop {
+            let open: Vec<JoinHandle<()>> = lock(&self.inner.dialogs).drain(..).collect();
+            if open.is_empty() {
+                break;
+            }
+            for handle in open {
+                let _ = handle.join();
+            }
+        }
+        self.wait_jobs();
+    }
+
     /// The page opened: the stored settings and the folders
     /// (`loadDataDir`; a logs or failed-recordings folder that cannot be
     /// read only leaves its row without a path).
     pub fn start(&self) {
         self.refresh();
-        self.run(|this| {
-            let engine = &this.inner.engine;
+        self.run(|task| {
+            let engine = &task.engine;
             let data = engine.data_dir();
             let logs = engine.logs_dir().ok();
             let failed = engine.failed_dir().ok();
-            this.change(|m| {
+            task.change(|m| {
                 match data {
                     Ok(dir) => m.data_dir = Some(dir),
                     Err(error) => {
@@ -156,15 +213,15 @@ impl YourDataController {
         });
     }
 
-    /// Refresh (either error line's): the stored settings again, as
-    /// today's `refresh` reloads what the window shows. The error lines
-    /// stay, as today's do.
+    /// Refresh (either error line's): the stored settings again. Today's
+    /// `refresh` reloads all the window's data; this page shows only its
+    /// settings from it. The error lines stay, as today's do.
     pub fn refresh(&self) {
-        self.run(|this| match this.inner.engine.settings() {
-            Ok(settings) => this.change(|m| m.follow(settings)),
+        self.run(|task| match task.engine.settings() {
+            Ok(settings) => task.change(|m| m.follow(settings)),
             Err(error) => {
                 log::warn!("Your data could not read the settings: {}", error.message);
-                this.change(|m| m.error = Some(error_text(&error)));
+                task.change(|m| m.error = Some(error_text(&error)));
             }
         });
     }
@@ -176,52 +233,45 @@ impl YourDataController {
             self.change(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.set(save.change);
+        self.run(move |task| {
+            let answer = task.engine.set(save.change);
             if let Err(error) = &answer {
-                log::warn!(
-                    "Could not change {}. {}",
-                    save.change.label(),
-                    error.message
-                );
+                let (key, _) = save.change.patch();
+                log::warn!("Could not change {key}. {}", error.message);
             }
-            this.change(|m| m.saved(save, answer));
+            task.change(|m| m.saved(save, answer));
         });
     }
 
     /// A folder's open button.
     pub fn open(&self, folder: Folder) {
         self.change(|m| m.data_error = None);
-        self.run(move |this| {
-            if let Err(error) = this.inner.engine.open(folder) {
+        self.run(move |task| {
+            if let Err(error) = task.engine.open(folder) {
                 log::warn!(
                     "Could not open the {} folder. {}",
                     folder.key(),
                     error.message
                 );
-                this.change(|m| m.data_error = Some(error_text(&error)));
+                task.change(|m| m.data_error = Some(error_text(&error)));
             }
         });
     }
 
-    /// A folder's copy button: its path to the clipboard, now (the button
-    /// shows the check while true comes back); a failure is quiet, as
-    /// today's.
-    pub fn copy(&self, folder: Folder) -> bool {
+    /// A folder's copy button: its path to the clipboard; the button shows
+    /// its check when it got there. A failure is quiet, as today's.
+    pub fn copy(&self, folder: Folder) {
         let Some(path) = self.model().path(folder) else {
-            return false;
+            return;
         };
-        match self.inner.engine.copy_text(&path) {
-            Ok(()) => true,
-            Err(error) => {
-                log::warn!(
-                    "Could not copy the {} folder's path. {}",
-                    folder.key(),
-                    error.message
-                );
-                false
-            }
-        }
+        self.run(move |task| match task.engine.copy_text(&path) {
+            Ok(()) => task.change(|m| m.copied(folder)),
+            Err(error) => log::warn!(
+                "Could not copy the {} folder's path. {}",
+                folder.key(),
+                error.message
+            ),
+        });
     }
 
     /// "Last transcript" (`clearLastTranscript`): a failure goes to the
@@ -238,12 +288,12 @@ impl YourDataController {
         if !started {
             return;
         }
-        self.run(|this| {
-            let result = this.inner.engine.clear_last_transcript();
+        self.run(|task| {
+            let result = task.engine.clear_last_transcript();
             if let Err(error) = &result {
                 log::warn!("Could not clear the last transcript. {}", error.message);
             }
-            this.change(|m| {
+            task.change(|m| {
                 m.clearing_last = false;
                 if let Err(error) = result {
                     m.error = Some(error_text(&error));
@@ -252,29 +302,31 @@ impl YourDataController {
         });
     }
 
-    /// "Clear history" in the dialog: `done` runs on the engine thread with
-    /// whether it worked; a failure stays on the card's error line.
+    /// "Clear history" in the dialog: `done` runs on the job thread with
+    /// whether it worked, also when the page closed meanwhile; a failure
+    /// stays on the card's error line.
     pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
         self.change(|m| {
             m.clearing_history = true;
             m.data_error = None;
         });
-        self.run(move |this| {
-            let result = this.inner.engine.clear_history();
+        self.run(move |task| {
+            let result = task.engine.clear_history();
             if let Err(error) = &result {
                 log::warn!("Could not clear the history. {}", error.message);
             }
             let ok = result.is_ok();
-            this.change(|m| {
+            task.change(|m| {
                 m.clearing_history = false;
                 if let Err(error) = result {
                     m.data_error = Some(error_text(&error));
                 }
             });
             if ok {
-                // Today's `actions.refresh()` after the clear.
-                if let Ok(settings) = this.inner.engine.settings() {
-                    this.change(|m| m.follow(settings));
+                // Today's `actions.refresh()` after the clear, for what this
+                // page shows of it: the settings.
+                if let Ok(settings) = task.engine.settings() {
+                    task.change(|m| m.follow(settings));
                 }
             }
             done(ok);
@@ -303,9 +355,9 @@ impl YourDataController {
         let Some((scope, format)) = asked else {
             return;
         };
-        self.run(move |this| {
-            let result = this.inner.engine.export(scope, format);
-            this.change(|m| {
+        self.run_dialog(move |task| {
+            let result = task.engine.export(scope, format);
+            task.change(|m| {
                 m.exporting = false;
                 match result {
                     Ok(Some(path)) => m.notice = Some(format!("Exported to {path}")),
@@ -333,9 +385,9 @@ impl YourDataController {
         if !started {
             return;
         }
-        self.run(|this| {
-            let result = this.inner.engine.preview_import();
-            this.change(|m| {
+        self.run_dialog(|task| {
+            let result = task.engine.preview_import();
+            task.change(|m| {
                 m.importing = false;
                 match result {
                     Ok(Some(preview)) => {
@@ -386,12 +438,20 @@ impl YourDataController {
         let Some((preview, replace)) = asked else {
             return;
         };
-        self.run(move |this| {
-            let result = this
-                .inner
+        self.run(move |task| {
+            let result = task
                 .engine
                 .restore(&preview.path, replace, &preview.fingerprint);
-            this.change(|m| {
+            // Today's `actions.refresh()` after a restore, for what this
+            // page shows of it: the settings.
+            let settings = result
+                .is_ok()
+                .then(|| task.engine.settings().ok())
+                .flatten();
+            task.change(|m| {
+                if let Some(settings) = settings {
+                    m.follow(settings);
+                }
                 m.importing = false;
                 match result {
                     Ok(report) => {
