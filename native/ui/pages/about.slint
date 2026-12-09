@@ -21,11 +21,6 @@ import {
     ScrollArea, Pressable, FocusRing,
 } from "../kit/kit.slint";
 import { NoteLine, ReleaseNotes } from "../update/mod.slint";
-// Slint's own attribution widget (its #MadeWithSlint logo, Slint's version
-// and https://slint.dev/), from Slint's standard widgets: the "About
-// Slint" notice its Royalty-free license asks for in an About screen. Its
-// logo comes from Slint's own sources at build time; nothing is fetched.
-import { AboutSlint, Palette as SlintPalette } from "std-widgets.slint";
 
 // One release of the bundled changelog.
 export struct AboutRelease {
@@ -242,16 +237,22 @@ component DetailsCard inherits Card {
     }
 }
 
-// The Slint attribution, under the App details card: Slint's `AboutSlint`
-// at its own size (256 x 108), one Tab stop, opening https://slint.dev
-// through the shell (the widget's own click opens it through Slint, which
-// the shell's link rule would not see). Only the native page has it: the
+// The Slint attribution, under the App details card: Slint's #MadeWithSlint
+// badge, which its Royalty-free license accepts in place of the
+// `AboutSlint` widget in an About screen, from the repository's copy of
+// Slint's own files (`docs/media/slint`, #229; built in, nothing is
+// fetched). The light-on-dark badge in a dark theme, the dark one in a
+// light theme, as Slint's widget picks them. `AboutSlint` itself drew its
+// badge cut straight on the left at every scale. One Tab stop, opening
+// https://slint.dev through the shell. Only the native page has it: the
 // Tauri app is not built with Slint.
 component SlintAttribution {
-    width: 256px;
-    height: 108px;
+    // The badge at its own 212 x 97 proportions, 48.5 px tall as in
+    // `AboutSlint`, with room for the focus ring around it.
+    width: 106px + 2 * 6px;
+    height: 48.5px + 2 * 6px;
     accessible-role: button;
-    accessible-label: "#MadeWithSlint";
+    accessible-label: "Made with Slint";
     accessible-description: "Opens slint.dev";
     accessible-action-default => { AboutData.open-slint(); }
     forward-focus: press;
@@ -261,18 +262,19 @@ component SlintAttribution {
         clicked => {
             AboutData.open-slint();
         }
-        AboutSlint {
-            x: 0;
-            y: 0;
-            width: 100%;
-            height: 100%;
+        Image {
+            x: 6px;
+            y: 6px;
+            width: 106px;
+            height: 48.5px;
+            source: Theme.p.light ? @image-url("../../../docs/media/slint/MadeWithSlint-logo-light.svg") : @image-url("../../../docs/media/slint/MadeWithSlint-logo-dark.svg");
         }
     }
     FocusRing {
         width: 100%;
         height: 100%;
         shown: press.focus-visible;
-        radius: 8px;
+        radius: 30px;
     }
 }
 
@@ -777,14 +779,6 @@ export component AboutPage {
     in property <bool> compact;
     // The tab bar and the card, 8 px apart (6 px in Compact).
     property <length> gap: root.compact ? 6px : 8px;
-    // Slint's widgets (the attribution) follow the theme's light or dark.
-    property <bool> light: Theme.p.light;
-    init => {
-        SlintPalette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
-    }
-    changed light => {
-        SlintPalette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
-    }
     // Release notes fill the page, at least 360 px with the tabs.
     property <length> releases-height: max(root.height, 360px) - tabs.preferred-height - root.gap;
 

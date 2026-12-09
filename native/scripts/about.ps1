@@ -92,6 +92,25 @@ function Fresh-About($h, [string]$tab = "App details") {
   if ($tab -ne "App details") { Click-El (Tab-Of $h $tab); Start-Sleep -Milliseconds 400 }
   Mouse-Away
 }
+# What the window itself says (`focus-report`, not UI Automation): the open
+# page and Slint's focused element as "x,y,w,h item <i> of component <p>
+# visible <b>". UI Automation can keep reporting a page that went (Slint
+# issue #13670), so pages opened are read from here.
+function Slint-State {
+  $f = Join-Path $script:dataDir "focus-report.txt"
+  if (Test-Path $f) { Remove-Item $f }
+  Request "focus-report"
+  $lines = try { Wait-Until "the focus report" { if (Test-Path $f) { @(Get-Content $f) } } 5 } catch { @() }
+  $s = [ordered]@{ page = ""; focus = "" }
+  foreach ($l in $lines) { if ($l -match '^(page|focus): (.*)$') { $s[$Matches[1]] = $Matches[2] } }
+  $s
+}
+# Waits up to 5 s for the window to say `want` is open; the page it says.
+function Opened-Page([string]$want) {
+  try { [void](Wait-Until "the $want page" { (Slint-State).page -eq $want } 5) } catch {}
+  (Slint-State).page
+}
+function Seen([string]$what, [scriptblock]$test) { try { [bool](Wait-Until $what $test 5) } catch { $false } }
 # The release items in view, by their accessible names (a release scrolled
 # out of view is not in the tree).
 function Releases-Shown($h) { @(foreach ($e in (Find-All $h "ListItem")) { try { $n = $e.Current.Name; if ($n -match '^\d+\.\d+\.\d+') { $n } } catch {} }) }
@@ -105,8 +124,8 @@ function Run-Proofs {
 
   Try-Check "A" "details" "App details shows the version, the four blocks and the attribution" {
     Dump-Tree $h "about-details"
-    $ok = (Has-Text $h "v0.8.0") -and (Find-El $h "Version" "Group") -and (Find-El $h "Updates" "Group") -and (Find-El $h "Privacy" "Group") -and (Find-El $h "Diagnostics" "Group") -and (Has-Text $h "Local-first") -and (Btn $h "#MadeWithSlint")
-    Check "A" "details" "App details shows the version, the four blocks and the attribution" (Verdict $ok) "v0.8.0: $(Has-Text $h 'v0.8.0'); the blocks and Local-first found: $ok; the attribution: $([bool](Btn $h '#MadeWithSlint'))"
+    $ok = (Has-Text $h "v0.8.0") -and (Find-El $h "Version" "Group") -and (Find-El $h "Updates" "Group") -and (Find-El $h "Privacy" "Group") -and (Find-El $h "Diagnostics" "Group") -and (Has-Text $h "Local-first") -and (Btn $h "Made with Slint")
+    Check "A" "details" "App details shows the version, the four blocks and the attribution" (Verdict $ok) "v0.8.0: $(Has-Text $h 'v0.8.0'); the blocks and Local-first found: $ok; the attribution: $([bool](Btn $h 'Made with Slint'))"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -117,7 +136,7 @@ function Run-Proofs {
   Try-Check "K" "tab-order" "Tab goes through each tab's controls in today's order, then leaves the page" {
     $orders = [ordered]@{}
     $want = [ordered]@{
-      "App details" = @("Button 'Open General'", "Button 'Copy diagnostics'", "Button '#MadeWithSlint'")
+      "App details" = @("Button 'Open General'", "Button 'Copy diagnostics'", "Button 'Made with Slint'")
       "Release notes" = @("List 'Release notes'", "Button 'Releases on GitHub'")
       "What Scribe does" = @()
       "Setup" = @("Button 'Open Models and language'", "Button 'Open Microphone'", "Button 'Open Hotkeys'")
@@ -153,12 +172,12 @@ function Run-Proofs {
 
   Try-Check "A" "tabs" "The tabs by mouse, and the arrow keys from the open one" {
     Fresh-About $h
-    Click-El (Tab-Of $h "Setup"); Start-Sleep -Milliseconds 400
-    $setup = [bool](Btn $h "Open Hotkeys")
-    Press "Left"; Start-Sleep -Milliseconds 400
-    $features = [bool](Find-El $h "Dictate anywhere" "ListItem")
-    Press "Right"; Press "Right"; Start-Sleep -Milliseconds 400
-    $around = [bool](Btn $h "Copy diagnostics")
+    Click-El (Tab-Of $h "Setup")
+    $setup = Seen "Setup's steps" { Btn $h "Open Hotkeys" }
+    Press "Left"
+    $features = Seen "What Scribe does" { Find-El $h "Dictate anywhere" "ListItem" }
+    Press "Right"; Press "Right"
+    $around = Seen "App details" { Btn $h "Copy diagnostics" }
     Shot-Client $h "about-tabs" | ForEach-Object { $_.Dispose() }
     Check "A" "tabs" "The tabs by mouse, and the arrow keys from the open one" (Verdict ($setup -and $features -and $around)) "a click on Setup showed its steps: $setup; Left showed What Scribe does: $features; Right twice went round to App details: $around"
   }
@@ -177,21 +196,21 @@ function Run-Proofs {
     Fresh-About $h
     Request "about-fail The log could not be read."
     Click-El (Tab-Of $h "App details"); Press "Tab"; Press "Tab"; $f = Focused
-    Press "Enter"; Start-Sleep -Milliseconds 600
-    $said = Has-Text $h "The log could not be read."
+    Press "Enter"
+    $said = Seen "the failed copy's line" { Has-Text $h "The log could not be read." }
     Shot-Client $h "about-error" | ForEach-Object { $_.Dispose() }
-    Press "Space"; Start-Sleep -Milliseconds 600
-    $gone = -not (Has-Text $h "The log could not be read.")
+    Press "Space"
+    $gone = Seen "the line to go" { -not (Has-Text $h "The log could not be read.") }
     Check "A" "copy-error" "A failed copy says why under the button, by keyboard; the next copy clears it" (Verdict ($f.name -eq "Copy diagnostics" -and $said -and $gone)) "two Tabs from the tab reached $(Short $f); Enter failed and said so: $said; Space copied again and the line went: $gone"
   }
 
   Try-Check "A" "open-general" "Open General by mouse and by keyboard" {
     Fresh-About $h
-    Click-El (Btn $h "Open General"); Start-Sleep -Milliseconds 500
-    $mouse = Page-Title $h
+    Click-El (Btn $h "Open General")
+    $mouse = Opened-Page "General"
     Fresh-About $h
-    Click-El (Tab-Of $h "App details"); Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 500
-    $keys = Page-Title $h
+    Click-El (Tab-Of $h "App details"); Press "Tab"; Press "Enter"
+    $keys = Opened-Page "General"
     Check "A" "open-general" "Open General by mouse and by keyboard" (Verdict ($mouse -eq "General" -and $keys -eq "General")) "a click opened '$mouse'; Tab and Enter opened '$keys'"
   }
 
@@ -201,34 +220,30 @@ function Run-Proofs {
     foreach ($pair in @(@("Open Models and language", "Models & language"), @("Open Microphone", "Microphone"), @("Open Hotkeys", "Hotkeys"))) {
       $i++
       Fresh-About $h "Setup"
-      Click-El (Btn $h $pair[0]); Start-Sleep -Milliseconds 500
-      $mouse = Page-Title $h
+      Click-El (Btn $h $pair[0])
+      $mouse = Opened-Page $pair[1]
       Fresh-About $h "Setup"
       Click-El (Tab-Of $h "Setup")
-      # Runs 48197068257 and 48208640016: from the second visit on, every
-      # Tab stayed on the Setup tab and Enter opened nothing. Before the
-      # Tabs: whether the app is the foreground window, what has the focus,
-      # and whether keys arrive at all (Right opens App details from the
-      # open Setup tab, Left comes back).
+      # Runs 48197068257, 48208640016 and 48218186076: from the second
+      # visit on, every Tab stayed on the Setup tab, Enter opened nothing
+      # and (48218186076) Right did not change the tab either, with the app
+      # the foreground window. Each step records the foreground window and
+      # what the window itself says has the focus (`focus-report`) beside
+      # UI Automation's answer; the page opened is the window's own.
       $front = [W]::GetForegroundWindow()
       $isFront = $front -eq $h
-      $before = Short (Focused)
-      Press "Right"
-      $arrive = try { [bool](Wait-Until "App details after Right" { Btn $h "Copy diagnostics" } 3) } catch { $false }
-      Press "Left"
-      $back = try { [bool](Wait-Until "Setup after Left" { Btn $h "Open Hotkeys" } 3) } catch { $false }
-      # Today's count of Tabs, one key at a time; every stop is in the
-      # evidence, and a stuck path leaves its picture and tree.
+      $clicked = "UIA $(Short (Focused)), Slint $((Slint-State).focus)"
       $f = $null; $path = @()
-      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += (Short $f) }
+      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += "UIA $(Short $f), Slint $((Slint-State).focus)" }
       if ($f.name -ne $pair[0]) {
         Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
         Dump-Tree $h "about-setup-stuck-$i"
       }
-      Press "Enter"; Start-Sleep -Milliseconds 500
-      $keys = Page-Title $h
-      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or $f.name -ne $pair[0] -or -not $isFront -or -not $arrive -or -not $back) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; then the app was the foreground window: $isFront (foreground $front, app $h), focused before the keys: $before, Right reached App details: $arrive, Left came back to Setup: $back; $i Tabs went $($path -join ' > ') and Enter opened '$keys'"
+      Press "Enter"
+      $keys = Opened-Page $pair[1]
+      $uiaPage = Page-Title $h
+      if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
+      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter opened '$keys' (UI Automation's title '$uiaPage', report only)"
     }
     Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
   }
@@ -248,22 +263,22 @@ function Run-Proofs {
     $installedAtTop = @($first | Where-Object { $_ -like "*Installed*" }).Count
     Shot-Client $h "about-releases" | ForEach-Object { $_.Dispose() }
     Click-El (Tab-Of $h "Release notes"); Press "Tab"; $f = Focused
-    Press "End"; Start-Sleep -Milliseconds 500
+    Press "End"
+    $oldest = Seen "the oldest release" { @(Releases-Shown $h | Where-Object { $_ -like "0.3.0*" }).Count -gt 0 }
     $end = @(Releases-Shown $h)
-    $oldest = @($end | Where-Object { $_ -like "0.3.0*" }).Count -gt 0
-    $installed = @($end + (Releases-Shown $h) | Where-Object { $_ -like "0.8.0*Installed" }).Count -gt 0
-    Press "Home"; Start-Sleep -Milliseconds 500
+    $installed = @($end | Where-Object { $_ -like "0.8.0*Installed" }).Count -gt 0
+    Press "Home"
+    [void](Seen "the newest release" { @(Releases-Shown $h)[0] -eq $first[0] })
     $top = @(Releases-Shown $h)
     $list = Find-El $h "Release notes" "List"; $lc = Center $list
     [K]::MouseTo($lc[0], $lc[1]); Start-Sleep -Milliseconds 200
     for ($i = 0; $i -lt 60; $i++) { [K]::Wheel(-120); Start-Sleep -Milliseconds 20 }
-    Start-Sleep -Milliseconds 500
+    $moved = Seen "the list to move" { (@(Releases-Shown $h) -join "|") -ne ($top -join "|") }
     $wheeled = @(Releases-Shown $h)
-    $moved = ($wheeled -join "|") -ne ($top -join "|")
     # 0.8.0 is far down: look for its badge on the way, page by page.
     if (-not $installed) {
       Click-El (Tab-Of $h "Release notes"); Press "Tab"; Press "Home"
-      for ($i = 0; $i -lt 80 -and -not $installed; $i++) { Press "PageDown"; Start-Sleep -Milliseconds 150; $installed = @(Releases-Shown $h | Where-Object { $_ -like "0.8.0*Installed" }).Count -gt 0 }
+      for ($i = 0; $i -lt 80 -and -not $installed; $i++) { Press "PageDown"; $installed = try { [bool](Wait-Until "0.8.0 Installed" { @(Releases-Shown $h | Where-Object { $_ -like "0.8.0*Installed" }).Count -gt 0 } 1) } catch { $false } }
     }
     $ok = $first.Count -ge 2 -and $first[0] -notlike "0.3.0*" -and $installedAtTop -eq 0 -and $f.name -eq "Release notes" -and $oldest -and $top[0] -eq $first[0] -and $moved -and $installed
     Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" (Verdict $ok) "first in view: $($first -join ' / '); Tab from the tab reached $(Short $f); End showed the oldest (0.3.0): $oldest; Home back to '$($top[0])'; 60 wheel notches moved the list: $moved (now from '$($wheeled[0])'); 0.8.0 marked Installed: $installed; the tab showed the list $openMs ms after the click (the window answered after $answer ms)"
@@ -288,19 +303,19 @@ function Run-Proofs {
 
   Try-Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" {
     Fresh-About $h
-    Click-El (Btn $h "#MadeWithSlint"); $mouse = Heard "open $SLINT"
+    Click-El (Btn $h "Made with Slint"); $mouse = Heard "open $SLINT"
     Click-El (Tab-Of $h "App details"); Press "Tab" @() 3; $f = Focused; Press "Enter"
     $keys = Heard "open $SLINT" 2
-    Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" (Verdict ($mouse -and $keys -and $f.name -eq "#MadeWithSlint")) "a click: $mouse; three Tabs reached $(Short $f), Enter: $keys"
+    Check "A" "slint" "The Slint attribution opens slint.dev by mouse and by keyboard" (Verdict ($mouse -and $keys -and $f.name -eq "Made with Slint")) "a click: $mouse; three Tabs reached $(Short $f), Enter: $keys"
   }
 
   Try-Check "A" "whats-new" "See what changed opens About on the release notes" {
     Open-Page $h "Home"
-    Request "whats-new on"; Start-Sleep -Milliseconds 800
-    $see = Btn $h "See what changed"
-    Click-El $see; Start-Sleep -Milliseconds 800
-    $page = Page-Title $h
-    $notes = [bool](Find-El $h "Release notes" "List")
+    Request "whats-new on"
+    $see = try { Wait-Until "See what changed" { Btn $h "See what changed" } 5 } catch { $null }
+    Click-El $see
+    $page = Opened-Page "About"
+    $notes = Seen "the release list" { Find-El $h "Release notes" "List" }
     Fresh-About $h
     $details = [bool](Btn $h "Copy diagnostics")
     Check "A" "whats-new" "See what changed opens About on the release notes" (Verdict ([bool]$see -and $page -eq "About" -and $notes -and $details)) "the line's button: $([bool]$see); it opened '$page' on the release list: $notes; About from the sidebar afterwards opened App details: $details"
@@ -324,8 +339,12 @@ function Run-Proofs {
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     $m5 = Sample "window closed, 5 s after"
     foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5)) { [void]$report.memory.Add($m) }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")
+    # Release notes measured 26.8 MB with only the releases in view built
+    # (runs 48208640016, 48218186076) and about 292 MB with every release
+    # built: at most 60 MB open, and at most 40 MB over App details.
+    $notesUp = if ($m3.privateWorkingSetMb -ne $null -and $m2.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m2.privateWorkingSetMb, 2) } else { $null }
+    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40
+    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB)")
     Stop-Shell
   }
 }
@@ -383,7 +402,12 @@ function Run-Look {
   $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
   $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
   $pairs = New-Object System.Collections.ArrayList
-  $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @()
+  $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @(); $excused = @()
+  # Boxes each scene compares: the tab strip, the card and the four tabs,
+  # then details' lead, four blocks and two buttons; releases' list, three
+  # releases (less those excused) and its button; features' lead and six
+  # cards; setup's lead, three steps and three buttons.
+  $BOX_COUNT = @{ details = 13; releases = 10; features = 13; setup = 13 }
   foreach ($theme in @("midnight", "daylight")) {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES.Keys) {
@@ -422,6 +446,12 @@ function Run-Look {
         $eb = [ordered]@{}
         foreach ($k in $parts.Keys) {
           $nb2 = $parts[$k][0]; $t = $parts[$k][1]
+          # The native list builds only the releases in its view; today's
+          # page gives its first three whatever the list shows. A release
+          # today lays out past the list's bottom is excused, with why.
+          if (-not $nb2 -and $t -and $k -like "release *" -and $g.releaseList -and ($t[1] + $t[3]) -gt ($g.releaseList[1] + $g.releaseList[3])) {
+            $excused += "$scene $k (today's ends past the list's bottom; the native list builds only the releases in view)"; continue
+          }
           if (-not $nb2 -or -not $t) { $unmeasured += "$scene $k"; continue }
           $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
           $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
@@ -440,9 +470,16 @@ function Run-Look {
   $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstAt = $worstAt; unmeasured = $unmeasured; parts = $boxes }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "about-look-$pct" "The About page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  # Runs 48208640016 and 48218186076 measured at most 7.1% (the feature
+  # cards' glow) at any scale: a region over 10% fails.
+  $over = @(foreach ($p in $pairs) { if ($p.differing) { foreach ($k in $p.differing.Keys) { if ($p.differing[$k].percent -gt 10) { "$($p.scene) $($p.theme) $k $($p.differing[$k].percent)%" } } } })
+  Check "L" "about-look-$pct" "The About page beside today's, at $pct%, every region within 10% of pixels apart" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8 -and $over.Count -eq 0)) "share of pixels more than 24 of 255 apart in a channel, per region: $said$(if ($over.Count) { '; over 10%: ' + ($over -join ', ') })"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; (@($boxes[$s].Keys) | ForEach-Object { "$s $_ $($boxes[$s][$_].apart -join '/')" }) -join "; " }) -join "; "
-  Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
+  # Each scene compared as many boxes as it should, less those excused.
+  $counts = @(foreach ($s in $BOX_COUNT.Keys) { $want = $BOX_COUNT[$s] - @($excused | Where-Object { $_ -like "$s *" }).Count; $got = if ($boxes[$s]) { @($boxes[$s].Keys).Count } else { 0 }; [ordered]@{ scene = $s; want = $want; got = $got } })
+  $short = @($counts | Where-Object { $_.got -ne $_.want })
+  $countSaid = ($counts | ForEach-Object { "$($_.scene) $($_.got) of $($_.want)" }) -join ", "
+  Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $short.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); boxes compared: $countSaid; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($excused.Count) { '; excused: ' + ($excused -join ', ') })$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
   Stop-Shell
 }
 

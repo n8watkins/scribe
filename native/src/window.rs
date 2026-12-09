@@ -76,7 +76,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the
 /// Appearance page `appearance-fail <message>` (its next command fails) and
-/// `appearance-custom <five hex colors>` (its stored custom colors). Read and
+/// `appearance-custom <five hex colors>` (its stored custom colors); and
+/// `focus-report` (the window's own focus and page, [`FOCUS_REPORT_FILE`]).
+/// Read and
 /// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, and
 /// its History engine [`FixtureHistory`], never a real history.
@@ -96,6 +98,41 @@ pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
 /// it hears. Its requests: `about-tab <id>` (a tab of the open page) and
 /// `about-fail <message>` (its next command fails).
 pub const ABOUT_CALLS_FILE: &str = "about-calls.txt";
+/// Where a proof run's `focus-report` request writes what the window itself
+/// says (not UI Automation): the open page and the focused element.
+pub const FOCUS_REPORT_FILE: &str = "focus-report.txt";
+
+/// The open page and Slint's own keyboard focus, one `key: value` a line:
+/// `page`, and `focus` as the focused element's box in window coordinates
+/// (logical px), its index in its component and its component's address,
+/// or `none`. A proof compares it with what UI Automation reports, which
+/// can lag after a page goes (Slint issue #13670).
+fn focus_report(ui: &ScribeWindow, page: Page) -> String {
+    use slint::private_unstable_api::re_exports::{LogicalPoint, WindowInner, vtable};
+    let inner = WindowInner::from_pub(ui.window());
+    let focus = match inner.focus_item.borrow().upgrade() {
+        Some(item) => {
+            let rect = item.geometry();
+            let origin = item.map_to_window(LogicalPoint::new(0.0, 0.0));
+            format!(
+                "{:.1},{:.1},{:.1},{:.1} item {} of component {:p} visible {}",
+                origin.x,
+                origin.y,
+                rect.size.width,
+                rect.size.height,
+                item.index(),
+                vtable::VRef::as_ptr(vtable::VRc::borrow(item.item_tree())).as_ptr(),
+                item.is_visible(),
+            )
+        }
+        None => "none".to_string(),
+    };
+    format!(
+        "page: {}\nkind: {:?}\nfocus: {focus}\n",
+        page.label(),
+        ui.get_page_kind()
+    )
+}
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
@@ -700,6 +737,15 @@ impl MainWindow {
         self.inner.about.borrow().clone()
     }
 
+    /// What a proof run's `focus-report` request writes: the open page and
+    /// Slint's own focused element (see [`FOCUS_REPORT_FILE`]).
+    pub fn focus_report(&self) -> String {
+        match self.inner.window.borrow().as_ref() {
+            Some(ui) => focus_report(ui, self.inner.page.get()),
+            None => "window: none".to_string(),
+        }
+    }
+
     /// The Appearance page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
@@ -853,6 +899,8 @@ impl Inner {
         let open = self.about.borrow().is_some();
         if wanted && !open {
             let Some(engine) = self.about_engine() else {
+                // A tab asked for is for this opening only.
+                self.about_tab.take();
                 log::warn!("The About page has no engine yet");
                 return;
             };
@@ -1781,6 +1829,21 @@ impl Inner {
                     match (open, AboutTab::from_name(name)) {
                         (Some(about), Some(tab)) => about.set_tab(tab),
                         _ => log::warn!("Proof run: no About page open or no tab {name}"),
+                    }
+                }
+                // What the window itself says has the keyboard focus and
+                // which page is open, beside what UI Automation reports.
+                ("focus-report", []) => {
+                    let report = self
+                        .window
+                        .borrow()
+                        .as_ref()
+                        .map(|ui| focus_report(ui, self.page.get()))
+                        .unwrap_or_else(|| "window: none".to_string());
+                    if let Err(error) =
+                        std::fs::write(path.with_file_name(FOCUS_REPORT_FILE), report)
+                    {
+                        log::warn!("Proof run: the focus report could not be written: {error}");
                     }
                 }
                 ("about-fail", words) => {

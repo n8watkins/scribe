@@ -78,15 +78,3 @@ export async function geometry(page) {
     };
   });
 }
-
-// The regions whose differing pixels are counted, in CSS pixels, from
-// today's geometry of the scene: the whole window, the page, and its parts.
-export function regions(g, width, height) {
-  const out = { whole: [0, 0, width, height] };
-  // The frame's sidebar is 190 px; the page is what is right of it and
-  // under the 32 px title bar.
-  out.page = [190, 32, width - 190, height - 32];
-  if (g.tabs) out.tabs = g.tabs;
-  if (g.card) out.card = g.card;
-  return out;
-}

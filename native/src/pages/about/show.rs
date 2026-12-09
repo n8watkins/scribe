@@ -150,14 +150,5 @@ pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn
             c.open_slint();
         }
     });
-    // The page goes once the key or the click that asked for it is handled,
-    // not from inside the handler of an element it takes away. On Windows,
-    // after Enter or Space on a Setup button had opened its page, Tab on the
-    // next About stayed on the tab bar (runs 48197068257, 48208640016; not
-    // seen headless); this is the guard tried against it (docs/PARITY.md).
-    data.on_open_page(move |target| {
-        let navigate = navigate.clone();
-        let page = page_of(target);
-        slint::Timer::single_shot(std::time::Duration::ZERO, move || navigate(page));
-    });
+    data.on_open_page(move |target| navigate(page_of(target)));
 }

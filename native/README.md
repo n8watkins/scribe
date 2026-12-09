@@ -320,10 +320,10 @@ A place is given as `file:line` on the lane's branch at the commit named; once a
 - Cause: the update's notes are taller than their 180 px box, and a scroll area that can scroll takes a Tab stop, as it does in the browser.
 - Fix: expect the stop in the order (`general.ps1:166`, 740a341).
 
-**15. Space, then Tab stays on the tab strip (About, not solved).**
-- Symptom: `Tab went TabItem 'Setup' > TabItem 'Setup' > ...` eight times (run 48197068257).
-- Cause: not found; after Space had opened a page, Tab on the next About visit stayed on the Setup tab, and it does not happen headless or with Enter.
-- Fix for now: activate with Enter there and prove Space on another button (`about.ps1:208`, 4ed12ed); the kit's `Pressable` owns the real fix, and a page that meets it should say so in its report.
+**15. After a key opened a page from About, keys do nothing on the next About (About, not solved).**
+- Symptom: `2 Tabs went TabItem 'Setup' > TabItem 'Setup' and Enter opened 'About'` after Space (run 48197068257) and after Enter (runs 48208640016 and 48218186076) had opened a page from a Setup button; the first visit works.
+- What is known: the app is the foreground window, Right on the open tab does not change it, and the picture shows About still open with no focus ring after the Tabs (48218186076), so the page did not change behind a stale UI Automation answer. A click still works. Not seen headless, where Slint's own focus is asserted on each button.
+- Cause: not found. The proof now records the window's own focus and page (`focus-report`) beside UI Automation's after each key, and reads the page opened from the window, so the next run tells keys that never reach Slint from a focus Slint cannot move. Moving the page change out of the key handler (d972c2c) did not help.
 
 **16. Shift+Tab is never `Key.Backtab` on Windows (found in review of #241).**
 - Symptom: a key handler that steps back on `Key.Backtab` passes headless and does nothing on Windows.

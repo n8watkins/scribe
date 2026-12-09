@@ -135,7 +135,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         );
     }
     assert!(says(&ui, "Local-first"));
-    let slint = button(&ui, "#MadeWithSlint");
+    let slint = button(&ui, "Made with Slint");
     assert_eq!(
         slint.accessible_description().as_deref(),
         Some("Opens slint.dev")
@@ -196,7 +196,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
             .count()
     };
     assert_eq!(opened(SLINT_URL), 1, "{:?}", engine.calls());
-    click(&button(&ui, "#MadeWithSlint"));
+    click(&button(&ui, "Made with Slint"));
     pump(&main);
     assert_eq!(opened(SLINT_URL), 2);
     // Shift+Tab back to Copy diagnostics, again to Open General: Enter
@@ -252,8 +252,8 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
 
     // ---- Setup's three buttons, by mouse and then by keyboard, each from
     // a fresh page opened from the sidebar, as the Windows proof does them:
-    // About left and opened again by clicks, then Right and Left on the
-    // open tab, then Tab to the button and Enter ----
+    // About left and opened again by clicks, a click on the Setup tab, then
+    // Tab to the button (Slint's own focus asserted on it) and Enter ----
     let by_sidebar = |main: &MainWindow| {
         click(&tab(&ui, "Home"));
         pump(main);
@@ -274,19 +274,28 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         by_sidebar(&main);
         click(&tab(&ui, "Setup"));
         pump(&main);
-        press(&ui, Key::RightArrow);
-        pump(&main);
-        assert_eq!(open_tab(&main), Tab::Details, "Right from Setup");
-        press(&ui, Key::LeftArrow);
-        pump(&main);
-        assert_eq!(open_tab(&main), Tab::Setup, "Left back to Setup");
-        // Tab from the Setup tab reaches the steps' buttons in order.
         for _ in 0..tabs {
             press(&ui, Key::Tab);
         }
+        let at = button(&ui, name).absolute_position();
+        let report = main.focus_report();
+        let focus = report
+            .lines()
+            .find_map(|l| l.strip_prefix("focus: "))
+            .unwrap_or_default();
+        let xy: Vec<f32> = focus
+            .split([',', ' '])
+            .take(2)
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        assert!(
+            xy.len() == 2 && (xy[0] - at.x).abs() < 1.0 && (xy[1] - at.y).abs() < 1.0,
+            "{tabs} Tabs from Setup: Slint's focus is {focus}, {name} is at {at:?}"
+        );
         press(&ui, Key::Return);
         pump(&main);
         assert_eq!(ui.get_page_title(), page, "{tabs} Tabs from Setup");
+        assert!(main.focus_report().contains(&format!("page: {page}")));
     }
 
     // ---- Release notes: every release, the running one marked ----
