@@ -316,12 +316,27 @@ fn the_microphone_page_works_on_the_fixture_engine() {
     );
 
     // ---- "More" shows the rest of a description ----
-    let mores: Vec<_> = ElementHandle::find_by_accessible_label(&ui, "More")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        .collect();
-    assert_eq!(mores.len(), 5);
-    click(&mores[0]);
+    // Each named after its setting, as today's `aria-label`.
+    for setting in [
+        "Split on pause",
+        "Pause before splitting (ms)",
+        "Longest phrase (ms)",
+        "Silence stops any recording after (ms)",
+        "Hard stop (ms)",
+    ] {
+        assert!(
+            with_role(
+                &ui,
+                &format!("More about {setting}"),
+                AccessibleRole::Button
+            )
+            .is_some(),
+            "More about {setting}"
+        );
+    }
+    click(&button(&ui, "More about Split on pause"));
     pump(&main);
+    assert!(with_role(&ui, "More about Split on pause", AccessibleRole::Button).is_none());
     let row = with_role(&ui, "Split on pause", AccessibleRole::Groupbox).unwrap();
     assert!(
         row.accessible_description()

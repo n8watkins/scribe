@@ -172,6 +172,7 @@ Built in one pass (2026-12-08).
 | Choosing saves `selectedMicId` (null for the default), reads the devices again, and waits while a save runs | Done | H choose-mouse, H choose-keys, headless, unit |
 | A device the engine marks unavailable is a disabled option | Not built: the engine never lists one (`is_available` is always true), and the kit's list has no disabled option | |
 | The open list | Different (approved): the kit's own list, not Chromium's | H choose-mouse |
+| Choosing in the open list with the mouse, or with the arrow keys and Enter inside it | Not working yet on Windows: a click on an option of the kit's open list does not reach it (the shell's log has no save after the click), and the open list does not take the keyboard; the kit's `DropDown` fix in pull request #234 (the Dictation page) makes the list take the focus and the clicks. The closed drop-down's arrow keys choose, which is how the keyboard proof chooses | H choose-mouse (fails until #234), H choose-keys |
 | Record test: a 1.6 s clip, "Testing..." while it records, off while testing, while the devices are read or after an error | Done | H record-play, headless, unit, pictures (`testing`) |
 | Record test also waits while the top bar's Start or Stop runs (`recordingBusy`) | Different: the native top bar has no busy state, so Record test does not wait on it; the engine refuses a test during a recording and the error line says so | not checked |
 | After a test, the devices and the settings are read again | Done | unit |
@@ -187,7 +188,9 @@ Built in one pass (2026-12-08).
 | The millisecond fields: digits only, "≈ 1 min" under them as typed, saved on leaving the field or Enter, kept within their bounds (200 to 10000, 10000 to 25000, 60000 to 3600000, at least 1000, 1, and the shortest recording), an empty field back to the stored value | Done | H fields, headless, unit |
 | Enter in a field leaves it (blur) | Different: Enter saves and the focus stays in the field | H fields |
 | "More" after a description shows the rest of it in its place | Done | H more, headless |
-| "More" is named "More about <setting>" for a screen reader | Different: named "More" (the kit's link); the row it is in is named after the setting | K names |
+| "More" is named "More about <setting>" for a screen reader | Done (the kit's `SettingRow` takes `more-label`) | H more, K tab-order, headless |
+| A save the page shows is made even when the page closes before the engine answers | Done | unit |
+| A test clip recording does not hold up a save | Done (the test records on a thread of its own) | unit |
 | A change made elsewhere (another window, the tray) moves the controls | Done (the engine's `SettingsChanged`) | headless, unit |
 | Each setting found by the settings search (Ctrl+K) | Opens Microphone and says the setting, but does not scroll to it or flash it | not checked |
 | Tab through the page in order | Built: the drop-down, Record test, Play test, the three switches, Advanced timing, then each row's field, "More" and switch | K tab-order |

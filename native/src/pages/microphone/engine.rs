@@ -55,16 +55,6 @@ impl Switch {
             Switch::SplitOnPause => "segmentPauseEnabled",
         }
     }
-
-    /// The row's name, which is also the switch's accessible name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Switch::SilenceTrim => "Silence trim",
-            Switch::AutoStop => "Auto-stop on silence",
-            Switch::Live => "Live transcription",
-            Switch::SplitOnPause => "Split on pause",
-        }
-    }
 }
 
 /// The six millisecond fields under "Advanced timing", in today's order.
@@ -99,29 +89,9 @@ impl Field {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Field::AutoStopPause => "Auto-stop pause (ms)",
-            Field::SplitPause => "Pause before splitting (ms)",
-            Field::LongestPhrase => "Longest phrase (ms)",
-            Field::Shortest => "Shortest recording (ms)",
-            Field::AnyStop => "Silence stops any recording after (ms)",
-            Field::HardStop => "Hard stop (ms)",
-        }
-    }
-
-    /// The field's own accessible name (today's `ariaLabel`).
-    pub fn input_label(self) -> &'static str {
-        match self {
-            Field::AutoStopPause => "Auto-stop pause length in milliseconds",
-            Field::SplitPause => "Pause length before splitting a phrase, in milliseconds",
-            Field::LongestPhrase => "Maximum phrase length before forced split, in milliseconds",
-            Field::Shortest => "Minimum duration in milliseconds",
-            Field::AnyStop => "Length after which silence stops any recording, in milliseconds",
-            Field::HardStop => "Hard stop length in milliseconds",
-        }
-    }
-
+    /// Its place in [`Field::ALL`] (the page's `drafts` and the like).
+    /// The names, descriptions and accessible names are the page's
+    /// (`ui/pages/microphone.slint`).
     pub fn index(self) -> usize {
         Field::ALL.iter().position(|f| *f == self).unwrap_or(0)
     }

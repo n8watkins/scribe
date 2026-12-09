@@ -14,7 +14,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::MicrophoneController;
 use super::engine::{Change, Field, Switch};
-use super::model::{MicrophoneModel, field_blocked, readable_ms};
+use super::model::{Badge, MicrophoneModel, field_blocked, readable_ms, switch_blocked};
 use crate::ui::{MicSwitch, MicrophoneData, ScribeWindow};
 
 pub fn switch_of(switch: MicSwitch) -> Switch {
@@ -40,6 +40,11 @@ pub fn show(ui: &ScribeWindow, model: &MicrophoneModel) {
     let data = ui.global::<MicrophoneData>();
     let s = &model.settings;
     data.set_badge(model.badge().text().into());
+    data.set_badge_tone(match model.badge() {
+        Badge::Ready => 0,
+        Badge::Scanning => 1,
+        Badge::NeedsAttention => 2,
+    });
     data.set_name(model.shown_name().into());
     data.set_fallback(model.fallback().unwrap_or_default().into());
     data.set_list_error(model.mics_error.as_deref().unwrap_or_default().into());
@@ -69,6 +74,11 @@ pub fn show(ui: &ScribeWindow, model: &MicrophoneModel) {
     data.set_auto_stop(s.auto_stop);
     data.set_live(s.live);
     data.set_split_on_pause(s.split_on_pause);
+    data.set_split_blocked(
+        switch_blocked(Switch::SplitOnPause, s)
+            .unwrap_or_default()
+            .into(),
+    );
     data.set_drafts(strings(model.drafts.iter().cloned()));
     data.set_readable(strings(
         model

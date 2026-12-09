@@ -237,23 +237,6 @@ pub fn bounds(field: Field, s: &MicSettings) -> (u32, Option<u32>) {
     }
 }
 
-/// The words after a row's description, behind "More" (`more`).
-pub fn more(field: Field) -> Option<&'static str> {
-    match field {
-        Field::SplitPause => Some(
-            "Higher means fewer stray periods mid-sentence, with a little more delay (200 to 10000 ms).",
-        ),
-        Field::LongestPhrase => {
-            Some("The speech model handles about 30 seconds at once (10000 to 25000 ms).")
-        }
-        Field::AnyStop => Some("Nobody is cut off while talking. 600000 ms is 10 minutes."),
-        Field::HardStop => {
-            Some("It stops even mid-sentence. 1800000 ms is 30 minutes (60000 to 3600000).")
-        }
-        _ => None,
-    }
-}
-
 /// The waveform's bars: the pill's engine (`crate::wave`) as the page's
 /// `Waveform` runs it, which empties the history (and only the history)
 /// when a recording ends, so the bars ease back to rest.

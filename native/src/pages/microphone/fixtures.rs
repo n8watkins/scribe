@@ -216,6 +216,8 @@ pub struct FixtureMicrophone {
     held: Condvar,
     /// How long a test clip takes, at most the length asked for.
     record_ms: Mutex<u64>,
+    /// How long reading the settings takes (tests: a save queued behind it).
+    read_ms: Mutex<u64>,
     has_clip: Mutex<bool>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
@@ -232,6 +234,7 @@ impl FixtureMicrophone {
             hold: Mutex::new(false),
             held: Condvar::new(),
             record_ms: Mutex::new(u64::MAX),
+            read_ms: Mutex::new(0),
             has_clip: Mutex::new(false),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -297,6 +300,11 @@ impl FixtureMicrophone {
         *lock(&self.record_ms) = ms;
     }
 
+    /// Reading the settings takes `ms`.
+    pub fn set_read_ms(&self, ms: u64) {
+        *lock(&self.read_ms) = ms;
+    }
+
     pub fn calls(&self) -> Vec<String> {
         lock(&self.calls).clone()
     }
@@ -315,6 +323,8 @@ impl FixtureMicrophone {
 impl MicrophoneEngine for FixtureMicrophone {
     fn settings(&self) -> Result<MicSettings, CommandError> {
         self.record("settings".into())?;
+        let wait = *lock(&self.read_ms);
+        std::thread::sleep(Duration::from_millis(wait));
         Ok(self.stored())
     }
 

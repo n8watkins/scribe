@@ -265,7 +265,20 @@ if (HISTORY) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(historyGeometry, null, 2));
 }
 
+// Last, and on its own: a failure here is written to
+// microphone/failed.txt and leaves the frame's and the other pages'
+// pictures (taken above) and the exit code alone; the page's own look
+// then says its pictures are missing. It runs only when asked for
+// (`--microphone`, which today-baseline.ps1 gives at each scale).
 if (MICROPHONE) {
+  await captureMicrophone().catch((error) => {
+    console.error(`::warning::today's Microphone page was not pictured: ${error.message}`);
+    mkdirSync(path.join(OUT, "microphone"), { recursive: true });
+    writeFileSync(path.join(OUT, "microphone", "failed.txt"), String(error.stack || error));
+  });
+}
+
+async function captureMicrophone() {
   const dir = path.join(OUT, "microphone");
   mkdirSync(dir, { recursive: true });
   const micGeometry = {};

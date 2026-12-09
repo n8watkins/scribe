@@ -411,6 +411,39 @@ fn a_failed_test_says_why_unless_the_engine_already_did() {
 }
 
 #[test]
+fn saves_queued_when_the_page_closes_are_still_made() {
+    let engine = Arc::new(FixtureMicrophone::new(None));
+    let page = MicrophoneController::new(engine.clone(), engine.player());
+    // A slow read first, so the save is still queued when the page closes.
+    engine.set_read_ms(300);
+    page.start();
+    page.set(Change::Switch(Switch::SilenceTrim, false));
+    // The page shows it at once, then closes before the engine answers.
+    assert!(!page.model().settings.silence_trim);
+    drop(page);
+    eventually("the queued save", || !engine.stored().silence_trim);
+    assert!(
+        engine
+            .calls()
+            .contains(&"set silenceTrimEnabled=false".to_string())
+    );
+}
+
+#[test]
+fn a_test_clip_does_not_hold_up_a_save() {
+    let (engine, page) = page();
+    engine.hold();
+    page.record();
+    page.set(Change::Switch(Switch::Live, false));
+    eventually("the save during the test", || !engine.stored().live);
+    assert!(page.model().testing, "the test still records");
+    engine.release();
+    page.wait_idle();
+    assert!(!page.model().testing);
+    assert!(page.model().has_clip);
+}
+
+#[test]
 fn the_engine_events_reach_the_page() {
     let (_engine, page) = page();
     page.on_event(&CoreEvent::AudioLevel(AudioLevelEvent {

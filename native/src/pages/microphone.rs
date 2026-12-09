@@ -12,9 +12,11 @@
 //! - `show`: the model handed to Slint (`ui/pages/microphone.slint`) and the
 //!   controls wired back.
 //!
-//! [`MicrophoneController`] holds the model and runs every engine call on
-//! one thread of its own, in order, so the interface never waits on the
-//! engine (a test clip records for 1.6 s). The window builds one when the
+//! [`MicrophoneController`] holds the model and runs the engine's reads and
+//! saves on one thread of its own, in order, so the interface never waits
+//! on the engine; a test clip records (1.6 s) and starts to play on a
+//! thread of its own, so it never holds up a save. A save queued when the
+//! page closes is still made. The window builds one when the
 //! page opens and drops it when the page or the window closes. The test
 //! clip plays through the shell's clip player (History's,
 //! `pages::history::player`), on the engine's sound library.
@@ -26,7 +28,7 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
 use scribe_core::app_state::AppStatus;
@@ -48,6 +50,9 @@ struct Inner {
     /// back: the interface starts its animation.
     moved: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
+    /// Test clips recording or starting to play, each on a thread of its
+    /// own so that the 1.6 s of a test never holds up a save.
+    side: Arc<(Mutex<usize>, Condvar)>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -92,6 +97,7 @@ impl MicrophoneController {
                 changed: Mutex::new(None),
                 moved: Mutex::new(None),
                 jobs: Mutex::new(send),
+                side: Arc::default(),
             }),
         }
     }
@@ -141,21 +147,64 @@ impl MicrophoneController {
         }
     }
 
-    /// Runs `job` on the page's engine thread, after what was asked before.
+    /// Runs `job` on the page's engine thread, after what was asked before;
+    /// a job still queued when the page closes does nothing (reads only:
+    /// saves go through [`Self::send`]).
     fn run(&self, job: impl FnOnce(&MicrophoneController) + Send + 'static) {
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+        self.send(Box::new(move || {
             if let Some(inner) = weak.upgrade() {
                 job(&MicrophoneController { inner });
             }
         }));
-        if sent.is_err() {
+    }
+
+    /// Queues `job` on the page's engine thread. The thread runs what is
+    /// queued even after the page closed.
+    fn send(&self, job: Job) {
+        if lock(&self.inner.jobs).send(job).is_err() {
             log::warn!("The Microphone page's thread is gone; an action was dropped");
         }
     }
 
-    /// Waits until every job asked for so far has run (tests and proofs).
+    /// Runs `job` on a thread of its own (a test clip recording or
+    /// starting to play); it keeps the page's state alive until it ends.
+    fn side(&self, name: &str, job: impl FnOnce(&MicrophoneController) + Send + 'static) {
+        let this = self.clone();
+        let side = self.inner.side.clone();
+        *lock(&side.0) += 1;
+        let ended = side.clone();
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                job(&this);
+                *lock(&ended.0) -= 1;
+                ended.1.notify_all();
+            });
+        if let Err(error) = spawned {
+            log::warn!("The Microphone page's {name} thread could not start: {error}");
+            *lock(&side.0) -= 1;
+        }
+    }
+
+    /// Waits until every job asked for so far has run, the test clips'
+    /// threads included (tests and proofs).
     pub fn wait_idle(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let side = self.inner.side.clone();
+        let mut busy = lock(&side.0);
+        while *busy > 0 {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            busy = side
+                .1
+                .wait_timeout(busy, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(busy);
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_| {
             let _ = done.send(());
@@ -211,13 +260,19 @@ impl MicrophoneController {
             self.change(|_| ());
             return;
         };
-        self.run(move |this| {
-            let answer = this.inner.engine.save(&save.change);
+        // The engine is held here, not only the page: a save the page
+        // already shows is made even when the page closes before it runs.
+        let engine = self.inner.engine.clone();
+        let weak = self.downgrade();
+        self.send(Box::new(move || {
+            let answer = engine.save(&save.change);
             if let Err(error) = &answer {
                 log::warn!("Could not change {}. {}", save.change.key(), error.message);
             }
-            this.change(|m| m.saved(&save, answer));
-        });
+            if let Some(this) = weak.upgrade() {
+                this.change(|m| m.saved(&save, answer));
+            }
+        }));
     }
 
     /// The user changed a setting (the microphone, a switch).
@@ -264,7 +319,7 @@ impl MicrophoneController {
         if !start {
             return;
         }
-        self.run(|this| {
+        self.side("microphone-test", |this| {
             let answer = this.inner.engine.record_test(TEST_CLIP_MS);
             match answer {
                 Ok(()) => {
@@ -310,7 +365,7 @@ impl MicrophoneController {
         if !start {
             return;
         }
-        self.run(|this| {
+        self.side("microphone-play", |this| {
             let played = this.inner.engine.test_clip().map_err(|e| error_text(&e));
             let played = played.and_then(|wav| {
                 let weak = this.downgrade();

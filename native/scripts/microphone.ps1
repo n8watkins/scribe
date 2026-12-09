@@ -149,11 +149,14 @@ function Run-Proofs {
 
   Try-Check "H" "choose-mouse" "Choosing a microphone with the mouse saves it" {
     Fresh-Page $h
+    # Only a save made by this click counts (the keyboard check saved the
+    # headset before).
+    $before = Count-Calls "set selectedMicId=usb"
     Click-El (Find-El $h "Microphone" "ComboBox")
     $item = try { Wait-Until "the open list" { Find-Anywhere $h $HEADSET "ListItem" } 5 } catch { $null }
     if ($item) { Click-El $item }
     Mouse-Away
-    $saved = Heard "set selectedMicId=usb"
+    $saved = Heard "set selectedMicId=usb" ($before + 1)
     $shows = $saved -and $(try { [void](Wait-Until "the headset's name" { Has-Text $h $HEADSET } 10); $true } catch { $false })
     # Whatever happened, the list is closed again: a click outside it.
     if (Find-Anywhere $h $HEADSET "ListItem") { $c = Client $h; Click-At ($c.x + 300) ($c.y + 50); Mouse-Away }
@@ -272,16 +275,21 @@ function Run-Proofs {
     Check "H" "fields" "A field takes digits only, keeps within its bounds, saves on Enter and on leaving" (Verdict ($typed -eq "12" -and $readable -and $saved -and $kept -eq "60000" -and $left)) "'12x' typed shows '$typed' (and 'about 0 s' under it: $readable); Enter saved the least, 60000: $saved, shown '$kept'; Shortest recording 500 saved on Tab: $left"
   }
 
-  Try-Check "H" "more" "More shows the rest of a description" {
-    $more = @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq "More" -and (Type-Name $e) -eq "Button") { $e } } catch {} }) | Sort-Object { (Rect-Of $_).y }
-    $count = @($more).Count
-    Click-El $more[0]; Mouse-Away; Start-Sleep -Milliseconds 400
+  Try-Check "H" "more" "More shows the rest of a description, by keyboard and by mouse" {
+    $mores = { @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -like "More about *" -and (Type-Name $e) -eq "Button") { $e.Current.Name } } catch {} }) }
+    $count = @(& $mores).Count
+    # The fields check left the focus on the link after Shortest
+    # recording's field (Tab from it): Enter opens that one.
+    $f = Focused; Press "Enter"; Start-Sleep -Milliseconds 400
+    $afterKey = @(& $mores)
+    Click-El (Btn $h "More about Split on pause"); Mouse-Away; Start-Sleep -Milliseconds 400
+    $afterClick = @(& $mores)
     # Slint passes no accessible description to UI Automation (HelpText is
     # empty, as the update button's in Stage 5), so the words themselves
-    # are seen in the picture and the link's going is checked here.
-    $after = @(foreach ($e in (All-Els $h)) { try { if ($e.Current.Name -eq "More" -and (Type-Name $e) -eq "Button") { $e } } catch {} }).Count
+    # are seen in the picture and each link's going is checked here.
     Shot-Client $h "more-open" | ForEach-Object { $_.Dispose() }
-    Check "H" "more" "More shows the rest of a description" (Verdict ($count -eq 5 -and $after -eq 4)) "$count More links; after a click on the first (Split on pause) $after are left, its words in its place (more-open.png)"
+    $ok = $count -eq 5 -and $f.name -eq "More about Silence stops any recording after (ms)" -and $afterKey.Count -eq 4 -and $afterKey -notcontains $f.name -and $afterClick.Count -eq 3 -and $afterClick -notcontains "More about Split on pause"
+    Check "H" "more" "More shows the rest of a description, by keyboard and by mouse" (Verdict $ok) "$count links, each 'More about <setting>'; Enter on $(Short $f) left $($afterKey.Count); a click on 'More about Split on pause' left $($afterClick.Count): $($afterClick -join ', ') (more-open.png)"
   }
 
   Try-Check "H" "save-error" "A refused save puts the switch back and shows the error line with Refresh" {
@@ -315,8 +323,9 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { break }
     }
     $want = @("ComboBox 'Microphone'", "Button 'Record test'", "'Silence trim'", "'Auto-stop on silence'", "'Live transcription'", "Button 'Advanced timing'",
-      "Edit '$($FIELDS[0])'", "Button 'More'", "'Split on pause'", "Button 'More'", "Edit '$($FIELDS[1])'", "Button 'More'", "Edit '$($FIELDS[2])'",
-      "Edit '$($FIELDS[3])'", "Button 'More'", "Edit '$($FIELDS[4])'", "Button 'More'", "Edit '$($FIELDS[5])'")
+      "Edit '$($FIELDS[0])'", "Button 'More about Split on pause'", "'Split on pause'", "Button 'More about Pause before splitting (ms)'", "Edit '$($FIELDS[1])'",
+      "Button 'More about Longest phrase (ms)'", "Edit '$($FIELDS[2])'", "Edit '$($FIELDS[3])'", "Button 'More about Silence stops any recording after (ms)'",
+      "Edit '$($FIELDS[4])'", "Button 'More about Hard stop (ms)'", "Edit '$($FIELDS[5])'")
     $start = [array]::IndexOf(@($stops), "ComboBox 'Microphone'")
     $got = if ($start -ge 0) { @($stops | Select-Object -Skip $start -First $want.Count) } else { @() }
     # The switches' type is UI Automation's; their names are compared.

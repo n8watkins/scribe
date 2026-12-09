@@ -24,12 +24,17 @@ import {
 export enum MicSwitch { silence-trim, auto-stop, live, split-on-pause }
 
 export global MicrophoneData {
-    // The badge beside "Input": Ready, Scanning, Needs attention.
-    in property <string> badge: "Scanning";
-    out property <BadgeKind> badge-kind: root.badge == "Ready" ? BadgeKind.ready : root.badge == "Scanning" ? BadgeKind.pending : BadgeKind.error;
+    // Every word the page shows that changes comes from Rust
+    // (`src/pages/microphone/model.rs`); the fixed names and descriptions
+    // are below, once.
+    // The badge beside "Input" (Ready, Scanning, Needs attention) and its
+    // look: 0 ready, 1 pending, 2 error.
+    in property <string> badge;
+    in property <int> badge-tone;
+    out property <BadgeKind> badge-kind: root.badge-tone == 0 ? BadgeKind.ready : root.badge-tone == 1 ? BadgeKind.pending : BadgeKind.error;
     // The device a recording uses, and the note when the saved one is not
     // connected.
-    in property <string> name: "-";
+    in property <string> name;
     in property <string> fallback;
     // The devices could not be listed, a test failed, or the engine said a
     // recording failed (with Refresh).
@@ -38,11 +43,11 @@ export global MicrophoneData {
     in property <[float]> bars: [0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14];
     in property <float> level: 0.04;
     // The microphone drop-down.
-    in property <[string]> options: ["Default input device"];
+    in property <[string]> options;
     in-out property <int> current;
-    in property <string> record-label: "Record test";
+    in property <string> record-label;
     in property <bool> record-enabled;
-    in property <string> play-label: "Play test";
+    in property <string> play-label;
     in property <bool> play-enabled;
     // Why the clip did not play.
     in property <string> clip-error;
@@ -52,6 +57,8 @@ export global MicrophoneData {
     in-out property <bool> auto-stop;
     in-out property <bool> live;
     in-out property <bool> split-on-pause;
+    // What turns "Split on pause" off, if anything.
+    in property <string> split-blocked;
     // The six millisecond fields, in today's order (Auto-stop pause, Pause
     // before splitting, Longest phrase, Shortest recording, Silence stops
     // any recording after, Hard stop): what each holds, its "≈ 1 min", the
@@ -146,6 +153,7 @@ component MoreSetting inherits SettingRow {
     description: root.opened ? root.words + " " + root.more-words : root.words;
     description-words: root.opened ? [] : root.split;
     more: root.opened ? "" : "More";
+    more-label: "More about " + root.label;
     more-clicked => {
         root.opened = true;
     }
@@ -337,11 +345,11 @@ component RecordingCard inherits Card {
                 words: "Start a new phrase when you pause.";
                 split: ["Start", "a", "new", "phrase", "when", "you", "pause."];
                 more-words: "Off: phrases split only at the longest phrase length, so fewer sentence breaks but bigger chunks.";
-                blocked: MicrophoneData.live ? "" : "Off because Live transcription is off.";
+                blocked: MicrophoneData.split-blocked;
                 Toggle {
                     label: "Split on pause";
                     checked <=> MicrophoneData.split-on-pause;
-                    enabled: !MicrophoneData.saving && MicrophoneData.live;
+                    enabled: !MicrophoneData.saving && MicrophoneData.split-blocked == "";
                     toggled(checked) => {
                         MicrophoneData.flipped(MicSwitch.split-on-pause, checked);
                     }
