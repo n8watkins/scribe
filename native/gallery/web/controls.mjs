@@ -63,6 +63,7 @@ export const CONTROLS = {
   "button-ghost": { page: "General", sel: "main .ghost-button", text: "View releases", states: BUTTON, set: { disabled: disable() } },
   "button-danger": { page: "History", sel: "main .secondary-button.danger", text: "Clear all", states: BUTTON, set: { disabled: disable() } },
   "button-stop": { page: "Home", sel: ".topbar .stop-button", scenario: { status: "Recording" }, states: ["rest", "hover", "focused", "disabled"], set: { disabled: disable() } },
+  "button-dense": { page: "Hotkeys", sel: "main .hotkeys-toolbar .secondary-button", text: "Reset to defaults", states: BUTTON, set: { disabled: disable() } },
   // The second row's buttons: the first row's tooltip opens above the top
   // of History's scrolling list, which cuts it off.
   "icon-button": { page: "History", sel: 'main .history-row:nth-child(2) .icon-button[aria-label="Copy to clipboard"]', top: 30, states: ["rest", "hover", "focused", "disabled"], set: { disabled: disable() } },
@@ -98,6 +99,13 @@ export const CONTROLS = {
   segmented: {
     page: "Dictation",
     sel: "main .setting-control .segmented-control",
+    focus: "button.active-segment",
+    states: ["rest", "focused", "disabled"],
+    set: { disabled: disable("button") },
+  },
+  "segmented-dense": {
+    page: "Hotkeys",
+    sel: "main .hotkeys-row:nth-child(2) .trigger-segments",
     focus: "button.active-segment",
     states: ["rest", "focused", "disabled"],
     set: { disabled: disable("button") },
@@ -207,6 +215,19 @@ export const CONTROLS = {
     set: { neutral: pill("status-dot", ""), success: pill("status-dot success", ""), warning: pill("status-dot warning", "") },
   },
   kbd: { page: "Home", sel: "main kbd", states: ["rest"] },
+  // A hotkey that did not register (`.hotkey-row-failed kbd`), on the
+  // Toggle dictation row ("~ (tilde)").
+  "kbd-failed": {
+    page: "Home",
+    sel: "main .hotkey-row:nth-child(2) kbd",
+    states: ["rest"],
+    set: {
+      rest: async (page, root) => {
+        await root.evaluate((el) => el.closest(".hotkey-row").classList.add("hotkey-row-failed"));
+        return () => root.evaluate((el) => el.closest(".hotkey-row").classList.remove("hotkey-row-failed"));
+      },
+    },
+  },
   "inline-error": {
     page: "Transcribe a file",
     sel: "main .inline-error",

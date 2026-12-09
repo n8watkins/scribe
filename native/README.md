@@ -19,7 +19,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 |---|---|
 | `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
 | `build.rs` | Compiles `ui/shell.slint`, and fixes the version and flavor the shell reports. |
-| `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
+| `src/main.rs` | The program: the data folder check, the log, the single-copy guard and the launches held while it starts, the start guard and safe mode, the window, the engine, the launch update check, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
@@ -29,7 +29,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
 | `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
 | `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
-| `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
+| `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds, and what the exit does after it (`after_engine_stopped`: the start guard, an update's setup, a restart in place). |
 | `ui/proofs.slint`, `src/proof.rs` | The Stage 1c proof screen (`--proof-screen`): a History-like list, a search field and an editor on fixture rows, built from the kit. See "The Windows proofs" below. |
 | `ui/shell.slint` | Exports every window: a build script compiles one Slint file into the crate. |
 | `scripts/dictation.ps1` | CI's hands-off dictation through the pill and the tray, with the test-only audio input (`--features e2e-audio`). It refuses to run anywhere but a GitHub-hosted runner. See "The Windows proofs" below. |
@@ -66,11 +66,23 @@ Each of these would act on the installed Scribe or the user's system instead of 
 
 - **Global hotkeys** are off unless the shell is started with `--hotkeys`.
   With them on, a test copy would take or answer the keys of the installed Scribe, and on Windows the engine's key watchers would start real dictations.
-- **The sign-in entry** is never read or written.
+- **The sign-in entry** is never written, unless this exe is the installed copy of its flavor (an installer recorded its folder: `scribe_core::autostart::is_installed_copy`) and the run has no data folder of its own and is no proof (`--data-dir`, `SCRIBE_NATIVE_DATA_DIR`, `--proof-screen`, `--frame-proof`; `host::sign_in_for`, decided once at start).
+  Every run before the switch has a data folder of its own, so none can write it.
+  Such a copy also never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
-- **Updates** are never checked or installed, and the start counter and safe mode are off.
+  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
+- **Updates** act on the computer only when the shell is started with `--updates` (turned on at the switch): the launch check and its install when "Install updates automatically" is on, the check every six hours (`updates::spawn`), safe mode after two starts in a row that never got healthy (a check, a download and a setup before any window, `scribe_desktop::start::StartRecord::run_safe_mode`), and starting an update's setup at exit (`updates::launch_pending_logged`, then a restart in place if it does not start).
   A test copy must never run a real signed setup over the real install.
-- **The pre-rebrand data migration** is not run: it reads the real data folder.
+  Without `--updates`, the Updates card's Install button is refused before anything is downloaded, and the card says "Installing updates is off in this copy. Start it with --updates to install." (`update_view::CoreUpdates::new`).
+  A setup handed over anyway at exit is never started: the shell logs it and exits with a failure.
+  The card's own checks (its button and the check when the window comes to the front, as today's) read the feed either way; they install nothing.
+  The start counter itself always runs on Windows (`cache/start-count`, in this copy's folder), as does the watch for the end of the Windows session; with too many failed starts and no `--updates` the shell logs that safe mode is off and starts normally.
+  The Tauri app's plugin fallback for a failed native install is not in this shell.
+
+The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared), but only with `--updates`, because its clean-up deletes a folder (`engine::StartOptions`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
+Without `--updates` that folder is neither read nor deleted.
+Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
+At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
 Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
 Nothing in the shell starts a GitHub action.
@@ -100,10 +112,10 @@ Stub means a clearly named function that does nothing or refuses.
 | 15 | `register_shortcut` | Real with `--hotkeys` | `scribe_desktop::hotkeys`. Without `--hotkeys` it refuses with the reason. |
 | 16 | `unregister_shortcut` | Real with `--hotkeys` | As 15. |
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
-| 18 | `launch_at_login` | Stub (`launch_at_login_stub`) | Always `false` before the switch. |
-| 19 | `set_launch_at_login` | Stub (`set_launch_at_login_stub`) | Always refuses before the switch. |
+| 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
+| 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
 
-Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
+All nineteen are real; three only with `--hotkeys`, and two only in the installed copy.
 
 ## Known gaps
 
@@ -115,15 +127,14 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
   The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
   This must be solved before any stage that lets the user sign in to GitHub or set a repository.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
-- A second launch that arrives while the first copy is still starting is dropped with a log line.
-  The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
 - History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
-- Ticking the tray's "Launch at startup" is refused before the switch (the sign-in entry is never written) and the tick goes back.
-  The Tauri tray also re-reads Windows' Startup apps switch when the mouse comes over the icon; this one does not, because that reads the installed Scribe's entry.
+- Ticking the tray's "Launch at startup" (or General's switch, the same `settings_store::set_launch_at_startup`) is refused in any copy that is not the installed Scribe, and the tick goes back.
+  The installed copy's writes are tested on a fake registry only; nothing has run them on Windows.
+  The re-read of Windows' Startup apps switch (tray hover, right button down, the window coming to the front) runs only in the installed copy, so in a test copy the tick is never re-read.
 - The pill saves its position after a drag only.
   The Tauri pill also saves it after it moved itself to grow upward (Tauri reports those moves too), so the two can start a later run a few pixels apart.
 - The pill has no hover tooltip ("Click to stop - drag to move"): a Slint window has none of its own. The words are the pill's accessible description instead.
@@ -131,8 +142,18 @@ Seventeen are real (three of them only with `--hotkeys`) and two are stubs.
 - While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
   Today's app was not checked for the same.
 - The exe has no icon, version details or manifest of its own yet.
-- An update's setup is never started.
-  If the engine ever hands one over, the shell logs an error and exits with a failure.
+- The start guard, safe mode, the session watch, the launch update check and the setup hand-off are tested with fakes and on Linux only (`scribe-desktop`'s `start` tests, `src/shutdown.rs`, `tests/start_and_exit.rs`); no Windows run has started a real setup from this shell, survived a real Restart Manager close, or run safe mode against a feed.
+  The update test job (`.github/workflows/updater.yml`) runs the Tauri app only; `--features test-updates` builds this shell for such a job.
+- The start is healthy (the counter goes back to zero) once setup is done and the event loop has run once, where today's waits for the main window's page to ask the engine for the update state; a sign-in start with the window hidden counts in both.
+
+## Showing an error on a page
+
+Show every refused command (a `CommandError`) through `friendly_error::friendly_message` (`src/friendly_error.rs`), wherever today's page calls `commandErrorMessage`.
+It gives the friendly text of the error's code (the 21 codes `backend.ts` maps, in their Windows wording), else the engine's message, else the code.
+Do not write a page-local version or show `error.message` yourself, and do not copy the texts: they live once in `FRIENDLY`.
+A test reads `app/src/backend.ts` and fails if its map and `FRIENDLY` differ.
+Where today's page shows a raw message on purpose (not through `commandErrorMessage`), keep it raw and say so in `docs/PARITY.md`.
+Log the error's code, not its message.
 
 ## Build and test
 
@@ -263,7 +284,9 @@ The fixes below that every page needs are helpers now; call them instead of copy
 - `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
   Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
   A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
+- `Not-Compared <why>`: this scale's look compares nothing, and why; without it, a look report with no check fails the gate (`scripts/look-gate.ps1`, lesson 27). `Today-Pictures` calls it for a page not captured at 125%.
 - In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Request <line>` hands the shell one `--frame-proof` request through `Request-Write` (written beside `frame-request.txt` and moved in) and waits on `Request-Taken` (`File.Exists`, never `Test-Path`) until the shell has taken it (lesson 26).
 - `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
   A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
@@ -344,10 +367,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: `Press "Tab" @() 3` sends the keys faster than the window moves its focus.
 - Fix: one key at a time with `Focused` between, the path kept for the evidence, and the focused name asserted before the key that activates (`about.ps1:208`, 22be613 and 4ed12ed); `Tab-To` throws with every stop it went through (`general.ps1:119`, 740a341).
 
-**14. A scrolling region that overflows is a Tab stop (General).**
-- Symptom: `with an update on offer, Tab from Developer settings went Release notes, Install v0.20.0, Check for updates` (run 48166531038).
-- Cause: the update's notes are taller than their 180 px box, and a scroll area that can scroll takes a Tab stop, as it does in the browser.
-- Fix: expect the stop in the order (`general.ps1:166`, 740a341).
+**14. In the General card, as in Chromium, a scroll area is a Tab stop only when nothing inside it takes the focus.**
+- Symptom: `with an update on offer, Tab from Developer settings went Release notes, release, Install v0.20.0, Check for updates` (run 48196969728), where today's page goes `release`, Install.
+- Cause: the notes box took a Tab stop whenever its notes scrolled; Chromium (checked in 148) makes a scrolling region a Tab stop only when it holds nothing focusable, so a box with a link in it is passed over and Tab goes to the link.
+- Fix: the General card's `NotesBox` sets `stop-with-links: false`, so it is a stop only while its notes scroll and hold no link; the full-window update screen keeps the box as a stop, as it walks its own stops round (`native/ui/update/notes.slint`, 7d61455). With the box no stop, the keys a focused link leaves (the arrows, Page Up and Page Down, Home, End) reach a focus scope around the scroll area and scroll it, as Chromium scrolls a focused link's scrolling region; without that, the lines between the links could not be reached by keyboard (`native/tests/update_screens.rs`). Expect the order Chromium gives rather than the one the shell happened to give.
 
 **15. Space, then Tab stays on the tab strip (About, not solved).**
 - Symptom: `Tab went TabItem 'Setup' > TabItem 'Setup' > ...` eight times (run 48197068257).
@@ -371,10 +394,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the fixture update engine records an install and never moves on, so the button stays busy, disabled and out of the Tab order for the rest of that shell's run.
 - Fix: press the one-way action last in each check, and run the next check in a fresh shell (`general.ps1:238` to `:258`, 529c13c).
 
-**19. Read what a change shows only after waiting for it (Microphone, not solved).**
-- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094).
-- Cause: not found; waiting up to 10 seconds with `Wait-Until` (`microphone.ps1:157`, 87e908c) did not make it pass.
-- Fix: always `Wait-Until` on the shown text after an action, never one read; this case is still open on #233.
+**19. A count of calls without a "before" passes on an earlier check's call (Microphone).**
+- Symptom: `choose-mouse: ... saved selectedMicId=usb: True; the line says it: False` (runs 48187181093 and 48197026094), then `saved selectedMicId=usb: False` once the count was fixed (run 48209043104).
+- Cause: the "saved" half counted any `set selectedMicId=usb` in the journal, and the keyboard check before had made one; the click itself saved nothing, because the kit `DropDown`'s open list has an unfocused `FocusScope` over its rows that swallows the press (fixed in #234).
+- Fix: count only the calls made after the action (`$before = Count-Calls ...`, then `Heard $call ($before + 1)`, `microphone.ps1:155`), and when the save is missing, look for the product fault before changing the check.
 
 **20. The native fixture's data must be today's capture's (Appearance).**
 - Symptom: the custom scene differed in about 18% of its pixels (run 48166445718).
@@ -398,7 +421,7 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: the 125% look fails with no pictures, or worse, passes with nothing compared.
 - Cause: the 125% capture pictures History only (`--only-history`); General and About add themselves on their branches.
 - Fix: return with a note only when the scale is 125 and there are no pictures; at 100% and 150% missing pictures or a failure file are a failed check (`your_data.ps1:286` to `:296`, af91a6e; `appearance.ps1:268`, 9174414).
-  `words.ps1:342` skips at any scale, which would hide a capture that failed.
+  `words.ps1` does the same since #238, through proof-kit's `Today-Pictures`: a note only at 125% with no `words` folder, and at 100% and 150% a missing folder or geometry, or `capture-failed.txt`, fails the look check and every box check with the reason.
 
 **24. Today's closed `details` still has boxes (Microphone).**
 - Symptom: rows reported unmeasured in the default scene, where the Advanced section is closed.
@@ -411,6 +434,27 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
 - Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
 - Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
+
+### The request file
+
+**26. "the run stopped: Access is denied" between two scenes (History, Your data).**
+- Symptom: a page's whole run, or one scale of its look, stopped with `Access is denied at proof-kit.ps1:305 char:62`, the `Test-Path` in `Request`'s wait, with no check failed before it (run 48217455090, History at 125%; run 48253344167, Your data at 100%, the scene before `restore-replace`).
+- Cause: the shell deletes `frame-request.txt` as soon as it has read it; for a moment the file is "delete pending", and Windows PowerShell's `Test-Path` throws "Access is denied" on a file in that state instead of answering. A race of a few microseconds per request, so it hits one run in many, on any page.
+- Fix: `Request-Taken` asks `[IO.File]::Exists`, which never throws; `Request-Write` writes the line beside the file and moves it in, so the shell never reads a line half written, and answers `$false` while the old request's deletion is still pending, which `Request` waits out (as main's first fix, from the Dictation lane, did for the write). `proof-kit.selftest.ps1` holds a file in the delete-pending state and proves both answer without throwing.
+
+### The gate
+
+**27. A look that compared nothing passed (Words at 125%).**
+- Symptom: Words' look at 125% wrote "no pictures of today's words page at 125%" and "0 checks", and the job passed: the gate in `native-proofs.yml` only failed checks that were there.
+- Cause: a report with no check had nothing to fail, whether the page was not pictured at that scale on purpose or the look ran nothing.
+- Fix: the gate is `scripts/look-gate.ps1` (`Look-Failures`), which fails a report with no check unless the page called `Not-Compared <why>` (proof-kit; `Today-Pictures` calls it at 125% for a page `today-baseline.ps1` does not capture there). A page captured at 125% passes `-pkAllScales` to `Today-Pictures`, so missing pictures fail. `proof-kit.selftest.ps1` proves both. Pages still not pictured at 125%: Appearance and Your data.
+
+### A fixture's journal
+
+**28. Two calls heard at once run together on one line (Microphone).**
+- Symptom: `input` and `choose-keys` failed on calls the shell's log shows the fixture heard (`Heard "microphones"`, `set selectedMicId=default`), and `choose-mouse` on its save (run 48273472925).
+- Cause: the page lists the devices on a thread of their own, so a device read and a save reach the fixture at the same moment; `writeln!` on a `File` writes the text and the line break separately, so the journal got `settingsmicrophones`.
+- Fix: write each line in one `write_all`, one call at a time (`microphone/fixtures.rs` `write_journal`, test `calls_heard_at_once_on_two_threads_keep_a_line_each`); a fixture whose engine is called from more than one thread needs the same.
 
 ### Before asking for review
 
@@ -432,6 +476,7 @@ Two independent code reviews of the seven pages found these faults more than onc
 |---|---|
 | `--data-dir <folder>` | The folder this copy keeps everything in. Required. |
 | `--hotkeys` | Registers the global hotkeys. |
+| `--updates` | The updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, the Updates card's Install, and starting an update's setup at exit; also the pre-rebrand migration, whose clean-up deletes the old folder. Off unless given; turned on at the switch. See "What it leaves out before the switch". |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |

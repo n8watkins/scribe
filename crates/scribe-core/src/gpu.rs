@@ -196,11 +196,11 @@ pub fn probe(host: &dyn Host, warm: Option<&crate::whisper_server::WarmTranscrib
     })
 }
 
-/// The `probe_gpu_devices` command over the running engine, for every shell
-/// (the Tauri command and the native Models and language page): only
-/// Windows runs a probe (the bundled whisper-cli loads a model), fenced off
-/// from the resident engine. Blocking; run it on a thread of its own.
-pub fn probe_now(core: &crate::core::Core) -> GpuProbe {
+/// [`probe`] for the running app: the Models page's `probe_gpu_devices` and
+/// the native Home page. Only Windows runs a probe (the bundled whisper-cli
+/// loads a model), through the app's warm transcriber. Blocking, as
+/// [`probe`].
+pub fn probe_app(core: &crate::core::Core) -> GpuProbe {
     probe(
         core.host().as_ref(),
         cfg!(windows).then_some(core.warm_transcriber()),

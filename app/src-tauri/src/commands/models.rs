@@ -101,7 +101,7 @@ pub async fn get_engine_status(
 #[tauri::command]
 pub async fn probe_gpu_devices(core: tauri::State<'_, Core>) -> Result<GpuProbe, CommandError> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || crate::gpu::probe_now(&core))
+    tauri::async_runtime::spawn_blocking(move || crate::gpu::probe_app(&core))
         .await
         .map_err(|error| CommandError::new("gpu_probe_failed", error.to_string()))
 }
