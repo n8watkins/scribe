@@ -148,6 +148,10 @@ pub const SPECIMENS: &[Specimen] = &[
         states: &["rest", "hover", "focused", "disabled"],
     },
     Specimen {
+        control: "button-dense",
+        states: BUTTON,
+    },
+    Specimen {
         control: "icon-button",
         states: &["rest", "hover", "focused", "disabled"],
     },
@@ -182,6 +186,10 @@ pub const SPECIMENS: &[Specimen] = &[
     Specimen {
         control: "radio",
         states: &["rest", "checked", "focused", "disabled"],
+    },
+    Specimen {
+        control: "segmented-dense",
+        states: &["rest", "focused", "disabled"],
     },
     Specimen {
         control: "segmented",

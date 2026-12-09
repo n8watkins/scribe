@@ -10,7 +10,6 @@ use crate::{
     error::CommandError,
     hotkeys::{self, HotkeyStatus},
     settings::AppSettings,
-    settings_store,
 };
 
 /// Shows the desktop's GlobalShortcuts dialog again after it was cancelled
@@ -71,44 +70,8 @@ pub async fn rebind_hotkey(
     shortcut: String,
 ) -> Result<HotkeyStatus, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let _writes = settings_store::lock(state.settings_writes());
         let action = hotkeys::HotkeyAction::parse(&action)?;
-        // An X11 grab needs a key and takes a bare key from every app.
-        #[cfg(target_os = "linux")]
-        if crate::settings::unusable_on_linux(&shortcut) {
-            return Err(CommandError::new(
-                "invalid_hotkey",
-                "Linux needs a key with Ctrl, Alt or Super, such as Ctrl+Alt+Space. Function keys such as F9 also work alone.",
-            ));
-        }
-        let mut settings = state.db()?.get_settings()?;
-        let previous_hotkeys = settings.hotkeys.clone();
-        let mut next_hotkeys = previous_hotkeys.clone();
-
-        action.set_shortcut(&mut next_hotkeys, shortcut);
-        hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures =
-            hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-        // When the binding being changed is the one that failed, restore the
-        // previous set (other bindings stay registered either way) and surface
-        // the error inline to the rebind UI.
-        if let Some(failure) = failures.iter().find(|failure| failure.action == action) {
-            let message = failure.message.clone();
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(CommandError::new("hotkey_registration_failed", message));
-        }
-
-        settings.hotkeys = next_hotkeys.clone();
-        if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(error);
-        }
-
-        settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
-        hotkeys::status(core, &settings.hotkeys)
+        hotkeys::rebind(core, action, shortcut)
     })
     .await
 }
@@ -123,32 +86,8 @@ pub async fn set_hotkey_trigger(
     trigger: crate::settings::TriggerEdge,
 ) -> Result<HotkeyStatus, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let _writes = settings_store::lock(state.settings_writes());
         let action = hotkeys::HotkeyAction::parse(&action)?;
-        let mut settings = state.db()?.get_settings()?;
-        let previous_hotkeys = settings.hotkeys.clone();
-        let mut next_hotkeys = previous_hotkeys.clone();
-
-        if !action.set_trigger(&mut next_hotkeys, trigger) {
-            return Err(CommandError::new(
-                "invalid_hotkey_trigger",
-                "Hold-to-Talk is push-to-talk; it has no press/release option.",
-            ));
-        }
-
-        hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-        settings.hotkeys = next_hotkeys.clone();
-        if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(error);
-        }
-
-        settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
-        hotkeys::status(core, &settings.hotkeys)
+        hotkeys::set_trigger(core, action, trigger)
     })
     .await
 }
@@ -157,34 +96,7 @@ pub async fn set_hotkey_trigger(
 pub async fn reset_hotkeys_to_defaults(
     core: tauri::State<'_, Core>,
 ) -> Result<HotkeyStatus, CommandError> {
-    off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let _writes = settings_store::lock(state.settings_writes());
-        let mut settings = state.db()?.get_settings()?;
-        let previous_hotkeys = settings.hotkeys.clone();
-        // "Defaults" are flavor-specific: the Dev flavor resets to its
-        // non-conflicting binds, stable resets to the production binds.
-        let next_hotkeys = if core.flavor().is_dev() {
-            crate::settings::HotkeySettings::dev_defaults()
-        } else {
-            AppSettings::default().hotkeys
-        };
-
-        hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-        settings.hotkeys = next_hotkeys.clone();
-        settings.dev_hotkeys_seeded = true;
-        if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(error);
-        }
-
-        settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
-        hotkeys::status(core, &settings.hotkeys)
-    })
-    .await
+    off_main_core(core.inner().clone(), hotkeys::reset_to_defaults).await
 }
 
 /// Loads the production (stable-flavor) hotkey defaults. Exposed for the Dev
@@ -195,26 +107,8 @@ pub async fn reset_hotkeys_to_defaults(
 pub async fn load_production_hotkey_defaults(
     core: tauri::State<'_, Core>,
 ) -> Result<HotkeyStatus, CommandError> {
-    off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        let _writes = settings_store::lock(state.settings_writes());
-        let mut settings = state.db()?.get_settings()?;
-        let previous_hotkeys = settings.hotkeys.clone();
-        let next_hotkeys = AppSettings::default().hotkeys;
-
-        hotkeys::validate_hotkeys(&next_hotkeys)?;
-        let failures = hotkeys::replace_hotkeys(core, &previous_hotkeys, &next_hotkeys)?;
-
-        settings.hotkeys = next_hotkeys.clone();
-        settings.dev_hotkeys_seeded = true;
-        if let Err(error) = state.db()?.save_settings(&settings) {
-            let _ = hotkeys::replace_hotkeys(core, &next_hotkeys, &previous_hotkeys);
-            return Err(error);
-        }
-
-        settings_store::emit_changed(core.host().as_ref(), &settings);
-        hotkeys::emit_registration_failures(core.host().as_ref(), &failures);
-        hotkeys::status(core, &settings.hotkeys)
+    off_main_core(core.inner().clone(), |core| {
+        hotkeys::store_default_set(core, AppSettings::default().hotkeys)
     })
     .await
 }

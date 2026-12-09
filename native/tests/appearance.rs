@@ -41,17 +41,25 @@ fn pump(main: &MainWindow) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         slint::platform::update_timers_and_animations();
     }
-    // What the last tick's timers started (a preset's save after its
-    // resize wait) runs and is drawn before the test goes on; else its
-    // answer could land after the test's next step.
-    if let Some(page) = main.appearance() {
-        page.wait_idle();
+}
+
+/// Pumps until the page is not saving and `done` holds, at most 20 times.
+/// A preset's save is queued by a timer at the end of a pump, so it can
+/// still be running on the engine thread when the next line runs; an event
+/// that arrives while the card saves is not followed (by design), so a test
+/// waits for the state it needs instead of counting pumps.
+fn pump_until(main: &MainWindow, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..20 {
+        pump(main);
+        if done()
+            && main
+                .appearance()
+                .is_some_and(|page| page.model().saving == 0)
+        {
+            return;
+        }
     }
-    slint::invoke_from_event_loop(|| {
-        let _ = slint::quit_event_loop();
-    })
-    .unwrap();
-    slint::run_event_loop().unwrap();
+    panic!("gave up waiting for {what}");
 }
 
 fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
@@ -397,8 +405,9 @@ fn the_appearance_page_works_on_the_fixture_engine() {
     };
     let before = compact(&engine);
     click(&radio(&ui, "Compact 960 x 660"));
-    pump(&main);
-    pump(&main);
+    pump_until(&main, "the preset's size to be saved", || {
+        compact(&engine) == before + 1
+    });
     assert_eq!(compact(&engine), before + 1);
 
     // ---- another window's change moves the page ----

@@ -54,6 +54,8 @@ A kit pull request of its own (2026-12-08) made one version of two faults pages 
 It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `SettingBlock` (the link's name for a screen reader, its text by default), `strong-words` to `FlowText` (the first words in bold; the paragraph is then laid out word by word and is as tall as its lines), and `live` to `InlineNotice`, a live region (assertive for an error, polite otherwise) so a notice that appears is read out.
 `tests/kit.rs` in the gallery checks these on the headless platform; the only new golden pictures are `flow-text`'s.
 
+Hotkeys (Stage 4) added the `rotate-ccw` icon, `dense` on `Button` (the Hotkeys toolbar's 26 px buttons: 9 px a side, 11.5 px text; specimen `button-dense`), and `dense` and `label` on `Segmented` (2 px of padding and 22 px options, 28 px in all, the Press and Release choice; specimen `segmented-dense`; `label` is the group's accessible name); no golden picture changed.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
