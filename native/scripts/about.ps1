@@ -121,12 +121,88 @@ public static class AboutGui {
   [DllImport("user32.dll", SetLastError=true)] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
   public static string Of(IntPtr h) {
     uint pid; uint thread = GetWindowThreadProcessId(h, out pid);
+    return Thread(thread);
+  }
+  // Thread 0 is the foreground thread, whatever it is.
+  public static string Thread(uint thread) {
     GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
     if (!GetGUIThreadInfo(thread, ref g)) { return "unread (" + Marshal.GetLastWin32Error() + ")"; }
     return "focus " + g.hwndFocus + ", active " + g.hwndActive + ", capture " + g.hwndCapture + ", menu owner " + g.hwndMenuOwner + ", flags 0x" + g.flags.ToString("x");
   }
+
+  // One key down or up as the proof kit's [K]::Key sends it (SendInput, the
+  // virtual key and its scan code, the extended flag for the arrows and
+  // their block), saying what SendInput gave back instead of throwing.
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
+  [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+  static bool Ext(ushort vk) { return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E; }
+  public static string Send(ushort vk, bool up) {
+    var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+    i.u.ki.dwFlags = (up ? 2u : 0u) | (Ext(vk) ? 1u : 0u);
+    uint n = SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT)));
+    int err = Marshal.GetLastWin32Error();
+    return (up ? "up " : "down ") + "sent " + n + (n == 1 ? "" : " (error " + err + ")");
+  }
+
+  // The keys the system thinks are down now, of Enter, Tab, Alt, Ctrl,
+  // Shift and the two Windows keys.
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  public static string Down() {
+    var names = new[] { "Enter", "Tab", "Alt", "Ctrl", "Shift", "LWin", "RWin" };
+    var keys = new[] { 0x0D, 0x09, 0x12, 0x11, 0x10, 0x5B, 0x5C };
+    var held = new System.Collections.Generic.List<string>();
+    for (int k = 0; k < keys.Length; k++) { if ((GetAsyncKeyState(keys[k]) & 0x8000) != 0) held.Add(names[k]); }
+    return held.Count == 0 ? "none" : string.Join("+", held);
+  }
+
+  // A key posted straight into the window's queue (WM_KEYDOWN, WM_KEYUP),
+  // past SendInput and the foreground: whether the app's own message
+  // handling still turns it into a key.
+  [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  public static string Post(IntPtr h, ushort vk) {
+    uint scan = MapVirtualKey(vk, 0);
+    long down = 1L | ((long)scan << 16);
+    long up = down | (1L << 30) | (1L << 31);
+    bool a = PostMessage(h, 0x0100, (IntPtr)vk, (IntPtr)down);
+    bool b = PostMessage(h, 0x0101, (IntPtr)vk, (IntPtr)up);
+    return "posted down " + a + ", up " + b;
+  }
+
+  // The app thread's windows: each one's handle, class, whether it is
+  // shown and whether it takes input; the main window's too.
+  delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  public static string Windows(IntPtr main) {
+    uint pid; uint thread = GetWindowThreadProcessId(main, out pid);
+    var all = new System.Collections.Generic.List<string>();
+    EnumThreadWindows(thread, (w, p) => {
+      var c = new System.Text.StringBuilder(128); GetClassName(w, c, 128);
+      all.Add(w + " " + c + (IsWindowVisible(w) ? " shown" : " hidden") + (IsWindowEnabled(w) ? "" : " disabled"));
+      return true;
+    }, IntPtr.Zero);
+    return "main enabled " + IsWindowEnabled(main) + "; thread windows: " + string.Join(", ", all);
+  }
 }
 "@
+# One key pressed as `Press` does (down, 25 ms, up, 120 ms after), with
+# what SendInput gave back, the foreground window and its thread's focus at
+# that instant, and the keys the system thinks are down before and after.
+function Traced-Press([string]$name) {
+  $vk = [uint16]$KEYS[$name]
+  $before = "keys down $([AboutGui]::Down()), foreground $([W]::GetForegroundWindow()), foreground thread $([AboutGui]::Thread(0))"
+  $d = [AboutGui]::Send($vk, $false); Start-Sleep -Milliseconds 25
+  $u = [AboutGui]::Send($vk, $true); Start-Sleep -Milliseconds 120
+  "$name ($before; $d, $u; keys down after $([AboutGui]::Down()))"
+}
+# The winit key-press count in the window's report.
+function Winit-Pressed { $w = (Slint-State).winit; if ($w -match '^(\d+) pressed') { [int]$Matches[1] } else { -1 } }
 # The window's focus and the key presses winit delivered and Slint's root
 # key handler saw, and Windows' view of the input thread, as one line for
 # the evidence.
@@ -266,19 +342,43 @@ function Run-Proofs {
       # Each step also counts the key presses winit delivered and those
       # Slint's root key handler saw (run 48225267262: Slint's focus was
       # on the new page's Setup tab, yet Tab and Enter did nothing).
+      # Run 48238010466: after the first visit's Enter, winit saw no key at
+      # all (its count stayed put) while the app was the foreground window
+      # with the keyboard focus, no menu loop and no modifier held; clicks
+      # still worked. So each key is now sent with its SendInput answer,
+      # the foreground and the keys the system thinks are down; a Tab winit
+      # does not see is then posted straight to the window (WM_KEYDOWN,
+      # WM_KEYUP) and the count read again: a rise means the window still
+      # takes keys and SendInput's delivery is at fault, none means the
+      # app's own message handling is. The app thread's windows and
+      # whether the main one is enabled are read before and after Enter.
       $clicked = "UIA $(Short (Focused)), $(Keys-State)"
+      $windowsBefore = [AboutGui]::Windows($h)
       $f = $null; $path = @()
-      for ($t = 0; $t -lt $i; $t++) { Press "Tab"; $f = Focused; $path += "[UIA $(Short $f), $(Keys-State)]" }
+      for ($t = 0; $t -lt $i; $t++) {
+        $was = Winit-Pressed
+        $sent = Traced-Press "Tab"
+        $now = Winit-Pressed
+        $posted = ""
+        if ($now -le $was) {
+          $post = [AboutGui]::Post($h, [uint16]$KEYS.Tab)
+          $seen = Seen "the posted Tab" { (Winit-Pressed) -gt $now }
+          $posted = "; winit did not see it ($was then $now): a Tab $post, winit saw it: $seen ($(Winit-Pressed))"
+        }
+        $f = Focused
+        $path += "[$sent$posted; UIA $(Short $f), $(Keys-State)]"
+      }
       if ($f.name -ne $pair[0]) {
         Shot-Client $h "about-setup-stuck-$i" | ForEach-Object { $_.Dispose() }
         Dump-Tree $h "about-setup-stuck-$i"
       }
-      Press "Enter"
+      $enterSent = Traced-Press "Enter"
       $keys = Opened-Page $pair[1]
       $afterEnter = Keys-State
+      $windowsAfter = [AboutGui]::Windows($h)
       $uiaPage = Page-Title $h
       if ($mouse -ne $pair[1] -or $keys -ne $pair[1] -or -not $isFront) { $ok = $false }
-      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; $i Tabs: $($path -join ' > '); Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only)"
+      $said += "$($pair[0]): a click opened '$mouse'; the app was the foreground window: $isFront (foreground $front, app $h); after the click on Setup: $clicked; before the keys: $windowsBefore; $i Tabs: $($path -join ' > '); Enter: $enterSent; Enter opened '$keys' ($afterEnter; UI Automation's title '$uiaPage', report only); after Enter: $windowsAfter"
     }
     Check "A" "setup" "Setup's three buttons open their pages, by mouse and by keyboard (Tab and Enter)" (Verdict $ok) ($said -join "; ")
   }
@@ -438,11 +538,14 @@ function Run-Look {
   $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
   $pairs = New-Object System.Collections.ArrayList
   $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @(); $excused = @()
-  # Boxes each scene compares: the tab strip, the card and the four tabs,
-  # then details' lead, four blocks and two buttons; releases' list, three
-  # releases (less those excused) and its button; features' lead and six
-  # cards; setup's lead, three steps and three buttons.
-  $BOX_COUNT = @{ details = 13; releases = 10; features = 13; setup = 13 }
+  # Boxes each scene compares, written as the sum of its parts (a total
+  # typed by hand said 10 for releases, whose parts are 11: run
+  # 48238010466): the tab strip, the card and the four tabs, then details'
+  # lead, four blocks and two buttons; releases' list, three releases
+  # (less those excused) and its button; features' lead and six cards;
+  # setup's lead, three steps and three buttons.
+  $common = 1 + 1 + 4
+  $BOX_COUNT = @{ details = $common + 1 + 4 + 2; releases = $common + 1 + 3 + 1; features = $common + 1 + 6; setup = $common + 1 + 3 + 3 }
   foreach ($theme in @("midnight", "daylight")) {
     Request "theme $theme"
     foreach ($scene in $LOOK_SCENES.Keys) {
