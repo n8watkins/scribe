@@ -103,6 +103,9 @@ pub enum DictationCommand {
         session_id: String,
         heard_sound: bool,
     },
+    /// Transcribe the kept "Nothing heard" recording anyway and save it to
+    /// History (`dictation::transcribe_nothing_heard`).
+    TranscribeNothingHeard,
 }
 
 /// What a command produced, for callers that wait for it.
@@ -116,6 +119,8 @@ pub enum Outcome {
     Started(RecordingSessionInfo),
     /// A paste command ran.
     Output(OutputResult),
+    /// "Transcribe anyway" ran and saved this to History.
+    Transcribed(Box<dictation::DictationResult>),
 }
 
 /// Turns an intent into a command against the status the user saw when they
@@ -179,7 +184,9 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
     );
     match command {
         DictationCommand::Start { .. } => startable || *status == AppStatus::Recording,
-        DictationCommand::StartNote | DictationCommand::StartTransform => startable,
+        DictationCommand::StartNote
+        | DictationCommand::StartTransform
+        | DictationCommand::TranscribeNothingHeard => startable,
         DictationCommand::Stop => *status == AppStatus::Recording,
         // These check their own preconditions (an active session, a last
         // transcript) and no-op cleanly without one.
@@ -746,6 +753,12 @@ fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandErr
             }
             Outcome::Done
         }
+        DictationCommand::TranscribeNothingHeard => {
+            match dictation::transcribe_nothing_heard(core)? {
+                Some(result) => Outcome::Transcribed(Box::new(result)),
+                None => Outcome::Done,
+            }
+        }
     };
     refresh_tray(core);
     Ok(outcome)
@@ -822,6 +835,7 @@ mod tests {
             DictationCommand::FinishTimedOut { .. } => "timed-out",
             DictationCommand::FinishDisconnected { .. } => "disconnected",
             DictationCommand::FinishSilent { .. } => "silent",
+            DictationCommand::TranscribeNothingHeard => "transcribe-nothing-heard",
         }
     }
 
@@ -1016,7 +1030,8 @@ mod tests {
                 }
                 DictationCommand::FinishTimedOut { .. }
                 | DictationCommand::FinishDisconnected { .. }
-                | DictationCommand::FinishSilent { .. } => {}
+                | DictationCommand::FinishSilent { .. }
+                | DictationCommand::TranscribeNothingHeard => {}
             }
             Ok(Outcome::Done)
         }
