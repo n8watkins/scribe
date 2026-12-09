@@ -270,8 +270,6 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
-        // The shared "Clear history" (#220), as today's command and the
-        // History page run it.
         data_hygiene::clear_history(self.0.backend())
     }
 
