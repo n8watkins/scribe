@@ -409,12 +409,6 @@ fn the_appearance_page_works_on_the_fixture_engine() {
         compact(&engine) == before + 1
     });
     assert_eq!(compact(&engine), before + 1);
-    // The fixture writes the call down as the save starts; the save then
-    // stores, announces and reads the settings back before it ends. Let it
-    // end: a change from another window that lands while it runs is not
-    // followed (`follow` waits while saving), which failed this test now and
-    // then on Windows.
-    pump(&main);
 
     // ---- another window's change moves the page ----
     let settings = AppSettings {
