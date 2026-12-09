@@ -271,16 +271,22 @@ public static class PkDelete {
 "@
 $requestFile = Join-Path $scratch "frame-request.txt"
 Expect "Request-Taken: no request file is taken" ((Request-Taken $requestFile) -eq $true)
-Request-Write $requestFile "page Words"
-Expect "Request-Write leaves the whole line in the request file and nothing beside it" ([IO.File]::ReadAllText($requestFile) -eq "page Words" -and -not (Test-Path "$requestFile.tmp")) "$([IO.File]::ReadAllText($requestFile))"
+$written = Request-Write $requestFile "page Words"
+Expect "Request-Write leaves the whole line in the request file and nothing beside it" ($written -eq $true -and [IO.File]::ReadAllText($requestFile) -eq "page Words" -and -not (Test-Path "$requestFile.tmp")) "$([IO.File]::ReadAllText($requestFile))"
 Expect "Request-Taken: a request file still there is not taken" ((Request-Taken $requestFile) -eq $false)
 $pending = [PkDelete]::Pending($requestFile)
 try {
   $testPath = try { "gave $(Test-Path $requestFile)" } catch { "threw '$($_.Exception.Message)'" }
   Write-Host "note    Test-Path on a request file being deleted $testPath (runs 48253344167 and 48217455090 stopped on it)"
   Expect "Request-Taken does not throw on a request file being deleted" (-not (Throws { Request-Taken $requestFile } "*")) $script:THROWN
+  $script:requestRefused = ""
+  $script:refusedAnswer = $null
+  Expect "Request-Write does not throw while the old request's deletion is pending" (-not (Throws { $script:refusedAnswer = Request-Write $requestFile "page Home" } "*")) $script:THROWN
+  Expect "Request-Write answers false and keeps the refusal while the deletion is pending" ($script:refusedAnswer -eq $false -and $script:requestRefused -ne "") "answer '$($script:refusedAnswer)', refusal '$($script:requestRefused)'"
 } finally { $pending.Dispose() }
 Expect "Request-Taken: a deleted request file is taken" ((Request-Taken $requestFile) -eq $true)
+Expect "Request-Write moves the next request in once the deletion is done" ((Request-Write $requestFile "page Home") -eq $true -and [IO.File]::ReadAllText($requestFile) -eq "page Home")
+Remove-Item $requestFile
 
 # ---- every proof script is ASCII (lesson 1) ----
 foreach ($file in (Get-ChildItem $PSScriptRoot -Filter *.ps1)) {

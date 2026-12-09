@@ -301,20 +301,31 @@ function Stop-Shell {
   $script:proc = $null
 }
 # The shell reads frame-request.txt and deletes it (window.rs,
-# read_requests). The line is written beside it and moved in, so the shell
-# never reads half of it (lesson 26).
+# read_requests). While Windows still has that deletion pending, a look at
+# the name or a write to it is refused with "Access is denied" (runs
+# 48217455090 and 48253344167 stopped on it); both wait it out (lesson 26).
+#
+# Request-Write: the line is written beside the file and moved in, so the
+# shell never reads half of it. $true once it is in; $false while the old
+# request's deletion is still pending (the refusal is kept in
+# $script:requestRefused), never an exception.
 function Request-Write([string]$pkFile, [string]$pkLine) {
   $pkTmp = "$pkFile.tmp"
-  [IO.File]::WriteAllText($pkTmp, $pkLine)
-  [IO.File]::Move($pkTmp, $pkFile)
+  try {
+    [IO.File]::WriteAllText($pkTmp, $pkLine)
+    [IO.File]::Move($pkTmp, $pkFile)
+    $true
+  } catch { $script:requestRefused = $_.Exception.Message; $false }
 }
-# Whether the shell has taken the request. Not Test-Path: on a file the
-# shell is deleting at that moment it throws "Access is denied", which
-# stopped whole runs (lesson 26); File.Exists never throws.
+# Whether the shell has taken the request. Not Test-Path, which throws on a
+# file being deleted; File.Exists never throws.
 function Request-Taken([string]$pkFile) { -not [IO.File]::Exists($pkFile) }
 function Request([string]$line) {
   $pkFile = Join-Path $script:dataDir "frame-request.txt"
-  Request-Write $pkFile $line
+  $script:requestRefused = ""
+  try {
+    Wait-Until "the request file to take '$line'" { Request-Write $pkFile $line } 10 | Out-Null
+  } catch { throw "$($_.Exception.Message) (last refusal: $script:requestRefused)" }
   Wait-Until "the shell to take the request '$line'" { Request-Taken $pkFile } 10 | Out-Null
   Start-Sleep -Milliseconds 500
 }

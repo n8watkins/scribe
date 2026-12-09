@@ -418,7 +418,7 @@ Do not define a function with one of these names in a page script: it replaces t
 **26. "the run stopped: Access is denied" between two scenes (History, Your data).**
 - Symptom: a page's whole run, or one scale of its look, stopped with `Access is denied at proof-kit.ps1:305 char:62`, the `Test-Path` in `Request`'s wait, with no check failed before it (run 48217455090, History at 125%; run 48253344167, Your data at 100%, the scene before `restore-replace`).
 - Cause: the shell deletes `frame-request.txt` as soon as it has read it; for a moment the file is "delete pending", and Windows PowerShell's `Test-Path` throws "Access is denied" on a file in that state instead of answering. A race of a few microseconds per request, so it hits one run in many, on any page.
-- Fix: `Request-Taken` asks `[IO.File]::Exists`, which never throws; `Request-Write` writes the line beside the file and moves it in, so the shell never reads a line half written. `proof-kit.selftest.ps1` holds a file in the delete-pending state and proves `Request-Taken` answers.
+- Fix: `Request-Taken` asks `[IO.File]::Exists`, which never throws; `Request-Write` writes the line beside the file and moves it in, so the shell never reads a line half written, and answers `$false` while the old request's deletion is still pending, which `Request` waits out (as main's first fix, from the Dictation lane, did for the write). `proof-kit.selftest.ps1` holds a file in the delete-pending state and proves both answer without throwing.
 
 ### Before asking for review
 

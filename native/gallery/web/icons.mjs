@@ -21,6 +21,8 @@ const NAMES = [
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
   // Words (Stage 4).
   "filter", "type", "scissors", "clipboard-copy", "file-up",
+  // Dictation (Stage 4).
+  "panel-top",
   // Appearance (Stage 4).
   "maximize-2",
   // Your data (Stage 4).
