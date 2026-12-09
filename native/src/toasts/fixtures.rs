@@ -1,9 +1,12 @@
-//! Engine events that show notices, as the engine sends them, for the
-//! tests and the golden pictures.
+//! Engine events that show notices, as the engine sends them, and an
+//! engine for "Transcribe anyway", for the tests and the golden pictures.
+
+use std::sync::{Mutex, PoisonError};
 
 use scribe_core::{
     audio::{RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
     dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
+    error::CommandError,
     events::{CoreEvent, HotkeyRegistrationFailedPayload},
     hotkeys::{HotkeyAction, HotkeyRegistrationFailure},
     mic_check::{MicOff, MicrophoneOffPayload},
@@ -14,6 +17,42 @@ use scribe_core::{
     updates::{AvailableUpdate, UpdateActivity, UpdateSnapshot},
 };
 use serde_json::json;
+
+use super::engine::ToastEngine;
+use super::model::Transcribed;
+
+/// A test's engine: answers what it was told to, and counts the calls.
+#[derive(Default)]
+pub struct FixtureToasts {
+    answer: Mutex<Option<Result<Transcribed, CommandError>>>,
+    calls: Mutex<usize>,
+}
+
+impl FixtureToasts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next call answers `answer` (by default "still nothing heard").
+    pub fn answer(&self, answer: Result<Transcribed, CommandError>) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    }
+
+    pub fn calls(&self) -> usize {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ToastEngine for FixtureToasts {
+    fn transcribe_anyway(&self) -> Result<Transcribed, CommandError> {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or(Ok(Transcribed::Nothing))
+    }
+}
 
 pub fn recording_started(microphone: &str, fallback: bool) -> CoreEvent {
     CoreEvent::RecordingStarted(RecordingSessionInfo {

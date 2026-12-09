@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 
 pub mod engine;
+/// Engine events for the tests and pictures; not in the shell anybody runs.
+#[cfg(any(test, feature = "toast-fixtures"))]
 pub mod fixtures;
 pub mod model;
 #[cfg(test)]
@@ -54,6 +56,8 @@ struct Center {
     engine: RefCell<Option<Arc<dyn ToastEngine>>>,
     /// The running "Transcribe anyway", for the tests to wait on.
     job: RefCell<Option<JoinHandle<()>>>,
+    /// The open window, to give it the focus back from a notice that goes.
+    window: RefCell<slint::Weak<ScribeWindow>>,
 }
 
 /// The notices; made once, with the main window, on the interface thread.
@@ -71,6 +75,7 @@ impl Toasts {
             quiet: Timer::default(),
             engine: RefCell::default(),
             job: RefCell::default(),
+            window: RefCell::default(),
         });
         CENTER.with(|slot| *slot.borrow_mut() = Rc::downgrade(&center));
         state.on_event(|event| {
@@ -110,6 +115,17 @@ impl Toasts {
 
     /// Shows the notices in `ui` and sends its buttons here.
     pub fn show_in(&self, ui: &ScribeWindow) {
+        // What was on screen before the window opened again is shown, not
+        // said again: only a notice that arrives from now on is announced.
+        for row in 0..self.0.items.row_count() {
+            if let Some(mut item) = self.0.items.row_data(row)
+                && item.announce
+            {
+                item.announce = false;
+                self.0.items.set_row_data(row, item);
+            }
+        }
+        *self.0.window.borrow_mut() = ui.as_weak();
         let slots = ui.global::<ToastSlots>();
         slots.set_items(ModelRc::from(self.0.items.clone()));
         let weak = Rc::downgrade(&self.0);
@@ -249,6 +265,23 @@ impl Center {
         for toast in stack.toasts().iter().filter(|toast| toast.id > last) {
             self.items.push(item(toast));
         }
+        drop(stack);
+        self.give_focus_back();
+    }
+
+    /// A notice whose button had the keyboard focus is gone without that
+    /// button handing it back (a newer offer replaced it): the window takes
+    /// it, as today's page does when the focused element goes.
+    fn give_focus_back(&self) {
+        let Some(ui) = self.window.borrow().upgrade() else {
+            return;
+        };
+        let slots = ui.global::<ToastSlots>();
+        let focused = u64::try_from(slots.get_focused()).unwrap_or_default();
+        if focused != 0 && self.stack.borrow().get(focused).is_none() {
+            slots.set_focused(0);
+            ui.invoke_take_focus_back();
+        }
     }
 }
 
@@ -270,5 +303,6 @@ fn item(toast: &Toast) -> ToastItem {
             .action
             .map(|action| SharedString::from(action.label()))
             .unwrap_or_default(),
+        announce: true,
     }
 }

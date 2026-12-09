@@ -8,25 +8,31 @@
 // assertive for an error, as today's `role="alert"`, polite otherwise, as
 // `role="status"`), and nothing takes the focus. Only a notice with a
 // button ("Transcribe anyway") has anything to reach by keyboard: its two
-// buttons are the window's last Tab stops, and Escape on either dismisses
-// it.
+// buttons are the window's last Tab stops, Escape on either dismisses it,
+// and Ctrl+K from either goes to the search, as from anywhere else.
 import { Theme, Icon, IconName, SpokenLabel, Label, Pressable } from "../kit/kit.slint";
 
 export enum ToastTone { info, success, error }
 
 // One notice: its number, words, tone, and its button's words (empty for
-// none).
+// none). `announce` is false for a notice that was already on screen when
+// the window opened again: it is shown without being said a second time.
 export struct ToastItem {
     id: int,
     message: string,
     tone: ToastTone,
     action: string,
+    announce: bool,
 }
 
 // How the shell reaches the notices (`toasts.rs` writes `items` and answers
 // the callbacks).
 export global Toasts {
     in-out property <[ToastItem]> items;
+    // The notice one of whose buttons has the keyboard focus (0: none). The
+    // shell reads it when a notice goes for another reason (a newer offer
+    // replaces it) and gives the focus back to the window.
+    in-out property <int> focused;
     // A notice's button was used; the shell runs it and takes the notice
     // away.
     callback act(int);
@@ -55,6 +61,8 @@ component ToastView inherits Rectangle {
     // A button that had the focus is going with the notice: the window
     // takes the focus back.
     callback released();
+    // Ctrl+K on a button: the window's search.
+    callback search();
     property <color> ink: root.item.tone == ToastTone.error ? Theme.toast-error
         : root.item.tone == ToastTone.success ? Theme.toast-success
         : Theme.toast-info;
@@ -71,6 +79,45 @@ component ToastView inherits Rectangle {
     drop-shadow-offset-y: 12px;
     drop-shadow-blur: 32px;
     drop-shadow-color: rgba(0, 0, 0, 0.34);
+
+    // Ctrl+K as the window reads it (`frame.slint`): with Ctrl held Windows
+    // gives the key's control character (U+000B for K).
+    pure function ctrl-k(event: KeyEvent) -> bool {
+        return event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K" || event.text == "\u{b}");
+    }
+
+    // The keys a button of the notice takes besides Space and Enter.
+    function key(event: KeyEvent, focused: bool) -> EventResult {
+        if root.ctrl-k(event) {
+            root.search();
+            return accept;
+        }
+        if event.text == Key.Escape {
+            root.close(focused);
+            Toasts.dismiss(root.item.id);
+            return accept;
+        }
+        return reject;
+    }
+
+    // The notice goes: a focused button hands the focus back first.
+    function close(focused: bool) {
+        if focused {
+            Toasts.focused = 0;
+            root.released();
+        }
+    }
+
+    // Which notice holds the keyboard focus, for the shell: either of its
+    // buttons (the two change handlers run in either order when the focus
+    // moves from one to the other).
+    function focus-moved(has-focus: bool) {
+        if has-focus {
+            Toasts.focused = root.item.id;
+        } else if Toasts.focused == root.item.id {
+            Toasts.focused = 0;
+        }
+    }
 
     // The pill takes the pointer (`pointer-events: auto`): a click on it
     // never reaches the page under it.
@@ -97,7 +144,7 @@ component ToastView inherits Rectangle {
             font-size: Theme.text-button;
             font-weight: root.weight;
             color: root.ink;
-            accessible-live-region: root.item.tone == ToastTone.error ? assertive : polite;
+            accessible-live-region: !root.item.announce ? off : root.item.tone == ToastTone.error ? assertive : polite;
         }
         // `.toast-action`'s `margin-left: 4px`, and `.toast-dismiss`'s
         // `margin-left: -2px` after the 8 px gap.
@@ -111,27 +158,19 @@ component ToastView inherits Rectangle {
                 height: 2 * 3px + 2 * Theme.hairline + Theme.text-button * Theme.line-height;
                 accessible-role: button;
                 accessible-label: root.item.action;
+                changed has-focus => {
+                    root.focus-moved(action.has-focus || dismiss.has-focus);
+                }
                 accessible-action-default => {
-                    if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
+                    root.close(action.has-focus || dismiss.has-focus);
                     Toasts.act(root.item.id);
                 }
                 clicked => {
-                    if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
+                    root.close(action.has-focus || dismiss.has-focus);
                     Toasts.act(root.item.id);
                 }
                 key(event) => {
-                    if event.text == Key.Escape {
-                        if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
-                        Toasts.dismiss(root.item.id);
-                        return accept;
-                    }
-                    return reject;
+                    return root.key(event, action.has-focus || dismiss.has-focus);
                 }
                 Rectangle {
                     border-width: Theme.hairline;
@@ -161,27 +200,19 @@ component ToastView inherits Rectangle {
                 height: 22px;
                 accessible-role: button;
                 accessible-label: "Dismiss";
+                changed has-focus => {
+                    root.focus-moved(action.has-focus || dismiss.has-focus);
+                }
                 accessible-action-default => {
-                    if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
+                    root.close(action.has-focus || dismiss.has-focus);
                     Toasts.dismiss(root.item.id);
                 }
                 clicked => {
-                    if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
+                    root.close(action.has-focus || dismiss.has-focus);
                     Toasts.dismiss(root.item.id);
                 }
                 key(event) => {
-                    if event.text == Key.Escape {
-                        if action.has-focus || dismiss.has-focus {
-                        root.released();
-                    }
-                        Toasts.dismiss(root.item.id);
-                        return accept;
-                    }
-                    return reject;
+                    return root.key(event, action.has-focus || dismiss.has-focus);
                 }
                 Rectangle {
                     opacity: dismiss.hovered || dismiss.focus-visible ? 1 : 0.75;
@@ -211,6 +242,7 @@ component ToastView inherits Rectangle {
 // to 380 px (`max-width: min(380px, calc(100vw - 32px))`).
 export component ToastStack {
     callback released();
+    callback search();
     if Toasts.items.length > 0: Rectangle {
         x: 16px;
         width: root.width - 32px;
@@ -227,6 +259,9 @@ export component ToastStack {
                     item: toast;
                     released => {
                         root.released();
+                    }
+                    search => {
+                        root.search();
                     }
                 }
             }

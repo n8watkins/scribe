@@ -1,6 +1,6 @@
 //! The golden pictures of the main window's notices: the whole window on
-//! Home, 1120 x 760, in Midnight and Pewter (the notice keeps its dark face
-//! in every theme), drawn headless by Slint's software renderer in the
+//! Home, in Midnight and Daylight (the notice keeps its dark face in every
+//! theme), drawn headless by Slint's software renderer in the
 //! bundled Inter, fed engine events through the shell's state, against
 //! `native/tests/toasts-goldens/<scene>-<theme>.png`. The same pattern and
 //! tolerance as General's (`tests/general_pictures.rs`): a pixel differs
@@ -11,7 +11,9 @@
 //! plain notice over "Nothing heard" with "Transcribe anyway" and Dismiss),
 //! `long` (a hotkey failure that wraps at the 380 px cap, over the offer)
 //! and `focus` (the offer's button reached by Shift+Tab, with today's
-//! `outline` ring).
+//! `outline` ring), at 1120 x 760; and `long` again in the Compact window
+//! (`compact`, 960 x 660), a narrow one (`narrow`, 860 x 660) and the
+//! smallest the window allows (`minimum`, 820 x 540).
 //!
 //! Refresh with `SCRIBE_TOASTS_GOLDENS=1 cargo test --test toasts_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -35,7 +37,6 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
-const SIZE: (u32, u32) = (1120, 760);
 
 const OFFER: &str = "Nothing heard. The recording was kept.";
 
@@ -50,7 +51,7 @@ fn scene(name: &str) -> Vec<CoreEvent> {
             f::output("completed", "Pasted into the active app."),
             f::nothing_heard(OFFER, true),
         ],
-        "long" => vec![
+        "long" | "compact" | "narrow" | "minimum" => vec![
             f::nothing_heard(OFFER, true),
             f::hotkeys_failed(&[
                 ("Ctrl+Backquote", "Another app already uses this shortcut."),
@@ -64,7 +65,16 @@ fn scene(name: &str) -> Vec<CoreEvent> {
     }
 }
 
-const SCENES: [&str; 4] = ["pair", "offer", "long", "focus"];
+/// The scenes and the window size each is drawn at.
+const SCENES: [(&str, (u32, u32)); 7] = [
+    ("pair", (1120, 760)),
+    ("offer", (1120, 760)),
+    ("long", (1120, 760)),
+    ("focus", (1120, 760)),
+    ("compact", (960, 660)),
+    ("narrow", (860, 660)),
+    ("minimum", (820, 540)),
+];
 
 struct Headless {
     windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
@@ -153,7 +163,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("midnight", ThemeName::Midnight),
         ("daylight", ThemeName::Daylight),
     ] {
-        for name in SCENES {
+        for (name, size) in SCENES {
             let state = Arc::new(ShellState::new());
             let main = MainWindow::new(false, state.clone(), None);
             main.open_without_focus().unwrap();
@@ -169,7 +179,7 @@ fn draw_all() -> Vec<(String, Picture)> {
             t.set_mono_ascent(1901.0 / 2048.0);
             t.set_mono_descent(483.0 / 2048.0);
             window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
-            window.set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+            window.set_size(PhysicalSize::new(size.0, size.1));
             state.apply(&f::settings(true, true));
             for event in scene(name) {
                 state.apply(&event);
@@ -191,9 +201,9 @@ fn draw_all() -> Vec<(String, Picture)> {
                 }
             }
             advance(Duration::from_millis(500));
-            render(&window, SIZE);
+            render(&window, size);
             advance(Duration::from_millis(500));
-            pictures.push((format!("{name}-{theme_name}"), render(&window, SIZE)));
+            pictures.push((format!("{name}-{theme_name}"), render(&window, size)));
             main.close();
             advance(Duration::from_millis(50));
         }

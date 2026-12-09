@@ -1,9 +1,7 @@
 //! What the notices ask of the engine: "Transcribe anyway", the body of
 //! today's `transcribe_nothing_heard` command
 //! (`app/src-tauri/src/commands/audio.rs`). [`CoreToasts`] is the real
-//! engine; the tests get [`FixtureToasts`].
-
-use std::sync::{Mutex, PoisonError};
+//! engine; the tests get `fixtures::FixtureToasts`.
 
 use scribe_core::{
     core::CoreCell,
@@ -49,38 +47,5 @@ impl ToastEngine for CoreToasts {
             )),
             _ => Ok(Transcribed::Nothing),
         }
-    }
-}
-
-/// A test's engine: answers what it was told to, and counts the calls.
-#[derive(Default)]
-pub struct FixtureToasts {
-    answer: Mutex<Option<Result<Transcribed, CommandError>>>,
-    calls: Mutex<usize>,
-}
-
-impl FixtureToasts {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The next call answers `answer` (by default "still nothing heard").
-    pub fn answer(&self, answer: Result<Transcribed, CommandError>) {
-        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
-    }
-
-    pub fn calls(&self) -> usize {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl ToastEngine for FixtureToasts {
-    fn transcribe_anyway(&self) -> Result<Transcribed, CommandError> {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.answer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or(Ok(Transcribed::Nothing))
     }
 }

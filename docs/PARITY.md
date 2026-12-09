@@ -238,7 +238,7 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 
 Every behavior of today's in-app notices (the toast stack in `App.tsx`, `Toast` in `components/feedback.tsx`, `stackToasts` and `transcribedAnywayMessage` in `lib/nothingHeard.ts`, `.toast-*` in `App.css`), and what the native main window does.
 Built 2026-12-08 (`native/src/toasts.rs`, `native/src/toasts/`, `native/ui/frame/toasts.slint`); no Windows proof yet.
-"Proof" names where it is checked: "unit" is `native/src/toasts/tests.rs`, "headless" is `native/tests/toasts.rs` (the window fed engine events through the shell's state), "pictures" is `native/tests/toasts_pictures.rs` (Midnight and Pewter, drawn in Inter on Linux, looked at beside today's CSS drawn by Chromium in the same font).
+"Proof" names where it is checked: "unit" is `native/src/toasts/tests.rs`, "headless" is `native/tests/toasts.rs` (the window fed engine events through the shell's state), "pictures" is `native/tests/toasts_pictures.rs` (Midnight and Daylight, at 1120 x 760, 960 x 660, 860 x 660 and the 820 x 540 minimum, drawn in Inter on Linux, looked at beside today's CSS drawn by Chromium in the same font), "engine" is `native/tests/toasts_engine.rs` ("Transcribe anyway" on the real engine started headless).
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |
@@ -256,7 +256,7 @@ Built 2026-12-08 (`native/src/toasts.rs`, `native/src/toasts/`, `native/ui/frame
 | "Selection transformed." and the transform's failure or "Couldn't transform the selection." (always) | Done | unit, headless |
 | "Hotkey(s) failed to register: …", each shortcut as Settings writes it (always, error) | Done | unit, headless, pictures (`long`) |
 | "Scribe X is available. Open General to install it." (or "download it"), once per announced version (always) | Done, from the engine's update events | unit, headless |
-| "Transcribe anyway": the notice goes, the kept recording is transcribed on the dictation worker, then "Saved to History: “…”", "Saved to Notes: “…”", "History is off, so it is not saved there. Paste last has it: “…”", "Still nothing heard in that recording." or the refusal as an error | Done, off the interface thread | unit, headless (keyboard, mouse, screen reader) |
+| "Transcribe anyway": the notice goes, the kept recording is transcribed on the dictation worker, then "Saved to History: “…”", "Saved to Notes: “…”", "History is off, so it is not saved there. Paste last has it: “…”", "Still nothing heard in that recording." or the refusal as an error | Done, off the interface thread | unit, headless (keyboard, mouse, screen reader), engine (before the engine runs, and with no kept recording, answered within 20 s) |
 | "Notifications" off until the settings are read; History on until then | Done | unit, headless |
 | At most two; the oldest plain notice goes first; a notice with a button is never pushed out by plain ones, and a newer one replaces it | Done | unit, headless |
 | 5 seconds, errors 9; a notice with a button stays until used or dismissed | Done, on the window's timers | unit, headless (the clock driven) |
@@ -268,6 +268,9 @@ Built 2026-12-08 (`native/src/toasts.rs`, `native/src/toasts/`, `native/ui/frame
 | The buttons right after the title bar in the Tab order | Differs: they are the window's last Tab stops (Shift+Tab from the window reaches Dismiss, then "Transcribe anyway"), because a Slint element is drawn and reached in the same order and the notices draw over the page | headless |
 | Escape inside a notice with a button dismisses it | Done | headless |
 | The focus after a focused button goes with its notice: the page (`body`) | Done: the window takes it back, so Ctrl+K still works | headless |
+| A newer "Nothing heard" offer replaces the one whose button has the focus: the focus goes to the page | Done: the window takes it back | headless |
+| Ctrl+K from a notice's button goes to the search | Done | headless |
+| A notice already on screen when the window is shown again | Same for the user: today's window is hidden, not rebuilt, so nothing is said again; the native window is rebuilt, and its notices come back without their live region, so a screen reader does not say them twice; a notice that arrives after that is said | headless |
 | Dismiss's `title` tooltip | Differs: not drawn; "Dismiss" is the button's accessible name | not checked |
 | A plain notice has no button, so no way to dismiss it by keyboard | Same | - |
 | The notice line under the top bar (`InlineError`, `saveError`, for a failed Start, Stop, Discard, Paste last or Copy last in the window) | Not built in the frame: the native Start, Stop and Discard go through the dictation worker, whose errors arrive as recording errors (the notice above); each built page shows its own save errors | - |

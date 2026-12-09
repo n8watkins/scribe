@@ -121,6 +121,13 @@ export component ScribeWindow inherits Window {
         background: @radial-gradient(circle 312px at root.width 0px, Theme.p.glow-2 0%, Theme.p.glow-2.with-alpha(0) 100%);
     }
 
+    // A notice whose button had the focus went for another reason (a newer
+    // offer replaced it): the window takes the focus back, as when a
+    // focused button goes with its notice (`src/toasts.rs`).
+    public function take-focus-back() {
+        keys.focus();
+    }
+
     // Ctrl+K from anywhere sends the focus to the search; nothing else
     // passes through here.
     keys := FocusScope {
@@ -312,11 +319,15 @@ export component ScribeWindow inherits Window {
     // The notices (`toasts.slint`), over the page and its pop-up as today's
     // (`z-index: 41`), under the dialogs (60). A notice's button that goes
     // with it hands the focus back to the window, as after a dialog.
+    // It is outside `keys`, so its buttons pass Ctrl+K on themselves.
     ToastStack {
         width: 100%;
         height: 100%;
         released => {
             keys.focus();
+        }
+        search => {
+            root.focus-search();
         }
     }
 

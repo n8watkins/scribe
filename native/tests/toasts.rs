@@ -4,17 +4,26 @@
 //! "Notifications" setting turns off what it turns off today, at most two
 //! show, each goes after its time (the clock is driven, never slept on),
 //! "Transcribe anyway" works by keyboard, by mouse and by a screen reader,
-//! Escape dismisses, and a notice never takes the focus from what the user
-//! is typing in. One test, so the testing backend is set up once.
+//! Escape dismisses, Ctrl+K works from a notice's button, a notice never
+//! takes the focus from what the user is typing in and never leaves it on
+//! nothing, and a window opened again does not say its notices twice. One
+//! test, so the testing backend is set up once.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
-use scribe_core::{error::CommandError, events::CoreEvent, mic_check::MicOff, models::ModelStatus};
+use scribe_core::{
+    error::CommandError, events::CoreEvent, mic_check::MicOff, models::ModelStatus,
+    settings::AppSettings,
+};
 use scribe_native::{
     state::ShellState,
-    toasts::{Toasts, engine::FixtureToasts, fixtures as f, model::Transcribed},
+    toasts::{
+        Toasts,
+        fixtures::{self as f, FixtureToasts},
+        model::Transcribed,
+    },
     window::MainWindow,
 };
 use slint::ComponentHandle;
@@ -377,4 +386,75 @@ fn the_notices_follow_the_engine_and_never_take_the_focus() {
     type_text(&ui, "r");
     assert_eq!(search_value(&ui), "micr");
     assert!(!shows(&ui, "Pasted.") && shows(&ui, offer));
+    press(&ui, Key::Escape);
+    clear(&toasts);
+
+    // ---- Ctrl+K from a notice's button reaches the search ----
+    send(f::nothing_heard(offer, true));
+    shift_tab(&ui);
+    with_modifier(&ui, Key::Control, "k");
+    type_text(&ui, "w");
+    assert_eq!(search_value(&ui), "w", "Ctrl+K on a notice's button");
+    assert!(shows(&ui, offer), "Ctrl+K dismissed the notice");
+    assert_eq!(engine.calls(), 3);
+    press(&ui, Key::Escape);
+    clear(&toasts);
+
+    // ---- a newer offer replaces the one whose button had the focus: the
+    // window takes the focus back, so Ctrl+K still works ----
+    for presses in [1, 2] {
+        send(f::nothing_heard(offer, true));
+        for _ in 0..presses {
+            shift_tab(&ui);
+        }
+        send(f::nothing_heard("Nothing heard again.", true));
+        assert!(!shows(&ui, offer) && shows(&ui, "Nothing heard again."));
+        with_modifier(&ui, Key::Control, "k");
+        type_text(&ui, "x");
+        assert_eq!(
+            search_value(&ui),
+            "x",
+            "the focus was lost with the replaced notice ({presses} Shift+Tab)"
+        );
+        press(&ui, Key::Escape);
+        clear(&toasts);
+    }
+    assert_eq!(engine.calls(), 3, "the replacement ran the button");
+
+    // ---- closed and opened again: the notices on screen are shown but not
+    // said again; a new one is ----
+    main.apply_settings(&AppSettings {
+        minimize_to_tray: true,
+        notifications_enabled: true,
+        ..AppSettings::default()
+    });
+    send(f::save_failed("Not saved."));
+    assert_eq!(
+        notice(&ui, "Not saved.").unwrap().accessible_live_region(),
+        Some(AccessibleLiveness::Assertive)
+    );
+    ui.window()
+        .dispatch_event_with_result(WindowEvent::CloseRequested)
+        .unwrap();
+    advance(Duration::from_millis(50));
+    assert!(!main.is_open(), "the window closed to the tray");
+    drop(ui);
+    main.open_without_focus().unwrap();
+    let ui = main.window().expect("the window opened again");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        notice(&ui, "Not saved.").unwrap().accessible_live_region(),
+        Some(AccessibleLiveness::Off),
+        "a notice already said is said again"
+    );
+    send(f::output_failed("Paste failed."));
+    assert_eq!(
+        notice(&ui, "Paste failed.")
+            .unwrap()
+            .accessible_live_region(),
+        Some(AccessibleLiveness::Assertive)
+    );
+    // It still goes on its time.
+    advance(Duration::from_secs(10));
+    assert!(!shows(&ui, "Not saved.") && !shows(&ui, "Paste failed."));
 }
