@@ -150,7 +150,7 @@ function Start-Tauri([string] $exe) {
   $process = Start-Process $exe -PassThru
   $ready = Wait-Until { (Test-Path (Join-Path $roamingData "scribe.sqlite3")) -and (Test-Path $webView) -and (WebView-Processes).Count -gt 0 } 90
   Check "the Tauri app ($OldTag) made its database and its WebView2 folder $webView" ([bool]$ready) "(EBWebView folders under LOCALAPPDATA: $((Get-ChildItem $env:LOCALAPPDATA -Directory -Recurse -Depth 2 -Filter EBWebView -ErrorAction SilentlyContinue).FullName -join ', '))"
-  if ($ready) { Note "WebView2 processes for $webView`: $((WebView-Processes).Count); files in it: $((Get-ChildItem $webView -Recurse -File).Count)" }
+  if ($ready) { Note "WebView2 processes for $webView`: $((WebView-Processes).Count); files in it: $(@(Get-ChildItem $webView -Recurse -File -ErrorAction SilentlyContinue).Count) (counted while WebView2 writes it)" }
   return $process
 }
 
