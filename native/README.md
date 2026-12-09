@@ -264,6 +264,7 @@ The fixes below that every page needs are helpers now; call them instead of copy
   Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
   A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
 - In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
+- `Request <line>` hands the shell one `--frame-proof` request through `Request-Write` (written beside `frame-request.txt` and moved in) and waits on `Request-Taken` (`File.Exists`, never `Test-Path`) until the shell has taken it (lesson 26).
 - `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
   A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
@@ -411,6 +412,13 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: `frame-edges` failed on six white pixels at the maximized window's right edge, which the same state did not show minutes later (run 48223317283); in a General run, the "Show desktop" tooltip covered the maximized window's bottom-right corner.
 - Cause: the pointer was parked on "Show desktop", at the screen's bottom-right corner, whose tooltip comes up over the window; other passing things (a notification's slide) show for a moment.
 - Fix: `Mouse-Away` parks the pointer on the empty left part of the taskbar (360, 1056), which raises no tooltip and lies below every window's client area; and `Steady-Edges` (`frame.ps1`) looks again 1.5 s after an edge mismatch, keeps both pictures, writes a note when only the second look passes, and fails when both do.
+
+### The request file
+
+**26. "the run stopped: Access is denied" between two scenes (History, Your data).**
+- Symptom: a page's whole run, or one scale of its look, stopped with `Access is denied at proof-kit.ps1:305 char:62`, the `Test-Path` in `Request`'s wait, with no check failed before it (run 48217455090, History at 125%; run 48253344167, Your data at 100%, the scene before `restore-replace`).
+- Cause: the shell deletes `frame-request.txt` as soon as it has read it; for a moment the file is "delete pending", and Windows PowerShell's `Test-Path` throws "Access is denied" on a file in that state instead of answering. A race of a few microseconds per request, so it hits one run in many, on any page.
+- Fix: `Request-Taken` asks `[IO.File]::Exists`, which never throws; `Request-Write` writes the line beside the file and moves it in, so the shell never reads a line half written. `proof-kit.selftest.ps1` holds a file in the delete-pending state and proves `Request-Taken` answers.
 
 ### Before asking for review
 

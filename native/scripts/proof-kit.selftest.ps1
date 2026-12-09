@@ -1,7 +1,8 @@
 # The self-test of the helpers in proof-kit.ps1 that need no window:
 # Named-Text, Wait-Shown (on tests that touch no window), Compare-Boxes,
 # Box-Check, Check-All and Today-Pictures (the last against folders it
-# makes in a temporary folder), and that a script block a page hands in
+# makes in a temporary folder), Request-Write and Request-Taken (on a file
+# held in the delete-pending state), and that a script block a page hands in
 # reads the page's variables, not a helper's. Tab-To, Tab-Path and
 # ShiftTab-To drive a real window and are proven by the page proofs that
 # use them.
@@ -244,6 +245,42 @@ Expect "Today-Pictures refuses a call without both checks" (Throws { Today-Pictu
 
 Reset-Report; $Today = ""
 Expect "Today-Pictures refuses an empty -Today" (Throws { Today-Pictures "history" 100 @("a", "b") @("c", "d") } "*-Today, which is empty*") $script:THROWN
+
+# ---- Request-Write and Request-Taken (lesson 26) ----
+# A file being deleted: a handle with the classic delete disposition keeps
+# its name in the folder, "delete pending", as the shell's remove_file does
+# for a moment, until the handle closes.
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class PkDelete {
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, ref byte info, uint size);
+  public static SafeFileHandle Pending(string path) {
+    // DELETE access, every share mode, OPEN_EXISTING.
+    SafeFileHandle h = CreateFileW(path, 0x00010000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h.IsInvalid) throw new System.ComponentModel.Win32Exception();
+    byte delete = 1; // FileDispositionInfo (4), DeleteFile = TRUE
+    if (!SetFileInformationByHandle(h, 4, ref delete, 1)) { h.Dispose(); throw new System.ComponentModel.Win32Exception(); }
+    return h;
+  }
+}
+"@
+$requestFile = Join-Path $scratch "frame-request.txt"
+Expect "Request-Taken: no request file is taken" ((Request-Taken $requestFile) -eq $true)
+Request-Write $requestFile "page Words"
+Expect "Request-Write leaves the whole line in the request file and nothing beside it" ([IO.File]::ReadAllText($requestFile) -eq "page Words" -and -not (Test-Path "$requestFile.tmp")) "$([IO.File]::ReadAllText($requestFile))"
+Expect "Request-Taken: a request file still there is not taken" ((Request-Taken $requestFile) -eq $false)
+$pending = [PkDelete]::Pending($requestFile)
+try {
+  $testPath = try { "gave $(Test-Path $requestFile)" } catch { "threw '$($_.Exception.Message)'" }
+  Write-Host "note    Test-Path on a request file being deleted $testPath (runs 48253344167 and 48217455090 stopped on it)"
+  Expect "Request-Taken does not throw on a request file being deleted" (-not (Throws { Request-Taken $requestFile } "*")) $script:THROWN
+} finally { $pending.Dispose() }
+Expect "Request-Taken: a deleted request file is taken" ((Request-Taken $requestFile) -eq $true)
 
 # ---- every proof script is ASCII (lesson 1) ----
 foreach ($file in (Get-ChildItem $PSScriptRoot -Filter *.ps1)) {

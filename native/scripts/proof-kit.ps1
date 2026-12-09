@@ -300,9 +300,22 @@ function Stop-Shell {
   }
   $script:proc = $null
 }
+# The shell reads frame-request.txt and deletes it (window.rs,
+# read_requests). The line is written beside it and moved in, so the shell
+# never reads half of it (lesson 26).
+function Request-Write([string]$pkFile, [string]$pkLine) {
+  $pkTmp = "$pkFile.tmp"
+  [IO.File]::WriteAllText($pkTmp, $pkLine)
+  [IO.File]::Move($pkTmp, $pkFile)
+}
+# Whether the shell has taken the request. Not Test-Path: on a file the
+# shell is deleting at that moment it throws "Access is denied", which
+# stopped whole runs (lesson 26); File.Exists never throws.
+function Request-Taken([string]$pkFile) { -not [IO.File]::Exists($pkFile) }
 function Request([string]$line) {
-  [IO.File]::WriteAllText((Join-Path $script:dataDir "frame-request.txt"), $line)
-  Wait-Until "the shell to take the request '$line'" { -not (Test-Path (Join-Path $script:dataDir "frame-request.txt")) } 10 | Out-Null
+  $pkFile = Join-Path $script:dataDir "frame-request.txt"
+  Request-Write $pkFile $line
+  Wait-Until "the shell to take the request '$line'" { Request-Taken $pkFile } 10 | Out-Null
   Start-Sleep -Milliseconds 500
 }
 function Answer {
