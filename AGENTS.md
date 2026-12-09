@@ -23,6 +23,13 @@
 - Run `node .github/scripts/check-bundle-paths.mjs` after editing the list: it checks both workflows agree and that example paths land on the right side.
 - Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
 
+## CI: the native checks
+
+- `.github/workflows/native-proofs.yml` runs on a pull request only what its native changes can affect; `.github/scripts/native-ci.mjs` decides, and `native/README.md`, "How the native checks run", has the rules.
+- A pull request that adds or changes one page runs the shell, the release build, the kit's golden pictures and that page's own proof, look and comparison, and skips the rest, when its other native changes are only the registration files (`REGISTRATION_FILES` in `native-ci.mjs`) and its page's line under `NATIVE_PAGES`.
+- A change to the kit (icons included), the frame, the Cargo files or any other shared file runs every native check, so land the kit changes a page needs in a pull request of their own first, then the page.
+- Main always runs every native check after a change to `native/` or `crates/`, and the "Native checks" job is the alarm when anything there fails.
+
 ## Two user interfaces
 
 - Scribe has one UI today (Tauri, on Windows, macOS and Linux) and a Slint shell for Windows is planned (Phase 3); see `docs/PARITY.md`. A user-facing change behaves the same on all three systems and, once the Slint shell exists, is made in both shells; otherwise record the difference or gap in `docs/PARITY.md` in the same pull request.
