@@ -348,6 +348,64 @@ component ReleaseItem {
     }
 }
 
+// A list that builds only the rows in view: Slint makes a `for` placed
+// directly in a component named `ListView` (whose children go in a
+// `Flickable` and which has these five lengths) a virtual list, its rows
+// made as they scroll into view and dropped as they leave. With the rich
+// release notes (one element per word) every release at once cost about
+// 280 MB on Windows. Today's scroll bar (`ScrollArea`'s, drawn the same
+// way) in the 10 px gutter, which Chromium rounds to whole device pixels
+// (12 at 125%, not 12.5).
+component ListView {
+    in-out property <length> content-y <=> flick.content-y;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-width <=> flick.content-width;
+    out property <length> visible-height: flick.height;
+    out property <length> visible-width: flick.width;
+    property <length> gutter: floor(Theme.scrollbar * Theme.device-scale / 1px) * 1px / Theme.device-scale;
+    property <bool> scrolls: root.content-height > flick.height + 0.5px;
+    property <length> thumb-height: max(20px, flick.height * flick.height / max(1px, root.content-height));
+    property <length> travel: flick.height - root.thumb-height;
+    property <float> share: root.scrolls ? -flick.content-y / (root.content-height - flick.height) : 0;
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: root.width - root.gutter;
+        height: root.height;
+        @children
+    }
+    if root.scrolls: Rectangle {
+        x: root.width - Theme.scrollbar;
+        width: Theme.scrollbar;
+        height: root.height;
+        Rectangle {
+            x: 0;
+            y: root.travel * root.share;
+            width: parent.width;
+            height: root.thumb-height;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.inset(0.9);
+            background: touch.pressed || (touch.has-hover && touch.mouse-y >= self.y && touch.mouse-y < self.y + self.height) ? Theme.p.scrollbar-thumb-hover : Theme.p.scrollbar-thumb;
+        }
+        touch := TouchArea {
+            property <length> grab;
+            property <length> start;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.grab = self.mouse-y;
+                    self.start = -flick.content-y;
+                }
+            }
+            moved => {
+                if self.pressed && root.travel > 0 {
+                    flick.content-y = -clamp(self.start + (self.mouse-y - self.grab) * (root.content-height - flick.height) / root.travel, 0px, root.content-height - flick.height);
+                }
+            }
+        }
+    }
+}
+
 // `.release-history-list`: every release, newest first, scrolling inside
 // the card (4 px of padding at the right, then the scroll bar's gutter).
 // While it scrolls it is one Tab stop, and the arrow keys, Page Up, Page
@@ -369,57 +427,49 @@ component ReleaseList {
                 return reject;
             }
             if event.text == Key.DownArrow {
-                area.scroll-y = max(area.scroll-y - root.step, root.bottom);
+                area.content-y = max(area.content-y - root.step, root.bottom);
                 return accept;
             }
             if event.text == Key.UpArrow {
-                area.scroll-y = min(area.scroll-y + root.step, 0px);
+                area.content-y = min(area.content-y + root.step, 0px);
                 return accept;
             }
             if event.text == Key.PageDown {
-                area.scroll-y = max(area.scroll-y - area.visible-height, root.bottom);
+                area.content-y = max(area.content-y - area.visible-height, root.bottom);
                 return accept;
             }
             if event.text == Key.PageUp {
-                area.scroll-y = min(area.scroll-y + area.visible-height, 0px);
+                area.content-y = min(area.content-y + area.visible-height, 0px);
                 return accept;
             }
             if event.text == Key.Home {
-                area.scroll-y = 0px;
+                area.content-y = 0px;
                 return accept;
             }
             if event.text == Key.End {
-                area.scroll-y = root.bottom;
+                area.content-y = root.bottom;
                 return accept;
             }
             return reject;
         }
     }
-    area := ScrollArea {
+    area := ListView {
         width: 100%;
         height: 100%;
-        content-height: items.preferred-height;
-        items := VerticalLayout {
-            x: 0;
-            y: 0;
-            // Chromium's scroll bar is a whole number of device pixels
-            // (12 at 125%, not 12.5).
-            width: area.width - floor(Theme.scrollbar * Theme.device-scale / 1px) * 1px / Theme.device-scale - 4px;
-            height: self.preferred-height;
-            spacing: 0px;
-            for release[i] in AboutData.releases: ReleaseItem {
-                release: release;
-                first: i == 0;
-                // A link Tab reached is scrolled into view, with the room
-                // its focus ring needs, as the update notes' box does.
-                reveal(y, height) => {
-                    let top = area.absolute-position.y + 2px;
-                    let bottom = area.absolute-position.y + area.visible-height - 2px;
-                    if y < top {
-                        area.scroll-y = min(area.scroll-y + (top - y), 0px);
-                    } else if y + height > bottom {
-                        area.scroll-y = max(area.scroll-y - (y + height - bottom), root.bottom);
-                    }
+        // Only the releases in view exist; each is as tall as its notes.
+        for release[i] in AboutData.releases: ReleaseItem {
+            width: area.visible-width - 4px;
+            release: release;
+            first: i == 0;
+            // A link Tab reached is scrolled into view, with the room its
+            // focus ring needs, as the update notes' box does.
+            reveal(y, height) => {
+                let top = area.absolute-position.y + 2px;
+                let bottom = area.absolute-position.y + area.visible-height - 2px;
+                if y < top {
+                    area.content-y = min(area.content-y + (top - y), 0px);
+                } else if y + height > bottom {
+                    area.content-y = max(area.content-y - (y + height - bottom), root.bottom);
                 }
             }
         }
