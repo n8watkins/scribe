@@ -344,10 +344,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: `Press "Tab" @() 3` sends the keys faster than the window moves its focus.
 - Fix: one key at a time with `Focused` between, the path kept for the evidence, and the focused name asserted before the key that activates (`about.ps1:208`, 22be613 and 4ed12ed); `Tab-To` throws with every stop it went through (`general.ps1:119`, 740a341).
 
-**14. A scrolling region that overflows is a Tab stop (General).**
-- Symptom: `with an update on offer, Tab from Developer settings went Release notes, Install v0.20.0, Check for updates` (run 48166531038).
-- Cause: the update's notes are taller than their 180 px box, and a scroll area that can scroll takes a Tab stop, as it does in the browser.
-- Fix: expect the stop in the order (`general.ps1:166`, 740a341).
+**14. In the General card, as in Chromium, a scroll area is a Tab stop only when nothing inside it takes the focus.**
+- Symptom: `with an update on offer, Tab from Developer settings went Release notes, release, Install v0.20.0, Check for updates` (run 48196969728), where today's page goes `release`, Install.
+- Cause: the notes box took a Tab stop whenever its notes scrolled; Chromium (checked in 148) makes a scrolling region a Tab stop only when it holds nothing focusable, so a box with a link in it is passed over and Tab goes to the link.
+- Fix: the General card's `NotesBox` sets `stop-with-links: false`, so it is a stop only while its notes scroll and hold no link; the full-window update screen keeps the box as a stop, as it walks its own stops round (`native/ui/update/notes.slint`, 7d61455). With the box no stop, the keys a focused link leaves (the arrows, Page Up and Page Down, Home, End) reach a focus scope around the scroll area and scroll it, as Chromium scrolls a focused link's scrolling region; without that, the lines between the links could not be reached by keyboard (`native/tests/update_screens.rs`). Expect the order Chromium gives rather than the one the shell happened to give.
 
 **15. After a key opened a page from About, keys do nothing on the next About (About, not solved).**
 - Symptom: `2 Tabs went TabItem 'Setup' > TabItem 'Setup' and Enter opened 'About'` after Space (run 48197068257) and after Enter (runs 48208640016 and 48218186076) had opened a page from a Setup button; the first visit works.
