@@ -37,13 +37,14 @@
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
-//          [--history <file> [--only-history]] [--appearance]
+//          [--history <file> [--only-history]] [--appearance] [--hotkeys]
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -58,6 +59,8 @@ const HISTORY = arg("--history");
 const ONLY_HISTORY = args.includes("--only-history");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The Hotkeys page's scenes (hotkeys-scenes.mjs).
+const HOTKEYS = args.includes("--hotkeys");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -299,5 +302,46 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --hotkeys, the Hotkeys page as it opens, in Midnight and Daylight:
+//
+//   <out>/hotkeys/<scene>-<theme>.png   default-midnight, default-daylight;
+//   <out>/hotkeys/geometry.json         where the page's parts are, in CSS
+//                                       pixels, by scene.
+// A failure here is written to <out>/hotkeys/capture-failed.txt and does not
+// fail the capture of the frame and the other pages.
+if (HOTKEYS) {
+  const dir = path.join(OUT, "hotkeys");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await captureHotkeys(dir);
+  } catch (error) {
+    console.error(`today's Hotkeys page could not be captured: ${error.stack ?? error}`);
+    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
+  }
+}
+
+async function captureHotkeys(dir) {
+  const hotkeysGeometry = {};
+  for (const { scene, themes } of HOTKEYS_SCENES) {
+    for (const theme of themes) {
+      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
+      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
+      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+      await page.reload();
+      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
+      await stageHotkeys(page, WIDTH, HEIGHT);
+      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
+      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
+        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+      }
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") hotkeysGeometry[scene] = await hotkeysGeometryOf(page);
+      console.log(`today's Hotkeys, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(hotkeysGeometry, null, 2));
 }
 await browser.close().catch(() => {});

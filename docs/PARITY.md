@@ -62,7 +62,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | Words page (custom words, replacements, filler) | web UI only | Same | Not started | `CustomWords.tsx`, `Replacements.tsx`, `views/Settings.tsx`. |
 | Microphone page | web UI only | Same | Not started | `views/Audio.tsx`. |
 | Models and language page | web UI only | Differs | Not started | `views/Models.tsx`; keep-loaded wording differs on macOS and Linux. |
-| Hotkeys page | web UI only | Differs | Not started | `views/Hotkeys.tsx`, plus the Wayland panel row above. |
+| Hotkeys page | web UI only | Differs | Built (Stage 4, stage 1: headless only) | `views/Hotkeys.tsx`, `views/hotkeys.css`, plus the Wayland panel row above; Slint `native/ui/pages/hotkeys.slint`, `native/src/pages/hotkeys*` on the real engine (`CoreHotkeys`: `scribe_core::hotkeys::{rebind, set_trigger, reset_to_defaults}`, moved out of today's Tauri commands, which now call them). Slint difference: while a row records a new shortcut, the global hotkeys are released (`suspend_for_capture`) and registered again however the recording ends; today's page leaves them registered, so pressing a bound key (the tilde) while recording fires it. No Windows proof and no comparison with today's window yet; every behavior and how it compares is in "Hotkeys, behavior by behavior" below. |
 | Local AI page | web UI only | Same | Not started | `views/Settings.tsx`, `TransformSelectionPanel.tsx`. |
 | GitHub backup and export page | web UI only | Same | Not started | `views/Sync.tsx`. |
 | Your data page (retention, clips, logs, clear history) | web UI only | Same | Not started | `views/DataPrivacy.tsx`. |
@@ -184,6 +184,50 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 | The window size card's own error line with Refresh | Done | unit, headless |
 | Each setting found by the settings search (Ctrl+K: Color theme, Pill colors, Window size) | Opens Appearance and says the setting, but does not scroll to it or flash it | not checked |
 | Every control named for a screen reader | Done: cards are radio buttons named by the theme or the size, each color field a group with its swatch button ("Background color: choose a color") | K names |
+
+## Hotkeys, behavior by behavior
+
+Every behavior of today's Hotkeys page (`HotkeysView` in `views/Hotkeys.tsx`, `views/hotkeys.css`, the commands in `app/src-tauri/src/commands/hotkeys.rs`), and what the native page does on Windows.
+Built in stage 1 (2026-12-08): proven headless only, with no Windows proof and no comparison with today's window yet.
+"Proof" names where it is checked: "headless" is `native/tests/hotkeys.rs`, "unit" is `native/src/pages/hotkeys/tests.rs`, "pictures" is `native/tests/hotkeys_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux), "core" is the tests in `crates/scribe-core/src/hotkeys.rs`.
+Every proof runs on a fixture engine; none registers or presses a real global hotkey.
+
+| Behavior today | Native | Proof |
+| --- | --- | --- |
+| A toolbar: Reset to defaults, Refresh, "Global shortcuts" on the right | Done (the kit's dense buttons and the rotate icon) | headless, pictures |
+| "Loading hotkey registration status..." until the first status | Done | unit |
+| A row per action (Hold to talk, Toggle dictation, Paste last transcript, Open Scribe, Discard recording, Transform selection) with its name, its line and its shortcut button | Done | unit, headless, pictures |
+| The line: the action's sentence; Toggle dictation's says the trigger and the note chord ("Acts on release. Hold it and tap Q to dictate a note"); Transform selection's says it is off while Local AI is off | Done | unit, headless |
+| Shortcuts shown with " + " between keys, the backquote key as "~ (tilde)" | Done | unit, headless |
+| A binding Windows refused: the row and its button tinted red, the engine's reason under the name ("Not registered. Another app may already use this shortcut." when it gives none) | Done | unit, pictures (`error`) |
+| A Press and Release choice on every row but Hold to talk, saved at once (`set_hotkey_trigger`); waits while a save runs or a row records | Done (the kit's dense `Segmented`, named "Act on key press or release") | unit, headless (the arrow key saves Release) |
+| The shortcut button records: "Press keys...", the modifiers held so far ("Ctrl + Alt ..."), "Esc to cancel" under it; the other buttons, Reset and the choices wait | Done | unit, headless, pictures (`capturing`) |
+| A key with the modifiers held saves the combination (`rebind_hotkey`) | Done | unit, headless (Ctrl+Alt+K) |
+| Modifiers alone (Ctrl+Shift for Hold to talk), saved when one is released | Done | unit, headless |
+| Escape ends the recording and saves nothing | Done | unit, headless |
+| Tab, Enter and Space while recording are keys like any other (Ctrl+Tab can be saved) | Done | unit, headless |
+| The tilde key (`Backquote`), today's Toggle dictation default, chosen with or without Shift | Done: "~" and "`" both name `Backquote`, so Shift+tilde saves `Shift+Backquote` | unit, headless |
+| Keys are named by where they sit (`event.code`), whatever the layout | Different: Slint reports the character a key types, not its place, so the native page names the key from the US layout's character (a, A, 1, !, `-`, `[`, `;`, `,`, the arrows, F1 to F24, Enter, Tab, Backspace, Delete, Insert, Home, End, Page Up and Page Down by name). On another layout a key may be named for the US key with that character, and a key whose character is not on a US keyboard is ignored while recording; the number pad's digits save as the row's digits (today's: `Numpad1`) | unit |
+| A held key's repeats | Different: a repeated key press is ignored while recording (today's saves the first repeat of a held non-modifier, as its first press) | unit |
+| The Windows key | Saved and shown as "Super" when recorded, as today; the stored default `Ctrl+Win` shows as "Ctrl + Win" | unit, headless |
+| While a row records, the global hotkeys still work | Different (an improvement): the engine releases every global hotkey and its key watchers while a row records (`scribe_core::hotkeys::suspend_for_capture`), so pressing the tilde or another bound key is recorded instead of starting a dictation; they come back after every way a recording ends: a combination saved (the set is registered again with it), Escape, the button pressed again, the focus leaving the button (another control clicked, a dialog or the settings search opening, the window going to the back), another page opened, and the window closing | core (`a_capture_releases_every_hotkey_and_resuming_registers_them_again`, `registering_a_set_ends_a_capture`), unit, headless (each route but the settings search opening) |
+| Clicking elsewhere while recording | Different: it ends the recording (the button loses the focus); today's keeps recording through a window-wide listener | headless (Refresh clicked) |
+| A combination already used by another action: refused with the engine's words ("Ctrl+Alt+X is already assigned to OpenDashboard. Choose a different hotkey." names the first of the two rows, as today) on the row, the working shortcut kept | Done | unit, headless, pictures (`error`) |
+| A combination Windows refuses: the set rolled back to the working shortcuts, "Could not register the hotkey. Another app may be using it; choose a different shortcut." on the row | Done (today's words for `hotkey_registration_failed`) | unit, headless |
+| A new recording on a row clears its error line | Done | unit, headless |
+| Reset to defaults clears every error line and restores the defaults (`reset_hotkeys_to_defaults`) | Done | unit, headless |
+| A status that cannot be read: the error line with Refresh above the rows, the stored shortcuts still shown, nothing marked red | Done | unit, headless, pictures (`error`) |
+| The line under the rows about Hold to talk's modifier-only chords | Done | pictures |
+| The hint under a button seen only while its row is hovered | Done | pictures not taken (hover) |
+| The button's look while hovered (lifted, accent border and glow) and focused by keyboard (accent ring) | Done | pictures not taken |
+| A change made elsewhere (another window, the tray) moves the shortcuts | Done (the engine's `SettingsChanged`) | unit |
+| Every control a Tab stop in today's order (each row's Press and Release, then its button); Space or Enter on a button records | Done | headless (Tab, Shift+Tab) |
+| A button waiting while a save runs | Different: it keeps the focus (today's disabled button loses it) | not checked |
+| Every control named for a screen reader | Done: each row a group named by its action with its line as the description, the button named "Toggle dictation: ~ (tilde). Click to change." or "Capturing new keys for ... Press Escape to cancel", today's names | headless |
+| The chosen trigger said by a screen reader | Not yet: the kit's `Segmented` does not set `accessible-item-selected` (open in #234, Dictation's kit change) | not checked |
+| The layout under 760 px wide (rows stacked) | Not built: the window is never narrower than 820 px | |
+| The Wayland portal section (Linux) | Not in the Windows build | |
+| Each hotkey found by the settings search (Ctrl+K) | Opens Hotkeys and says the setting, but does not scroll to it or flash it, as General's | not checked |
 
 ## Known gaps
 
