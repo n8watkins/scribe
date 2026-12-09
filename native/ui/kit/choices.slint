@@ -205,32 +205,62 @@ export component Segmented {
     accessible-role: tab-list;
     accessible-label: root.label;
     property <int> count: root.options.length;
-    min-height: root.dense ? 28px : 32px;
+    // A 24 px option, 3 px of padding and the border (`Theme.hairline`, as
+    // WebView2 draws it) above and below; `dense`: 22 px and 2 px.
+    min-height: (root.dense ? 26px : 30px) + 2 * Theme.hairline;
     preferred-height: self.min-height;
-    preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 8px);
+    preferred-width: root.fit ? row.preferred-width : max(row.preferred-width, root.count * 64px + (root.count - 1) * 4px + 6px + 2 * Theme.hairline);
+
+    // The option the arrow keys just chose, which takes the keyboard focus
+    // once it can (a page may disable the control while it saves); -1 for
+    // none. Without it the focus stayed on the old option, and Tab then
+    // stopped on the new one, a second stop in the same control.
+    property <int> focus-next: -1;
+    // The choice moved from outside (a refused save put it back, or the
+    // engine's settings changed it) away from the option still waiting for
+    // the focus: that option no longer takes it.
+    changed current => {
+        if root.focus-next != -1 && root.focus-next != root.current {
+            root.focus-next = -1;
+        }
+    }
 
     function step(by: int) {
         root.current = Math.mod(root.current + by + root.count, root.count);
+        root.focus-next = root.current;
         root.changed-to(root.current);
     }
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: Theme.radius-control;
         border-color: Theme.line(0.16);
         background: Theme.inset(0.42);
     }
     row := HorizontalLayout {
-        padding: root.dense ? 3px : 4px;
+        padding: (root.dense ? 2px : 3px) + Theme.hairline;
         spacing: 4px;
+        // Each option: its label, 8 px a side (`.output-after-control`'s
+        // `padding-inline`) and its own border.
         for option[i] in root.options: seg := Rectangle {
             property <bool> on: i == root.current;
+            property <bool> takes-focus: root.focus-next == i && self.on && root.enabled;
+            changed takes-focus => {
+                if self.takes-focus {
+                    root.focus-next = -1;
+                    press.focus-now();
+                }
+            }
             horizontal-stretch: root.fit ? 0 : 1;
-            min-width: root.fit ? label.preferred-width + 18px : 64px;
-            preferred-width: label.preferred-width + 18px;
+            min-width: root.fit ? label.preferred-width + 16px + 2 * Theme.hairline : 64px;
+            preferred-width: label.preferred-width + 16px + 2 * Theme.hairline;
             accessible-role: AccessibleRole.tab;
             accessible-label: option.label;
             accessible-checked: self.on;
+            // A tab is "selected" to UI Automation and a screen reader
+            // (SelectionItem), not checked.
+            accessible-item-selectable: true;
+            accessible-item-selected: self.on;
             accessible-enabled: root.enabled;
             accessible-action-default => { press.clicked(); }
             press := Pressable {
@@ -239,6 +269,7 @@ export component Segmented {
                 enabled: root.enabled;
                 tab-stop: seg.on;
                 clicked => {
+                    root.focus-next = -1;
                     root.current = i;
                     root.changed-to(i);
                 }
@@ -254,16 +285,17 @@ export component Segmented {
                     return reject;
                 }
                 face := Rectangle {
-                    border-width: 1px;
+                    border-width: Theme.hairline;
                     border-radius: Theme.radius-compact;
                     border-color: seg.on ? Theme.dim(Theme.p.accent-soft, root.enabled) : transparent;
                     background: seg.on ? Theme.dim(Theme.inset(0.95), root.enabled) : transparent;
-                    // `box-shadow: inset 0 0 0 1px var(--scribe-accent-glow)`.
+                    // `box-shadow: inset 0 0 0 1px var(--scribe-accent-glow)`,
+                    // inside the border.
                     Rectangle {
-                        x: 1px;
-                        y: 1px;
-                        width: parent.width - 2px;
-                        height: parent.height - 2px;
+                        x: Theme.hairline;
+                        y: Theme.hairline;
+                        width: parent.width - 2 * Theme.hairline;
+                        height: parent.height - 2 * Theme.hairline;
                         border-width: 1px;
                         border-radius: Theme.radius-compact - 1px;
                         border-color: seg.on ? Theme.dim(Theme.p.accent-glow, root.enabled) : transparent;
