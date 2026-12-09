@@ -39,6 +39,11 @@ use crate::pages::{
         engine::{AppearanceEngine, CoreAppearance},
         fixtures::FixtureAppearance,
     },
+    developer::{
+        DeveloperController,
+        engine::{CoreDeveloper, DeveloperEngine},
+        fixtures::FixtureDeveloper,
+    },
     dictation_page::{
         DictationController, WeakDictation,
         engine::{CoreDictation, DictationEngine},
@@ -106,8 +111,12 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
 /// `hotkeys-local-ai on|off` (Transform selection registered); for the
 /// Your data page `your-data <request>`
-/// (`pages::your_data::show::proof_request` lists them). Read and
-/// deleted by the shell. A dialog's answer is written to [`ANSWER_FILE`].
+/// (`pages::your_data::show::proof_request` lists them); for the Developer
+/// page `developer-fail <message>`, `developer-unregistered <count>`,
+/// `developer-hotkeys on|off`, `developer-flavor dev|stable`,
+/// `developer-load` and `developer-idle`. Read and
+/// deleted by the shell. A dialog's answer, and `developer-idle`'s, is
+/// written to [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, its
 /// History engine [`FixtureHistory`], never a real history, and its General
 /// engine [`FixtureGeneral`], never the real settings.
@@ -143,6 +152,9 @@ pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
 /// write each command they hear; its requests are `microphone…` lines
 /// (`pages::microphone::fixtures::request`).
 pub const MICROPHONE_CALLS_FILE: &str = "microphone-calls.txt";
+/// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
+/// command it hears.
+pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -481,6 +493,12 @@ struct Inner {
     microphone_events: Arc<Mutex<Option<WeakMicrophone>>>,
     microphone_source: RefCell<Option<MicrophoneSource>>,
     microphone_fixture: RefCell<Option<Arc<FixtureMicrophone>>>,
+    /// The Developer page's controller while the page is open
+    /// (`pages::developer`), and the engine a test or a proof run gives it.
+    /// It follows no engine event.
+    developer: RefCell<Option<DeveloperController>>,
+    developer_source: RefCell<Option<Arc<dyn DeveloperEngine>>>,
+    developer_fixture: RefCell<Option<Arc<FixtureDeveloper>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -564,6 +582,9 @@ impl MainWindow {
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
             microphone_fixture: RefCell::new(None),
+            developer: RefCell::new(None),
+            developer_source: RefCell::new(None),
+            developer_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
             toasts: Toasts::new(&state),
@@ -718,8 +739,10 @@ impl MainWindow {
     /// for a proof run (`--frame-proof`) a [`FixtureEngine`] that the
     /// requests drive and that writes what it hears to
     /// [`UPDATE_CALLS_FILE`]. What they start from (the switches, a pending
-    /// "What's new" card) is read off the interface thread.
-    pub fn start_updates(&self, core: scribe_core::core::Core) {
+    /// "What's new" card) is read off the interface thread. `installs` is
+    /// `--updates`: without it the real engine refuses Install
+    /// ([`CoreUpdates::new`]).
+    pub fn start_updates(&self, core: scribe_core::core::Core, installs: bool) {
         let engine: Arc<dyn UpdateEngine> = match &self.inner.requests {
             Some(requests) => {
                 let fixture = Arc::new(FixtureEngine::new(Some(
@@ -728,7 +751,7 @@ impl MainWindow {
                 *self.inner.fixture.borrow_mut() = Some(fixture.clone());
                 fixture
             }
-            None => Arc::new(CoreUpdates(core)),
+            None => Arc::new(CoreUpdates::new(core, installs)),
         };
         let screens = UpdateScreens::new(engine);
         self.attach_updates(screens.clone());
@@ -921,6 +944,17 @@ impl MainWindow {
     pub fn your_data(&self) -> Option<YourDataController> {
         self.inner.your_data.borrow().clone()
     }
+
+    /// The Developer page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_developer(&self, engine: Arc<dyn DeveloperEngine>) {
+        *self.inner.developer_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Developer page's controller while the page is open.
+    pub fn developer(&self) -> Option<DeveloperController> {
+        self.inner.developer.borrow().clone()
+    }
 }
 
 impl Inner {
@@ -1025,6 +1059,7 @@ impl Inner {
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         self.sync_microphone(ui);
+        self.sync_developer(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -1116,6 +1151,59 @@ impl Inner {
         }
     }
 
+    /// The same for Developer.
+    fn sync_developer(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Developer;
+        let open = self.developer.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.developer_engine() else {
+                log::warn!("The Developer page has no engine yet");
+                return;
+            };
+            let controller = DeveloperController::new(engine);
+            pages::developer::show::bind(ui, &controller);
+            *self.developer.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.developer.borrow_mut().take();
+        }
+    }
+
+    /// What the Developer page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed), or the real
+    /// engine once it runs.
+    fn developer_engine(&self) -> Option<Arc<dyn DeveloperEngine>> {
+        if let Some(engine) = self.developer_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.developer_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreDeveloper(self.core()?)))
+    }
+
+    /// A proof run's Developer fixture, made once (by the page's first
+    /// opening or the first `developer-*` request) and kept. It takes
+    /// global hotkeys as this copy does (`--hotkeys`), until a
+    /// `developer-hotkeys` request says otherwise.
+    fn developer_fixture(&self) -> Option<Arc<FixtureDeveloper>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.developer_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let made =
+                        FixtureDeveloper::new(Some(requests.with_file_name(DEVELOPER_CALLS_FILE)));
+                    made.set_hotkeys(
+                        self.core()
+                            .is_some_and(|core| core.host().hotkeys_enabled()),
+                    );
+                    Arc::new(made)
+                })
+                .clone(),
+        )
+    }
+
     /// The same for Hotkeys. Dropping it while a row records registers the
     /// hotkeys again (`pages::hotkeys`).
     fn sync_hotkeys(&self, ui: &ScribeWindow) {
@@ -1196,6 +1284,7 @@ impl Inner {
         self.drop_hotkeys();
         self.drop_your_data();
         self.drop_microphone();
+        self.developer.borrow_mut().take();
     }
 
     /// The same for Words: built when it opens, dropped when it closes,
@@ -2340,6 +2429,44 @@ impl Inner {
                         pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
                     }
                     None => log::warn!("Proof run: no Your data fixture"),
+                },
+                // The Developer page's fixture: its next load refused or
+                // leaving binds unregistered, and, from the page's next
+                // opening, the build's flavor and whether the copy takes
+                // hotkeys; `developer-load` presses the open page's button;
+                // `developer-idle` answers "idle" once the open page's engine
+                // thread has run every job asked of it before (a load a click
+                // queued is in the journal by then).
+                ("developer-fail", words) if !words.is_empty() => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.fail_next(&words.join(" "));
+                    }
+                }
+                ("developer-unregistered", [count]) => {
+                    if let (Some(fixture), Ok(count)) = (self.developer_fixture(), count.parse()) {
+                        fixture.set_unregistered(count);
+                    }
+                }
+                ("developer-hotkeys", [on]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_hotkeys(*on == "on");
+                    }
+                }
+                ("developer-flavor", [flavor]) => {
+                    if let Some(fixture) = self.developer_fixture() {
+                        fixture.set_dev(*flavor == "dev");
+                    }
+                }
+                ("developer-load", []) => match self.developer.borrow().clone() {
+                    Some(page) => page.load_production_defaults(),
+                    None => log::warn!("Proof run: the Developer page is not open"),
+                },
+                ("developer-idle", []) => match self.developer.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
+                    None => log::warn!("Proof run: the Developer page is not open"),
                 },
                 ("dialog", [kind]) => {
                     let dialog = match *kind {

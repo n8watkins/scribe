@@ -20,6 +20,10 @@ e2e-audio = []
 # plain HTTP on 127.0.0.1 (src/updates.rs). release.yml refuses any
 # executable built with it.
 test-updates = ["n8-update/loopback-http"]
+# Test only: hooks a shell's tests call on the engine
+# (`autostart::let_debug_builds_reach_the_host`). Only native's
+# dev-dependencies turn it on; no shipped build has it.
+test-hooks = []
 
 [dependencies]
 # The global-shortcut types the engine names (HotKey, Code, the press

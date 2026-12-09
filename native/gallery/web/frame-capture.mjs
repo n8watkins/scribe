@@ -87,7 +87,7 @@
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
 //          [--your-data] [--dictation-page] [--hotkeys] [--words <file>]
-//          [--microphone]
+//          [--microphone] [--developer]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -105,6 +105,7 @@ import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeo
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
+import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -131,6 +132,8 @@ const YOUR_DATA = args.includes("--your-data");
 const DICTATION_PAGE = args.includes("--dictation-page");
 // The Microphone page's scenes (native/scripts/microphone.ps1 -Look).
 const MICROPHONE = args.includes("--microphone");
+// The Developer page's scenes (native/scripts/developer.ps1 -Look).
+const DEVELOPER = args.includes("--developer");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
@@ -455,6 +458,29 @@ async function captureMicrophone(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(micGeometry, null, 2));
+}
+
+// With --developer, the Developer page in each scene of developer-scenes.mjs:
+//
+//   <out>/developer/<scene>-<theme>.png   default-midnight, default-daylight,
+//                                         loaded-midnight, stable-midnight;
+//   <out>/developer/geometry.json         where the page's parts are, in CSS
+//                                         pixels, by scene.
+await capturePage("developer", DEVELOPER, captureDeveloper);
+
+async function captureDeveloper(dir) {
+  const developerGeometry = {};
+  for (const { scene, themes, appName } of DEVELOPER_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: true, appName, status: "Idle", realShell: true });
+      await stageDeveloper(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") developerGeometry[scene] = await developerGeometryOf(page);
+      console.log(`today's Developer, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(developerGeometry, null, 2));
 }
 
 // With --hotkeys, the Hotkeys page as it opens, in Midnight and Daylight:

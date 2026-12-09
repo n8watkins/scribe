@@ -173,18 +173,17 @@ fn draw_all() -> Vec<(String, Picture)> {
                 "search" => {
                     data.set_query("two".into());
                     page.set_query("two");
-                    std::thread::sleep(Duration::from_millis(250));
                 }
                 "search-none" => {
                     data.set_query("nothing like this".into());
                     page.set_query("nothing like this");
-                    std::thread::sleep(Duration::from_millis(250));
                 }
                 // The entry with line breaks, alone, open.
                 "open" => {
                     data.set_query("Recipe".into());
                     page.set_query("Recipe");
-                    std::thread::sleep(Duration::from_millis(250));
+                    // The search, after its debounce, before the row opens.
+                    page.wait_idle();
                     page.toggle_expanded("fx00007");
                 }
                 "combine" => {

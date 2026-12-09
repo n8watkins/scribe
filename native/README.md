@@ -19,7 +19,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 |---|---|
 | `Cargo.toml`, `Cargo.lock` | A Cargo workspace of its own, so Slint never changes the shipping app's lock file or features. The engine and the desktop pieces are path dependencies and stay members of the root workspace. The gallery (`gallery/`) is this workspace's second member and shares the lock file and `target/`; a command given `--manifest-path native/Cargo.toml` builds the shell alone, and a command run in `native/gallery` (or with `-p scribe-native-gallery`) builds the gallery. |
 | `build.rs` | Compiles `ui/shell.slint`, and fixes the version and flavor the shell reports. |
-| `src/main.rs` | The program: the data folder check, the log, the single-copy guard, the window, the engine, the event loop, the exit path. |
+| `src/main.rs` | The program: the data folder check, the log, the single-copy guard and the launches held while it starts, the start guard and safe mode, the window, the engine, the launch update check, the event loop, the exit path. |
 | `src/data_folder.rs` | The rule that keeps the shell out of an installed Scribe's folders. |
 | `src/host.rs` | `NativeHost`, the engine's `Host`. |
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
@@ -29,7 +29,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
 | `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
 | `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
-| `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds. |
+| `src/shutdown.rs` | The engine's shutdown, run once and waited for at most 5 seconds, and what the exit does after it (`after_engine_stopped`: the start guard, an update's setup, a restart in place). |
 | `ui/proofs.slint`, `src/proof.rs` | The Stage 1c proof screen (`--proof-screen`): a History-like list, a search field and an editor on fixture rows, built from the kit. See "The Windows proofs" below. |
 | `ui/shell.slint` | Exports every window: a build script compiles one Slint file into the crate. |
 | `scripts/dictation.ps1` | CI's hands-off dictation through the pill and the tray, with the test-only audio input (`--features e2e-audio`). It refuses to run anywhere but a GitHub-hosted runner. See "The Windows proofs" below. |
@@ -71,9 +71,18 @@ Each of these would act on the installed Scribe or the user's system instead of 
   Such a copy also never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
   The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
-- **Updates** are never checked or installed, and the start counter and safe mode are off.
+- **Updates** act on the computer only when the shell is started with `--updates` (turned on at the switch): the launch check and its install when "Install updates automatically" is on, the check every six hours (`updates::spawn`), safe mode after two starts in a row that never got healthy (a check, a download and a setup before any window, `scribe_desktop::start::StartRecord::run_safe_mode`), and starting an update's setup at exit (`updates::launch_pending_logged`, then a restart in place if it does not start).
   A test copy must never run a real signed setup over the real install.
-- **The pre-rebrand data migration** is not run: it reads the real data folder.
+  Without `--updates`, the Updates card's Install button is refused before anything is downloaded, and the card says "Installing updates is off in this copy. Start it with --updates to install." (`update_view::CoreUpdates::new`).
+  A setup handed over anyway at exit is never started: the shell logs it and exits with a failure.
+  The card's own checks (its button and the check when the window comes to the front, as today's) read the feed either way; they install nothing.
+  The start counter itself always runs on Windows (`cache/start-count`, in this copy's folder), as does the watch for the end of the Windows session; with too many failed starts and no `--updates` the shell logs that safe mode is off and starts normally.
+  The Tauri app's plugin fallback for a failed native install is not in this shell.
+
+The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared), but only with `--updates`, because its clean-up deletes a folder (`engine::StartOptions`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
+Without `--updates` that folder is neither read nor deleted.
+Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
+At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
 Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
 Nothing in the shell starts a GitHub action.
@@ -118,8 +127,6 @@ All nineteen are real; three only with `--hotkeys`, and two only in the installe
   The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
   This must be solved before any stage that lets the user sign in to GitHub or set a repository.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
-- A second launch that arrives while the first copy is still starting is dropped with a log line.
-  The Tauri shell queues such launches until setup is done.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
@@ -135,8 +142,9 @@ All nineteen are real; three only with `--hotkeys`, and two only in the installe
 - While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
   Today's app was not checked for the same.
 - The exe has no icon, version details or manifest of its own yet.
-- An update's setup is never started.
-  If the engine ever hands one over, the shell logs an error and exits with a failure.
+- The start guard, safe mode, the session watch, the launch update check and the setup hand-off are tested with fakes and on Linux only (`scribe-desktop`'s `start` tests, `src/shutdown.rs`, `tests/start_and_exit.rs`); no Windows run has started a real setup from this shell, survived a real Restart Manager close, or run safe mode against a feed.
+  The update test job (`.github/workflows/updater.yml`) runs the Tauri app only; `--features test-updates` builds this shell for such a job.
+- The start is healthy (the counter goes back to zero) once setup is done and the event loop has run once, where today's waits for the main window's page to ask the engine for the update state; a sign-in start with the window hidden counts in both.
 
 ## Showing an error on a page
 
@@ -468,6 +476,7 @@ Two independent code reviews of the seven pages found these faults more than onc
 |---|---|
 | `--data-dir <folder>` | The folder this copy keeps everything in. Required. |
 | `--hotkeys` | Registers the global hotkeys. |
+| `--updates` | The updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, the Updates card's Install, and starting an update's setup at exit; also the pre-rebrand migration, whose clean-up deletes the old folder. Off unless given; turned on at the switch. See "What it leaves out before the switch". |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
