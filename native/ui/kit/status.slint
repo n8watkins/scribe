@@ -19,13 +19,14 @@ export component Badge {
         : root.kind == BadgeKind.error ? Theme.p.danger
         : Theme.p.text-secondary;
     height: 18px;
-    preferred-width: 16px + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
+    // 7 px of padding inside a 1 px border (`Theme.hairline`) each side.
+    preferred-width: 14px + 2 * Theme.hairline + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
     min-width: self.preferred-width;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
 
     Rectangle {
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-radius: root.height / 2;
         border-color: root.kind == BadgeKind.ready ? Theme.green(0.22)
             : root.kind == BadgeKind.recording ? Theme.amber(0.28)
@@ -43,8 +44,8 @@ export component Badge {
             : rgba(100, 116, 139, 0.12);
     }
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 7px + Theme.hairline;
+        padding-right: 7px + Theme.hairline;
         spacing: 3px;
         if root.icon != IconName.none: Icon {
             y: (parent.height - self.height) / 2;
@@ -81,9 +82,12 @@ export component StatusDot {
 // `kbd`: a key cap, 11 px at 800 in the monospace font (the browser's
 // `kbd` style), with a heavier bottom edge. `small` is the settings
 // search's hint (9.5 px at 700, 15 px line, 3 px corners, faint).
+// `failed` is a hotkey that did not register (`.hotkey-row-failed kbd`):
+// a red edge all round and red text.
 export component Kbd {
     in property <string> text;
     in property <bool> small;
+    in property <bool> failed;
     property <length> size: root.small ? 9.5px : Theme.text-kbd;
     property <length> line: root.small ? 15px : root.size * Theme.line-height;
     height: root.line + (root.small ? 0px : 6px) + 2px;
@@ -92,11 +96,11 @@ export component Kbd {
     Rectangle {
         border-radius: root.small ? 3px : 5px;
         border-width: 1px;
-        border-color: Theme.line(0.22);
+        border-color: root.failed ? Theme.red(0.45) : Theme.line(0.22);
         background: Theme.p.surface-kbd;
     }
     // `border-bottom-color: rgba(148, 163, 184, 0.36)`.
-    Rectangle {
+    if !root.failed: Rectangle {
         y: parent.height - 1px;
         x: root.small ? 3px : 5px;
         width: parent.width - 2 * self.x;
@@ -110,7 +114,7 @@ export component Kbd {
         font-family: Theme.mono-family;
         font-size: root.size;
         font-weight: root.small ? 700 : Theme.weight-heavy;
-        color: root.small ? Theme.p.text-faint : Theme.p.text;
+        color: root.failed ? Theme.p.danger : root.small ? Theme.p.text-faint : Theme.p.text;
         vertical-alignment: top;
         accessible-role: none;
     }

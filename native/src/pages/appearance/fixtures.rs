@@ -102,6 +102,17 @@ impl FixtureAppearance {
         }
     }
 
+    /// Another window's save: `settings` stored and announced, as the
+    /// engine stores and announces every save.
+    pub fn save_elsewhere(&self, settings: AppSettings) {
+        let mut stored = lock(&self.settings);
+        *stored = settings;
+        self.announce(&stored);
+    }
+
+    /// Announces `settings`. Called with the settings held, as the real
+    /// engine emits under its settings write lock: the announcements come
+    /// in the order of the saves, so the last one heard is what is stored.
     fn announce(&self, settings: &AppSettings) {
         if let Some(emit) = &self.emit {
             emit(&CoreEvent::SettingsChanged(settings.clone()));
@@ -116,10 +127,25 @@ impl AppearanceEngine for FixtureAppearance {
     }
 
     fn change(&self, change: &Change) -> Result<AppearanceSettings, CommandError> {
-        self.record(format!("set {}", change.describe()))?;
-        let merged = settings_store::merge_patch(&self.stored(), &change.patch())?;
-        *lock(&self.settings) = merged.clone();
-        self.announce(&merged);
+        // As the real engine: the patch is made from the stored settings,
+        // which stay held until the save is announced.
+        let mut settings = lock(&self.settings);
+        let merged = settings_store::merge_patch(&settings, &change.patch(&settings))?;
+        // The journal names a custom color save by all five colors it
+        // stores, as the proofs read it.
+        let call = match change {
+            Change::Custom(..) => {
+                let c = &merged.custom_theme;
+                format!(
+                    "set customTheme={} {} {} {} {}",
+                    c.background, c.surface, c.accent, c.text, c.text_muted
+                )
+            }
+            _ => format!("set {}", change.describe()),
+        };
+        self.record(call)?;
+        *settings = merged.clone();
+        self.announce(&settings);
         Ok(AppearanceSettings::from_settings(&merged))
     }
 
@@ -129,9 +155,7 @@ impl AppearanceEngine for FixtureAppearance {
         settings.window_width = Some(size.0 as i32);
         settings.window_height = Some(size.1 as i32);
         settings.window_size_logical = true;
-        let stored = settings.clone();
-        drop(settings);
-        self.announce(&stored);
+        self.announce(&settings);
         Ok(())
     }
 }

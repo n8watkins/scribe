@@ -215,6 +215,19 @@ export const CONTROLS = {
     set: { neutral: pill("status-dot", ""), success: pill("status-dot success", ""), warning: pill("status-dot warning", "") },
   },
   kbd: { page: "Home", sel: "main kbd", states: ["rest"] },
+  // A hotkey that did not register (`.hotkey-row-failed kbd`), on the
+  // Toggle dictation row ("~ (tilde)").
+  "kbd-failed": {
+    page: "Home",
+    sel: "main .hotkey-row:nth-child(2) kbd",
+    states: ["rest"],
+    set: {
+      rest: async (page, root) => {
+        await root.evaluate((el) => el.closest(".hotkey-row").classList.add("hotkey-row-failed"));
+        return () => root.evaluate((el) => el.closest(".hotkey-row").classList.remove("hotkey-row-failed"));
+      },
+    },
+  },
   "inline-error": {
     page: "Transcribe a file",
     sel: "main .inline-error",

@@ -139,11 +139,14 @@ impl GeneralController {
 
     /// The page opened, or Refresh: the stored settings.
     pub fn start(&self) {
-        self.run(|this| match this.inner.engine.settings() {
-            Ok(settings) => this.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!("General could not read the settings: {}", error.message);
-                this.change(|m| m.error = Some(error_text(&error)));
+        self.run(|this| {
+            let heard = this.model().heard();
+            match this.inner.engine.settings() {
+                Ok(settings) => this.change(|m| m.loaded(settings, heard)),
+                Err(error) => {
+                    log::warn!("General could not read the settings: {}", error.message);
+                    this.change(|m| m.error = Some(error_text(&error)));
+                }
             }
         });
     }
@@ -170,7 +173,14 @@ impl GeneralController {
                 );
             }
             if let Some(inner) = weak.upgrade() {
-                GeneralController { inner }.change(|m| m.saved(flip, answer));
+                let page = GeneralController { inner };
+                let again = page.change(|m| {
+                    m.saved(flip, answer);
+                    m.read_again()
+                });
+                if again {
+                    page.start();
+                }
             }
         }));
     }

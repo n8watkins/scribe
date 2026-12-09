@@ -19,6 +19,12 @@ const NAMES = [
   "eraser", "download",
   // History (Stage 4).
   "archive", "layers", "list-checks", "square-check-big", "settings", "save",
+  // Words (Stage 4).
+  "filter", "type", "scissors", "clipboard-copy", "file-up",
+  // Dictation (Stage 4).
+  "panel-top",
+  // Home (Stage 4).
+  "arrow-up-right",
   // Appearance (Stage 4).
   "maximize-2",
   // Your data (Stage 4).

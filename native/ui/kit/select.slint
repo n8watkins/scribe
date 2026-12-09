@@ -10,13 +10,18 @@ export component DropDown {
     in-out property <int> current;
     in property <bool> enabled <=> press.enabled;
     in property <string> label;
+    // The text's size and weight: a `select` takes its label's font
+    // (`font: inherit`), so one inside a `.control-grid label` is 11 px at
+    // 760 (Microphone).
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
     out property <bool> has-focus: press.has-focus;
     out property <bool> open: popup-shown;
     callback selected(int);
     property <bool> popup-shown;
     property <int> hovered: -1;
     // Chromium's list rows: the text's line box and 2 px above and below.
-    property <length> row-height: Theme.text-body * Theme.line-height + 4px;
+    property <length> row-height: root.font-size * Theme.line-height + 4px;
     min-height: Theme.control-height;
     preferred-height: Theme.control-height;
     // `select` sizes to its longest option, plus its padding.
@@ -53,7 +58,8 @@ export component DropDown {
             for option in root.options: Text {
                 text: option;
                 font-family: Theme.font-family;
-                font-size: Theme.text-body;
+                font-size: root.font-size;
+                font-weight: root.font-weight;
             }
         }
     }
@@ -95,6 +101,8 @@ export component DropDown {
                 y: (parent.height - self.height) / 2;
                 width: parent.width - 8px - Theme.hairline - 27px;
                 text: root.options[root.current];
+                font-size: root.font-size;
+                font-weight: root.font-weight;
                 color: Theme.fade(Theme.p.text, root.keep);
             }
             // The chevron App.css draws with two 5 px gradients: a small
@@ -135,6 +143,8 @@ export component DropDown {
                         y: 2px;
                         width: parent.width - 16px;
                         text: option;
+                        font-size: root.font-size;
+                        font-weight: root.font-weight;
                         color: i == root.hovered ? Theme.p.accent-on : Theme.p.text;
                     }
                     TouchArea {
@@ -150,7 +160,14 @@ export component DropDown {
                 }
             }
         }
+        // The open list takes the keyboard when it opens, as Chromium's
+        // does. It lies over the rows, so it must not take a click: an
+        // unfocused FocusScope swallows the press that would pick a row.
         FocusScope {
+            focus-on-click: false;
+            init => {
+                self.focus();
+            }
             key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.hovered = min(root.hovered + 1, root.options.length - 1);

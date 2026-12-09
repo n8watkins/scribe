@@ -4956,6 +4956,7 @@ name = "scribe-native"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "chrono",
  "cpal",
  "dirs",
@@ -4965,6 +4966,7 @@ dependencies = [
  "log",
  "png",
  "rfd",
+ "rusqlite",
  "scribe-core",
  "scribe-desktop",
  "scribe-native",

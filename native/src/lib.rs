@@ -9,6 +9,7 @@
 pub mod args;
 pub mod data_folder;
 pub mod engine;
+pub mod friendly_error;
 pub mod host;
 pub mod nav;
 pub mod pages;
@@ -20,6 +21,7 @@ pub mod proof;
 pub mod settings_search;
 pub mod shutdown;
 pub mod state;
+pub mod toasts;
 #[cfg(windows)]
 pub mod tray;
 pub mod tray_menu;

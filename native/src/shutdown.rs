@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use scribe_desktop::start::StartRecord;
+
 /// How long the shell waits for the engine to shut down before it carries on
 /// exiting. The shutdown normally takes a few milliseconds: it writes one
 /// file, closes a loopback server and stops the speech engine processes.
@@ -102,11 +104,189 @@ impl EngineShutdown {
     }
 }
 
+/// How the shell's run ended, before the engine was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnd {
+    /// Something asked the shell to exit with this code (a quit, the exit
+    /// timer, a Restart Manager close, an update's exit): an end on purpose.
+    Asked(i32),
+    /// It failed with this code (the engine or the window did not start, a
+    /// panic or an error ended the event loop): this start stays counted
+    /// as one that never got healthy.
+    Failed(i32),
+}
+
+/// What the shell does once the engine has stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterStop {
+    /// Release the single-copy guard and exit with this code.
+    Exit(i32),
+    /// An update's setup did not start: release the guard and start this
+    /// copy again in its place, as the Tauri shell does, so Scribe never
+    /// stays stopped with no setup running.
+    Restart,
+}
+
+/// The exit path's last step, after `EngineShutdown::run`: the Tauri
+/// shell's `RunEvent::Exit` and `hand_off_to_setup`. `pending` is the
+/// update's setup the engine handed over (`Updater::take_pending_install`,
+/// taken before the engine stopped), started with `launch`
+/// (`updates::launch_pending`) only when `updates` (`--updates`) is on;
+/// `start` is this process's start record.
+pub fn after_engine_stopped<P>(
+    end: RunEnd,
+    pending: Option<P>,
+    updates: bool,
+    start: &StartRecord,
+    launch: impl FnOnce(P) -> Result<(), String>,
+) -> AfterStop {
+    let code = match end {
+        RunEnd::Failed(code) => {
+            if pending.is_some() {
+                log::warn!(
+                    "An update's setup was pending when the shell failed; it was not started"
+                );
+            }
+            return AfterStop::Exit(code);
+        }
+        RunEnd::Asked(code) => code,
+    };
+    let Some(pending) = pending else {
+        start.ended_on_purpose();
+        return AfterStop::Exit(code);
+    };
+    if !updates {
+        // The Install button can still hand one over; nothing runs it.
+        log::error!(
+            "An update's setup was pending; updates are off in this copy (start it with --updates), so none was started"
+        );
+        start.ended_on_purpose();
+        return AfterStop::Exit(if code == 0 { 1 } else { code });
+    }
+    match launch(pending) {
+        Ok(()) => {
+            start.handed_to_installer();
+            AfterStop::Exit(0)
+        }
+        Err(error) => {
+            log::error!(
+                "Update install (native): the setup did not start ({error}); starting Scribe again"
+            );
+            start.ended_on_purpose();
+            AfterStop::Restart
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// A start record counting in a temporary folder, after one failed
+    /// start, so a test can see whether this one was taken back (count 1),
+    /// reset (0) or left counted (2).
+    fn counted_start(dir: &std::path::Path) -> StartRecord {
+        let _ = std::fs::remove_file(dir.join(scribe_core::updates::START_COUNT_FILE));
+        StartRecord::new().begin_in(dir);
+        let start = StartRecord::new();
+        assert_eq!(start.begin_in(dir), 1);
+        start
+    }
+
+    fn count(dir: &std::path::Path) -> String {
+        std::fs::read_to_string(dir.join(scribe_core::updates::START_COUNT_FILE))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn a_quit_is_an_end_on_purpose() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = counted_start(dir.path());
+        let after = after_engine_stopped(RunEnd::Asked(0), None::<()>, true, &start, |()| {
+            panic!("nothing to launch")
+        });
+        assert_eq!(after, AfterStop::Exit(0));
+        assert_eq!(count(dir.path()), "1");
+    }
+
+    #[test]
+    fn a_failed_run_stays_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = counted_start(dir.path());
+        let launched = std::cell::Cell::new(false);
+        let after = after_engine_stopped(RunEnd::Failed(101), Some(()), true, &start, |()| {
+            launched.set(true);
+            Ok(())
+        });
+        assert_eq!(after, AfterStop::Exit(101));
+        assert!(!launched.get());
+        assert!(start.counting());
+        assert_eq!(count(dir.path()), "2");
+    }
+
+    #[test]
+    fn an_update_starts_its_setup_only_with_updates_on() {
+        let dir = tempfile::tempdir().unwrap();
+        // Off: never launched, and the exit says it failed.
+        let start = counted_start(dir.path());
+        let after = after_engine_stopped(
+            RunEnd::Asked(scribe_core::updates::UPDATE_EXIT_CODE),
+            Some("setup"),
+            false,
+            &start,
+            |_| panic!("a test copy must never start a setup"),
+        );
+        assert_eq!(
+            after,
+            AfterStop::Exit(scribe_core::updates::UPDATE_EXIT_CODE)
+        );
+        assert_eq!(count(dir.path()), "1");
+        let start = counted_start(dir.path());
+        assert_eq!(
+            after_engine_stopped(RunEnd::Asked(0), Some("setup"), false, &start, |_| {
+                panic!("a test copy must never start a setup")
+            }),
+            AfterStop::Exit(1)
+        );
+
+        // On: launched, the count reset, and the shell exits at once.
+        let start = counted_start(dir.path());
+        let launched = std::cell::RefCell::new(Vec::new());
+        let after = after_engine_stopped(
+            RunEnd::Asked(scribe_core::updates::UPDATE_EXIT_CODE),
+            Some("setup"),
+            true,
+            &start,
+            |setup| {
+                launched.borrow_mut().push(setup);
+                Ok(())
+            },
+        );
+        assert_eq!(after, AfterStop::Exit(0));
+        assert_eq!(*launched.borrow(), ["setup"]);
+        assert_eq!(count(dir.path()), "0");
+    }
+
+    #[test]
+    fn a_setup_that_does_not_start_restarts_scribe() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = counted_start(dir.path());
+        let after = after_engine_stopped(
+            RunEnd::Asked(scribe_core::updates::UPDATE_EXIT_CODE),
+            Some("setup"),
+            true,
+            &start,
+            |_| Err("the setup is gone".into()),
+        );
+        assert_eq!(after, AfterStop::Restart);
+        // Taken back: the restart is a start of its own.
+        assert!(!start.counting());
+        assert_eq!(count(dir.path()), "1");
+    }
 
     #[test]
     fn it_runs_once() {
