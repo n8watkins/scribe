@@ -51,11 +51,8 @@
 // page whose capture fails twice gets <out>/<page>/capture-failed.txt
 // instead of stopping the others; its -Look then fails and says why.
 //
-// With --dictation-page (and not --only-history), also the Dictation page in
-// each state its native look pictures (dictation_page-scenes.mjs):
-// <out>/dictation_page/. A failure there is reported and written to
-// <out>/dictation_page/capture-failed.txt, and the other captures go on; that
-// page's look fails on the file.
+// With --dictation-page, also the Dictation page in each state its native
+// look pictures (dictation_page-scenes.mjs): <out>/dictation_page/.
 //
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
@@ -87,7 +84,7 @@ const APPEARANCE = args.includes("--appearance");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
-const DICTATION_PAGE = args.includes("--dictation-page") && !ONLY_HISTORY;
+const DICTATION_PAGE = args.includes("--dictation-page");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -340,39 +337,17 @@ async function captureYourData(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 
-// The Dictation page in its pictured states (dictation_page-scenes.mjs).
-if (DICTATION_PAGE) {
-  const dir = path.join(OUT, "dictation_page");
-  mkdirSync(dir, { recursive: true });
-  try {
-    await captureDictationPageNow();
-  } catch (error) {
-    console.error(`today's Dictation page could not be captured: ${error.stack ?? error}`);
-    writeFileSync(path.join(dir, "capture-failed.txt"), String(error.stack ?? error));
-  }
-}
-
-async function captureDictationPageNow() {
-  await captureDictationPage({
+// With --dictation-page (described at the top). Not passed at 125 percent
+// (today-baseline.ps1), whose look the page skips.
+await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
+  captureDictationPage({
     page,
-    out: OUT,
+    dir,
     width: WIDTH,
     height: HEIGHT,
     scale: SCALE,
-    load: async (theme) => {
-      if (script) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-      const scenario = { theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true };
-      const source = `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}`;
-      script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
-      await reload();
-      await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
-    },
-    check: async () => {
-      const drawn = await page.evaluate(() => [window.devicePixelRatio, window.innerWidth, window.innerHeight]);
-      if (Math.abs(drawn[0] - SCALE) > 0.001 || drawn[1] !== WIDTH || drawn[2] !== HEIGHT) {
-        throw new Error(`The page is ${drawn[1]} x ${drawn[2]} at ${drawn[0] * 100}%, not ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
-      }
-    },
-  });
-}
+    load: (theme) => reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true }),
+    check: checkDrawn,
+  }),
+);
 await browser.close().catch(() => {});

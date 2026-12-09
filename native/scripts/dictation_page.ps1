@@ -323,20 +323,13 @@ function Scene-Shown($h, [string]$scene) {
 function Run-Look {
   $fac = [double]$Scale
   $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "dictation_page"
   # Today's app pictures this page at 100 and 150 percent only (the brief's
-  # two scales; its 125 percent run is History's, `--only-history`). At 125
-  # nothing is compared and no check is reported; at 100 and 150 a missing
-  # capture, or its capture-failed.txt, fails the checks below.
-  if ($pct -eq 125 -and -not (Test-Path $todayDir)) {
-    Note "today's app is not pictured at 125%: the Dictation page is compared at 100 and 150 percent only"
-    return
-  }
-  $failedFile = Join-Path $todayDir "capture-failed.txt"
-  $captureFailed = if (Test-Path $failedFile) { (Get-Content -Raw $failedFile).Trim() } else { "" }
-  if ($captureFailed) { Note "today's capture of the page failed: $captureFailed" }
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
+  # two scales; its 125 percent run is History's, `--only-history`).
+  # Today-Pictures notes 125 and returns nothing; at 100 and 150 a missing
+  # capture or its capture-failed.txt fails both look checks, and says why.
+  $todayDir = Today-Pictures "dictation_page" $pct @("dictation_page-look-$pct", "The Dictation page beside today's, at $pct%") @("dictation_page-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%")
+  if (-not $todayDir) { return }
+  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
   Start-Shell "look" $Scale
   $h = Wait-Window; Start-Sleep -Seconds 4
   Request "size $Width $Height"
@@ -414,7 +407,7 @@ function Run-Look {
   $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstBox = $worstAt; unmeasured = $unmeasured; leftOut = $leftOut; unshown = $unshown; scenes = $boxes }
   $missing = @($pairs | Where-Object { $_.missing })
   $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict (-not $captureFailed -and $unshown.Count -eq 0 -and $missing.Count -eq 0 -and $pairs.Count -eq 8)) "$(if ($captureFailed) { "today's capture failed: $captureFailed; " })$(if ($unshown.Count) { "scenes that did not show: $($unshown -join ', '); " })all 8 pairs pictured; the shares below are for the eye and not judged, since hinted Segoe UI in WebView2 and Slint's unhinted text differ at every glyph edge (the boxes are the measured check): share of pixels more than 24 of 255 apart in a channel, per region: $said"
+  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($unshown.Count -eq 0 -and $missing.Count -eq 0 -and $pairs.Count -eq 8)) "$(if ($unshown.Count) { "scenes that did not show: $($unshown -join ', '); " })all 8 pairs pictured; the shares below are for the eye and not judged, since hinted Segoe UI in WebView2 and Slint's unhinted text differ at every glyph edge (the boxes are the measured check): share of pixels more than 24 of 255 apart in a channel, per region: $said"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
   $compared = (@($boxes.Keys) | ForEach-Object { $boxes[$_].Count } | Measure-Object -Sum).Sum
   Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $compared -eq $BOX_COUNT -and $leftOut.Count -eq 2 -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') }); left out: $(if ($leftOut.Count) { $leftOut -join ', ' } else { 'none' })"

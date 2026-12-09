@@ -10,11 +10,12 @@
 //   copy       "Copy only" chosen after dictation (the Insert method row goes);
 //   pill-off   "Show floating pill" switched off (the note under Pill style).
 //
-// Writes <out>/dictation_page/<scene>-<theme>.png and geometry.json: per
+// Writes <dir>/<scene>-<theme>.png and geometry.json (<dir> is
+// <out>/dictation_page): per
 // scene (Midnight), where the page's cards, rows and controls are, in CSS
 // pixels, under the names the native side writes (`"<label> (<role>)"`, as
 // a screen reader names them; tests/dictation_page_pictures.rs).
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const SCENES = ["default", "type", "copy", "pill-off"];
@@ -68,10 +69,9 @@ export function geometry(page) {
 // Captures every scene in Midnight and Daylight. `load(theme)` loads the
 // window with the fixture's scenario in that theme (frame-capture.mjs's
 // reload); `check` throws when the page is not drawn at the size and scale
-// asked for.
-export async function capture({ page, load, check, out, width, height, scale }) {
-  const dir = path.join(out, "dictation_page");
-  mkdirSync(dir, { recursive: true });
+// asked for. `dir` is the page's own folder, made and emptied by
+// frame-capture.mjs's `capturePage`.
+export async function capture({ page, load, check, dir, width, height, scale }) {
   const boxes = {};
   for (const theme of ["midnight", "daylight"]) {
     for (const scene of SCENES) {
