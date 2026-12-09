@@ -701,7 +701,28 @@ function Run-Look {
           $nativeBoxes[$entry[0]] = $ng.($entry[1])
           $todayBoxes[$entry[0]] = & ($entry[2]) $g
         }
-        $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height
+        # At 150% Chromium's rows are 0.36 CSS px (0.54 device px) taller each
+        # than Slint's (0.00 at 100% and 125%), so the rows below the first
+        # drift apart by up to 2.7 device px in their top and bottom edges.
+        # There only their left and right edges are compared, and what the
+        # drift is made of is checked directly below: every row's own
+        # height within a device pixel of today's.
+        $edgesFor = @{}
+        $driftExcused = @()
+        if ($pct -eq 150) {
+          for ($i = 1; $i -lt $HK_ROWS.Count; $i++) {
+            $rowName = $HK_ROWS[$i][0]
+            foreach ($key in @("row $rowName", "shortcut $rowName", "choice $rowName")) { $edgesFor[$key] = @(0, 2); $driftExcused += $key }
+          }
+        }
+        $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height $edgesFor
+        $report.look["boxesDriftExcused$pct"] = $driftExcused
+        $heights = [ordered]@{}
+        foreach ($row in $HK_ROWS) {
+          $nbx = ProofKit-Box $nativeBoxes["row $($row[0])"]; $tbx = ProofKit-Box $todayBoxes["row $($row[0])"]
+          if ($nbx -is [double[]] -and $tbx -is [double[]]) { $heights[$row[0]] = [math]::Round(($nbx[3] - $tbx[3]) * $fac, 2) } else { $heights[$row[0]] = $null }
+        }
+        $report.look["rowHeights$pct"] = $heights
       }
     }
     $nb.Dispose()
@@ -718,6 +739,13 @@ function Run-Look {
     "each picture was taken once the window had settled" = @([bool]($unsettled.Count -eq 0), $(if ($unsettled.Count) { 'not settled: ' + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ') } else { 'all settled' }))
   }) "share of pixels more than 24 of 255 apart in a channel, per region (report-only, no pass line: Chromium's and Slint's text antialiasing differ on every glyph): $said" "L"
   Box-Check $boxesCheck[0] $boxesCheck[1] $report.look["boxes$pct"] $HK_BOX_COUNT
+  $rh = $report.look["rowHeights$pct"]
+  $rhFacts = [ordered]@{}
+  if ($rh) {
+    foreach ($k in $rh.Keys) { $rhFacts["row '$k' is $($rh[$k]) device px taller than today's, at most 1.05"] = [bool]($null -ne $rh[$k] -and [math]::Abs([double]$rh[$k]) -le 1.05) }
+  } else { $rhFacts["row heights were measured"] = $false }
+  $excusedKeys = @($report.look["boxesDriftExcused$pct"])
+  Check-All "hotkeys-row-heights-$pct" "Every row's own height within one device pixel of today's, at $pct%" $rhFacts "top and bottom edges not compared at $pct% (only left and right), because the rows' heights add up: $(if ($excusedKeys.Count) { $excusedKeys -join ', ' } else { 'none excused at this scale' })" "L"
   Note "boxes of today's page not compared at $pct%: $($HK_LEFT_OUT -join '; ')"
   Stop-Shell
 }
