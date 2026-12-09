@@ -6,6 +6,7 @@
 //! The window (`window.rs`) builds a page's controller when the page opens
 //! and drops it when the page or the window closes.
 
+pub mod appearance;
 pub mod general;
 pub mod history;
 
@@ -17,6 +18,7 @@ pub fn kind(page: Page) -> PageKind {
     match page {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
+        Page::Appearance => PageKind::Appearance,
         _ => PageKind::None,
     }
 }

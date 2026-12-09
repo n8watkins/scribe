@@ -3,6 +3,11 @@
 // the color that opens a palette, and its hex code to type. The shell
 // checks what is typed and says so with `invalid` (Slint cannot parse
 // hex).
+//
+// `boxed` is today's color input itself: the field-shaped box (as wide as
+// it is given, 28 px tall, `padding: 0 8px`) with the color inside, as
+// Chromium draws it, and the hex code to type in the palette under the
+// swatches, so the field takes today's room on the page (Appearance).
 import { Theme } from "theme.slint";
 import { Label, FieldRing } from "base.slint";
 import { Pressable } from "buttons.slint";
@@ -14,32 +19,54 @@ export component ColorField {
     in property <bool> invalid;
     in property <bool> enabled: true;
     in property <string> label;
+    in property <bool> boxed;
     // The palette: today's pill and theme colors.
     in property <[color]> swatches: [
         #fbbf24, #fb923c, #fb7185, #f472b6, #a78bfa, #818cf8,
         #38bdf8, #22d3ee, #2dd4bf, #34d399, #a3e635, #f8fafc,
         #94a3b8, #475569, #1e293b, #0f1e38, #0b0e14, #000000,
     ];
+    // What a screen reader calls each swatch: its code.
+    in property <[string]> swatch-names: [
+        "#fbbf24", "#fb923c", "#fb7185", "#f472b6", "#a78bfa", "#818cf8",
+        "#38bdf8", "#22d3ee", "#2dd4bf", "#34d399", "#a3e635", "#f8fafc",
+        "#94a3b8", "#475569", "#1e293b", "#0f1e38", "#0b0e14", "#000000",
+    ];
     callback edited(string);
     callback picked(color);
+    // The palette opened, or closed from inside it (a swatch, Enter,
+    // Escape).
+    callback opened;
+    callback closed;
     out property <bool> open: shown;
     property <bool> shown;
     height: Theme.control-height;
-    preferred-width: 132px;
+    preferred-width: root.boxed ? 96px : 132px;
     accessible-role: groupbox;
     accessible-label: root.label;
 
     public function show-palette() {
         if root.enabled {
             root.shown = true;
+            root.opened();
             popup.show();
         }
     }
 
-    // The swatch button: the color in a 28 px field-shaped frame.
+    // The palette closed from inside it (`boxed`): the swatch takes the
+    // focus back.
+    function close-palette() {
+        root.shown = false;
+        press.focus-now();
+        popup.close();
+        root.closed();
+    }
+
+    // The swatch button: the color in a field-shaped frame, 28 px square,
+    // or (`boxed`) the whole field.
     swatch := Rectangle {
         x: 0;
-        width: 28px;
+        width: root.boxed ? root.width : 28px;
         accessible-role: button;
         accessible-label: root.label + ": choose a color";
         accessible-action-default => { root.show-palette(); }
@@ -58,11 +85,22 @@ export component ColorField {
                 shown: press.has-focus;
             }
             Rectangle {
-                border-width: 1px;
+                border-width: root.boxed ? Theme.hairline : 1px;
                 border-radius: Theme.radius-control;
                 border-color: press.has-focus ? Theme.p.accent : Theme.p.border;
                 background: Theme.p.bg-elevated;
-                Rectangle {
+                // Chromium's swatch: inside the border, the 8 px padding and
+                // its wrapper's 4 x 2 px, with a 1 px gray border.
+                if root.boxed: Rectangle {
+                    x: Theme.hairline + 10px;
+                    y: Theme.hairline + 4px;
+                    width: parent.width - 2 * (Theme.hairline + 10px);
+                    height: parent.height - 2 * (Theme.hairline + 4px);
+                    border-width: Theme.hairline;
+                    border-color: #777777;
+                    background: root.value;
+                }
+                if !root.boxed: Rectangle {
                     x: 5px;
                     y: 5px;
                     width: parent.width - 10px;
@@ -75,7 +113,7 @@ export component ColorField {
             }
         }
     }
-    field := TextField {
+    if !root.boxed: TextField {
         x: 34px;
         width: root.width - 34px;
         text <=> root.hex;
@@ -86,9 +124,9 @@ export component ColorField {
         }
     }
     // An invalid code: the field's border in the danger color.
-    if root.invalid: Rectangle {
-        x: field.x;
-        width: field.width;
+    if root.invalid && !root.boxed: Rectangle {
+        x: 34px;
+        width: root.width - 34px;
         border-width: 1px;
         border-radius: Theme.radius-control;
         border-color: Theme.p.danger;
@@ -98,7 +136,7 @@ export component ColorField {
         x: 0;
         y: root.height + 4px;
         width: 6 * 22px + 5 * 6px + 20px;
-        height: 3 * 22px + 2 * 6px + 20px;
+        height: 3 * 22px + 2 * 6px + 20px + (root.boxed ? Theme.control-height + 8px : 0px);
         close-policy: close-on-click-outside;
         Rectangle {
             border-radius: 7px;
@@ -109,6 +147,8 @@ export component ColorField {
             drop-shadow-blur: 28px;
             drop-shadow-color: rgba(0, 0, 0, 0.35);
         }
+        // Each swatch a button: a Tab stop, Enter or Space picks it,
+        // Escape closes the palette; named by its code.
         for c[i] in root.swatches: Rectangle {
             x: 10px + Math.mod(i, 6) * 28px;
             y: 10px + floor(i / 6) * 28px;
@@ -119,22 +159,81 @@ export component ColorField {
             border-color: c == root.value ? Theme.p.text : Theme.line(0.28);
             background: c;
             accessible-role: button;
-            accessible-label: "Color " + i;
-            touch := TouchArea {
+            accessible-label: i < root.swatch-names.length ? root.swatch-names[i] : "Color " + (i + 1);
+            accessible-action-default => { pick.clicked(); }
+            pick := Pressable {
+                width: 100%;
+                height: 100%;
                 clicked => {
                     root.picked(c);
-                    root.shown = false;
-                    popup.close();
+                    if root.boxed {
+                        root.close-palette();
+                    } else {
+                        root.shown = false;
+                        popup.close();
+                        root.closed();
+                    }
+                }
+                key(event) => {
+                    if event.text == Key.Escape {
+                        root.close-palette();
+                        return accept;
+                    }
+                    return reject;
+                }
+                if pick.hovered || pick.focus-visible: Rectangle {
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
+                    border-radius: 7px;
+                    border-width: pick.focus-visible ? 2px : 1px;
+                    border-color: Theme.p.accent;
                 }
             }
-            if touch.has-hover: Rectangle {
-                x: -2px;
-                y: -2px;
-                width: parent.width + 4px;
-                height: parent.height + 4px;
-                border-radius: 7px;
+        }
+        // `boxed`: the hex code under the swatches, focused when the palette
+        // opens; Enter or Escape closes it.
+        if root.boxed: FocusScope {
+            x: 10px;
+            y: 10px + 3 * 22px + 2 * 6px + 8px;
+            width: parent.width - 20px;
+            height: Theme.control-height;
+            // Focused just after the palette opened: a focus asked for while
+            // the pop-up is being made is lost.
+            focus-timer := Timer {
+                interval: 1ms;
+                triggered => {
+                    self.running = false;
+                    code.focus();
+                    // Typing replaces the code, as in a picker's hex box.
+                    code.select-all();
+                }
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close-palette();
+                    return accept;
+                }
+                return reject;
+            }
+            code := TextField {
+                width: 100%;
+                height: 100%;
+                text <=> root.hex;
+                label: root.label;
+                enabled: root.enabled;
+                edited(t) => {
+                    root.edited(t);
+                }
+                accepted => {
+                    root.close-palette();
+                }
+            }
+            if root.invalid: Rectangle {
                 border-width: 1px;
-                border-color: Theme.p.accent;
+                border-radius: Theme.radius-control;
+                border-color: Theme.p.danger;
             }
         }
     }
