@@ -35,6 +35,17 @@
 //   <out>/history/geometry.json         where the page's parts are, in CSS
 //                                       pixels, and the rows' text styles.
 //
+// With --home, also the Home page in Midnight and Daylight, fed the answers
+// the native page's fixture engine gives, in each scene its golden pictures
+// show (home-scenes.mjs):
+//
+//   <out>/home/<scene>-<theme>.png    default, no-model, fallback, warnings,
+//                                     dictating, empty;
+//   <out>/home/geometry.json          per scene, where the page's parts are
+//                                     in CSS pixels (`boxes`) and how many
+//                                     the look compares (`expected`), both
+//                                     from home-scenes.mjs's BOXES;
+//
 // With --words (the native Words page's fixtures, from
 // `scribe-words-fixtures`), also the Words page in Midnight and Daylight, in
 // each scene the native look pictures (native/scripts/words.ps1 -Look), at
@@ -86,8 +97,8 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--your-data] [--dictation-page] [--hotkeys] [--words <file>]
-//          [--microphone] [--developer]
+//          [--your-data] [--transcribe] [--dictation-page] [--hotkeys]
+//          [--words <file>] [--microphone] [--developer] [--home]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -102,7 +113,9 @@ import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stag
 import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
+import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
+import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
 import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
@@ -126,8 +139,12 @@ const GENERAL = args.includes("--general");
 const APPEARANCE = args.includes("--appearance");
 // The Hotkeys page's scenes (hotkeys-scenes.mjs).
 const HOTKEYS = args.includes("--hotkeys");
+// The Home page's scenes (native/tests/home_pictures.rs).
+const HOME = args.includes("--home");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
+// The Transcribe a file page's scenes (native/scripts/transcribe.ps1 -Look).
+const TRANSCRIBE = args.includes("--transcribe");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
 const DICTATION_PAGE = args.includes("--dictation-page");
 // The Microphone page's scenes (native/scripts/microphone.ps1 -Look).
@@ -422,6 +439,24 @@ async function captureAppearance(dir) {
 // (today-baseline.ps1), whose look the page skips.
 await capturePage("your_data", YOUR_DATA, captureYourData);
 
+// With --home (described at the top).
+await capturePage("home", HOME, captureHome);
+
+async function captureHome(dir) {
+  const homeGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const [scene, extra] of Object.entries(HOME_SCENES)) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...extra });
+      await stageHome(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") homeGeometry[scene] = await homeGeometryOf(page, scene);
+      console.log(`today's Home, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(homeGeometry, null, 2));
+}
+
 async function captureYourData(dir) {
   const yourDataGeometry = {};
   for (const theme of ["midnight", "daylight"]) {
@@ -437,6 +472,29 @@ async function captureYourData(dir) {
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(yourDataGeometry, null, 2));
 }
 
+// With --transcribe, the Transcribe a file page in each scene of
+// transcribe-scenes.mjs, in Midnight and Daylight:
+//
+//   <out>/transcribe/<scene>-<theme>.png   default, busy, done, saved, error;
+//   <out>/transcribe/geometry.json         where the page's parts are, in CSS
+//                                          pixels, by scene.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
+await capturePage("transcribe", TRANSCRIBE, captureTranscribe);
+
+async function captureTranscribe(dir) {
+  const transcribeGeometry = {};
+  for (const { scene, themes } of TRANSCRIBE_SCENES) {
+    for (const theme of themes) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...transcribeScenario(scene) });
+      await stageTranscribe(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") transcribeGeometry[scene] = await transcribeGeometryOf(page);
+      console.log(`today's Transcribe a file, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(transcribeGeometry, null, 2));
+}
 // With --microphone (described at the top). Also passed at 125 percent
 // beside --only-history (today-baseline.ps1), so the page's look compares
 // its boxes at 125 percent too.

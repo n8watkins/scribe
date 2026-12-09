@@ -108,6 +108,7 @@
     dataDir: null,
     windowWidth: null,
     windowHeight: null,
+    ...(S.homeSettings || {}),
   };
 
   const texts = [
@@ -238,7 +239,10 @@
       return Object.assign(settings, a.patch);
     },
     stop_dictation: () => null,
-    get_last_transcript: () => transcripts.find((t) => !t.isNote) || null,
+    // Home's pictures fix its date (`homeLastAt`) to the native fixture's.
+    get_last_transcript: () => ((t) => (t && S.homeLastAt ? { ...t, createdAt: S.homeLastAt } : t))(transcripts.find((t) => !t.isNote) || null),
+    // Home's scenes: the replacements file and settings the scene changes.
+    ...(S.homeReplacements ? { get_replacements: () => S.homeReplacements } : {}),
     list_recent_transcripts: (a) => transcripts.slice(0, (a && a.limit) || 8),
     search_transcripts: (a) => {
       if (fixtureHistory) {
@@ -317,6 +321,15 @@
         ? { rid: 1, currentVersion: "0.8.0", version: "0.9.0", date: iso(600), body: "Security fixes and faster model loading.", rawJson: {} }
         : null,
     "plugin:notification|is_permission_granted": () => true,
+    // Transcribe a file (transcribe-scenes.mjs): `transcribe` is "done" (the
+    // text and time given), "busy" (never answers) or "error" (the error
+    // given, thrown as the backend rejects).
+    transcribe_file: () => {
+      if (S.transcribe === "busy") return new Promise(() => {});
+      if (S.transcribe === "error") throw S.transcribeError;
+      return { text: S.transcribeText || "", durationMs: null, latencyMs: S.transcribeLatencyMs || 0 };
+    },
+    save_text_file: (a) => `${String(a.path || "").trim()}.txt`,
   };
 
   const listeners = new Map();
