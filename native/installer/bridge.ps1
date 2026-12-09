@@ -168,7 +168,12 @@ function Check-Answers([string] $exe, [bool] $minimized) {
   $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
   $line = ([regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*')) | Select-Object -Last 1
   Check "its log in $log says it runs in $roamingData" ($line -and $line.Value -like "*data folder $roamingData*") "('$line')"
-  $panics = @($text -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
+  # The log file is shared with the Tauri app the setup replaced: only what
+  # follows the native exe's start line (the one found above) is its own.
+  $at = if ($line) { $line.Index } else { 0 }
+  $oldPanics = @($text.Substring(0, $at) -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
+  if ($oldPanics.Count) { Note "before the native exe started, the log has: $($oldPanics -join ' | ')" }
+  $panics = @($text.Substring($at) -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
   Check "its log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
   # Kept for the uploaded results: Clean-All empties the data folders.
   if (Test-Path $log) {
