@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import sharedCases from "../../../crates/scribe-core/src/prompt_budget_cases.json";
 import {
   estimateTokens,
   HINT_CHAR_LIMIT,
   hintAsSentence,
+  hintTerms,
   PROMPT_TOKEN_LIMIT,
   trimHintToChars,
 } from "./promptBudget";
@@ -58,6 +60,34 @@ describe("character limit", () => {
       "My notes mention Tauri, Claude and worktree.",
     );
     expect(hintAsSentence("  ")).toBe("");
+  });
+});
+
+// The cases the engine's tests read too (crates/scribe-core/src/
+// prompt_budget_cases.json): the native Words page uses the engine's copy of
+// these helpers, so both must answer alike.
+describe("the cases shared with the engine", () => {
+  const cases = sharedCases as {
+    limit: number;
+    terms: { text: string; terms: string[] }[];
+    sentence: { text: string; sentence: string }[];
+    trim: { text: string; limit: number; kept: string }[];
+  };
+
+  it("has the same limit", () => {
+    expect(cases.limit).toBe(HINT_CHAR_LIMIT);
+  });
+
+  it.each(cases.terms)("splits $text into terms", ({ text, terms }) => {
+    expect(hintTerms(text)).toEqual(terms);
+  });
+
+  it.each(cases.sentence)("writes $text as a sentence", ({ text, sentence }) => {
+    expect(hintAsSentence(text)).toBe(sentence);
+  });
+
+  it.each(cases.trim)("keeps what fits of $text", ({ text, limit, kept }) => {
+    expect(trimHintToChars(text, limit)).toBe(kept);
   });
 });
 

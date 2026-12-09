@@ -42,6 +42,21 @@ thread_local! {
     /// Set while the pill's window is being made, for the backend's window
     /// attributes hook (`window::select_backend`).
     static CREATING: Cell<bool> = const { Cell::new(false) };
+    /// Off Windows (the headless tests) there is no mouse: the test says
+    /// where the pointer is.
+    #[cfg(not(windows))]
+    static POINTER: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Off Windows the headless window keeps no position: this is where the
+    /// pill was last put.
+    #[cfg(not(windows))]
+    static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+}
+
+/// The seam of the headless tests: says where the next press or move the
+/// pill handles took place (physical screen pixels).
+#[cfg(not(windows))]
+pub fn set_pointer(at: (i32, i32)) {
+    POINTER.with(|p| p.set(at));
 }
 
 /// Whether the window being made now is the pill's.
@@ -160,7 +175,9 @@ fn matters(event: &CoreEvent) -> bool {
 
 /// A press on the pill, which becomes a drag once it moves far enough.
 struct Press {
-    cursor: (i32, i32),
+    /// Where the button went down, not where the cursor was when the press
+    /// was handled.
+    anchor: (i32, i32),
     origin: (i32, i32),
     dragging: bool,
 }
@@ -230,6 +247,12 @@ impl Controller {
     /// What the pill shows now (for tests).
     pub fn view(&mut self) -> PillView {
         self.model.view()
+    }
+
+    /// Where the pill's top left corner is, in physical screen pixels.
+    pub fn position(&self) -> (i32, i32) {
+        let bounds = self.bounds();
+        (bounds.x, bounds.y)
     }
 
     /// Whether the window is on screen.
@@ -472,19 +495,19 @@ impl Controller {
     fn on_press(&mut self) {
         let origin = self.bounds();
         self.press = Some(Press {
-            cursor: self.cursor(),
+            anchor: self.pointer(),
             origin: (origin.x, origin.y),
             dragging: false,
         });
     }
 
     fn on_move(&mut self) {
-        let cursor = self.cursor();
+        let pointer = self.pointer();
         let scale = self.scale();
         let Some(press) = self.press.as_mut() else {
             return;
         };
-        let (dx, dy) = (cursor.0 - press.cursor.0, cursor.1 - press.cursor.1);
+        let (dx, dy) = (pointer.0 - press.anchor.0, pointer.1 - press.anchor.1);
         if !press.dragging {
             // React compares CSS (logical) pixels.
             let (lx, ly) = (dx as f32 / scale, dy as f32 / scale);
@@ -706,7 +729,13 @@ impl Controller {
                 h: 0,
             };
         };
+        #[cfg(windows)]
         let position = ui.window().position();
+        #[cfg(not(windows))]
+        let position = {
+            let (x, y) = PLACED.with(Cell::get);
+            slint::PhysicalPosition::new(x, y)
+        };
         let size = ui.window().size();
         Rect {
             x: position.x,
@@ -722,6 +751,8 @@ impl Controller {
             crate::win::set_bounds(hwnd, r);
             return;
         }
+        #[cfg(not(windows))]
+        PLACED.with(|placed| placed.set((r.x, r.y)));
         if let Some(ui) = &self.ui {
             let window = ui.window();
             window.set_size(slint::PhysicalSize::new(
@@ -738,19 +769,22 @@ impl Controller {
             crate::win::move_to(hwnd, x, y);
             return;
         }
+        #[cfg(not(windows))]
+        PLACED.with(|placed| placed.set((x, y)));
         if let Some(ui) = &self.ui {
             ui.window().set_position(slint::PhysicalPosition::new(x, y));
         }
     }
 
-    fn cursor(&self) -> (i32, i32) {
+    /// Where the press or move being handled took place.
+    fn pointer(&self) -> (i32, i32) {
         #[cfg(windows)]
         {
-            crate::win::cursor()
+            crate::win::message_pos()
         }
         #[cfg(not(windows))]
         {
-            (0, 0)
+            POINTER.with(Cell::get)
         }
     }
 

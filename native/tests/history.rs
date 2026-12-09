@@ -39,9 +39,9 @@ fn pump(main: &MainWindow) {
     }
 }
 
-/// The same after the search's debounce.
+/// The same after the search's debounce: the page's `wait_idle` waits for
+/// the debounce and the search it queues, not for a guess at their time.
 fn pump_search(main: &MainWindow) {
-    std::thread::sleep(Duration::from_millis(260));
     pump(main);
 }
 

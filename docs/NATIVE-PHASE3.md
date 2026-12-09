@@ -786,7 +786,7 @@ The figures after the proofs are higher than the first opening's because the win
 
 - The real engine's update state in the window on a runner: the proofs use the fixture engine; `CoreUpdates` is the same code Stage 5 tested through a fake.
 - The button's accessible description through UI Automation: the proof read an empty `HelpText`, so Slint may not pass the description on; Narrator by ear was not tried.
-- Today's in-app toast for a new version has no native counterpart (the native window has no toasts yet).
+- Today's in-app toast for a new version: the native window's notices (`native/src/toasts.rs`, 2026-12-08) show it once per announced version; no Windows proof covers them yet.
 - Anything on the owner's PC.
 
 ## Rich release notes (2026-12-08)

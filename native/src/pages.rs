@@ -7,8 +7,15 @@
 //! and drops it when the page or the window closes.
 
 pub mod appearance;
+pub mod developer;
+pub mod dictation_page;
 pub mod general;
 pub mod history;
+pub mod hotkeys;
+pub mod microphone;
+pub mod settings_sync;
+pub mod transcribe;
+pub mod words;
 pub mod your_data;
 
 use crate::nav::Page;
@@ -19,8 +26,14 @@ pub fn kind(page: Page) -> PageKind {
     match page {
         Page::History => PageKind::History,
         Page::General => PageKind::General,
+        Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
+        Page::TranscribeFile => PageKind::Transcribe,
+        Page::Hotkeys => PageKind::Hotkeys,
+        Page::Dictation => PageKind::Dictation,
         Page::YourData => PageKind::YourData,
+        Page::Microphone => PageKind::Microphone,
+        Page::Developer => PageKind::Developer,
         _ => PageKind::None,
     }
 }

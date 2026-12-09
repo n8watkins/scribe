@@ -134,6 +134,14 @@ pub trait Host: Send + Sync + 'static {
     /// Whether this app holds `shortcut`.
     fn is_shortcut_registered(&self, shortcut: HotKey) -> bool;
 
+    /// Whether this copy of the app takes global hotkeys at all. A copy that
+    /// does not (the native shell started without `--hotkeys`) refuses every
+    /// shortcut, and the engine then starts no key watcher either, so no
+    /// key is read or grabbed system-wide. True unless a host says otherwise.
+    fn hotkeys_enabled(&self) -> bool {
+        true
+    }
+
     /// Whether the system starts this app at sign-in: the startup entry
     /// exists (on Windows, the `Run` value named after
     /// [`Flavor::product_name`], starting this exe).
@@ -235,6 +243,7 @@ pub struct RecordingHost {
     shortcuts: Mutex<HashSet<HotKey>>,
     launch_at_login: Mutex<bool>,
     failing: Mutex<HashSet<Failing>>,
+    hotkeys_off: std::sync::atomic::AtomicBool,
 }
 
 /// Locks `mutex`, carrying on through a poisoned lock (a test that panicked
@@ -257,7 +266,15 @@ impl RecordingHost {
             shortcuts: Mutex::new(HashSet::new()),
             launch_at_login: Mutex::new(false),
             failing: Mutex::new(HashSet::new()),
+            hotkeys_off: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// From now on the host says it takes no global hotkeys
+    /// ([`Host::hotkeys_enabled`]), as a native copy without `--hotkeys`.
+    pub fn turn_hotkeys_off(&self) {
+        self.hotkeys_off
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same host, answering `version` as the app's version.
@@ -385,6 +402,9 @@ impl Host for RecordingHost {
     fn register_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
         self.record(HostCall::RegisterShortcut(shortcut));
         self.check(Failing::RegisterShortcut)?;
+        if !self.hotkeys_enabled() {
+            return Err("Global hotkeys are off in this copy.".to_string());
+        }
         if lock(&self.shortcuts).insert(shortcut) {
             Ok(())
         } else {
@@ -401,6 +421,10 @@ impl Host for RecordingHost {
 
     fn is_shortcut_registered(&self, shortcut: HotKey) -> bool {
         lock(&self.shortcuts).contains(&shortcut)
+    }
+
+    fn hotkeys_enabled(&self) -> bool {
+        !self.hotkeys_off.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

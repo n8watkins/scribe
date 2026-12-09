@@ -41,6 +41,10 @@ mod socket;
 #[cfg(windows)]
 mod windows;
 
+// Launches that arrive before the shell is ready wait here (both shells).
+mod gate;
+pub use gate::{LaunchGate, MAX_HELD};
+
 /// What a later copy of Scribe was started with, as the first copy receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondLaunch {
