@@ -53,6 +53,9 @@ CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / IDENTIFIER
 DB_PATH = DATA_DIR / "scribe.sqlite3"
 STATUS_PATH = CACHE_DIR / "status.json"
 LOG_DIR = CACHE_DIR / "logs"
+# With --native: the native Windows shell (native/, docs/NATIVE-PHASE3.md,
+# Stage 6) in a data folder of its own, which holds data/, cache/ and logs/.
+NATIVE: Path | None = None
 CLIP_FINISHED_LOG = "E2E test audio: clip finished"
 TEST_AUDIO_ON_LOG = "E2E test audio is on"
 
@@ -843,6 +846,46 @@ def nothing_heard_count() -> int:
 CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
 
 
+def use_native_folder(root: Path) -> None:
+    """Points every path above at the native shell's data folder (its
+    `--data-dir`, native/src/data_folder.rs: data/, cache/ and logs/)."""
+    global NATIVE, DATA_DIR, CACHE_DIR, DB_PATH, STATUS_PATH, LOG_DIR, NOTHING_HEARD_AUDIO, CURRENT_LOG
+    NATIVE = root
+    DATA_DIR = root / "data"
+    CACHE_DIR = root / "cache"
+    DB_PATH = DATA_DIR / "scribe.sqlite3"
+    STATUS_PATH = CACHE_DIR / "status.json"
+    LOG_DIR = root / "logs"
+    NOTHING_HEARD_AUDIO = DATA_DIR / "nothing-heard" / "last.wav"
+    CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
+
+
+# The scenarios a native run leaves out, and why: each is listed as SKIP in
+# the results. The rest run against the native exe as they run against the
+# Tauri app (the pill over a full-screen game with the native expectation,
+# see mouse_on_the_pill_over_a_game).
+NATIVE_SKIPS = {
+    "close_to_tray": "the native window is destroyed on close by design (docs/PARITY.md, close to tray); native/scripts/frame.ps1 proves it",
+    "second_launch_brings_the_window_forward": "it closes the window to the tray, which the native shell destroys by design; frame.ps1 proves a second launch",
+    "launch_at_startup_entry": "the native shell writes the sign-in entry only as the installed copy (native/README.md)",
+    "plugin_sign_in_entry_is_migrated": "the autostart plugin is the Tauri app's",
+    "notify_and_link_commands": "it calls the web view's commands",
+    "open_logs_folder_shows_a_window": "it calls the web view's command",
+    "dashboard_open_keeps_the_game_in_front": "it hides the window to the tray, which the native shell destroys by design",
+    "hotkeys_connect": "the default hotkey group reads and rebinds the hotkeys through the web view's commands",
+    "rebind_and_taken_key": "it rebinds through the web view's commands",
+    "keep_loaded_off": "it takes the dashboard's picture through the web view",
+    "parakeet_engine": "it switches engines through the web view's commands",
+    "log_file_in_place": "the log line's format is the Tauri log plugin's",
+    "no_folder_mismatch": "it compares the Tauri app's folders",
+    "installed_copy_sends_as_the_app": "the native shell sends notifications under its own name until the switch (native/README.md)",
+    "update_waits_for_the_dictation": "the native updater acts only with --updates (native/README.md)",
+}
+# Scenarios that fail on the native shell for a fault recorded elsewhere:
+# reported as KNOWN while they fail, and failed once they pass.
+NATIVE_KNOWN: dict[str, str] = {}
+
+
 def log_mark() -> int:
     """Where the current log file (`Scribe Dev.log`) ends now, for log_since.
     Only that file is measured: log_text joins every file in name order, and
@@ -1600,9 +1643,15 @@ class Scribe:
         check_words(result["text"], JFK_WORDS, "The self-test transcript")
         return result
 
+    def own_folder(self) -> list[str]:
+        """The native shell's arguments for its data folder (it refuses to
+        start without one); none for the Tauri app."""
+        return ["--no-dialog", "--data-dir", str(NATIVE)] if NATIVE else []
+
     def launch(self) -> None:
         env = dict(os.environ, SCRIBE_E2E_AUDIO_WAV=str(self.clip_path))
-        self.process = subprocess.Popen([str(self.exe)], env=env)
+        # The native shell registers global hotkeys only when asked.
+        self.process = subprocess.Popen([str(self.exe), *self.own_folder(), *(["--hotkeys"] if NATIVE else [])], env=env)
         pid = self.process.pid
         if self.monitor is not None:
             self.monitor.parent = pid
@@ -1623,7 +1672,7 @@ class Scribe:
         shortcut does: the running copy gets the command line and this one
         exits. Returns its exit code and how long it ran."""
         started = time.monotonic()
-        result = subprocess.run([str(self.exe), *args], timeout=60)
+        result = subprocess.run([str(self.exe), *self.own_folder(), *args], timeout=60)
         return result.returncode, time.monotonic() - started
 
     def stop(self) -> None:
@@ -1811,7 +1860,14 @@ class Run:
     def setup(self) -> None:
         self.make_clips()
         self.use_clip("jfk")
-        self.app.self_test(self.clips["jfk"])
+        if NATIVE:
+            # No self-test mode in the native shell: the speech model comes
+            # from SCRIBE_MODEL_DIR (as the native dictation proof's), and a
+            # first start writes the settings the patch below changes.
+            self.app.launch()
+            self.app.stop()
+        else:
+            self.app.self_test(self.clips["jfk"])
         patch_settings(
             {
                 "hotkeys": {action: chord for action, (chord, _) in HOTKEYS.items()},
@@ -2795,6 +2851,33 @@ class Run:
             active = thread_active_window(self.scribe_thread())
             check(active != pill, "Precondition: the pill was already Scribe's active window, which would hide an activation")
             style = ex_style(pill)
+            if NATIVE:
+                # The native pill is a window that is never activated, so it
+                # keeps its mouse over a full-screen app (docs/PARITY.md): a
+                # click stops the dictation, a drag moves it, and the game
+                # keeps the foreground (in_front_of_a_game).
+                check(
+                    style & WS_EX_NOACTIVATE and not style & WS_EX_TRANSPARENT,
+                    f"The native pill can be activated or lets clicks through (its styles: {ex_style_names(style)})",
+                )
+                check(self.pill_draws_over(pill, GAME_BACKGROUND), "The pill is not drawn over the game")
+                where = self.pill_rect(pill)
+                clicks = game.activation_events().count("mouse down")
+                x, y = self.pill_center(pill)
+                self.mark(f"the runner: {describe}")
+                use_mouse(x, y)
+                self.mark("the runner's mouse is done")
+                check(
+                    game.activation_events().count("mouse down") == clicks,
+                    "The game got the mouse that was meant for the pill",
+                )
+                if use_mouse is click:
+                    wait_until("the click on the pill to stop the dictation", lambda: status() != "Recording", 10)
+                else:
+                    wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
+                    stays("the dictation to keep recording", lambda: status() == "Recording", 1.0)
+                    press("toggleDictation")
+                return
             check(
                 style & WS_EX_TRANSPARENT and style & WS_EX_LAYERED,
                 f"The pill takes clicks over a full-screen app (its styles: {ex_style_names(style)})",
@@ -3725,14 +3808,30 @@ class Run:
 
     def scenario(self, name: str, body, evidence: bool = False) -> bool:
         started = time.monotonic()
+        method = getattr(body, "__name__", "")
+        if NATIVE and method in NATIVE_SKIPS:
+            # Not run, and not counted as passed: the table says SKIP and why.
+            self.results.append((name, None, f"skipped on the native shell: {NATIVE_SKIPS[method]}", 0.0))
+            print(f"SKIP {name}: {NATIVE_SKIPS[method]}", flush=True)
+            return False
+        known = NATIVE_KNOWN.get(method) if NATIVE else None
         try:
             body()
+            if known:
+                detail = f"listed as a known native fault ({known}) but it passed: take it off NATIVE_KNOWN"
+                self.results.append((name, False, detail, time.monotonic() - started))
+                print(f"FAIL {name}: {detail}", flush=True)
+                return False
             self.results.append((name, True, "", time.monotonic() - started))
             print(f"PASS {name} ({time.monotonic() - started:.1f} s)", flush=True)
             return True
         except Exception as error:
             held = self.keys.release_all()
             detail = f"{type(error).__name__}: {error}"
+            if known:
+                self.results.append((name, None, f"known native fault ({known}): {detail}", time.monotonic() - started))
+                print(f"KNOWN {name}: {known}: {detail}", flush=True)
+                return False
             self.results.append((name, False, detail, time.monotonic() - started))
             print(f"FAIL {name}: {detail}", flush=True)
             traceback.print_exc()
@@ -3847,8 +3946,9 @@ class Run:
 
         lines = ["## Windows end-to-end", "", "| Scenario | Result | Time | Details |", "|---|---|---|---|"]
         for name, ok, detail, seconds in self.results:
-            lines.append(f"| {name} | {'PASS' if ok else 'FAIL'} | {seconds:.1f} s | {detail.replace('|', '/')} |")
-        failed = sum(1 for result in self.results if not result[1])
+            said = "PASS" if ok else "FAIL" if ok is False else "KNOWN" if detail.startswith("known") else "SKIP"
+            lines.append(f"| {name} | {said} | {seconds:.1f} s | {detail.replace('|', '/')} |")
+        failed = sum(1 for result in self.results if result[1] is False)
         lines += ["", f"{failed} of {len(self.results)} failed."]
         report = "\n".join(lines)
         print(report)
@@ -3880,7 +3980,14 @@ def main() -> int:
         action="store_true",
         help="run outside GitHub Actions, accepting that this machine's Scribe Dev settings, history and hotkeys are overwritten",
     )
+    parser.add_argument(
+        "--native-data-dir",
+        help="run against the native Windows shell (native/, built with --features e2e-audio) in this data folder "
+        "of its own; the scenarios that need the web view or the Tauri app are listed as skipped",
+    )
     args = parser.parse_args()
+    if args.native_data_dir:
+        use_native_folder(Path(args.native_data_dir))
     if not os.environ.get("GITHUB_ACTIONS") and not args.overwrite_scribe_dev_profile:
         print(
             "Refusing to run: this test uses the real Scribe Dev profile on this machine "

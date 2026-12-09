@@ -882,3 +882,82 @@ An independent review of pull request #228 found six problems, and a review of t
 - The review fixes: the long `code` and bold words and the trap's walk were not looked at on Windows (Segoe UI, Consolas, real keys); the table above was measured again in Inter on Linux.
 - Real keys in a real window (the headless test presses them through Slint's testing backend), Narrator by ear, and a link's description through UI Automation: no Windows job reads a note link through UI Automation (the frame proof's trees list the window's buttons, not the notes'), and Stage 5 found a button's description empty there, so the link's address may not reach a screen reader as its description.
 - The Tauri change (`display: inline`) in the About page's release history: the same `.release-notes` rule applies there; it was checked in the Updates card only.
+
+## Stage 6 results
+
+Pull request #281.
+Every Stage 6 item a runner can check is a check in "Native proofs (Windows)", and every item only a person can check is in the owner's checklist below.
+The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); About, Models and language, Local AI and GitHub backup are one line each when they land.
+
+### What runs on the runner
+
+Two jobs, both on every pull request that changes shared native code and on every change to main:
+
+- "Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)" runs `native/scripts/stage6.ps1` on the release exe with `--frame-proof` (each page on its fixture engine) and uploads `native-proofs-stage6`.
+- "Native proofs, end to end (Windows)" runs the Windows end-to-end test, `app/e2e/windows/run.py`, against the dictation job's exe (built with the test audio input) in a data folder of its own (`--native-data-dir`), and uploads `native-proofs-e2e`.
+
+| Stage 6 item | Check | What it reads |
+| --- | --- | --- |
+| Every page reached by keyboard and by mouse | `K reach-<page>`, `K mouse-<page>` | the page's name after Ctrl+K, Escape, Tab to its sidebar entry and Enter; after a click on the entry |
+| A sane Tab order, every control reached, in view, no keyboard trap | `K tab-<page>` | Tab one key at a time round the whole window back to the stop it started on: every stop named and a control a person can operate, every page stop inside the window when it has the focus, every keyboard-focusable control the page's tree lists among the stops, at least the page's number of stops, and no stop met twice before the start comes back |
+| Shift+Tab walks back the same way | `K back-<page>` | the Shift+Tab round, stop by stop (UI Automation's runtime ids), equal to the Tab round reversed |
+| The focus can be seen | `K ring-<page>` | a picture of each page stop (and the 4 px around it) with the focus and after the focus left: at least 20 pixels change; a stop that moved as the focus left (the page scrolled) is counted apart |
+| Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format) | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener |
+| Every control has a name and a role | `S names-<page>` | every element in the page's control view; the tree is written as `tree-<page>.txt` |
+| Headings | `S headings` | heading levels through UI Automation's COM client, on every page |
+| Live regions | `S names-<page>` (the list), `S announce` | each element's live setting through the COM client; Home's error line heard as a LiveRegionChanged event, as Narrator hears it, and nothing of it before |
+| High Contrast Black | `H mouse-`, `reach-`, `tab-`, `ring-`, `drawn-`, `dialog-<page>-hc` | the same rounds with High Contrast Black on, and the window drawn |
+| Keys after a placeholder page (pull request #236) | `K lost-keys` | keyboard Enter into a placeholder page, clicks into two other placeholder pages, then twelve Tabs and one more after Enter into a third: each key judged by the focus moving |
+| The pill over a full-screen app | the end-to-end "Over a full-screen game" scenarios | the pill's window styles (never activated, not click-through), the game keeping the foreground and getting no click, a click on the pill stopping the dictation and a drag moving it |
+| End to end | the end-to-end scenarios | as for the Tauri app; the ones that need the web view or the Tauri app are listed as skipped with why (`NATIVE_SKIPS` in `run.py`) |
+
+Every key is sent once and judged by its effect.
+A key that moved nothing is counted as lost, with what Windows said at that moment (the foreground, the thread's active and focus windows, capture, menu loop, modifiers, and whether a low-level keyboard hook saw the key enter the system's input stream), sent once more and counted as resent.
+The counts are in each check's evidence and in `report.json` (`keys`), and any lost key fails its check.
+
+A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`) with the fault: it is reported as "known" rather than failed, and it fails once it passes, so the list stays true.
+
+### The owner's checklist
+
+Only a person can do these.
+Do them on the native build from a run of main ("Native proofs (Windows)", the `native-release` artifact, `scribe-native.exe`), never on a test build.
+Before starting, quit the installed Scribe (its tray icon, Quit): the test copy's hotkeys would answer the installed Scribe's keys.
+Start the test copy with a folder of its own: `scribe-native.exe --data-dir C:\ScribeNativeTest --hotkeys`.
+Afterwards quit the test copy from its tray icon and start the installed Scribe again; the folder `C:\ScribeNativeTest` can be deleted.
+
+1. **Narrator.**
+   Turn Narrator on (Ctrl + Windows key + Enter).
+   Click the Scribe window, then press Tab slowly through the sidebar: each entry is read by its page's name.
+   Open each page with Enter and Tab through it: every button, switch, field and list is read with a name and what kind of control it is; nothing is read as "unlabeled", "button" alone or "group" alone.
+   On Home, turn off "Live transcription" and on again: Narrator says nothing unexpected; if a red error line appears anywhere, Narrator reads it out without the focus moving.
+   Open a dialog (History, Clear all) and press Escape: the dialog closes and Narrator is back where it was.
+   Turn Narrator off (Ctrl + Windows key + Enter).
+2. **NVDA** (optional, free from nvaccess.org): the same walk.
+   Press H in NVDA's browse mode: today's app jumps between headings; the native window is expected to have none yet (see "Found" below), so NVDA says there is no next heading.
+3. **The pill over a full-screen game.**
+   Start a game in full screen, or a video in full screen (F11 in a browser).
+   Press the dictation hotkey and say a sentence: the pill shows over the game, and the game or video stays full screen and in front (it does not minimize or flicker out of full screen).
+   Click the pill: the dictation stops and the game stays in front.
+   Start another dictation and drag the pill: it moves, the game stays in front; stop it with the hotkey.
+4. **Memory.**
+   Open Task Manager, Details, and find `scribe-native.exe` (the "Memory (active private working set)" column).
+   Write down three numbers: right after starting it with `--minimized` added (the window never opened), with the window open on Home, and 30 seconds after closing the window with its X.
+   The runner measured about 2.3 MB, 9 to 11 MB and 6 to 9 MB.
+5. **High Contrast.**
+   Settings, Accessibility, Contrast themes, Night sky, Apply.
+   The window draws, every page opens, and the keyboard focus can be seen.
+   The window keeps Scribe's own colors in High Contrast (it does not take Night sky's): say whether it should follow High Contrast instead.
+   Set Contrast themes back to None.
+6. **Two monitors with different scales** (only with two monitors): drag the window from one to the other; it redraws sharp at the new size, and the text stays the same size to the eye.
+7. **The tray icon** in his taskbar: hover shows "Scribe Dev" and the speech model; right-click opens the menu with eight items; Open Scribe opens the window.
+8. **A real dictation** with his microphone into Notepad, three times: the pill appears without taking the focus from Notepad, looks like today's over his wallpaper, and the words land in Notepad.
+
+When all eight are done, say "desktop ok", with anything that looked or sounded wrong.
+
+### Found
+
+The first runs' findings are listed here with their evidence.
+
+### Not checked
+
+- Narrator and NVDA by ear, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.

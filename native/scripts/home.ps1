@@ -155,69 +155,8 @@ function Home-Tree($h, $name) {
   }
   Set-Content (Join-Path $out "tree-$name.txt") $lines -Encoding utf8
 }
-# UI Automation's LiveSetting (property 30135: 0 off, 1 polite, 2
-# assertive). The .NET client (System.Windows.Automation) answers
-# "Unsupported Property" for it, so it is read through the COM client
-# (UIAutomationCore's CUIAutomation), as a screen reader reads it. Only the
-# methods used are declared; the others hold their places in the tables.
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-
-[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IHmAutomation {
-  void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
-  IHmElement ElementFromHandle(IntPtr hwnd);
-  void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache();
-  void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
-  void CreateTreeWalker(); void ControlViewWalker(); void ContentViewWalker(); void RawViewWalker();
-  void RawViewCondition(); void ControlViewCondition(); void ContentViewCondition(); void CreateCacheRequest();
-  [return: MarshalAs(UnmanagedType.IUnknown)] object CreateTrueCondition();
-}
-
-[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IHmElement {
-  void SetFocus(); void GetRuntimeId(); void FindFirst();
-  IHmElementArray FindAll(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
-  void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
-  [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int property);
-}
-
-[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IHmElementArray {
-  int Length { get; }
-  IHmElement GetElement(int index);
-}
-
-public static class HmLive {
-  const int Name = 30005, Live = 30135, Descendants = 4;
-  // The LiveSetting of every element under the window named `name`.
-  public static int[] Named(IntPtr hwnd, string name) {
-    var type = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
-    var uia = (IHmAutomation)Activator.CreateInstance(type);
-    var all = uia.ElementFromHandle(hwnd).FindAll(Descendants, uia.CreateTrueCondition());
-    var found = new List<int>();
-    for (int i = 0; i < all.Length; i++) {
-      var e = all.GetElement(i);
-      if (Convert.ToString(e.GetCurrentPropertyValue(Name)) == name) {
-        found.Add(Convert.ToInt32(e.GetCurrentPropertyValue(Live)));
-      }
-    }
-    return found.ToArray();
-  }
-}
-'@
-# The live setting, as a word, of the element named `$name` in the window
-# (handle) `$h` that has one, else of the first so named (a label and its region can
-# share a name); "missing" when none is so named.
-function Live-Named($h, [string]$name) {
-  try { $values = @([HmLive]::Named([IntPtr]$h, $name)) } catch { return "unreadable ($($_.Exception.Message))" }
-  if ($values.Count -eq 0) { return "missing" }
-  $said = @($values | ForEach-Object { switch ($_) { 0 { "off" } 1 { "polite" } 2 { "assertive" } default { "unknown ($_)" } } })
-  $set = @($said | Where-Object { $_ -in @("polite", "assertive") })
-  if ($set.Count) { $set[0] } else { $said[0] }
-}
+# Live-Named (an element's UI Automation LiveSetting, read through the COM
+# client) is proof-kit's.
 function In-Client($rect, $client) { $rect[0] -ge $client.x - 1 -and $rect[1] -ge $client.y - 1 -and ($rect[0] + $rect[2]) -le ($client.x + $client.w + 1) -and ($rect[1] + $rect[3]) -le ($client.y + $client.h + 1) }
 # The shell on the real engine: as Start-Shell starts it, without
 # `--frame-proof`, so every page runs on the engine it starts (no proof
