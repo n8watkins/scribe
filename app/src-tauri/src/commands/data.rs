@@ -199,8 +199,11 @@ pub async fn save_combined_transcript(
             )
         })?;
         let db = core.backend().db()?;
-        let history_enabled = db.get_settings()?.history_enabled;
-        db.save_last_transcript_with_history(&transcript, history_enabled)?;
+        let settings = db.get_settings()?;
+        db.save_last_transcript_with_history(&transcript, settings.history_enabled)?;
+        // The save trimmed History to its window; the kept "Nothing heard"
+        // recording follows the same window.
+        scribe_core::nothing_heard::expire(core.backend().dirs(), settings.history_retention_days);
         Ok(transcript)
     })
     .await

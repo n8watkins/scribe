@@ -175,7 +175,7 @@ fn transcribe_recording_checked(
         if let Some(handle) = incremental {
             handle.cancel();
         }
-        let kept = keep_nothing_heard(core, recording, &wav_path);
+        let kept = keep_nothing_heard(core, recording, &wav_path, &cleanup);
         transition_after_empty(Parts::of(core));
         nothing_heard(Parts::of(core), kept);
         return Ok(None);
@@ -188,9 +188,14 @@ fn transcribe_recording_checked(
         incremental,
         stopped,
         verdict,
+        &cleanup,
     );
     match &result {
         Ok(_) => cleanup.remove(),
+        // "Transcribe anyway" works on a temp copy of the kept recording,
+        // which stays kept: the copy goes, and nothing lands in `failed/`
+        // (which would outlive a recording kept for this run only).
+        Err(_) if recording.forced => cleanup.remove(),
         Err(error) => {
             // Transcription failed (e.g. the whisper server AND its whisper-cli
             // fallback were both unavailable, or the model is corrupt). Deleting
@@ -301,6 +306,7 @@ fn transcribe_recording_inner(
     incremental: Option<SessionHandle>,
     stopped: Instant,
     verdict: PendingVerdict,
+    cleanup: &WavCleanup,
 ) -> Result<Option<DictationResult>, CommandError> {
     let parts = Parts::of(core);
     let host = core.host().as_ref();
@@ -381,7 +387,7 @@ fn transcribe_recording_inner(
         if recording.is_transform {
             core.backend().discard_pending_transform();
         }
-        let kept = keep_nothing_heard(core, recording, &wav_path);
+        let kept = keep_nothing_heard(core, recording, &wav_path, cleanup);
         transition_after_empty(parts);
         nothing_heard(parts, kept);
         return Ok(None);
@@ -412,7 +418,7 @@ fn transcribe_recording_inner(
             recording.session_id,
             model_id
         );
-        let kept = keep_nothing_heard(core, recording, &wav_path);
+        let kept = keep_nothing_heard(core, recording, &wav_path, cleanup);
         transition_after_empty(parts);
         nothing_heard(parts, kept);
         return Ok(None);
@@ -425,8 +431,12 @@ fn transcribe_recording_inner(
 
     // Claim the recording WAV before WavCleanup runs: the move removes the
     // source, so the cleanup's remove becomes a no-op. A clip failure must
-    // never fail the dictation itself.
-    if settings.save_audio_clips {
+    // never fail the dictation itself. "Transcribe anyway" saves a clip only
+    // when the recording was kept with the app's data (History and audio
+    // clips on when it was recorded and now): a recording kept for this run
+    // only must not come back as a clip the Last Transcript Buffer points at,
+    // which would outlive a restart.
+    if settings.save_audio_clips && clip_allowed(recording, state.dirs()) {
         match save_audio_clip(&core.backend().dirs().data_dir, &wav_path, &transcript.id) {
             Ok(clip_path) => transcript.audio_path = Some(clip_path.to_string_lossy().into_owned()),
             Err(error) => log::warn!(
@@ -533,6 +543,9 @@ fn save_and_announce(
         };
     }
     state.set_unsaved_last_transcript(None);
+    // The save trimmed History to its retention window; a saved "Nothing
+    // heard" recording follows the same window while Scribe runs.
+    crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
 
     // A saved transcript flows to GitHub automatically when a relevant backup
     // is on: notes go to the curated notes log (github_sync_enabled), and
@@ -875,21 +888,29 @@ fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, Strin
 /// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
 /// replacing the one kept before: saved with the app's data when History and
 /// "Save audio clips" are on, for this run only otherwise
-/// ([`crate::nothing_heard::Keeping`]). Returns whether it was kept. When it
-/// could not be kept, the audio is quarantined in `failed/` like a failed
-/// transcription, never left in the temp folder for the sweep to delete.
-fn keep_nothing_heard(core: &Core, recording: &RecordingResult, wav: &Path) -> bool {
+/// ([`crate::nothing_heard::Keeping`]), decided under the same lock as a
+/// settings change moves it. Returns whether it was kept. When it could not
+/// be kept, the audio is quarantined in `failed/` like a failed
+/// transcription; when that fails too, it is left where it is (`cleanup`
+/// spares it): a "no voice" verdict never deletes a recording, and only the
+/// stale-temp sweep may take it a day later.
+fn keep_nothing_heard(
+    core: &Core,
+    recording: &RecordingResult,
+    wav: &Path,
+    cleanup: &WavCleanup,
+) -> bool {
     let dirs = core.backend().dirs();
-    // Unreadable settings: the private choice, kept for this run only.
-    let keeping = core
-        .backend()
-        .db()
-        .and_then(|db| db.get_settings())
-        .map(|settings| crate::nothing_heard::Keeping::for_settings(&settings))
-        .unwrap_or(crate::nothing_heard::Keeping::ThisRunOnly);
-    let kept = crate::nothing_heard::keep(
+    let kept = crate::nothing_heard::keep_deciding(
         dirs,
-        keeping,
+        || {
+            // Unreadable settings: the private choice, this run only.
+            core.backend()
+                .db()
+                .and_then(|db| db.get_settings())
+                .map(|settings| crate::nothing_heard::Keeping::for_settings(&settings))
+                .unwrap_or(crate::nothing_heard::Keeping::ThisRunOnly)
+        },
         wav,
         &crate::nothing_heard::KeptRecording {
             recorded_at: recording.started_at,
@@ -897,15 +918,29 @@ fn keep_nothing_heard(core: &Core, recording: &RecordingResult, wav: &Path) -> b
             is_note: recording.is_note,
         },
     );
-    if !kept {
-        quarantine_failed_recording(
+    if !kept
+        && !quarantine_failed_recording(
             &dirs.data_dir,
             wav,
             &recording.session_id,
             "the \"Nothing heard\" recording could not be kept",
+        )
+    {
+        log::warn!(
+            "Session {}: the \"Nothing heard\" recording could not be kept or quarantined; leaving it in the temp folder",
+            recording.session_id
         );
+        cleanup.spare();
     }
     kept
+}
+
+/// Whether a dictation may save its audio as a clip (with "Save audio clips"
+/// on): always, except "Transcribe anyway" of a recording kept for this run
+/// only, which must not outlive the run as a clip.
+fn clip_allowed(recording: &RecordingResult, dirs: &crate::data_hygiene::DataDirs) -> bool {
+    !recording.forced
+        || crate::nothing_heard::kept_where(dirs) == Some(crate::nothing_heard::Keeping::Saved)
 }
 
 /// Transcribes the kept "Nothing heard" recording anyway (not pasted). The
@@ -1047,15 +1082,28 @@ fn save_audio_clip(
 /// source and this remove is a harmless no-op.
 struct WavCleanup {
     path: PathBuf,
+    /// Set when the WAV must stay where it is: a "Nothing heard" recording
+    /// that could be neither kept nor quarantined.
+    spared: std::cell::Cell<bool>,
 }
 
 impl WavCleanup {
     fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            spared: std::cell::Cell::new(false),
+        }
+    }
+
+    /// From now on `remove` leaves the WAV alone.
+    fn spare(&self) {
+        self.spared.set(true);
     }
 
     fn remove(&self) {
-        let _ = fs::remove_file(&self.path);
+        if !self.spared.get() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -1431,5 +1479,170 @@ mod engine_tests {
         let last = fixture.backend.last_transcript().unwrap().unwrap();
         assert_eq!(last.id, id);
         assert_eq!(last.text, "hello there");
+    }
+}
+
+/// The kept "Nothing heard" recording on a real engine (no speech model).
+#[cfg(test)]
+mod kept_recording_tests {
+    use super::*;
+    use crate::core::test_core::TestCore;
+    use crate::nothing_heard::{keep, kept_where, last, Keeping, KeptRecording};
+
+    fn about(days_old: i64) -> KeptRecording {
+        KeptRecording {
+            recorded_at: Utc::now() - chrono::Duration::days(days_old),
+            duration_ms: 900,
+            is_note: false,
+        }
+    }
+
+    fn keep_a_recording(core: &Core, keeping: Keeping, days_old: i64) {
+        let dirs = core.backend().dirs();
+        fs::create_dir_all(&dirs.data_dir).unwrap();
+        let wav = dirs.data_dir.join("incoming.wav");
+        fs::write(&wav, b"RIFF-kept").unwrap();
+        assert!(keep(dirs, keeping, &wav, &about(days_old)));
+    }
+
+    fn change_settings(core: &Core, change: impl FnOnce(&mut AppSettings)) {
+        let db = core.backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        change(&mut settings);
+        db.save_settings(&settings).unwrap();
+    }
+
+    fn files_in(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0)
+    }
+
+    fn recording_at(wav: &Path, forced: bool) -> RecordingResult {
+        RecordingResult {
+            session_id: "session-kept".to_string(),
+            status: RecordingResultStatus::Completed,
+            wav_path: Some(wav.to_string_lossy().into_owned()),
+            duration_ms: 900,
+            sample_rate: 16_000,
+            channels: 1,
+            bits_per_sample: 16,
+            bytes_written: None,
+            reason: None,
+            started_at: Utc::now(),
+            stopped_at: Utc::now(),
+            is_note: false,
+            is_transform: false,
+            disconnected: false,
+            digital_silence: false,
+            forced,
+            start_cue_played: true,
+        }
+    }
+
+    /// History off, and "Transcribe anyway" fails three times (no speech
+    /// model): its temp copies are deleted, nothing reaches `failed/` (which
+    /// would outlive the run), and the kept recording is still there.
+    #[test]
+    fn failed_transcribe_anyway_leaves_nothing_in_failed_and_keeps_the_recording() {
+        let test = TestCore::new();
+        change_settings(&test.core, |settings| settings.history_enabled = false);
+        keep_a_recording(&test.core, Keeping::ThisRunOnly, 0);
+        let dirs = test.core.backend().dirs().clone();
+
+        for _ in 0..3 {
+            assert!(transcribe_nothing_heard(&test.core).is_err());
+        }
+
+        assert_eq!(files_in(&dirs.failed_recordings()), 0);
+        assert_eq!(files_in(&dirs.temp_recordings()), 0, "the copies are gone");
+        let (audio, _) = last(&dirs).expect("still kept");
+        assert_eq!(fs::read(audio).unwrap(), b"RIFF-kept");
+        test.core.shutdown();
+    }
+
+    /// A no-voice verdict never deletes a recording: when it can be neither
+    /// kept nor quarantined, the WAV stays where it is, whatever the
+    /// dictation's clean-up does afterwards.
+    #[test]
+    fn a_recording_that_cannot_be_kept_or_quarantined_stays_in_place() {
+        let test = TestCore::new();
+        let dirs = test.core.backend().dirs().clone();
+        for blocked in [
+            dirs.data_dir.join("nothing-heard"),
+            dirs.cache_dir.join("nothing-heard"),
+            dirs.failed_recordings(),
+        ] {
+            fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+            let _ = fs::remove_dir_all(&blocked);
+            fs::write(&blocked, b"a file where the folder goes").unwrap();
+        }
+        let wav = test.dir.path().join("session.wav");
+        fs::write(&wav, b"RIFF-said").unwrap();
+        let cleanup = WavCleanup::new(wav.clone());
+
+        assert!(!keep_nothing_heard(
+            &test.core,
+            &recording_at(&wav, false),
+            &wav,
+            &cleanup
+        ));
+        cleanup.remove();
+
+        assert_eq!(fs::read(&wav).unwrap(), b"RIFF-said");
+        test.core.shutdown();
+    }
+
+    /// "Transcribe anyway" saves a clip only for a recording kept with the
+    /// app's data; a normal dictation is not affected.
+    #[test]
+    fn transcribe_anyway_saves_a_clip_only_for_a_saved_recording() {
+        let test = TestCore::new();
+        let dirs = test.core.backend().dirs().clone();
+        let wav = test.dir.path().join("copy.wav");
+
+        keep_a_recording(&test.core, Keeping::ThisRunOnly, 0);
+        assert_eq!(kept_where(&dirs), Some(Keeping::ThisRunOnly));
+        assert!(!clip_allowed(&recording_at(&wav, true), &dirs));
+        assert!(clip_allowed(&recording_at(&wav, false), &dirs));
+
+        keep_a_recording(&test.core, Keeping::Saved, 0);
+        assert!(clip_allowed(&recording_at(&wav, true), &dirs));
+        test.core.shutdown();
+    }
+
+    /// Retention while Scribe runs: saving a dictation trims History to its
+    /// window, and a saved "Nothing heard" recording past it goes too.
+    #[test]
+    fn saving_a_dictation_expires_a_saved_recording_past_the_window() {
+        let test = TestCore::new();
+        let dirs = test.core.backend().dirs().clone();
+        let settings = AppSettings {
+            history_retention_days: Some(7),
+            ..AppSettings::default()
+        };
+        let save = |text: &str| {
+            let transcript =
+                Transcript::new_last_buffer(text, Some(900), None, None).expect("text");
+            save_and_announce(
+                test.core.backend(),
+                test.core.host().as_ref(),
+                || {},
+                &settings,
+                &recording_at(&test.dir.path().join("x.wav"), false),
+                transcript,
+                "base.en".to_string(),
+                5,
+            )
+        };
+
+        keep_a_recording(&test.core, Keeping::Saved, 6);
+        save("inside the window");
+        assert!(last(&dirs).is_some());
+
+        keep_a_recording(&test.core, Keeping::Saved, 8);
+        save("past the window");
+        assert!(last(&dirs).is_none());
+        test.core.shutdown();
     }
 }

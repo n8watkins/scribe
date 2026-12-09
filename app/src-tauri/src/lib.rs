@@ -656,6 +656,10 @@ pub fn run() {
             // that need it directly; only the Core, which holds them all, is
             // managed (below).
             let backend = BackendState::new(db, audio_temp_dir, dirs);
+            // The kept "Nothing heard" recording is swept here, before any
+            // command or dictation can read or keep one: on the clean-up
+            // thread it could remove a recording this run just kept.
+            data_hygiene::sweep_nothing_heard(&backend);
             // Folder cleanup (pre-rename paths, orphaned clips, stale temp
             // files) touches the disk, so it runs off the startup path.
             {
@@ -1596,6 +1600,8 @@ mod startup_order_tests {
             "Database::open(",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
+            // Before anything can read or keep a "Nothing heard" recording.
+            "data_hygiene::sweep_nothing_heard(",
             "data_hygiene::run_startup_maintenance(",
             "child_guard::init(",
             "WarmTranscriber::new(",

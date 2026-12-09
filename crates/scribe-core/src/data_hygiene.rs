@@ -8,8 +8,10 @@
 //! - Temp recordings, "open in editor" copies and failed recordings are
 //!   cleaned up by age, at startup and when the user clears history.
 //! - The last "Nothing heard" recording goes at startup when it was kept for
-//!   the last run only or is past the History retention window, and when the
-//!   user clears history (`crate::nothing_heard`).
+//!   the last run only or is past the History retention window
+//!   ([`sweep_nothing_heard`], called in each shell's setup, not on the
+//!   clean-up thread), and when the user clears history
+//!   (`crate::nothing_heard`).
 //!
 //! Everything here is best-effort: a file that can't be removed is logged and
 //! skipped, never an error that blocks startup.
@@ -199,6 +201,26 @@ pub fn clear_files(dir: &Path) -> SweepReport {
     remove_files_where(dir, false, |_, _| true)
 }
 
+/// The startup sweep of the last "Nothing heard" recording: one kept for the
+/// last run only goes at once, a saved one past the History window or once
+/// the settings no longer allow saving it, and half-kept leftovers go. Every
+/// shell calls this in its setup, before any command or dictation can read
+/// or keep a recording (it must not run later on the clean-up thread, where
+/// it could remove a recording this run just kept).
+pub fn sweep_nothing_heard(state: &BackendState) {
+    let dirs = state.dirs();
+    match state.db().and_then(|db| db.get_settings()) {
+        Ok(settings) => crate::nothing_heard::sweep(dirs, &settings),
+        Err(error) => {
+            log::warn!(
+                "Settings unreadable for the \"Nothing heard\" sweep ({}); removing any kept recording",
+                error.message
+            );
+            crate::nothing_heard::forget(dirs);
+        }
+    }
+}
+
 /// Runs once per launch on a background thread: rebrand repair, failed
 /// recordings past the retention window, orphaned clips, stale temp
 /// recordings and leftover editor copies.
@@ -222,29 +244,12 @@ pub fn run_startup_maintenance(
 
     match state.db().and_then(|db| db.get_settings()) {
         Ok(settings) => {
-            let retention = settings
-                .history_retention_days
-                .map(|days| Duration::from_secs(u64::from(days) * 24 * 60 * 60));
-            if let Some(age) = retention {
-                removed.add(remove_files_older_than(
-                    &dirs.failed_recordings(),
-                    now - age,
-                ));
+            if let Some(days) = settings.history_retention_days {
+                let cutoff = now - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+                removed.add(remove_files_older_than(&dirs.failed_recordings(), cutoff));
             }
-            // The last "Nothing heard" recording: one kept for the last run
-            // only goes at once, a saved one past the History window or once
-            // the settings no longer allow saving it.
-            let cutoff = retention.and_then(|age| {
-                chrono::Duration::from_std(age)
-                    .ok()
-                    .map(|age| chrono::Utc::now() - age)
-            });
-            crate::nothing_heard::sweep(&dirs, &settings, cutoff);
         }
-        Err(error) => {
-            log::warn!("Skipping failed-recording retention: {}", error.message);
-            crate::nothing_heard::forget_this_run(&dirs);
-        }
+        Err(error) => log::warn!("Skipping failed-recording retention: {}", error.message),
     }
 
     match state.db().and_then(|db| db.referenced_clip_paths()) {
@@ -742,10 +747,10 @@ mod tests {
         }
     }
 
-    /// Restart and retention: the startup pass removes a recording kept for
-    /// the last run at once and a saved one past the History window.
+    /// Restart and retention: the setup-time sweep removes a recording kept
+    /// for the last run at once and a saved one past the History window.
     #[test]
-    fn startup_maintenance_sweeps_the_nothing_heard_recording() {
+    fn the_startup_sweep_handles_the_nothing_heard_recording() {
         use crate::nothing_heard::{last, Keeping};
         let root = tempfile::tempdir().unwrap();
         let state = state_with(Database::in_memory().unwrap(), root.path());
@@ -757,23 +762,36 @@ mod tests {
         state.db().unwrap().save_settings(&settings).unwrap();
 
         keep_nothing_heard(&dirs, Keeping::ThisRunOnly, Duration::ZERO);
-        run_startup_maintenance(&state, None, false);
+        sweep_nothing_heard(&state);
         assert!(last(&dirs).is_none(), "kept for the last run only");
 
         keep_nothing_heard(&dirs, Keeping::Saved, DAY * 6);
-        run_startup_maintenance(&state, None, false);
+        sweep_nothing_heard(&state);
         assert!(last(&dirs).is_some(), "saved, inside the window");
 
         keep_nothing_heard(&dirs, Keeping::Saved, DAY * 8);
-        run_startup_maintenance(&state, None, false);
+        sweep_nothing_heard(&state);
         assert!(last(&dirs).is_none(), "saved, past the window");
 
         // Saved, then History turned off before the restart.
         keep_nothing_heard(&dirs, Keeping::Saved, Duration::ZERO);
         settings.history_enabled = false;
         state.db().unwrap().save_settings(&settings).unwrap();
-        run_startup_maintenance(&state, None, false);
+        sweep_nothing_heard(&state);
         assert!(last(&dirs).is_none(), "History is off");
+    }
+
+    /// The clean-up thread runs after setup, while dictations may already
+    /// have kept a recording: it must leave that recording alone.
+    #[test]
+    fn the_clean_up_thread_leaves_a_recording_this_run_kept() {
+        use crate::nothing_heard::{last, Keeping};
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        keep_nothing_heard(&dirs, Keeping::ThisRunOnly, Duration::ZERO);
+        run_startup_maintenance(&state, None, false);
+        assert!(last(&dirs).is_some());
     }
 
     #[test]

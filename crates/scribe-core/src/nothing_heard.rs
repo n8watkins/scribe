@@ -14,15 +14,20 @@
 //! - **Saved** (`<data>/nothing-heard/`), when History and "Save audio
 //!   clips" are both on: it stays until the next "Nothing heard" recording
 //!   replaces it, "Transcribe anyway" uses it, "Clear history" clears it, or
-//!   it is older than the History retention window (the startup sweep).
+//!   it is older than the History retention window (checked at startup,
+//!   after each saved dictation and when the window is shortened).
 //! - **For this run only** (`<cache>/nothing-heard/`, the app's temp area),
 //!   when either is off: it is removed when the next dictation ends, when
 //!   Scribe exits, and by the startup sweep at once, so it never survives a
 //!   restart. "Clear history" clears it too.
+//!
+//! Every change here runs under one lock, so deciding where to keep a
+//! recording and moving it when the settings change can't interleave.
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
 };
 
 use chrono::{DateTime, Utc};
@@ -33,6 +38,14 @@ use crate::{data_hygiene::DataDirs, settings::AppSettings};
 const FOLDER: &str = "nothing-heard";
 const AUDIO: &str = "last.wav";
 const ABOUT: &str = "last.json";
+const ABOUT_PARTIAL: &str = "last.json.partial";
+
+/// Held while the kept recording is decided on, written, moved or removed.
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// What is kept about the last "Nothing heard" recording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,13 +85,28 @@ impl Keeping {
     }
 }
 
+/// Keeps `wav` in `keeping`'s place; see [`keep_deciding`].
+pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording) -> bool {
+    keep_deciding(dirs, || keeping, wav, about)
+}
+
 /// Keeps `wav` (moved, or copied when the move can't cross volumes) as the
-/// last "Nothing heard" recording, replacing the one before wherever it was.
+/// last "Nothing heard" recording, replacing the one before wherever it was,
+/// in the place `decide` names. `decide` (which reads the settings) runs
+/// under the same lock as [`follow_settings`]: either it sees the new
+/// settings, or the recording is in place before `follow_settings` moves it.
 /// Returns whether it was kept; on failure the WAV is left where it was and
 /// no earlier recording remains, so "Transcribe anyway" can never pick up
 /// other audio than the one just recorded.
-pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording) -> bool {
-    forget(dirs);
+pub fn keep_deciding(
+    dirs: &DataDirs,
+    decide: impl FnOnce() -> Keeping,
+    wav: &Path,
+    about: &KeptRecording,
+) -> bool {
+    let _lock = lock();
+    let keeping = decide();
+    forget_unlocked(dirs);
     let folder = keeping.folder(dirs);
     let target = folder.join(AUDIO);
     let kept = fs::create_dir_all(&folder)
@@ -87,8 +115,7 @@ pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording
                 fs::copy(wav, &target)?;
                 let _ = fs::remove_file(wav);
             }
-            let text = serde_json::to_string(about).map_err(std::io::Error::other)?;
-            fs::write(folder.join(ABOUT), text)
+            write_about(&folder, about)
         })
         .map_err(|error| {
             log::warn!("Could not keep the \"Nothing heard\" recording: {error}");
@@ -111,11 +138,33 @@ pub fn keep(dirs: &DataDirs, keeping: Keeping, wav: &Path, about: &KeptRecording
     kept
 }
 
+/// Writes the description beside the audio in one step (a partial file,
+/// then a rename), so a crash never leaves half a description.
+fn write_about(folder: &Path, about: &KeptRecording) -> std::io::Result<()> {
+    let text = serde_json::to_string(about).map_err(std::io::Error::other)?;
+    let partial = folder.join(ABOUT_PARTIAL);
+    fs::write(&partial, text)?;
+    fs::rename(&partial, folder.join(ABOUT))
+}
+
 /// The kept recording, if there is one.
 pub fn last(dirs: &DataDirs) -> Option<(PathBuf, KeptRecording)> {
+    let _lock = lock();
+    last_unlocked(dirs).map(|(path, about, _)| (path, about))
+}
+
+/// Where the kept recording is, if there is one.
+pub fn kept_where(dirs: &DataDirs) -> Option<Keeping> {
+    let _lock = lock();
+    last_unlocked(dirs).map(|(_, _, keeping)| keeping)
+}
+
+fn last_unlocked(dirs: &DataDirs) -> Option<(PathBuf, KeptRecording, Keeping)> {
     [Keeping::ThisRunOnly, Keeping::Saved]
         .into_iter()
-        .find_map(|keeping| last_in(&keeping.folder(dirs)))
+        .find_map(|keeping| {
+            last_in(&keeping.folder(dirs)).map(|(path, about)| (path, about, keeping))
+        })
 }
 
 fn last_in(folder: &Path) -> Option<(PathBuf, KeptRecording)> {
@@ -132,6 +181,11 @@ fn last_in(folder: &Path) -> Option<(PathBuf, KeptRecording)> {
 /// Forgets the kept recording, wherever it is (after it was transcribed,
 /// and on "Clear history").
 pub fn forget(dirs: &DataDirs) {
+    let _lock = lock();
+    forget_unlocked(dirs);
+}
+
+fn forget_unlocked(dirs: &DataDirs) {
     forget_in(&Keeping::Saved.folder(dirs));
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
 }
@@ -139,38 +193,76 @@ pub fn forget(dirs: &DataDirs) {
 /// Forgets a recording kept for this run only (the next dictation ended,
 /// Scribe exits, or it starts again after a crash).
 pub fn forget_this_run(dirs: &DataDirs) {
+    let _lock = lock();
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
 }
 
-/// Forgets the kept recording when it is a note ("Clear notes").
+/// Forgets the kept recording when it is a note ("Clear notes"), and any
+/// half-kept leftovers.
 pub fn forget_note(dirs: &DataDirs) {
-    if last(dirs).is_some_and(|(_, about)| about.is_note) {
-        forget(dirs);
+    let _lock = lock();
+    tidy(dirs);
+    if last_unlocked(dirs).is_some_and(|(_, about, _)| about.is_note) {
+        forget_unlocked(dirs);
     }
 }
 
 /// The startup sweep: a recording kept for the last run only goes at once,
 /// a saved one goes when the settings no longer allow saving it or when it
-/// was recorded before `older_than` (the History retention window).
-pub fn sweep(dirs: &DataDirs, settings: &AppSettings, older_than: Option<DateTime<Utc>>) {
-    forget_this_run(dirs);
-    let saved = Keeping::Saved.folder(dirs);
-    let expired = || match (older_than, last_in(&saved)) {
-        (Some(cutoff), Some((_, about))) => about.recorded_at < cutoff,
-        _ => false,
+/// is past the History retention window, and half-kept leftovers go.
+pub fn sweep(dirs: &DataDirs, settings: &AppSettings) {
+    let _lock = lock();
+    forget_in(&Keeping::ThisRunOnly.folder(dirs));
+    tidy(dirs);
+    if Keeping::for_settings(settings) != Keeping::Saved {
+        forget_in(&Keeping::Saved.folder(dirs));
+    }
+    expire_unlocked(dirs, settings.history_retention_days);
+}
+
+/// A saved recording past the History retention window (`days`; none keeps
+/// it) goes, as History rows do.
+pub fn expire(dirs: &DataDirs, days: Option<u16>) {
+    let _lock = lock();
+    tidy(dirs);
+    expire_unlocked(dirs, days);
+}
+
+fn expire_unlocked(dirs: &DataDirs, days: Option<u16>) {
+    let Some(days) = days else {
+        return;
     };
-    if Keeping::for_settings(settings) != Keeping::Saved || expired() {
+    let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
+    let saved = Keeping::Saved.folder(dirs);
+    if last_in(&saved).is_some_and(|(_, about)| about.recorded_at < cutoff) {
         forget_in(&saved);
+    }
+}
+
+/// Removes a folder's files when they don't make a readable pair (a crash
+/// between writing the audio and its description, or a damaged
+/// description): nothing could offer or expire such audio.
+fn tidy(dirs: &DataDirs) {
+    for keeping in [Keeping::Saved, Keeping::ThisRunOnly] {
+        let folder = keeping.folder(dirs);
+        let _ = fs::remove_file(folder.join(ABOUT_PARTIAL));
+        let any = folder.join(AUDIO).exists() || folder.join(ABOUT).exists();
+        if any && last_in(&folder).is_none() {
+            log::warn!("Removed a half-kept \"Nothing heard\" recording ({keeping:?})");
+            forget_in(&folder);
+        }
     }
 }
 
 /// History or "Save audio clips" was turned off: a saved recording becomes
 /// one kept for this run only, so "Transcribe anyway" still works now but
-/// nothing survives a restart.
+/// nothing survives a restart. Runs under the same lock as the keep, after
+/// the new settings are stored.
 pub fn follow_settings(dirs: &DataDirs, settings: &AppSettings) {
     if Keeping::for_settings(settings) == Keeping::Saved {
         return;
     }
+    let _lock = lock();
     let saved = Keeping::Saved.folder(dirs);
     let Some((audio, about)) = last_in(&saved) else {
         forget_in(&saved);
@@ -188,8 +280,7 @@ fn keep_copy(dirs: &DataDirs, audio: &Path, about: &KeptRecording) -> bool {
     fs::create_dir_all(&folder)
         .and_then(|()| {
             fs::copy(audio, folder.join(AUDIO))?;
-            let text = serde_json::to_string(about).map_err(std::io::Error::other)?;
-            fs::write(folder.join(ABOUT), text)
+            write_about(&folder, about)
         })
         .map_err(|_| forget_in(&folder))
         .is_ok()
@@ -198,6 +289,7 @@ fn keep_copy(dirs: &DataDirs, audio: &Path, about: &KeptRecording) -> bool {
 fn forget_in(folder: &Path) {
     let _ = fs::remove_file(folder.join(AUDIO));
     let _ = fs::remove_file(folder.join(ABOUT));
+    let _ = fs::remove_file(folder.join(ABOUT_PARTIAL));
 }
 
 #[cfg(test)]
@@ -307,7 +399,7 @@ mod tests {
         let recording = wav(dir.path(), "a.wav", b"RIFF");
         assert!(keep(&dirs, Keeping::ThisRunOnly, &recording, &about(1)));
 
-        sweep(&dirs, &settings(false, false), None);
+        sweep(&dirs, &settings(false, false));
         assert!(last(&dirs).is_none());
         assert!(!Keeping::ThisRunOnly.folder(&dirs).join(AUDIO).exists());
     }
@@ -318,12 +410,18 @@ mod tests {
     fn the_startup_sweep_applies_the_history_retention_window() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = dirs(dir.path());
-        let on = settings(true, true);
+        let week = AppSettings {
+            history_retention_days: Some(7),
+            ..settings(true, true)
+        };
+        let forever = AppSettings {
+            history_retention_days: None,
+            ..settings(true, true)
+        };
         let old = KeptRecording {
             recorded_at: Utc::now() - chrono::Duration::days(8),
             ..about(1)
         };
-        let cutoff = Some(Utc::now() - chrono::Duration::days(7));
 
         assert!(keep(
             &dirs,
@@ -331,10 +429,8 @@ mod tests {
             &wav(dir.path(), "new.wav", b"RIFF"),
             &about(1)
         ));
-        sweep(&dirs, &on, cutoff);
+        sweep(&dirs, &week);
         assert!(last(&dirs).is_some(), "inside the window");
-        sweep(&dirs, &on, None);
-        assert!(last(&dirs).is_some(), "no retention window");
 
         assert!(keep(
             &dirs,
@@ -342,8 +438,132 @@ mod tests {
             &wav(dir.path(), "old.wav", b"RIFF"),
             &old
         ));
-        sweep(&dirs, &on, cutoff);
+        sweep(&dirs, &forever);
+        assert!(last(&dirs).is_some(), "no retention window");
+        sweep(&dirs, &week);
         assert!(last(&dirs).is_none(), "past the window");
+    }
+
+    /// Retention while Scribe runs: `expire` (called where History rows are
+    /// trimmed) removes a saved recording past the window, never a newer one
+    /// or one kept for this run only.
+    #[test]
+    fn expire_removes_only_a_saved_recording_past_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs(dir.path());
+        let old = KeptRecording {
+            recorded_at: Utc::now() - chrono::Duration::days(8),
+            ..about(1)
+        };
+        assert!(keep(
+            &dirs,
+            Keeping::Saved,
+            &wav(dir.path(), "a.wav", b"RIFF"),
+            &old
+        ));
+        expire(&dirs, None);
+        expire(&dirs, Some(30));
+        assert!(last(&dirs).is_some());
+        expire(&dirs, Some(7));
+        assert!(last(&dirs).is_none());
+
+        assert!(keep(
+            &dirs,
+            Keeping::ThisRunOnly,
+            &wav(dir.path(), "b.wav", b"RIFF"),
+            &old
+        ));
+        expire(&dirs, Some(7));
+        assert!(last(&dirs).is_some(), "this run's own rules apply");
+    }
+
+    /// A crash between the audio and its description, or a damaged
+    /// description, leaves files nothing can offer: the sweep removes them.
+    #[test]
+    fn half_kept_leftovers_are_removed() {
+        for (audio, about_text) in [
+            (true, None),
+            (true, Some("not json")),
+            (
+                false,
+                Some("{\"recordedAt\":\"2026-12-08T00:00:00Z\",\"durationMs\":1}"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dirs = dirs(dir.path());
+            let folder = Keeping::Saved.folder(&dirs);
+            fs::create_dir_all(&folder).unwrap();
+            if audio {
+                fs::write(folder.join(AUDIO), b"RIFF").unwrap();
+            }
+            if let Some(text) = about_text {
+                fs::write(folder.join(ABOUT), text).unwrap();
+            }
+            fs::write(folder.join(ABOUT_PARTIAL), b"{").unwrap();
+            assert!(last(&dirs).is_none());
+
+            sweep(&dirs, &settings(true, true));
+
+            for name in [AUDIO, ABOUT, ABOUT_PARTIAL] {
+                assert!(
+                    !folder.join(name).exists(),
+                    "{name} left ({audio}, {about_text:?})"
+                );
+            }
+        }
+
+        // A whole pair is not touched, and the description has no partial file.
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs(dir.path());
+        assert!(keep(
+            &dirs,
+            Keeping::Saved,
+            &wav(dir.path(), "a.wav", b"RIFF"),
+            &about(1)
+        ));
+        assert!(!Keeping::Saved.folder(&dirs).join(ABOUT_PARTIAL).exists());
+        sweep(&dirs, &settings(true, true));
+        assert!(last(&dirs).is_some());
+    }
+
+    /// Deciding where to keep and following a settings change share one
+    /// lock: a keep that decided "Saved" before History was turned off is in
+    /// place before `follow_settings` runs, so it is moved, never left saved.
+    #[test]
+    fn a_keep_that_decided_before_history_was_turned_off_is_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = std::sync::Arc::new(dirs(dir.path()));
+        let recording = wav(dir.path(), "a.wav", b"RIFF");
+        let (decided_tx, decided_rx) = std::sync::mpsc::channel();
+        let keeper = {
+            let dirs = dirs.clone();
+            std::thread::spawn(move || {
+                keep_deciding(
+                    &dirs,
+                    || {
+                        // Read the settings (History on), then give the
+                        // settings change time to run before the keep goes
+                        // on: without the lock it would find nothing to move.
+                        decided_tx.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        Keeping::Saved
+                    },
+                    &recording,
+                    &about(1),
+                )
+            })
+        };
+        decided_rx.recv().unwrap();
+        let follower = {
+            let dirs = dirs.clone();
+            std::thread::spawn(move || follow_settings(&dirs, &settings(false, true)))
+        };
+        assert!(keeper.join().unwrap());
+        follower.join().unwrap();
+
+        let (audio, _) = last(&dirs).expect("kept");
+        assert!(audio.starts_with(&dirs.cache_dir), "{audio:?}");
+        assert!(!Keeping::Saved.folder(&dirs).join(AUDIO).exists());
     }
 
     /// Setting off: a saved recording does not survive a restart once History
@@ -367,7 +587,7 @@ mod tests {
             assert_eq!(fs::read(&audio).unwrap(), b"RIFF-a");
             assert!(!Keeping::Saved.folder(&dirs).join(AUDIO).exists());
 
-            sweep(&dirs, &off, None);
+            sweep(&dirs, &off);
             assert!(last(&dirs).is_none());
         }
 
@@ -380,7 +600,7 @@ mod tests {
             &wav(dir.path(), "b.wav", b"RIFF"),
             &about(1)
         ));
-        sweep(&dirs, &settings(false, true), None);
+        sweep(&dirs, &settings(false, true));
         assert!(last(&dirs).is_none());
 
         // With both on, nothing moves.
