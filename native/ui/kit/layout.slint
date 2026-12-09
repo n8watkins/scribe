@@ -118,15 +118,18 @@ export component FlowText {
         x: 0;
         y: 0;
         width: root.width;
-        height: root.lines-height;
         spacing-horizontal: root.space;
         spacing-vertical: 0px;
-        // Lines one under the other: the default (`stretch`) spread them
-        // over the row's whole height, as on Local AI's Compact window.
-        cross-axis-line-alignment: start;
-        // `Label` measures its words exactly (see there).
+        // `Label` measures its words exactly (see there). Each is one line
+        // tall, said as its preferred height too: the flexbox measures a
+        // line by its items' preferred heights, and a word's is its height
+        // wrapped at no width (a second line 117 px down on Local AI's
+        // Compact window).
         for word in root.words: Label {
             min-width: self.preferred-width;
+            min-height: root.line;
+            preferred-height: root.line;
+            max-height: root.line;
             text: word;
             font-size: root.font-size;
             line-height: root.line-height;
@@ -135,6 +138,9 @@ export component FlowText {
         }
         LinkButton {
             min-width: self.preferred-width;
+            min-height: root.line;
+            preferred-height: root.line;
+            max-height: root.line;
             text: root.link;
             font-size: root.font-size;
             line-height: root.line-height;
