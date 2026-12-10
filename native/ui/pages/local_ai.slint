@@ -406,10 +406,13 @@ component TransformCard inherits Card {
         }
         // `.transform-instruction`: two 1.45 lines (52 px at the least),
         // 6 px above and 10 px below; an inline box, so the line it sits
-        // on adds what lies under its baseline (4.85 px).
+        // on adds what lies under its baseline (4.85 px). That line is laid
+        // out with the box's unsnapped 1 px borders, so where they are drawn
+        // thinner (`Theme.hairline`) the space under the box is that much
+        // shorter: measured on WebView2, 0.4 px at 125% and 0.67 px at 150%.
         VerticalLayout {
             padding-top: 6px;
-            padding-bottom: 10px + Theme.text-body * Theme.line-height - Theme.css-baseline(Theme.text-body, Theme.text-body * Theme.line-height);
+            padding-bottom: 10px + Theme.text-body * Theme.line-height - Theme.css-baseline(Theme.text-body, Theme.text-body * Theme.line-height) - 2 * (1px - Theme.hairline);
             FocusScope {
                 focus-on-click: false;
                 focus-on-tab-navigation: false;

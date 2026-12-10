@@ -103,9 +103,10 @@ $LA_MODELS = @("gemma-3-4b-it", "qwen2.5-7b-instruct")
 $LA_REFUSAL = "notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled."
 $LA_TRANSFORM_REFUSAL = "No text was selected. Highlight some text in the other app first, then transform it."
 # Today's Tab order through the page: each More link before its control
-# (it is in the row's words), the switch, the fields, Test connection, the
-# instruction and its button.
-$LA_TAB_ORDER = @($LA_MORE_ON, $LA_SWITCH, $LA_MORE_ADDRESS, $LA_ADDRESS, $LA_MODEL, $LA_PROMPT, $LA_TEST, $LA_INSTRUCTION, $LA_TRANSFORM)
+# (it is in the row's words), the switch, the fields, Test connection and
+# the instruction; its button is off (and passed by) while the instruction
+# is empty, as today's disabled button is.
+$LA_TAB_ORDER = @($LA_MORE_ON, $LA_SWITCH, $LA_MORE_ADDRESS, $LA_ADDRESS, $LA_MODEL, $LA_PROMPT, $LA_TEST, $LA_INSTRUCTION)
 # Invented private words, typed into the page and never to be written to
 # a file: a password in the address, a prompt's and an instruction's words.
 $LA_SECRET = "invented-secret-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -379,7 +380,7 @@ function Run-Proofs {
     })
   }
 
-  Try-Check "H" "refused-save" "A refused save puts the old value back with today's error line; Refresh by keyboard reads again once" {
+  Try-Check "H" "refused-save" "A refused save puts the old value back with today's error line; Refresh by keyboard reads again once; the line stays until the next save" {
     Request "local-ai-fail $LA_REFUSAL"
     $saves = Like-Count "patch *"
     Retype $h $LA_MODEL "refused-model"
@@ -391,13 +392,21 @@ function Run-Proofs {
     [void](ShiftTab-To $h "Refresh")
     Press Enter
     $readAgain = Heard-Exactly "settings" ($reads + 1)
+    # Today's Refresh reads again and leaves the line (`refresh` in App.tsx
+    # does not clear `saveError`); the next save takes it away.
+    $stays = Shows $h $LA_REFUSAL
+    Retype $h $LA_MODEL "after-refresh"
+    Press Tab
+    $saved = Heard-Exactly "patch notesAnalysisModel=after-refresh" 1
     $gone = Wait-Shown $h { param($w) [bool](-not (Shows $w $LA_REFUSAL)) } "the error line to go"
-    Check-All "refused-save" "A refused save puts the old value back with today's error line; Refresh by keyboard reads again once" ([ordered]@{
+    Check-All "refused-save" "A refused save puts the old value back with today's error line; Refresh by keyboard reads again once; the line stays until the next save" ([ordered]@{
       "the save was asked once" = @($tried, "$(Like-Count 'patch *') saves, $saves before")
       "the error line says the engine's words" = $line
       "the model field shows the stored model again" = $back
       "Enter on Refresh (reached by Shift+Tab) read the settings once" = @($readAgain, "$(Call-Count 'settings') of $($reads + 1)")
-      "the error line went" = $gone
+      "the error line stayed after Refresh, as today's" = $stays
+      "the next save went through, once" = $saved
+      "and took the error line away" = $gone
     })
   }
 

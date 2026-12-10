@@ -95,26 +95,29 @@ export component Kbd {
     in property <bool> failed;
     property <length> size: root.small ? 9.5px : Theme.text-kbd;
     property <length> line: root.small ? 15px : root.size * Theme.line-height;
-    height: root.line + (root.small ? 0px : 6px) + 2px;
-    preferred-width: label.preferred-width + (root.small ? 8px : 12px) + 2px;
+    // The border is `Theme.hairline`, one device pixel at 125% and 150% as
+    // Chromium draws today's 1 px: with 1 px, the Local AI look measured the
+    // key 0.5 device px taller at 125% and 1 at 150%.
+    height: root.line + (root.small ? 0px : 6px) + 2 * Theme.hairline;
+    preferred-width: label.preferred-width + (root.small ? 8px : 12px) + 2 * Theme.hairline;
     min-width: self.preferred-width;
     Rectangle {
         border-radius: root.small ? 3px : 5px;
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-color: root.failed ? Theme.red(0.45) : Theme.line(0.22);
         background: Theme.p.surface-kbd;
     }
     // `border-bottom-color: rgba(148, 163, 184, 0.36)`.
     if !root.failed: Rectangle {
-        y: parent.height - 1px;
+        y: parent.height - Theme.hairline;
         x: root.small ? 3px : 5px;
         width: parent.width - 2 * self.x;
-        height: 1px;
+        height: Theme.hairline;
         background: Theme.over(Theme.line(0.36), Theme.p.surface-kbd);
     }
     label := Text {
         x: (parent.width - self.preferred-width) / 2;
-        y: 1px + (root.small ? 0px : 3px) + Theme.css-baseline(root.size, root.line) - root.size * Theme.mono-ascent;
+        y: Theme.hairline + (root.small ? 0px : 3px) + Theme.css-baseline(root.size, root.line) - root.size * Theme.mono-ascent;
         text: root.text;
         font-family: Theme.mono-family;
         font-size: root.size;
