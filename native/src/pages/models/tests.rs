@@ -310,10 +310,32 @@ fn cancel_really_stops_the_download_and_leaves_no_model() {
     );
     let view = p.model().view();
     assert!(!row(&view, "tiny.en").can_select);
-    // The user's own Cancel is no error (today's says "was cancelled" in
-    // red; docs/PARITY.md).
+    // The user's own Cancel is no error, as today's (since #262).
     assert_eq!(view.error, "");
     assert_eq!(view.storage_count, "3 models downloaded");
+}
+
+#[test]
+fn a_cancelled_download_shows_nothing_and_a_failed_one_says_why() {
+    let mut m = ModelsModel::default();
+    m.begin("tiny.en");
+    m.ended(
+        "tiny.en",
+        Err(CommandError::new(
+            "model_download_cancelled",
+            "Download for Tiny English was cancelled.",
+        )),
+    );
+    assert_eq!(m.view().error, "", "the user's own Cancel is no error");
+    m.begin("tiny.en");
+    m.ended(
+        "tiny.en",
+        Err(CommandError::new(
+            "model_download_failed",
+            "Could not download the model.",
+        )),
+    );
+    assert_ne!(m.view().error, "", "a real failure still says why");
 }
 
 #[test]

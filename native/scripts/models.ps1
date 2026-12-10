@@ -455,12 +455,7 @@ $CATALOG_TABLE = @(
 # row's right edge (compared with the row), which ends at the scrollbar's
 # gutter, and Chromium rounds that gutter to whole device pixels (a 1 px
 # difference at 125%); at 100% the badge's left edge is within 0.11 px.
-#
-# The GPU card's detected line without its right edge: Chromium's box of the
-# words ends at the last glyph of the longest line, the native text's at the
-# end of its column. Its left, top and bottom say where the words start and
-# how many lines they take.
-$BOX_EDGES = @{ "catalog badge Active" = @(1, 3); "default line Detected" = @(0, 1, 3); "catalog line Detected" = @(0, 1, 3) }
+$BOX_EDGES = @{ "catalog badge Active" = @(1, 3) }
 # The catalog's rows, by the models' names (the fixture's catalog, which is
 # the mock's), compared in the catalog scene.
 $CATALOG_NAMES = @("Tiny English", "Base English", "Small English", "Small English Q5_1", "Medium English", "Tiny (Multilingual)",

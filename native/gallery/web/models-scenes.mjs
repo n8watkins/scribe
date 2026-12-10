@@ -100,15 +100,19 @@ export async function geometry(page) {
       rows,
       languageSelect: box(document.querySelector('main .settings-row[data-setting="Language"] select')),
       gpuSelect: box(titled("GPU acceleration")?.querySelector("select") ?? null),
-      // The GPU card's "Detected: ..." words (the text alone, not the icon
-      // beside it in the same paragraph).
+      // The GPU card's "Detected: ..." words: from where the text starts
+      // (after the icon in the same paragraph) to the paragraph's end, over
+      // the paragraph's line boxes (a Range's height is the font's, not the
+      // lines').
       detected: (() => {
         const p = titled("GPU acceleration")?.querySelector("p.muted");
         const text = p ? [...p.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) : null;
         if (!text) return null;
         const range = document.createRange();
         range.selectNodeContents(text);
-        return box(range);
+        const left = range.getBoundingClientRect().x;
+        const r = p.getBoundingClientRect();
+        return [left, r.y, r.right - left, r.height].map((v) => Math.round(v * 100) / 100);
       })(),
       // The catalog's first line ("Downloads go to ...").
       hint: box(document.querySelector("main .vocab-hint")),

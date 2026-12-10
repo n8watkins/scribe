@@ -859,12 +859,20 @@ component GpuCard inherits Card {
     // it (`align-items: center`, 6 px apart). The words in a column padded
     // for the icon, not in a row beside it: a layout row takes its height
     // before it gives out the widths, so the words would stay on one line.
+    //
+    // The icon is a flex item that shrinks (`flex-shrink: 1`): when the words
+    // do not fit on one line, the row's overflow is taken from the icon and
+    // the words in proportion to their natural widths, so the icon gets a
+    // little narrower and the words start that much earlier.
     Rectangle {
+        property <length> natural: detected.preferred-width;
+        property <length> over: max(0px, 14px + 6px + self.natural - self.width);
+        property <length> icon: max(0px, 14px - self.over * (14px / (14px + self.natural)));
         VerticalLayout {
             padding-top: 13px;
             padding-bottom: 13px;
-            padding-left: 14px + 6px;
-            SpokenLabel {
+            padding-left: parent.icon + 6px;
+            detected := SpokenLabel {
                 text: ModelsData.gpu-line;
                 color: Theme.p.text-muted;
             }
@@ -873,7 +881,7 @@ component GpuCard inherits Card {
             x: 0;
             y: (parent.height - self.height) / 2;
             name: IconName.cpu;
-            size: 14px;
+            size: parent.icon;
             colorize: Theme.p.text-muted;
         }
     }

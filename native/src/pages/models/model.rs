@@ -592,8 +592,8 @@ impl ModelsModel {
     /// failure says why.
     pub fn ended(&mut self, id: &str, answer: Result<(), CommandError>) {
         self.progress.remove(id);
-        // The user's own Cancel is no error (today's red "was cancelled"
-        // is not kept; docs/PARITY.md).
+        // The user's own Cancel is no error, as today's page treats it
+        // (`model_download_cancelled` has no friendly text).
         if let Err(error) = &answer
             && !is_cancelled(error)
         {
