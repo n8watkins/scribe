@@ -21,6 +21,7 @@ import {
     Theme, IconName, Card, SettingRow, Toggle, DropDown, InlineNotice, NoticeKind, Button,
     ButtonKind, IconButton, Label, WrapLabel, ScrollArea, Icon, Checkbox,
 } from "../kit/kit.slint";
+import { FocusReturn } from "../kit/kit.slint";
 
 export global YourDataData {
     // The History card's settings. A control sets its own value when used
@@ -637,6 +638,7 @@ export component RestoreDialog {
     property <bool> busy: YourDataData.importing;
     property <bool> conflicts: YourDataData.restore-conflicts > 0;
     init => {
+        FocusReturn.remember(FocusReturn.overlay);
         confirm.focus();
     }
     // `.modal-overlay`: the scrim over the whole window (its 2 px backdrop
@@ -652,6 +654,7 @@ export component RestoreDialog {
         height: 100%;
         clicked => {
             if !root.busy {
+                FocusReturn.by-key = false;
                 YourDataData.cancel-restore();
             }
         }
@@ -685,6 +688,7 @@ export component RestoreDialog {
                 capture-key-pressed(event) => {
                     if event.text == Key.Escape {
                         if !root.busy {
+                            FocusReturn.by-key = true;
                             YourDataData.cancel-restore();
                         }
                         return accept;

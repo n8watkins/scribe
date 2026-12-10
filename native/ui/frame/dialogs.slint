@@ -4,7 +4,7 @@
 // Tab and Shift+Tab stay inside the dialog; Escape and a click on the scrim
 // cancel, as today. Pages ask for one through the shell
 // (`native/src/window.rs`, `Dialog`), which hears the answer.
-import { Theme, ModalScrim, Dialog, Button, ButtonKind, OutsetStopButton } from "../kit/kit.slint";
+import { Theme, ModalScrim, Dialog, Button, ButtonKind, OutsetStopButton, FocusReturn } from "../kit/kit.slint";
 
 // What a dialog says and offers.
 export struct DialogSpec {
@@ -25,8 +25,10 @@ export struct DialogSpec {
 component ConfirmActions {
     in property <DialogSpec> spec;
     callback answered(bool);
-    // The confirm button takes the focus as the dialog opens.
+    // The confirm button takes the focus as the dialog opens, after the
+    // control that had it is kept to get it back (`FocusReturn`).
     init => {
+        FocusReturn.remember(FocusReturn.dialog);
         confirm.focus();
     }
     trap := FocusScope {
@@ -35,6 +37,7 @@ component ConfirmActions {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
                 if !root.spec.busy {
+                    FocusReturn.by-key = true;
                     root.answered(false);
                 }
                 return accept;
@@ -77,6 +80,7 @@ component DangerActions {
     in property <DialogSpec> spec;
     callback answered(bool);
     init => {
+        FocusReturn.remember(FocusReturn.dialog);
         confirm.focus();
     }
     trap := FocusScope {
@@ -85,6 +89,7 @@ component DangerActions {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
                 if !root.spec.busy {
+                    FocusReturn.by-key = true;
                     root.answered(false);
                 }
                 return accept;
@@ -125,6 +130,7 @@ component InfoActions {
     in property <DialogSpec> spec;
     callback answered(bool);
     init => {
+        FocusReturn.remember(FocusReturn.dialog);
         close.focus();
     }
     trap := FocusScope {
@@ -132,6 +138,7 @@ component InfoActions {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
+                FocusReturn.by-key = true;
                 root.answered(true);
                 return accept;
             }

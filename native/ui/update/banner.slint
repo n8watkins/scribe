@@ -59,7 +59,7 @@ export component WhatsNewBanner {
             background: press.hovered ? rgba(148, 163, 184, 0.16) : transparent;
             accessible-role: button;
             accessible-label: "Dismiss what's new";
-            accessible-action-default => { press.clicked(); }
+            accessible-action-default => { press.activate(true); }
             forward-focus: press;
             animate background { duration: Theme.quick; easing: ease; }
             press := Pressable {

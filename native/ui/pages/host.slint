@@ -12,6 +12,7 @@
 // preview) goes in `PageOverlays`, which the frame draws over everything but
 // its dialogs and the update screen: Slint draws nothing of an element
 // outside its parent's box, so the page itself cannot.
+import { FocusReturn } from "../kit/kit.slint";
 import { HistoryPage, CombinePreview, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
@@ -143,6 +144,15 @@ export component PageHost {
 
 export component PageOverlays {
     in property <PageKind> kind;
+    // An overlay keeps the control that had the focus as it opens
+    // (`FocusReturn.remember` in its `init`) and gives it back as it closes;
+    // a new overlay joins this line.
+    property <bool> open: (root.kind == PageKind.history && HistoryData.combine-open) || (root.kind == PageKind.words && WordsData.format-open) || (root.kind == PageKind.your-data && YourDataData.restore-open);
+    changed open => {
+        if !root.open {
+            FocusReturn.give-back(FocusReturn.overlay);
+        }
+    }
     if root.kind == PageKind.history && HistoryData.combine-open: CombinePreview {
         width: 100%;
         height: 100%;

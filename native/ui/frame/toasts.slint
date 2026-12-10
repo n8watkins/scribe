@@ -161,6 +161,10 @@ component ToastView inherits Rectangle {
                 changed has-focus => {
                     root.focus-moved(action.has-focus || dismiss.has-focus);
                 }
+                // Not `activate`: the toast goes away with the press, so
+                // focusing its button first would only hand the toast's own
+                // focus-return a control about to be destroyed. Nor do its
+                // buttons open dialogs to return to.
                 accessible-action-default => {
                     root.close(action.has-focus || dismiss.has-focus);
                     Toasts.act(root.item.id);

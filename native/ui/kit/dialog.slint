@@ -3,6 +3,7 @@
 // has no backdrop blur, approved in PHASE3-PLAN).
 import { Theme } from "theme.slint";
 import { Label, WrapLabel, Icon, IconName } from "base.slint";
+import { FocusReturn } from "buttons.slint";
 
 // The scrim over the whole window, with the dialog in its middle (24 px
 // from the edges at least). Put a `Dialog` in it.
@@ -13,6 +14,8 @@ export component ModalScrim {
     }
     TouchArea {
         clicked => {
+            // Closed with a click: the focus goes back with no ring.
+            FocusReturn.by-key = false;
             root.dismissed();
         }
     }
