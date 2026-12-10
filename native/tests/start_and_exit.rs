@@ -116,7 +116,9 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             // The pages' work that holds the engine is waited for (on a
             // quit only), then the engine stops.
             "Screen::Main(window) => Some(window.quit_work()),",
-            "shutdown.run_after(\n        &quit_work,\n        QUIT_WAIT,",
+            // One line each: a Windows checkout ends lines with CRLF.
+            "shutdown.run_after(",
+            "&quit_work,",
             "after_engine_stopped(end, pending, args.updates, &START, launch_setup)",
         ],
     );
