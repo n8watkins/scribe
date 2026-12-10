@@ -9,21 +9,29 @@
 #      named, a control, in view, no trap, every keyboard-focusable control
 #      of the page among the stops; Shift+Tab the same way back, stop by
 #      stop; the focus drawn at every stop; Escape closing the page's dialog
-#      and the focus back on the control that opened it. And the About
-#      lane's lost keys (pull request #236): keyboard Enter into a
-#      placeholder page, mouse clicks into two other placeholders, then keys.
+#      and the focus back on the control that opened it (and, opened and
+#      closed by clicks, with no ring). And the About lane's lost keys (pull
+#      request #236): keyboard Enter into a page, Slint's focus put at none
+#      on purpose (the `focus-none` proof request; the placeholder pages did
+#      it by themselves), mouse clicks into two other pages, then keys. And
+#      every sidebar page with a control to focus is on the list.
 #   S  screen reader, per page: every element named, live regions and
 #      headings read through the COM client; a live region's change heard as
 #      UI Automation's LiveRegionChanged event, as Narrator hears it.
 #   H  High Contrast Black, per page: opened by mouse, drawn, Tab round with
 #      the focus drawn, the dialog and Escape.
 #
-# Every key is sent once and judged by its effect (UI Automation's focus
-# moved). A key that moved nothing is counted as lost, sent once more and
-# counted as resent; both counts are in the evidence and fail the check.
+# Every Tab and Shift+Tab of a round, and every Tab of the lost-keys check,
+# is sent once and judged by its effect (UI Automation's focus moved). Such
+# a key that moved nothing is counted as lost, sent once more and counted as
+# resent; both counts are in the evidence and fail the check. Other keys
+# (Enter, Escape, Ctrl+K) are judged by what they should do, not counted.
 #
-# The pages are $STAGE6_PAGES below, one line each; a page not listed is a
-# placeholder (the lost-keys check uses those). A check that fails on a
+# The pages are $STAGE6_PAGES below, one line each. A sidebar page not
+# listed must be a placeholder with nothing to focus: the every-page-listed
+# check fails otherwise. With -Pages, only those pages run (a pull request
+# that changes one page's files); the lost-keys and every-page-listed checks
+# run on every run. A check that fails on a
 # fault a page's own lane owns is listed in $STAGE6_KNOWN with the fault: it
 # is reported as "known", not failed, and it fails once it passes, so the
 # list is kept true.
@@ -41,9 +49,15 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "stage6-out",
-  [int]$LimitSeconds = 3600
+  [int]$LimitSeconds = 3600,
+  # Comma-separated NATIVE_PAGES names (`proof` below): only those pages'
+  # rounds run. Empty: every page.
+  [string]$Pages = ""
 )
 $ErrorActionPreference = "Stop"
+# Kept before $PAGES (the sidebar's pages, which proof-kit reads) is set
+# below: PowerShell's names ignore case, so that line replaces -Pages.
+$STAGE6_PAGES_ARG = $Pages
 if ($env:GITHUB_ACTIONS -ne "true") { throw "stage6.ps1 takes the keyboard, the mouse and the screen: it runs on a GitHub-hosted runner only" }
 
 $exePath = (Resolve-Path $Exe).Path
@@ -72,25 +86,41 @@ $report = [ordered]@{
 # counted these, the same in High Contrast); the button that opens its
 # dialog, or ""; and a proof request sent before the page opens, or "".
 # Add a page by adding its line (its stops from its first run's report).
+# `proof` is the page's name in the workflow's NATIVE_PAGES, which -Pages
+# takes.
 $STAGE6_PAGES = @(
-  @{ page = "Home"; stops = 13; dialog = ""; before = "" }
-  @{ page = "History"; stops = 74; dialog = "Clear all"; before = "" }
-  @{ page = "Transcribe a file"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Dictation"; stops = 4; dialog = ""; before = "" }
-  @{ page = "Words"; stops = 21; dialog = "Format"; before = "" }
-  @{ page = "Microphone"; stops = 6; dialog = ""; before = "" }
-  @{ page = "Hotkeys"; stops = 13; dialog = ""; before = "" }
-  @{ page = "Your data"; stops = 19; dialog = "All history"; before = "" }
-  @{ page = "Appearance"; stops = 13; dialog = ""; before = "" }
-  @{ page = "General"; stops = 10; dialog = ""; before = "" }
-  @{ page = "Developer"; stops = 3; dialog = ""; before = "developer on" }
+  @{ page = "Home"; proof = "home"; stops = 13; dialog = ""; before = "" }
+  @{ page = "History"; proof = "history"; stops = 74; dialog = "Clear all"; before = "" }
+  @{ page = "Transcribe a file"; proof = "transcribe"; stops = 1; dialog = ""; before = "" }
+  @{ page = "Dictation"; proof = "dictation_page"; stops = 4; dialog = ""; before = "" }
+  @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
+  @{ page = "Microphone"; proof = "microphone"; stops = 6; dialog = ""; before = "" }
+  @{ page = "Hotkeys"; proof = "hotkeys"; stops = 13; dialog = ""; before = "" }
+  @{ page = "Your data"; proof = "your_data"; stops = 19; dialog = "All history"; before = "" }
+  @{ page = "Appearance"; proof = "appearance"; stops = 13; dialog = ""; before = "" }
+  @{ page = "General"; proof = "general"; stops = 10; dialog = ""; before = "" }
+  @{ page = "Developer"; proof = "developer"; stops = 3; dialog = ""; before = "developer on" }
   # Local AI (#258): the 8 stops of its own proof's Tab order (local_ai.ps1).
-  @{ page = "Local AI"; stops = 8; dialog = ""; before = "" }
+  @{ page = "Local AI"; proof = "local_ai"; stops = 8; dialog = ""; before = "" }
   # Models & language (#259): on its own proof's scene, the 12 stops of its
   # tab-stops.txt (models.ps1, run 48467017549: Refresh to Graphics card).
-  @{ page = "Models & language"; stops = 12; dialog = ""; before = "models-scene models small.en-q5_1" }
+  @{ page = "Models & language"; proof = "models"; stops = 12; dialog = ""; before = "models-scene models small.en-q5_1" }
+  # About (#236): it opens on App details, whose stops are the tab list (one
+  # stop, the arrow keys move inside it) and its three buttons (about.ps1's
+  # tab order: Open General, Copy diagnostics, Made with Slint).
+  @{ page = "About"; proof = "about"; stops = 4; dialog = ""; before = "" }
+  # GitHub backup (#260) is still a placeholder on main. When it lands, its
+  # line is @{ page = "GitHub backup"; proof = "github_backup"; stops =
+  # <its count>; dialog = ""; before = "github-backup account connected" };
+  # until then the every-page-listed check fails for it, whichever of #260
+  # and this list merges second.
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
+# The pages this run checks: all, or those -Pages names. A name with no line
+# here fails the run (a page pull request must add its line).
+$STAGE6_ASKED = @($STAGE6_PAGES_ARG -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$STAGE6_UNKNOWN = @($STAGE6_ASKED | Where-Object { $s6N = $_; -not ($STAGE6_PAGES | Where-Object { $_.proof -eq $s6N }) })
+$STAGE6_RUN = if ($STAGE6_ASKED.Count) { @($STAGE6_PAGES | Where-Object { $STAGE6_ASKED -contains $_.proof }) } else { $STAGE6_PAGES }
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
 # #236's sequence: Enter into the first, clicks into the other two.
 $STAGE6_LOST_KEYS = @("Models & language", "GitHub backup", "About")
@@ -190,6 +220,18 @@ function S6-Focus {
   [ordered]@{ el = $s6E; rid = (S6-Rid $s6E); d = (Describe $s6E) }
 }
 function S6-Short($s6F) { "$($s6F.d.type) '$($s6F.d.name)'" }
+# What the window itself says (`focus-report`, not UI Automation, which can
+# lag, Slint issue #13670): the open page, and Slint's focused element as
+# "x,y,w,h item <i> of component <p> visible <b>", or "none".
+function S6-SlintState {
+  $s6File = Join-Path $script:dataDir "focus-report.txt"
+  if (Test-Path $s6File) { Remove-Item $s6File }
+  Request "focus-report"
+  $s6Lines = try { Wait-Until "the focus report" { if (Test-Path $s6File) { @(Get-Content $s6File) } } 5 } catch { @() }
+  $s6State = [ordered]@{ page = ""; focus = "(no report)" }
+  foreach ($s6L in $s6Lines) { if ($s6L -match '^(page|focus): (.*)$') { $s6State[$Matches[1]] = $Matches[2] } }
+  $s6State
+}
 # Whether the element lies inside the page's area: a group named after the
 # page among its ancestors (ui/frame/frame.slint names the page area so).
 function S6-InPage($s6E, [string]$s6Page) {
@@ -584,7 +626,14 @@ function Run-Proofs {
   [void](Bring-Front $h)
   Mouse-Away
 
-  foreach ($s6Line in $STAGE6_PAGES) {
+  # -Pages: every name asked for has its line here.
+  if ($STAGE6_ASKED.Count) {
+    S6-Check "pages-asked" "Every page -Pages asked for is on `$STAGE6_PAGES" ([ordered]@{
+      "asked: $($STAGE6_ASKED -join ', '); running: $(@($STAGE6_RUN | ForEach-Object { $_.page }) -join ', ')" = @(($STAGE6_UNKNOWN.Count -eq 0), $(if ($STAGE6_UNKNOWN.Count) { "no line for: $($STAGE6_UNKNOWN -join ', '): add it to `$STAGE6_PAGES" } else { "all" }))
+    }) "" "K"
+  }
+
+  foreach ($s6Line in $STAGE6_RUN) {
     S6-Keyboard-Page $h $s6Line
     # What a screen reader reads on the page.
     $s6Page = $s6Line.page; $s6Slug = $s6Page.ToLower() -replace '[^a-z]', '-'
@@ -625,11 +674,15 @@ function Run-Proofs {
 
   # Headings: today's window has the page's title as a level-1 heading and
   # each card's title as a level-2 one (App.tsx, components/layout.tsx).
+  # There is no positive control: no element of the window can carry a
+  # heading role in Slint 1.19, so a reader that failed to read HeadingLevel
+  # would look the same as this known fault. The COM client's other reads
+  # (names, LiveSetting) are judged by names-<page> and announce.
   S6-Try "S" "headings" "Every page has headings (its title at level 1, its cards' titles at level 2)" {
-    $s6Without = @($STAGE6_PAGES | ForEach-Object { $_.page } | Where-Object { $s6S = $_.ToLower() -replace '[^a-z]', '-'; -not ($report.pages[$s6S].headings) })
+    $s6Without = @($STAGE6_RUN | ForEach-Object { $_.page } | Where-Object { $s6S = $_.ToLower() -replace '[^a-z]', '-'; -not ($report.pages[$s6S].headings) })
     S6-Check "headings" "Every page has headings (its title at level 1, its cards' titles at level 2)" ([ordered]@{
-      "every one of the $($STAGE6_PAGES.Count) pages has a heading" = @(($s6Without.Count -eq 0), $(if ($s6Without.Count) { "none on: " + ($s6Without -join ", ") } else { "all" }))
-    }) "" "S"
+      "every one of the $($STAGE6_RUN.Count) pages has a heading" = @(($s6Without.Count -eq 0), $(if ($s6Without.Count) { "none on: " + ($s6Without -join ", ") } else { "all" }))
+    }) "no positive control: no element can have a heading role in Slint 1.19, so a broken HeadingLevel read would look the same" "S"
   }
 
   # A live region's change is announced: Home's error line (assertive) as
@@ -653,15 +706,46 @@ function Run-Proofs {
       "as assertive" = @((@($s6Line | Where-Object { $_.Split("|", 3)[1] -eq "2" }).Count -ge 1), ($s6Line -join "; "))
     }) "" "S"
   }
+
+  # Every sidebar page that has a control to focus is on $STAGE6_PAGES: a
+  # page not on it is opened by mouse, and it fails here unless it is a
+  # placeholder with nothing to focus. A new page cannot go unchecked.
+  S6-Try "K" "every-page-listed" "Every sidebar page with a control to focus is on `$STAGE6_PAGES" {
+    S6-Reset $h
+    # Developer's entry shows only with developer settings on.
+    Request "developer on"; Start-Sleep -Milliseconds 500
+    if ((Page-Title $h) -ne "Home") { [void](S6-Open-By-Mouse $h "Home") }
+    $s6Entries = @(foreach ($s6E in @(Find-All $h "TabItem")) { try { if (-not (S6-InPage $s6E "Home")) { $s6E.Current.Name } } catch {} })
+    $s6Unknown = @($s6Entries | Where-Object { $PAGES -notcontains $_ -and $_ -ne "Developer" })
+    $s6Missing = @($STAGE6_BUILT | Where-Object { $s6Entries -notcontains $_ })
+    $s6Unlisted = @($s6Entries | Where-Object { $STAGE6_BUILT -notcontains $_ })
+    $s6WithControls = New-Object System.Collections.ArrayList; $s6Placeholders = New-Object System.Collections.ArrayList
+    foreach ($s6P in $s6Unlisted) {
+      $s6M = S6-Open-By-Mouse $h $s6P
+      $s6F = @(S6-Focusables $h $s6P)
+      if (-not $s6M.ok) { [void]$s6WithControls.Add("'$s6P' did not open (the page says '$($s6M.title)')") }
+      elseif ($s6F.Count) { [void]$s6WithControls.Add("'$s6P' has $($s6F.Count) control(s) to focus ($(@($s6F | Select-Object -First 4 | ForEach-Object { "$($_.type) '$($_.name)'" }) -join ', ')): add its line to `$STAGE6_PAGES") }
+      else { [void]$s6Placeholders.Add($s6P) }
+    }
+    S6-Check "every-page-listed" "Every sidebar page with a control to focus is on `$STAGE6_PAGES" ([ordered]@{
+      "the sidebar's entries were read ($($s6Entries.Count): $($s6Entries -join ', '))" = ($s6Entries.Count -ge $STAGE6_PAGES.Count)
+      "every entry is a page this script knows" = @(($s6Unknown.Count -eq 0), $(if ($s6Unknown.Count) { "unknown: " + ($s6Unknown -join ", ") } else { "all" }))
+      "every listed page has an entry" = @(($s6Missing.Count -eq 0), $(if ($s6Missing.Count) { "no entry: " + ($s6Missing -join ", ") } else { "all" }))
+      "every page not on the list is a placeholder with nothing to focus" = @(($s6WithControls.Count -eq 0), $(if ($s6WithControls.Count) { $s6WithControls -join "; " } else { "placeholders: $(if ($s6Placeholders.Count) { $s6Placeholders -join ', ' } else { 'none' })" }))
+    }) "" "K"
+  }
   Stop-Shell
   Save-Report
 
   # The About lane's lost keys (pull request #236, "Takeover diagnosis"):
-  # keyboard Enter into Models & language, mouse clicks into GitHub backup
-  # and About (the three entries of #236's sequence, placeholders then; the
-  # same entries whatever page they hold), then keys. Every Tab is judged by
-  # its effect (only Tab keys are judged for loss).
-  S6-Try "K" "lost-keys" "Keys still arrive after Enter into Models & language and clicks into GitHub backup and About" {
+  # keyboard Enter into a page that left Slint's keyboard focus at none
+  # (the placeholder pages did, by taking the focused control away), mouse
+  # clicks into two other pages, then keys. Every page is built now, so no
+  # page leaves the focus at none by itself: the `focus-none` proof request
+  # puts the window in that state on purpose, after the Enter, and the
+  # window's own focus report (`focus-report`, not UI Automation) must say
+  # "none" before the keys go. Only Tab keys are judged for loss here.
+  S6-Try "K" "lost-keys" "Keys still arrive after Enter into a page with Slint's focus at none, and clicks into two more" {
     Start-Shell "lost-keys"
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
@@ -670,12 +754,17 @@ function Run-Proofs {
     $s6LostBefore = $report.keys.lost; $s6ResentBefore = $report.keys.resent; $s6SentBefore = $report.keys.sent
     $s6Steps = New-Object System.Collections.ArrayList
     $s6Open = S6-Open-By-Keys $h $s6P1
-    [void]$s6Steps.Add("Enter opened '$($s6Open.title)' (Tab went $($s6Open.path)); then the focus is $(S6-Short (S6-Focus)); $([S6]::State([IntPtr]$h))")
+    $s6Natural = (S6-SlintState).focus
+    Request "focus-none"
+    $s6None = (S6-SlintState).focus
+    [void]$s6Steps.Add("Enter opened '$($s6Open.title)' (Tab went $($s6Open.path)); Slint's focus then: $s6Natural; after focus-none: $s6None; $([S6]::State([IntPtr]$h))")
+    $s6Clicks = [ordered]@{}
     foreach ($s6P in @($s6P2, $s6P3)) {
       $s6M = S6-Open-By-Mouse $h $s6P
+      $s6Clicks[$s6P] = $s6M
       [void]$s6Steps.Add("a click opened '$($s6M.title)'; the focus is $(S6-Short (S6-Focus))")
     }
-    # Then keys: Tab, one at a time, each judged; then the walk round.
+    # Then keys: Tab, one at a time, each judged.
     $s6Arrived = 0; $s6Tabs = 12
     $s6Prev = (S6-Focus).rid
     for ($s6I = 0; $s6I -lt $s6Tabs; $s6I++) {
@@ -684,17 +773,24 @@ function Run-Proofs {
       $s6Prev = $s6K.f.rid
       [void]$s6Steps.Add("Tab $($s6I + 1): $(if ($s6K.moved) { 'moved to' } else { 'did not move, on' }) $(S6-Short $s6K.f)")
     }
-    # And the same after the keyboard Enter alone, page by page, once more:
-    # Enter into the third placeholder, then Tab.
+    # And straight after the state itself: Enter into the third page, the
+    # focus at none again, then one Tab.
     $s6Again = S6-Open-By-Keys $h $s6P3
-    $s6K2 = S6-Key "Tab" @() (S6-Focus).rid $h "lost-keys after Enter into $s6P3"
-    [void]$s6Steps.Add("Enter opened '$($s6Again.title)'; then Tab $(if ($s6K2.moved) { 'moved to' } else { 'did not move, on' }) $(S6-Short $s6K2.f)")
+    Request "focus-none"
+    $s6None2 = (S6-SlintState).focus
+    $s6K2 = S6-Key "Tab" @() (S6-Focus).rid $h "lost-keys after Enter into $s6P3 with the focus at none"
+    [void]$s6Steps.Add("Enter opened '$($s6Again.title)'; after focus-none: $s6None2; then Tab $(if ($s6K2.moved) { 'moved to' } else { 'did not move, on' }) $(S6-Short $s6K2.f)")
     $s6Lost = $report.keys.lost - $s6LostBefore; $s6Resent = $report.keys.resent - $s6ResentBefore
     Stop-Shell
-    S6-Check "lost-keys" "Keys still arrive after Enter into Models & language and clicks into GitHub backup and About" ([ordered]@{
-      "Enter opened '$s6P1'" = $s6Open.ok
+    S6-Check "lost-keys" "Keys still arrive after Enter into a page with Slint's focus at none, and clicks into two more" ([ordered]@{
+      "Enter opened '$s6P1'" = @($s6Open.ok, "the page says '$($s6Open.title)'")
+      "Slint's focus was at none after it (#236's state, by focus-none)" = @(($s6None -eq "none"), "the window said '$s6None'")
+      "a click opened '$s6P2'" = @($s6Clicks[$s6P2].ok, "the page says '$($s6Clicks[$s6P2].title)'")
+      "a click opened '$s6P3'" = @($s6Clicks[$s6P3].ok, "the page says '$($s6Clicks[$s6P3].title)'")
       "every one of the $s6Tabs Tabs after the clicks moved the focus" = @(($s6Arrived -eq $s6Tabs), "$s6Arrived arrived")
-      "Tab after Enter into '$s6P3' moved the focus" = $s6K2.moved
+      "Enter opened '$s6P3' a second time" = @($s6Again.ok, "the page says '$($s6Again.title)'")
+      "Slint's focus was at none again" = @(($s6None2 -eq "none"), "the window said '$s6None2'")
+      "the Tab after it moved the focus" = $s6K2.moved
       "no key lost ($s6Lost lost, $s6Resent resent, of $($report.keys.sent - $s6SentBefore) sent)" = ($s6Lost -eq 0)
     }) ($s6Steps -join " | ") "K"
   }
@@ -709,7 +805,7 @@ function Run-Proofs {
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
-    foreach ($s6Line in $STAGE6_PAGES) { S6-Keyboard-Page $h $s6Line -contrast; Save-Report }
+    foreach ($s6Line in $STAGE6_RUN) { S6-Keyboard-Page $h $s6Line -contrast; Save-Report }
     Stop-Shell
   } finally { [void][W]::HighContrast($false); Start-Sleep -Seconds 2 }
   [S6]::Unhook()
@@ -721,7 +817,7 @@ try {
   try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Start-Sleep -Seconds 2 } catch { Note "the display resolution could not be set: $($_.Exception.Message)" }
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
-  Log "machine: $($report.machine.os), screen $($report.machine.screen); pages: $($STAGE6_BUILT -join ', '); placeholders: $($STAGE6_PLACEHOLDERS -join ', ')"
+  Log "machine: $($report.machine.os), screen $($report.machine.screen); pages checked: $(@($STAGE6_RUN | ForEach-Object { $_.page }) -join ', ')$(if ($STAGE6_ASKED.Count) { " (-Pages $($STAGE6_ASKED -join ','))" } else { ' (every page)' }); not on the list (every-page-listed judges them): $(if ($STAGE6_PLACEHOLDERS.Count) { $STAGE6_PLACEHOLDERS -join ', ' } else { 'none' })"
   Run-Proofs
 }
 catch {
