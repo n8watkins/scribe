@@ -133,7 +133,7 @@ Three lanes, then the owner's desktop check.
 - The Windows end-to-end job run against the native exe.
 - A list of every error message the web view writes itself.
 - About's Release notes on the owner's PC: Task Manager's Memory for Scribe with Home open, with Release notes open, after going back to Home, and 5 s after closing the window.
-  On a runner the closed window held up to 8.5 MB after Release notes, against 8 MB after a page without notes (`docs/PARITY.md`, "About, behavior by behavior").
+  On a runner, Home kept 3.61 MB more after Release notes until the window closed, and the closed window held 7.43 MB, as after a page without notes (`docs/PARITY.md`, "About, behavior by behavior").
 
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
 That ends Phase 3.
