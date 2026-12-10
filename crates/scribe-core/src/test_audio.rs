@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError};
 
 use crate::{
     audio::MicrophoneInfo,
@@ -288,7 +288,9 @@ fn word_next_to(clip_path: &Path, extension: &str) -> Option<String> {
 /// Like a microphone, whose hardware keeps time whatever the threads do, it
 /// delivers all the audio due before the stop: a capture thread that a busy
 /// machine left waiting sends what it owes when the stop comes, so a
-/// recording always holds as much audio as the time it was open.
+/// recording always holds as much audio as the time it was open. A thread a
+/// busy machine slowed while recording catches up at once, too, so the clip
+/// never drifts behind real time.
 pub fn play(
     clip: &Clip,
     started: Instant,
@@ -309,16 +311,15 @@ pub fn play(
         match stopped_at {
             Some(stopped) if due > stopped => return,
             Some(_) => {}
-            None => match stop.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+            None => {
+                if stop_came(stop, due) {
                     let now = Instant::now();
                     if due > now {
                         return;
                     }
                     stopped_at = Some(now);
                 }
-            },
+            }
         }
         let samples = match chunks.next() {
             Some(chunk) => chunk.to_vec(),
@@ -345,6 +346,21 @@ pub fn play(
             return;
         }
     }
+}
+
+/// Whether the stop came (or its sender is gone) before `due`. A chunk that
+/// is already due is checked without waiting: `recv_timeout` backs off with
+/// `yield_now` before it looks at its deadline, even a deadline already
+/// past, and on a busy machine each yield can hand a whole time slice to
+/// another thread. Paying that for every late chunk made the clip play
+/// slower than real time (a 0.5 s clip took up to 1.1 s with twice as many
+/// busy threads as cores) instead of catching up.
+fn stop_came(stop: &Receiver<()>, due: Instant) -> bool {
+    let wait = due.saturating_duration_since(Instant::now());
+    if wait.is_zero() {
+        return !matches!(stop.try_recv(), Err(TryRecvError::Empty));
+    }
+    !matches!(stop.recv_timeout(wait), Err(RecvTimeoutError::Timeout))
 }
 
 #[cfg(test)]

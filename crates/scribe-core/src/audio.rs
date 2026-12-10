@@ -3555,7 +3555,11 @@ mod live_check_end_to_end {
             } else {
                 500 + 3_000 + 700
             };
-            assert!(cues[1].1 < limit, "{how}: after {} ms", cues[1].1);
+            assert!(
+                cues[1].1 < limit,
+                "{how}: after {} ms ({cues:?})",
+                cues[1].1
+            );
             assert_eq!(
                 bench.notifications(),
                 ["Scribe lost your microphone"],
