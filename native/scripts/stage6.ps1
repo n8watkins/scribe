@@ -89,6 +89,8 @@ $STAGE6_PAGES = @(
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
+# #236's sequence: Enter into the first, clicks into the other two.
+$STAGE6_LOST_KEYS = @("Models & language", "GitHub backup", "About")
 # Checks that fail on a fault another lane owns, by check id, with the
 # fault: reported as "known" while they fail, and failed once they pass.
 $STAGE6_KNOWN = [ordered]@{}
@@ -526,7 +528,46 @@ function S6-Escape-Dialog($h, [string]$s6Page, [string]$s6Opener, [string]$s6Id,
     "Escape closed it" = $s6Gone
     "the focus is back on '$s6Opener'" = @($s6Back, "it is on $(S6-Short $s6After)")
   }) "Tab went $($s6Path -join ' > ')" $s6Proof
+  if ($s6Back) { S6-Mouse-Dialog $h $s6Page $s6Opener $s6O "$s6Id-mouse" $s6Proof }
   Press Escape
+}
+# The same dialog opened by a click: the focus comes back to the opener with
+# no ring (today's window shows none after a mouse close). Pictures of the
+# opener's box: with the focus given back after the keyboard close (the
+# ring), unfocused (Tab away), and with the focus given back after the
+# click; the first differs from the unfocused one, the last does not.
+function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$s6Id, [string]$s6Proof) {
+  $s6Title = "$s6Page`: a dialog opened by a click gives the focus back to '$s6Opener' with no ring"
+  $s6Client = Client $h
+  Mouse-Away
+  $s6R = Rect-Of $s6O.el; $s6Box = @($s6R.x, $s6R.y, $s6R.w, $s6R.h)
+  $s6Ring = S6-Grab $s6Box $s6Client
+  Press Tab; Start-Sleep -Milliseconds 300
+  $s6R2 = Rect-Of $s6O.el
+  $s6Still = ($s6R2.x -eq $s6R.x -and $s6R2.y -eq $s6R.y)
+  $s6Plain = S6-Grab $s6Box $s6Client
+  $s6C = Center $s6O.el
+  Log "mark: a click on $(S6-Short $s6O)"
+  Click-At $s6C[0] $s6C[1]
+  $s6Took = Wait-Shown $h { param($w) $s6N = S6-Focus; [bool]($s6N.rid -and $s6N.rid -ne $s6O.rid -and -not (S6-InPage $s6N.el $s6Page)) } "a dialog to take the focus" 6
+  Mouse-Away
+  Press Escape
+  $s6Back = Wait-Shown $h { param($w) [bool]((S6-Focus).rid -eq $s6O.rid) } "the focus back on '$s6Opener'" 4
+  Start-Sleep -Milliseconds 300
+  $s6After = S6-Grab $s6Box $s6Client
+  $s6KeyDiff = [int](([Px]::Diff($s6Plain.bmp, $s6Ring.bmp, 0, 0, $s6Plain.w, $s6Plain.h, $STAGE6_RING_DELTA)).Split(",")[0])
+  $s6MouseDiff = [int](([Px]::Diff($s6Plain.bmp, $s6After.bmp, 0, 0, $s6Plain.w, $s6Plain.h, $STAGE6_RING_DELTA)).Split(",")[0])
+  if ($s6MouseDiff -ge $STAGE6_RING_PIXELS) {
+    [Px]::SideBySide($s6Plain.bmp, $s6After.bmp, $STAGE6_RING_DELTA, (Join-Path $out ("mouse-dialog-{0}.png" -f ($s6Page -replace '[^A-Za-z]', ''))))
+  }
+  foreach ($s6G in @($s6Ring, $s6Plain, $s6After)) { if ($s6G) { $s6G.bmp.Dispose() } }
+  S6-Check $s6Id $s6Title ([ordered]@{
+    "the opener stayed in place while it was pictured" = $s6Still
+    "a click opened a dialog that took the focus" = $s6Took
+    "Escape gave the focus back to '$s6Opener'" = @($s6Back, "it is on $(S6-Short (S6-Focus))")
+    "after the keyboard close its ring was drawn ($STAGE6_RING_PIXELS pixels or more changed from unfocused)" = @(($s6KeyDiff -ge $STAGE6_RING_PIXELS), "$s6KeyDiff px")
+    "after the click no ring is drawn (fewer than $STAGE6_RING_PIXELS pixels changed from unfocused)" = @(($s6MouseDiff -lt $STAGE6_RING_PIXELS), "$s6MouseDiff px")
+  }) "" $s6Proof
 }
 
 # ---- the proofs ------------------------------------------------------------------
@@ -611,15 +652,16 @@ function Run-Proofs {
   Save-Report
 
   # The About lane's lost keys (pull request #236, "Takeover diagnosis"):
-  # keyboard Enter into a placeholder page, mouse clicks into two other
-  # placeholder pages, then keys. Every key judged by its effect.
-  S6-Try "K" "lost-keys" "Keys still arrive after Enter into a placeholder page and clicks into two others" {
-    if ($STAGE6_PLACEHOLDERS.Count -lt 3) { Check "K" "lost-keys" "Keys still arrive after Enter into a placeholder page and clicks into two others" "not-run" "fewer than three placeholder pages are left ($($STAGE6_PLACEHOLDERS -join ', ')): the sequence cannot be made"; return }
+  # keyboard Enter into Models & language, mouse clicks into GitHub backup
+  # and About (the three entries of #236's sequence, placeholders then; the
+  # same entries whatever page they hold), then keys. Every Tab is judged by
+  # its effect (only Tab keys are judged for loss).
+  S6-Try "K" "lost-keys" "Keys still arrive after Enter into Models & language and clicks into GitHub backup and About" {
     Start-Shell "lost-keys"
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
-    $s6P1 = $STAGE6_PLACEHOLDERS[0]; $s6P2 = $STAGE6_PLACEHOLDERS[1]; $s6P3 = $STAGE6_PLACEHOLDERS[2]
+    $s6P1 = $STAGE6_LOST_KEYS[0]; $s6P2 = $STAGE6_LOST_KEYS[1]; $s6P3 = $STAGE6_LOST_KEYS[2]
     $s6LostBefore = $report.keys.lost; $s6ResentBefore = $report.keys.resent; $s6SentBefore = $report.keys.sent
     $s6Steps = New-Object System.Collections.ArrayList
     $s6Open = S6-Open-By-Keys $h $s6P1
@@ -644,7 +686,7 @@ function Run-Proofs {
     [void]$s6Steps.Add("Enter opened '$($s6Again.title)'; then Tab $(if ($s6K2.moved) { 'moved to' } else { 'did not move, on' }) $(S6-Short $s6K2.f)")
     $s6Lost = $report.keys.lost - $s6LostBefore; $s6Resent = $report.keys.resent - $s6ResentBefore
     Stop-Shell
-    S6-Check "lost-keys" "Keys still arrive after Enter into a placeholder page and clicks into two others" ([ordered]@{
+    S6-Check "lost-keys" "Keys still arrive after Enter into Models & language and clicks into GitHub backup and About" ([ordered]@{
       "Enter opened '$s6P1'" = $s6Open.ok
       "every one of the $s6Tabs Tabs after the clicks moved the focus" = @(($s6Arrived -eq $s6Tabs), "$s6Arrived arrived")
       "Tab after Enter into '$s6P3' moved the focus" = $s6K2.moved
@@ -694,6 +736,8 @@ Log "$($report.checks.Count) checks: $(@($report.checks | Where-Object { $_.resu
 Log "keys: $($report.keys.sent) sent, $($report.keys.lost) lost, $($report.keys.resent) resent"
 foreach ($f in $known) { Log "KNOWN $($f.proof) $($f.id): $($f.evidence)" }
 foreach ($f in $failed) { Log "FAILED $($f.proof) $($f.id): $($f.evidence)" }
+foreach ($f in $notRun) { Log "NOT RUN $($f.proof) $($f.id): $($f.evidence)" }
 if ($report.stopped) { Log "the run stopped early: $($report.stopped)"; exit 1 }
-if ($failed.Count) { exit 1 }
+# A check that did not run (over the time limit, or stopped) is no pass.
+if ($failed.Count -or $notRun.Count) { exit 1 }
 exit 0

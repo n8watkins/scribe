@@ -1,10 +1,33 @@
 // node --test .github/scripts/native-ci.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { classify, pagePatterns, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
+
+test("the end-to-end runner and its fixtures run every native check, and the app's", () => {
+  for (const f of ["app/e2e/windows/run.py", "app/src-tauri/tests/fixtures/jfk.wav"]) {
+    const r = run([f]);
+    assert.equal(r.shared, true, f);
+    assert.equal(r.app, true, f);
+    assert.deepEqual(r.sharedBy, [f]);
+    assert.equal(touchesNative(f), true, f);
+  }
+});
+
+test("every scenario the native end-to-end run skips or knows is a method of the runner", () => {
+  const source = readFileSync(new URL("../../app/e2e/windows/run.py", import.meta.url), "utf8");
+  const methods = new Set([...source.matchAll(/^    def ([a-z_0-9]+)\(/gm)].map((m) => m[1]));
+  for (const table of ["NATIVE_SKIPS", "NATIVE_KNOWN"]) {
+    const block = source.match(new RegExp(`^${table}\\b[^\\n]*\\{\\n([\\s\\S]*?)^\\}`, "m"));
+    assert.ok(block, `${table} is in run.py`);
+    const keys = [...block[1].matchAll(/^    "([a-z_0-9]+)":/gm)].map((m) => m[1]);
+    assert.ok(keys.length > 0, `${table} lists scenarios`);
+    for (const key of keys) assert.ok(methods.has(key), `${table} names ${key}, which is no method of the runner`);
+  }
+});
 
 test("a page's own files run that page only, and skip the app's jobs", () => {
   for (const f of [

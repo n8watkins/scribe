@@ -84,13 +84,12 @@ export component ScribeWindow inherits Window {
         root.resized(root.width, root.height);
     }
 
-    // A dialog's opener: kept as the dialog opens, and given the focus
-    // back as it closes (`FocusReturn`), after the window took it.
+    // A dialog's opener (kept by the dialog as it opens, `dialogs.slint`)
+    // is given the focus back as it closes (`FocusReturn`), after the
+    // window took it.
     changed dialog-open => {
-        if root.dialog-open {
-            FocusReturn.remember();
-        } else {
-            FocusReturn.give-back();
+        if !root.dialog-open {
+            FocusReturn.give-back(FocusReturn.dialog);
         }
     }
 

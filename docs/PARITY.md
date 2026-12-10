@@ -684,9 +684,10 @@ Differs between systems:
 
 Differs between today's window and the native Windows shell (Stage 6, `docs/NATIVE-PHASE3.md` "Stage 6 results"):
 
+- A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`): with the ring if that control was last pressed by a key or a screen reader, with none after a click; today's dialogs (`components/modal.tsx`) unmount and leave the focus on the page's body.
+  A screen reader's default action on a native control gives it the focus first, as a key press would.
 - Headings: today's window has each page's title as a level-1 heading and each card's title as a level-2 one (`App.tsx`, `components/layout.tsx`); the native shell has none, as Slint 1.19's accessible roles have no heading, so a screen reader cannot jump between them (NVDA's H). It waits on Slint; `native/scripts/stage6.ps1` lists it as a known fault and the owner's checklist (step 2) hears it.
-- A closed dialog or page overlay gives the focus back to the control that opened it in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`); today's dialogs (`components/modal.tsx`) leave it on the page's body.
-- A click on the native pill over a full-screen app makes the pill the foreground window, though it has `WS_EX_NOACTIVATE`; the end-to-end scenario lists it as a known fault until the pill lane fixes it.
+- A click on the native pill over a full-screen app makes the pill the foreground window, though it has `WS_EX_NOACTIVATE`; the end-to-end scenarios list the click and the drag as known faults until the pill lane fixes it.
 
 Unverified (cannot tell from the code):
 

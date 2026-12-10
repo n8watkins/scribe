@@ -294,6 +294,11 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Escape);
     assert_eq!(answers.borrow().len(), 6);
     slint::platform::update_timers_and_animations();
+    assert!(
+        ui.global::<scribe_native::ui::FocusReturn>()
+            .get_returned_ring(),
+        "Enter opened it: the focus comes back with the ring"
+    );
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(
@@ -316,27 +321,111 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Return);
     assert_eq!(ui.get_page_title(), "Transcribe a file");
     press(&ui, Key::Escape);
-    // A dialog nobody's press opened (asked more than a second after the
-    // last one) has no opener: Escape leaves the focus on the window, so Tab
-    // and Enter reach the title bar's Minimize.
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1500));
-    slint::platform::update_timers_and_animations();
-    ask(Dialog {
+    let back = ui.global::<scribe_native::ui::FocusReturn>();
+    let info = || Dialog {
         title: "About this".into(),
         confirm: "Close".into(),
         ..Dialog::default()
+    };
+    let close_by_escape = || {
+        press(&ui, Key::Escape);
+        slint::platform::update_timers_and_animations();
+    };
+    // A click opened it: the focus comes back with no ring, as today's
+    // window shows none after a mouse close.
+    find(&ui, "Dictation")
+        .expect("the Dictation entry")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    assert_eq!(ui.get_page_title(), "Dictation");
+    let dictation = back.get_focused();
+    assert!(dictation >= 0, "a click focuses the entry");
+    ask(info());
+    assert!(says(&ui, "About this"), "the dialog is shown");
+    assert_ne!(back.get_focused(), dictation, "the dialog took the focus");
+    close_by_escape();
+    assert_eq!(back.get_focused(), dictation, "back on the clicked entry");
+    assert!(!back.get_returned_ring(), "with no ring after a click");
+    // A screen reader's default action opened it: the entry has the focus
+    // (as Enter would), and gets it back with the ring.
+    find(&ui, "Your data")
+        .expect("the Your data entry")
+        .invoke_accessible_default_action();
+    assert_eq!(ui.get_page_title(), "Your data");
+    let your_data = back.get_focused();
+    assert!(
+        your_data >= 0 && your_data != dictation,
+        "the action focused the entry"
+    );
+    ask(info());
+    close_by_escape();
+    assert_eq!(
+        back.get_focused(),
+        your_data,
+        "back on the entry the reader pressed"
+    );
+    assert!(back.get_returned_ring(), "with the ring, as after a key");
+    // A dialog replaced while open (another kind, so its buttons are built
+    // again) keeps the first opener; one asked right after it closed takes
+    // the entry it gave the focus back to, not the gone dialog's button.
+    ask(info());
+    ask(Dialog {
+        title: "Replace it?".into(),
+        confirm: "Replace".into(),
+        cancel: "Cancel".into(),
+        ..Dialog::default()
     });
-    press(&ui, Key::Escape);
-    assert_eq!(answers.borrow().len(), 8);
+    close_by_escape();
+    assert_eq!(
+        back.get_focused(),
+        your_data,
+        "a replaced dialog keeps its opener"
+    );
+    ask(info());
+    close_by_escape();
+    assert_eq!(
+        back.get_focused(),
+        your_data,
+        "a dialog right after another"
+    );
+    // The window going inactive (a file picker in front: Your data's
+    // "Choose backup") leaves the entry as the opener.
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ask(info());
+    close_by_escape();
+    assert_eq!(
+        back.get_focused(),
+        your_data,
+        "after the window was inactive"
+    );
+    // A frame dialog asked from inside a page's overlay keeps the overlay's
+    // opener: the overlay (its level) opens with the focus on Your data, the
+    // focus moves inside it (here: Tab to the next entry), a dialog opens
+    // and closes, then the overlay closes.
+    back.invoke_remember(back.get_overlay());
+    press(&ui, Key::Tab);
+    let inside = back.get_focused();
+    assert!(inside >= 0 && inside != your_data);
+    ask(info());
+    close_by_escape();
+    assert_eq!(
+        back.get_focused(),
+        inside,
+        "the dialog gives the focus back inside"
+    );
+    back.invoke_give_back(back.get_overlay());
     slint::platform::update_timers_and_animations();
+    assert_eq!(
+        back.get_focused(),
+        your_data,
+        "the overlay gives back its own opener"
+    );
+    // And it is the real focus: Tab and Enter open the entry after it.
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
-    assert!(
-        ui.window().is_minimized(),
-        "no opener: the focus stayed on the window, so Tab reached Minimize"
-    );
-    assert_eq!(ui.get_page_title(), "Transcribe a file");
-    ui.window().set_minimized(false);
+    assert_eq!(ui.get_page_title(), "Appearance");
 
     // ---- the update screens in the frame's slots ----
     let engine = Arc::new(FixtureEngine::new(None));

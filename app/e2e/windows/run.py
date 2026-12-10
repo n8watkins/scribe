@@ -868,28 +868,48 @@ NATIVE_SKIPS = {
     "close_to_tray": "the native window is destroyed on close by design (docs/PARITY.md, close to tray); native/scripts/frame.ps1 proves it",
     "second_launch_brings_the_window_forward": "it closes the window to the tray, which the native shell destroys by design; frame.ps1 proves a second launch",
     "launch_at_startup_entry": "the native shell writes the sign-in entry only as the installed copy (native/README.md)",
-    "plugin_sign_in_entry_is_migrated": "the autostart plugin is the Tauri app's",
-    "notify_and_link_commands": "it calls the web view's commands",
-    "open_logs_folder_shows_a_window": "it calls the web view's command",
-    "dashboard_open_keeps_the_game_in_front": "it hides the window to the tray, which the native shell destroys by design",
-    "hotkeys_connect": "the default hotkey group reads and rebinds the hotkeys through the web view's commands",
-    "rebind_and_taken_key": "it rebinds through the web view's commands",
-    "keep_loaded_off": "it takes the dashboard's picture through the web view",
-    "parakeet_engine": "it switches engines through the web view's commands",
+    "plugin_sign_in_entry_is_migrated": "it migrates the entry Tauri's autostart plugin wrote, and the native shell writes its entry only as the installed copy; native coverage gap (docs/NATIVE-PHASE3.md)",
+    "notify_and_link_commands": "it calls the web view's notify and open_link commands, which the native shell does not have (its notices are its own, tests/toasts.rs); a Windows notification from the native shell is a native coverage gap",
+    "open_logs_folder_shows_a_window": "it calls the web view's open_logs_folder command; the native button (Your data) needs UI Automation, which this runner does not have; native coverage gap",
+    "hotkeys_connect": "it reaches the web view's hotkey commands and state stream; the group's scenarios are each listed below",
+    "rebind_and_taken_key": "it rebinds through the web view's rebind_hotkey command; rebinding to a key another app holds is a native coverage gap (hotkeys.ps1 does not press one)",
+    "parakeet_engine": "the native jobs build no Parakeet sidecar and fetch no Parakeet model (e2e-windows.yml does, for the Tauri app); native coverage gap",
+    # The default hotkey group: each needs the shipped or this build's
+    # default bindings loaded, read back or rebound through the web view's
+    # hotkey commands (load_production_hotkey_defaults, get_hotkey_status,
+    # set_hotkey_trigger, rebind_hotkey); the native shell takes them only
+    # from its Hotkeys page. Open Dashboard runs on the test binding.
+    "dev_default_hotkeys": "it loads this build's default hotkeys through the web view's hotkey commands; owner's checklist (default hotkeys)",
+    "production_default_hotkeys": "it loads the shipped default hotkeys through the web view's load_production_hotkey_defaults; owner's checklist (default hotkeys)",
+    "bare_key_toggle": "it needs the shipped bare toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
+    "bare_toggle_keeps_the_game_in_front": "it needs the shipped bare toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
+    "note_chord": "it needs the shipped toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
+    "production_chord_hold": "it needs the shipped modifier-only hold loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
+    "press_trigger_toggle": "it switches the trigger through the web view's set_hotkey_trigger; owner's checklist (default hotkeys)",
+    "rebind_while_watching": "it rebinds through the web view's rebind_hotkey; owner's checklist (default hotkeys)",
+    "restore_test_hotkeys": "nothing to put back: no default hotkeys were loaded on the native shell",
     "log_file_in_place": "the log line's format is the Tauri log plugin's",
     "no_folder_mismatch": "it compares the Tauri app's folders",
     "installed_copy_sends_as_the_app": "the native shell sends notifications under its own name until the switch (native/README.md)",
     "update_waits_for_the_dictation": "the native updater acts only with --updates (native/README.md)",
 }
 # Scenarios that fail on the native shell for a fault recorded elsewhere:
-# reported as KNOWN while they fail, and failed once they pass.
-NATIVE_KNOWN: dict[str, str] = {
+# (why, the words its failure must contain). Reported as KNOWN only while
+# they fail with those words; any other failure is a FAIL, and a pass is a
+# FAIL until the entry is taken off.
+NATIVE_KNOWN: dict[str, tuple[str, str]] = {
     # The click stops the dictation and the game gets no click, but the pill
     # becomes the foreground window and takes the keyboard focus, although it
     # has WS_EX_NOACTIVATE (docs/NATIVE-PHASE3.md, "Stage 6 results"; pill lane).
-    "pill_click_over_a_game_goes_to_the_game": "a click on the native pill takes the foreground from the game (pill lane)",
-    # Left behind by the click: the pill is still Scribe's active window.
-    "pill_drag_over_a_game_goes_to_the_game": "the pill is still Scribe's active window after the click before it (pill lane)",
+    "pill_click_over_a_game_goes_to_the_game": (
+        "a click on the native pill takes the foreground from the game (pill lane)",
+        "Scribe took the foreground during a click on the pill",
+    ),
+    # The drag presses the mouse on the pill the same way.
+    "pill_drag_over_a_game_goes_to_the_game": (
+        "a mouse press on the native pill takes the foreground from the game (pill lane)",
+        "Scribe took the foreground during a drag of the pill",
+    ),
 }
 
 
@@ -2790,6 +2810,20 @@ class Run:
     def dashboard_open_keeps_the_game_in_front(self) -> None:
         """The same with the dashboard open behind the game rather than closed
         to the tray: the dashboard must not come forward either."""
+        if NATIVE:
+            # The native window is destroyed on close, not hidden: a second
+            # launch opens it (frame.ps1 proves that), and it stays open.
+            self.app.second_copy()
+            self.dashboard = wait_until(
+                "the window to open",
+                lambda: (h := self.app.main_window()) and user32.IsWindowVisible(h) and h,
+                10,
+            )
+            self.in_front_of_a_game(
+                "an empty toggle with the window open",
+                self.empty_dictation(lambda: press("toggleDictation"), lambda: press("toggleDictation")),
+            )
+            return
         window = self.dashboard
         self.app.second_copy()
         wait_until("the dashboard to open", lambda: user32.IsWindowVisible(window), 10)
@@ -2928,6 +2962,16 @@ class Run:
         self.mouse_on_the_pill_over_a_game("a click on the pill", click)
 
     def pill_drag_over_a_game_goes_to_the_game(self) -> None:
+        if NATIVE:
+            # The click before left the pill as Scribe's active window (the
+            # known fault): a second launch brings the window forward, so it
+            # is Scribe's active window again and the drag is judged on its own.
+            self.app.second_copy()
+            wait_until(
+                "the window in front",
+                lambda: (h := self.app.main_window()) and user32.GetForegroundWindow() == h,
+                10,
+            )
         self.mouse_on_the_pill_over_a_game("a drag of the pill", self.drag)
 
     def pill_click_over_a_window_stops(self) -> None:
@@ -3247,6 +3291,10 @@ class Run:
         return status
 
     def chord(self, action: str) -> Chord:
+        if action not in self.bindings and NATIVE:
+            # The native shell has no hotkey commands to read them back:
+            # the runner's own test bindings, which it wrote into the settings.
+            return Chord(HOTKEYS[action][0])
         return Chord(self.bindings[action]["shortcut"])
 
     def ready(self, target: Target, sentinel: str, text: str = "") -> None:
@@ -3652,6 +3700,9 @@ class Run:
         """The Open Dashboard hotkey opens the dashboard hidden in the tray and
         focuses it; pressed again it hides it (dashboardHotkeyToggles)."""
         chord = self.chord("openDashboard")
+        if NATIVE:
+            self.open_dashboard_hotkey_native(chord)
+            return
         hwnd = self.dashboard
         if user32.IsWindowVisible(hwnd):
             self.close_to_tray()
@@ -3669,6 +3720,36 @@ class Run:
         else:
             stays("the dashboard to stay open", lambda: user32.IsWindowVisible(hwnd))
             self.close_to_tray()
+
+    def open_dashboard_hotkey_native(self, chord: Chord) -> None:
+        """The native window is destroyed on close (docs/PARITY.md, close to
+        tray): the hotkey builds a new one, in front and focused, and pressed
+        again closes it. The window is opened once more at the end, for the
+        scenarios after this one."""
+
+        def shown() -> int | None:
+            hwnd = self.app.main_window()
+            return hwnd if hwnd and user32.IsWindowVisible(hwnd) else None
+
+        hwnd = shown()
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            wait_until("the window to close", lambda: shown() is None, 10)
+        self.keys.press(chord)
+        hwnd = wait_until(
+            f"{chord} to open and focus the window",
+            lambda: (h := shown()) and user32.GetForegroundWindow() == h and h,
+            10,
+        )
+        self.shot("dashboard-hotkey-open")
+        toggles = json.loads(setting_value("app_settings")).get("dashboardHotkeyToggles", True)
+        self.keys.press(chord)
+        if toggles:
+            wait_until(f"{chord} to close the focused window again", lambda: shown() is None, 10)
+            self.keys.press(chord)
+        else:
+            stays("the window to stay open", lambda: shown() == hwnd)
+        self.dashboard = wait_until("the window open again", shown, 10)
 
     def restore_test_hotkeys(self) -> None:
         """Puts the test bindings back through the settings path, so the
@@ -3839,7 +3920,7 @@ class Run:
         try:
             body()
             if known:
-                detail = f"listed as a known native fault ({known}) but it passed: take it off NATIVE_KNOWN"
+                detail = f"listed as a known native fault ({known[0]}) but it passed: take it off NATIVE_KNOWN"
                 self.results.append((name, False, detail, time.monotonic() - started))
                 print(f"FAIL {name}: {detail}", flush=True)
                 return False
@@ -3849,10 +3930,12 @@ class Run:
         except Exception as error:
             held = self.keys.release_all()
             detail = f"{type(error).__name__}: {error}"
-            if known:
-                self.results.append((name, None, f"known native fault ({known}): {detail}", time.monotonic() - started))
-                print(f"KNOWN {name}: {known}: {detail}", flush=True)
+            if known and isinstance(error, CheckFailed) and known[1] in str(error):
+                self.results.append((name, None, f"known native fault ({known[0]}): {detail}", time.monotonic() - started))
+                print(f"KNOWN {name}: {known[0]}: {detail}", flush=True)
                 return False
+            if known:
+                detail = f"a known native fault was expected ({known[1]!r}) but it failed another way: {detail}"
             self.results.append((name, False, detail, time.monotonic() - started))
             print(f"FAIL {name}: {detail}", flush=True)
             traceback.print_exc()
@@ -3864,7 +3947,9 @@ class Run:
             self.keys.release_all()
 
     def default_hotkey_group(self) -> None:
-        if not self.scenario("Default hotkeys: the app's hotkey commands and state stream", self.hotkeys_connect, True):
+        # On the native shell the connection is skipped, and each scenario
+        # still appears: run (Open Dashboard) or SKIP with its own reason.
+        if not self.scenario("Default hotkeys: the app's hotkey commands and state stream", self.hotkeys_connect, True) and not NATIVE:
             return
         for name, body in [
             ("Default hotkeys (this build's own): modifier-only hold to talk, toggle and discard", self.dev_default_hotkeys),

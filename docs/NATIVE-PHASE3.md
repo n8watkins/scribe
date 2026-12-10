@@ -902,58 +902,88 @@ Two jobs, both on every pull request that changes shared native code and on ever
 | A sane Tab order, every control reached, in view, no keyboard trap | `K tab-<page>` | Tab one key at a time round the whole window back to the stop it started on: every stop named and a control a person can operate, every page stop inside the window when it has the focus, every enabled control a person can operate among the stops (one stop for a radio group or a page's tab list, which arrows move inside; a list's rows act through their buttons; a date field opens its calendar with Space or F4), exactly the page's number of stops, and no stop met twice before the start comes back |
 | Shift+Tab walks back the same way | `K back-<page>` | the Shift+Tab round, stop by stop (UI Automation's runtime ids), equal to the Tab round reversed |
 | The focus can be seen | `K ring-<page>` | a picture of each page stop (and the 4 px around it, 12 px around a field) with the focus and after the focus left: at least 40 pixels change by more than 16 in a channel (a caret alone is about 19); a stop that moved as the focus left (the page scrolled) is counted apart |
-| Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format) | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener |
+| Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format), `K dialog-<page>-mouse` | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener; then the same dialog opened by a click: the focus back on the opener with no ring (pictures of the opener: its ring after the keyboard close differs from it unfocused by 40 pixels or more, after the click by fewer) |
 | Every control has a name and a role | `S names-<page>` | every element in the page's control view; the tree is written as `tree-<page>.txt` |
 | Headings | `S headings` | heading levels through UI Automation's COM client, on every page |
 | Live regions | `S names-<page>` (the list), `S announce` | each element's live setting through the COM client; Home's error line heard as a LiveRegionChanged event, as Narrator hears it, and nothing of it before |
 | High Contrast Black | `H mouse-`, `reach-`, `tab-`, `ring-`, `drawn-`, `dialog-<page>-hc` | the same rounds with High Contrast Black on, and the window drawn |
-| Keys after a placeholder page (pull request #236) | `K lost-keys` | keyboard Enter into a placeholder page, clicks into two other placeholder pages, then twelve Tabs and one more after Enter into a third: each key judged by the focus moving |
-| The pill over a full-screen app | the end-to-end "Over a full-screen game" scenarios | the pill's window styles (never activated, not click-through), the game keeping the foreground and getting no click, a click on the pill stopping the dictation and a drag moving it |
-| End to end | the end-to-end scenarios | as for the Tauri app; the ones that need the web view or the Tauri app are listed as skipped with why (`NATIVE_SKIPS` in `run.py`) |
+| Keys after a placeholder page (pull request #236) | `K lost-keys` | #236's sequence, the same entries whatever page they hold: keyboard Enter into Models & language, clicks into GitHub backup and About, then twelve Tabs and one more after Enter into About; each Tab judged by the focus moving (only Tab keys are judged for loss) |
+| The pill over a full-screen app | the end-to-end "Over a full-screen game" scenarios | the pill's window styles (never activated, not click-through), the game keeping the foreground and getting no click, a click on the pill stopping the dictation and a drag moving it; the drag starts with the window, not the pill, as Scribe's active window |
+| End to end | the end-to-end scenarios | as for the Tauri app; each scenario a native run leaves out is listed as SKIP with its own reason (`NATIVE_SKIPS` in `run.py`), and the gaps that leaves are under "Not checked" |
+
+Every check must run: a check over the time limit or stopped is "not run", and the script fails on any.
 
 Every key is sent once and judged by its effect.
 A key that moved nothing is counted as lost, with what Windows said at that moment (the foreground, the thread's active and focus windows, capture, menu loop, modifiers, and whether a low-level keyboard hook saw the key enter the system's input stream), sent once more and counted as resent.
 The counts are in each check's evidence and in `report.json` (`keys`), and any lost key fails its check.
 
-A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`) with the fault: it is reported as "known" rather than failed, and it fails once it passes, so the list stays true.
+A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`, with the words its failure must contain) with the fault: it is reported as "known" rather than failed only while it fails that way, and it fails once it passes, so the list stays true.
+A unit test (`.github/scripts/native-ci.test.mjs`) checks that every name in `NATIVE_SKIPS` and `NATIVE_KNOWN` is a scenario of the runner, and a change to the runner or its fixtures runs every native check.
 
 ### The owner's checklist
 
 Only a person can do these.
 Do them on the native build from a run of main ("Native proofs (Windows)", the `native-release` artifact, `scribe-native.exe`), never on a test build.
 Before starting, quit the installed Scribe (its tray icon, Quit): the test copy's hotkeys would answer the installed Scribe's keys.
-Start the test copy with a folder of its own: `scribe-native.exe --data-dir C:\ScribeNativeTest --hotkeys`.
-Afterwards quit the test copy from its tray icon and start the installed Scribe again; the folder `C:\ScribeNativeTest` can be deleted.
+Start the test copy in PowerShell with a folder of its own, using the installed Scribe's speech models where they are (read only, nothing is copied):
 
-1. **Narrator.**
-   Turn Narrator on (Ctrl + Windows key + Enter).
-   Click the Scribe window, then press Tab slowly through the sidebar: each entry is read by its page's name.
-   Open each page with Enter and Tab through it: every button, switch, field and list is read with a name and what kind of control it is; nothing is read as "unlabeled", "button" alone or "group" alone.
-   Watch the screen too: the control Narrator reads has a ring around it; History's check boxes have a faint one, and History's search, Words' Custom words and Filler words, and Local AI's Analysis prompt and Transform instruction have none (all as in today's app): say whether that is good enough.
-   On Home, turn off "Live transcription" and on again: Narrator says nothing unexpected; if a red error line appears anywhere, Narrator reads it out without the focus moving.
-   Open a dialog (History, Clear all) and press Escape: the dialog closes and Narrator is back where it was.
+```powershell
+$env:SCRIBE_MODEL_DIR = "$env:APPDATA\com.natkins.scribe\models"
+.\scribe-native.exe --data-dir C:\ScribeNativeTest --hotkeys
+```
+
+Afterwards quit the test copy from its tray icon and start the installed Scribe again; the folder `C:\ScribeNativeTest` can be deleted.
+Each step takes a few minutes and says what passes; a step that does not pass is a fail, and a note of what happened is enough.
+
+1. **Narrator, a short route.**
+   Turn Narrator on (Ctrl + Windows key + Enter) and click the Scribe window.
+   Tab to the History entry and press Enter, then Tab through History; then the same for Words and General.
+   Pass: every control is read with a name and its kind (button, switch, edit, check box); nothing is read as "unlabeled", "button" alone or "group" alone, and the control being read has a ring around it.
+   History's check boxes have a faint ring, and History's search, Words' Custom words and Filler words have none, as in today's app: say whether that is good enough.
+   On History, Tab to Clear all, press Enter, then Escape.
+   Pass: the dialog is read as it opens, and after Escape Narrator reads Clear all again.
    Turn Narrator off (Ctrl + Windows key + Enter).
-2. **NVDA** (optional, free from nvaccess.org): the same walk.
-   Press H in NVDA's browse mode: today's app jumps between headings; the native window is expected to have none yet (see "Found" below), so NVDA says there is no next heading.
+2. **Headings, by ear** (NVDA, optional, free from nvaccess.org): on History press H in browse mode.
+   Today's app jumps to the page's title; the native window has no headings yet (Slint has no heading role), so NVDA says there is no next heading.
+   Pass: it says exactly that, and nothing else in the route above breaks.
 3. **The pill over a full-screen game.**
    Start a game in full screen, or a video in full screen (F11 in a browser).
-   Press the dictation hotkey and say a sentence: the pill shows over the game, and the game or video stays full screen and in front (it does not minimize or flicker out of full screen).
-   Click the pill: the dictation stops and the game stays in front.
-   Start another dictation and drag the pill: it moves, the game stays in front; stop it with the hotkey.
-4. **Memory.**
+   Press the dictation hotkey and say a sentence.
+   Pass: the pill shows over it, and it stays full screen and in front.
+   Do not click the pill over a game: that is a known fault today (the click takes the foreground, and a real game can drop out of full screen); the pill lane is fixing it.
+   Stop the dictation with the hotkey.
+4. **The window open behind a game**: open the Scribe window, then the game in full screen over it, and dictate with the hotkey.
+   Pass: the Scribe window does not come forward.
+5. **Memory.**
    Open Task Manager, Details, and find `scribe-native.exe` (the "Memory (active private working set)" column).
-   Write down three numbers: right after starting it with `--minimized` added (the window never opened), with the window open on Home, and 30 seconds after closing the window with its X.
-   The runner measured about 2.3 MB, 9 to 11 MB and 6 to 9 MB.
-5. **High Contrast.**
-   Settings, Accessibility, Contrast themes, Night sky, Apply.
-   The window draws, every page opens, and the keyboard focus can be seen.
-   The window keeps Scribe's own colors in High Contrast (it does not take Night sky's): say whether it should follow High Contrast instead.
-   Set Contrast themes back to None.
-6. **Two monitors with different scales** (only with two monitors): drag the window from one to the other; it redraws sharp at the new size, and the text stays the same size to the eye.
-7. **The tray icon** in his taskbar: hover shows "Scribe Dev" and the speech model; right-click opens the menu with eight items; Open Scribe opens the window.
-8. **A real dictation** with his microphone into Notepad, three times: the pill appears without taking the focus from Notepad, looks like today's over his wallpaper, and the words land in Notepad.
+   Read it right after starting with `--minimized` added (the window never opened), with the window open on Home, and 30 seconds after closing the window with its X.
+   Pass: under 5 MB, under 20 MB and under 12 MB (the runner measures about 2.3, 9 to 11 and 6 to 9).
+6. **High Contrast.**
+   Settings, Accessibility, Contrast themes, Night sky, Apply; open Home, History and General; then set Contrast themes back to None.
+   Pass: the window draws and the keyboard focus can be seen on each.
+   The window keeps Scribe's own colors in High Contrast: say whether it should follow High Contrast instead.
+7. **The default hotkeys.**
+   Open General, turn on developer settings, open Developer and press Load production defaults.
+   Pass: holding Ctrl + Windows key records while held and pastes on release; a tap of the toggle key (~) starts and a second tap stops; holding ~ and tapping Q records a note.
+   Afterwards set the hotkeys back on the Hotkeys page (Reset to defaults).
+8. **A real dictation** with your microphone into Notepad, three times.
+   Pass: the pill appears without taking the focus from Notepad, looks like today's over your wallpaper, and the words land in Notepad.
+9. **The microphone unplugged and back** (a USB or Bluetooth microphone): unplug it, dictate once, plug it back, dictate again.
+   Pass: the first says the microphone is missing (no crash, no stuck pill); the second works without restarting Scribe.
+10. **Sleep and resume**: with the window open, put the PC to sleep, wake it, and dictate.
+    Pass: the window is drawn right and the dictation works.
+11. **A locked screen**: lock the PC (Windows key + L), unlock, and dictate.
+    Pass: the hotkeys still answer and the dictation works.
+12. **Changing a monitor's scale while it runs**: Settings, Display, Scale, from 100% to 125% with the window open, then back.
+    Pass: the window redraws sharp at once and the text stays the same size to the eye.
+13. **Two monitors with different scales** (only with two): drag the window from one to the other.
+    Pass: it redraws sharp, and the text stays the same size to the eye.
+14. **The tray icon** in the taskbar: hover, right-click, Open Scribe.
+    Pass: hover shows "Scribe Dev" and the speech model; the menu has eight items; Open Scribe opens the window.
+15. **Switching engines**, once Models and language lands (#259): switch from Whisper to Parakeet and back, and dictate after each.
+    Pass: each dictation uses the engine just chosen (Home says which) and transcribes.
 
-When all eight are done, say "desktop ok", with anything that looked or sounded wrong.
+When all are done, say "desktop ok", with anything that looked or sounded wrong.
 
 ### Found
 
@@ -962,17 +992,15 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
 - **A click on the pill over a full-screen app takes the foreground.**
   The native pill has `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and is drawn over the stand-in game; a click on it stops the dictation and the game gets no click, but 16 ms after the click the pill is the foreground window, Scribe's active window and the keyboard focus ("Over a full-screen game: a click on the pill goes to the game", its focus timeline).
   Over a real full-screen game that can drop the game out of full screen.
-  The pill lane owns it (`native/src/pill_window.rs`, `native/src/win.rs`); listed in `run.py`'s `NATIVE_KNOWN`, with the drag scenario after it, which then starts with the pill still active.
+  The pill lane owns it (`native/src/pill_window.rs`, `native/src/win.rs`); listed in `run.py`'s `NATIVE_KNOWN` with the words of that failure.
+  The drag scenario after it first stopped at its precondition (the click had left the pill as Scribe's active window), so the native drag never ran; it now brings the window forward first, and the drag is judged on its own.
 - **Escape gives the focus to the window, not to the control that opened the dialog**, on History (Clear all), Your data (All history) and Words (Format), with and without High Contrast: after Escape the focus is on Window 'Scribe Dev'.
   The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`), and Words' Format is the page's own `InfoDialog`, which does the same.
   Today's window does the same: its `ConfirmDialog` and `InfoDialog` (`app/src/components/modal.tsx`) focus their own button as they open and simply unmount as they close, so the focus falls to the page's body; it is a gap of both windows, not a regression.
-  **Fixed here, in the kit, for every page.**
-  Slint 1.19 has no way to read or restore which element had the focus, so the kit's controls keep the count themselves: every `Pressable` (the base of every kit button, sidebar entry and title-bar button) has a number, and activating one (a click, Enter or Space) records it in a new global, `FocusReturn` (`native/ui/kit/buttons.slint`).
-  As a frame dialog opens (`dialog-open`, `native/ui/frame/frame.slint`) or a page's overlay opens (`PageOverlays` in `native/ui/pages/host.slint`: History's combine preview, Words' format guide, Your data's restore), the frame keeps the control activated within the second before as the opener; as it closes, after the window took the focus, it asks that control to take it back, which it does if it is still there and enabled.
-  A dialog nobody's press opened has no opener and leaves the focus on the window, as before.
-  A new overlay joins the one line in `PageOverlays`.
-  The frame's headless test (`native/tests/window.rs`) failed first (the focus stayed on the window, so Tab reached the title bar) and passes with the change: a dialog closed by Escape and one closed by its own button both give the focus back to the sidebar entry that was pressed before it opened, and one asked more than a second after the last press leaves the focus on the window.
-  The three dialog checks are off `$STAGE6_KNOWN`, so the runner proves it on History, Your data and Words, with and without High Contrast.
+  **Fixed in the kit, for every page, by pull request #286** (split out of this one; it merges first).
+  Every `Pressable` tells a new global, `FocusReturn` (`native/ui/kit/buttons.slint`), when it gains and loses the focus; each dialog and overlay keeps the control that had it as it opens, and gives it back as it closes, with the ring only if that control's last press was a key's or a screen reader's.
+  Its own description and headless tests are in #286.
+  Here, the three dialog checks are off `$STAGE6_KNOWN`, and each dialog is also opened by a click (`K dialog-<page>-mouse`): the focus comes back with no ring.
 - **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
 - **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
@@ -996,7 +1024,7 @@ What it found, and what this branch changed after it:
 - Words: one element went away on each of three reads of the page's tree (the page's assertive live region is empty, and its polite one is the "56 / 450" count); it is now reported in the names check's evidence and not judged.
 - Home's error line is announced: its LiveRegionChanged event is heard, assertive, as it appears, and nothing before it.
 - The lost keys of pull request #236 did not come back: Enter into Models and language, clicks into Local AI and GitHub backup, then 12 Tabs and a Tab after Enter into GitHub backup: 13 keys sent, 0 lost, 0 resent.
-- End to end on the native exe: 30 scenarios passed, 15 skipped with why (they need the web view or the Tauri app), and the two pill scenarios above failed.
+- End to end on the native exe: 30 scenarios passed, 15 skipped with a reason each (see "Not checked" for what that leaves out), and the two pill scenarios above failed.
   The DPI scenario read the Tauri single-copy plugin's window; on the native shell it now reads every top-level window of the process.
 
 Run 48445434937 (this branch with main at c30b8f0): the Stage 6 job passes, 130 checks, 123 passed, 0 failed, 7 known (the three dialogs with and without High Contrast, and headings); 1174 keys sent, 0 lost, 0 resent.
@@ -1011,7 +1039,17 @@ Local AI has exactly its 8 stops, all named and in view, and its Shift+Tab round
 The two failures were Local AI's Notes analysis prompt and Transform instruction showing no focus (19 pixels each, the caret alone): both are `textarea`s in today's window too (`BlurSavedTextArea`, `.transform-instruction`), which no focus rule names, so they join the three fields in `$STAGE6_NO_RING`.
 The same run's frame proof failed: a click on the title bar's Minimize no longer minimized the window (7 of 7 clicks; main's run 48458482418 passes it).
 The first `FocusReturn` timed the opener with `animation-tick()`, and reading it marks an animation running (`i-slint-core` 1.19.1, `animations.rs`); with one running, the winit loop reads the window's real state back over the `minimized` the button had just set (`is_minimized_on_screen`, `event_loop.rs`), so it was undone.
-Each `Pressable` now clears its own activation with a one-second `Timer` instead, and the frame's headless test checks that a dialog asked more than a second after the last press has no opener.
+#286's `FocusReturn` uses neither a clock nor a timer.
+
+Run 48462505589 (5c7927c): every job passed; Stage 6 141 checks, 140 passed, 1 known (headings); 1258 keys sent, 0 lost, 0 resent; end to end 31 passed, 2 known, 15 skipped.
+A review after it found what this branch then changed:
+
+- A dialog opened by a click gave the focus back with the ring, and a screen reader's action recorded no opener: fixed in #286, and the mouse case is a check here.
+- The native end-to-end run left out 10 scenarios without a line (the default hotkey group returned when its connection was skipped): each now appears, Open Dashboard runs on the native window (it is destroyed on close, so the hotkey builds it again), and the other nine are SKIP with their own reasons.
+- `keep_loaded_off` and the window-open-behind-a-game scenario now run on native (their skip reasons were wrong); the other skips name their real reason, and those that leave a gap are under "Not checked".
+- A known end-to-end fault now counts only when the scenario fails with that fault's words.
+- The lost-keys check needed three placeholder pages and would have gone "not run" once a page landed; it now uses #236's three entries whatever they hold, and any check that does not run fails the script.
+- A change to the end-to-end runner or its fixtures now runs every native check (`.github/scripts/native-ci.mjs`).
 
 ### Not checked
 
@@ -1020,3 +1058,14 @@ Each `Pressable` now clears its own activation with a one-second `Timer` instead
 - Each page on its fixture's first scene only: other states (an error showing, a download running, an empty history) were not walked by Tab.
 - The light theme (Daylight) and the update screens: the rounds ran on the default theme, and in High Contrast.
 - Every dialog: the three with a button on a page's first scene (History's Clear all, Your data's All history, Words' Format); not dialogs that open from other states (a row's delete, a failed save).
+- Native coverage gaps of the end-to-end run, each a SKIP with its reason in `run.py`:
+  - **Default hotkeys:** the shipped hotkeys (the bare toggle key, the note chord, modifier-only hold to talk, the Press trigger, rebinding while watched) are only in the owner's checklist (step 7); the runner can load them only through the web view's commands.
+  - **Taken keys:** rebinding to a key another app already holds is not pressed by any native proof.
+  - **Parakeet:** dictation through Parakeet is not run, because the native jobs build no Parakeet sidecar and fetch no model.
+  - **Windows notifications:** a notification from the native shell reaching Windows is not checked (its notices inside the window are, `tests/toasts.rs`).
+  - **Open logs folder:** the button on Your data is not pressed on a runner (the runner's Python has no UI Automation).
+  - **Sign-in entry:** moving the sign-in entry the Tauri autostart plugin wrote, and the updater waiting for a dictation, are the installed copy's and the `--updates` build's, which the test copy is not.
+- Follow-ups the review listed, not done here:
+  - **Ring measure:** it does not mask the next stop's box (a stop whose neighbor redraws can look focused) and does not cap the share of stops left unjudged because they moved.
+  - **Live regions:** they are listed for every page, but only Home's is heard as an event.
+  - **List focus:** a recycled list row could carry the focus to another row; not checked.

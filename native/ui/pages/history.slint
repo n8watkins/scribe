@@ -18,6 +18,7 @@ import {
     Checkbox, SearchField, DateFilter, Day, DropDown, Tabs, TabItem, InlineNotice, NoticeKind,
     ScrollArea, SectionHeading, Pressable, FocusRing, Editor,
 } from "../kit/kit.slint";
+import { FocusReturn } from "../kit/kit.slint";
 
 // One row of the list (`TranscriptRow`), as `show.rs` hands it over.
 export struct HistoryRow {
@@ -166,7 +167,7 @@ component SelectAll {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {
@@ -566,6 +567,7 @@ export component CombinePreview {
     property <length> panel-width: min(640px, root.width - 48px);
     property <length> panel-height: min(root.height * 0.7, 560px, root.height - 48px);
     init => {
+        FocusReturn.remember(FocusReturn.overlay);
         trap.focus();
     }
     Rectangle {
