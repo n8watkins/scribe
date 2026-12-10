@@ -316,6 +316,27 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Return);
     assert_eq!(ui.get_page_title(), "Transcribe a file");
     press(&ui, Key::Escape);
+    // A dialog nobody's press opened (asked more than a second after the
+    // last one) has no opener: Escape leaves the focus on the window, so Tab
+    // and Enter reach the title bar's Minimize.
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1500));
+    slint::platform::update_timers_and_animations();
+    ask(Dialog {
+        title: "About this".into(),
+        confirm: "Close".into(),
+        ..Dialog::default()
+    });
+    press(&ui, Key::Escape);
+    assert_eq!(answers.borrow().len(), 8);
+    slint::platform::update_timers_and_animations();
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    assert!(
+        ui.window().is_minimized(),
+        "no opener: the focus stayed on the window, so Tab reached Minimize"
+    );
+    assert_eq!(ui.get_page_title(), "Transcribe a file");
+    ui.window().set_minimized(false);
 
     // ---- the update screens in the frame's slots ----
     let engine = Arc::new(FixtureEngine::new(None));

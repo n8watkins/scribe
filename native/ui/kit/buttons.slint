@@ -15,13 +15,16 @@ import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
 // element, so the controls keep the count themselves.
 export global FocusReturn {
     in-out property <int> made;
+    // The control activated within the last second, or -1 (its own
+    // `Timer` clears it). Not `animation-tick()`: reading it marks an
+    // animation running, and the winit loop then reads the window's state
+    // back over a `minimized` just set, so Minimize did nothing.
     in-out property <int> activated: -1;
-    in-out property <duration> activated-at;
     in-out property <int> opener: -1;
     in-out property <int> target: -1;
     in-out property <int> returns;
     public function remember() {
-        self.opener = animation-tick() - self.activated-at <= 1s ? self.activated : -1;
+        self.opener = self.activated;
     }
     public function give-back() {
         if self.opener >= 0 {
@@ -63,8 +66,19 @@ export component Pressable {
     }
     function activate() {
         FocusReturn.activated = root.number;
-        FocusReturn.activated-at = animation-tick();
+        root.just-activated = true;
         root.clicked();
+    }
+    property <bool> just-activated;
+    Timer {
+        interval: 1s;
+        running: root.just-activated;
+        triggered => {
+            root.just-activated = false;
+            if FocusReturn.activated == root.number {
+                FocusReturn.activated = -1;
+            }
+        }
     }
     property <int> returns: FocusReturn.returns;
     changed returns => {

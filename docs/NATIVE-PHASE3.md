@@ -929,7 +929,7 @@ Afterwards quit the test copy from its tray icon and start the installed Scribe 
    Turn Narrator on (Ctrl + Windows key + Enter).
    Click the Scribe window, then press Tab slowly through the sidebar: each entry is read by its page's name.
    Open each page with Enter and Tab through it: every button, switch, field and list is read with a name and what kind of control it is; nothing is read as "unlabeled", "button" alone or "group" alone.
-   Watch the screen too: the control Narrator reads has a ring around it; History's check boxes have a faint one, and History's search and Words' Custom words and Filler words have none (all as in today's app): say whether that is good enough.
+   Watch the screen too: the control Narrator reads has a ring around it; History's check boxes have a faint one, and History's search, Words' Custom words and Filler words, and Local AI's Analysis prompt and Transform instruction have none (all as in today's app): say whether that is good enough.
    On Home, turn off "Live transcription" and on again: Narrator says nothing unexpected; if a red error line appears anywhere, Narrator reads it out without the focus moving.
    Open a dialog (History, Clear all) and press Escape: the dialog closes and Narrator is back where it was.
    Turn Narrator off (Ctrl + Windows key + Enter).
@@ -971,7 +971,7 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
   As a frame dialog opens (`dialog-open`, `native/ui/frame/frame.slint`) or a page's overlay opens (`PageOverlays` in `native/ui/pages/host.slint`: History's combine preview, Words' format guide, Your data's restore), the frame keeps the control activated within the second before as the opener; as it closes, after the window took the focus, it asks that control to take it back, which it does if it is still there and enabled.
   A dialog nobody's press opened has no opener and leaves the focus on the window, as before.
   A new overlay joins the one line in `PageOverlays`.
-  The frame's headless test (`native/tests/window.rs`) failed first (the focus stayed on the window, so Tab reached the title bar) and passes with the change: a dialog closed by Escape and one closed by its own button both give the focus back to the sidebar entry that was pressed before it opened.
+  The frame's headless test (`native/tests/window.rs`) failed first (the focus stayed on the window, so Tab reached the title bar) and passes with the change: a dialog closed by Escape and one closed by its own button both give the focus back to the sidebar entry that was pressed before it opened, and one asked more than a second after the last press leaves the focus on the window.
   The three dialog checks are off `$STAGE6_KNOWN`, so the runner proves it on History, Your data and Words, with and without High Contrast.
 - **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
@@ -983,7 +983,7 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
 Run 48434059877 (with every Tab round running): 1174 keys sent, 0 lost, 0 resent; every page's Tab round comes back to its start with no trap, every stop named and a control, and in view; every page's Shift+Tab round is its Tab round reversed, stop by stop; the counts of stops are now exact in `$STAGE6_PAGES`.
 What it found, and what this branch changed after it:
 
-- **Three text fields show no focus at all, as in today's window**: History's search, and Words' Custom words and Filler words.
+- **Three text fields show no focus at all, as in today's window**: History's search, and Words' Custom words and Filler words (and, once Local AI joined, its two text areas: five in all).
   The pictures (`ring-History-1.png`, `ring-Words-1.png` and `-2.png` in run 48440298357's artifact: with the focus, after it left, and the difference) show the box's border the same in both, and only the caret: 17 and 19 pixels change.
   Today's `App.css` gives them none either: `textarea` and `.search-field input` have `outline: none`, the focus rule names only `input` and `select`, and `.search-field input` sets `border: 0; box-shadow: none`; the kit's `Editor` and unboxed `SearchField` copy that on purpose (`native/ui/kit/fields.slint`).
   So the kit is not weaker than today's, and every other field (the kit's `TextField`, Words' boxed search, the date fields) draws its accent border and ring.
@@ -1004,6 +1004,14 @@ The end-to-end job passes: 31 scenarios passed, the two pill scenarios known, 15
 That run's log printed 7 lines starting "FAIL" although it passed: each known fault was first written as a failure and only then relabeled known.
 `S6-Check` now writes a known fault as "KNOWN" from the start (and a listed check that passes as "FAIL", with "take it off"), so a passing run prints no FAIL line.
 After it the dialog fix took three of the known faults off, and Local AI (#258, on main at 89ebd08) joined `$STAGE6_PAGES` with the 8 stops of its own proof's Tab order.
+
+Run 48456790677 (main at 89ebd08, the dialog fix, Local AI): 141 checks, 138 passed, 2 failed, 1 known (headings); 1258 keys sent, 0 lost, 0 resent.
+Every dialog check passes on the runner, with and without High Contrast: Escape gives the focus back to History's Clear all, Your data's All history and Words' Format.
+Local AI has exactly its 8 stops, all named and in view, and its Shift+Tab round is its Tab round reversed.
+The two failures were Local AI's Notes analysis prompt and Transform instruction showing no focus (19 pixels each, the caret alone): both are `textarea`s in today's window too (`BlurSavedTextArea`, `.transform-instruction`), which no focus rule names, so they join the three fields in `$STAGE6_NO_RING`.
+The same run's frame proof failed: a click on the title bar's Minimize no longer minimized the window (7 of 7 clicks; main's run 48458482418 passes it).
+The first `FocusReturn` timed the opener with `animation-tick()`, and reading it marks an animation running (`i-slint-core` 1.19.1, `animations.rs`); with one running, the winit loop reads the window's real state back over the `minimized` the button had just set (`is_minimized_on_screen`, `event_loop.rs`), so it was undone.
+Each `Pressable` now clears its own activation with a one-second `Timer` instead, and the frame's headless test checks that a dialog asked more than a second after the last press has no opener.
 
 ### Not checked
 

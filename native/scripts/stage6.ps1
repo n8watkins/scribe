@@ -118,6 +118,9 @@ $STAGE6_NO_RING = @{
   "Edit|Search transcripts" = "History's search (.search-field input)"
   "Edit|Custom words" = "Words' custom words (textarea)"
   "Edit|Filler words, comma-separated" = "Words' filler words (textarea)"
+  # Run 48456790677: 19 pixels each, the caret alone.
+  "Edit|Notes analysis prompt" = "Local AI's analysis prompt (BlurSavedTextArea, a textarea)"
+  "Edit|Transform instruction" = "Local AI's transform instruction (.transform-instruction, a textarea)"
 }
 $STAGE6_RING_DELTA = 16
 $STAGE6_FIELD_MARGIN = 12
