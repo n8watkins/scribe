@@ -406,13 +406,40 @@ function Run-Proofs {
     # (runs 48208640016, 48218186076) and about 292 MB with every release
     # built: at most 60 MB open, and at most 40 MB over App details.
     $notesUp = if ($m3.privateWorkingSetMb -ne $null -and $m2.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m2.privateWorkingSetMb, 2) } else { $null }
-    # Closed, the shell is back near what it was before the window: at most
-    # 8 MB, as Home's proof and the other pages' (5.5 to 6 MB closed). Kept
-    # release notes once left 8.1 MB here and 9.55 MB in Home's proof.
+    # App details reads no release notes: it measured 5.1 MB over Home
+    # while every release was parsed and built for it (run 48420789313),
+    # 0.82 MB once built only for Release notes (run 48429686408). At most
+    # 2 MB. The closed figure after Release notes is reported, not judged:
+    # a page that peaked high leaves the heap higher (History closes at
+    # 9.51 MB after 5,000 entries, run 48420789313).
+    $detailsUp = if ($m2.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $kept = if ($m4.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m4.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB, closed at most 8 MB); Home open after About over Home open before it: $kept MB (not judged)")
+    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2
+    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); Home open after Release notes over Home open before it: $kept MB, closed $($m5.privateWorkingSetMb) MB (not judged)")
     Stop-Shell
+  }
+
+  # What a round trip from Home to About costs, beside one to Hotkeys (a
+  # built page with no notes): the same steps as Home's memory proof, once
+  # for each page in a shell of its own. Reported, not judged.
+  Try-Check "M" "round trips" "Memory: five round trips from Home to About, and to Hotkeys (reported)" {
+    $trips = @()
+    foreach ($other in @("About", "Hotkeys")) {
+      Start-Shell "trips-$other"
+      $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
+      $t0 = Sample "$other trips: Home open"
+      Open-Page $hm $other; Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 2
+      $t1 = Sample "$other trips: Home open after $other once"
+      for ($i = 0; $i -lt 5; $i++) { Open-Page $hm $other; Open-Page $hm "Home" }
+      Mouse-Away; Start-Sleep -Seconds 2
+      $t2 = Sample "$other trips: Home open after five more"
+      Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
+      $t3 = Sample "$other trips: window closed, 5 s after"
+      Stop-Shell
+      foreach ($m in @($t0, $t1, $t2, $t3)) { [void]$report.memory.Add($m) }
+      $trips += "${other}: Home $($t0.privateWorkingSetMb), after once $($t1.privateWorkingSetMb), after five more $($t2.privateWorkingSetMb) (adds $([math]::Round($t2.privateWorkingSetMb - $t1.privateWorkingSetMb, 2))), closed $($t3.privateWorkingSetMb) MB"
+    }
+    Note ("memory, five round trips from Home (not judged): " + ($trips -join "; "))
   }
 }
 

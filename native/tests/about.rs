@@ -114,7 +114,14 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     pump(&main);
     assert_eq!(ui.get_page_title(), "About");
     assert!(engine.calls().contains(&"version".to_string()));
-    assert!(engine.calls().contains(&"changelog".to_string()));
+    // App details never shows the release notes: the changelog is read
+    // (and its releases built) only once Release notes is shown.
+    assert!(!engine.calls().contains(&"changelog".to_string()));
+    {
+        use slint::Model as _;
+        let data = ui.global::<scribe_native::ui::AboutData>();
+        assert_eq!(data.get_releases().row_count(), 0);
+    }
 
     // ---- App details, the tab it opens on ----
     assert_eq!(open_tab(&main), Tab::Details);

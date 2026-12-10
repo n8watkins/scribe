@@ -20,6 +20,7 @@ use scribe_native::{
     pages::about::{
         AboutController,
         engine::{AboutEngine, BUNDLED_CHANGELOG, CoreAbout},
+        model::Tab,
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -81,9 +82,11 @@ fn the_page_reads_the_version_releases_and_report_from_the_real_engine() {
     assert!(releases > 0, "the bundled changelog has releases");
 
     let page = AboutController::new(engine.clone());
+    page.set_tab(Tab::Releases);
     page.start();
     wait_for("the page to read the engine", || {
-        page.model().version.is_some()
+        let model = page.model();
+        model.version.is_some() && !model.releases.is_empty()
     });
     let model = page.model();
     assert_eq!(model.version.as_deref(), Some(version.as_str()));

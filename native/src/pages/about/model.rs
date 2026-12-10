@@ -203,6 +203,8 @@ pub struct AboutModel {
     /// Counts each new list of releases, so the window rebuilds the list
     /// only when it changed.
     pub releases_round: u64,
+    /// Whether the changelog was asked for ([`AboutModel::ask_notes`]).
+    pub notes_asked: bool,
     pub copy: CopyState,
     /// Which copy the state belongs to: a "Copied" of an earlier copy does
     /// not end a later one's.
@@ -226,8 +228,33 @@ impl AboutModel {
     /// The version and the changelog arrived.
     pub fn loaded(&mut self, version: String, changelog: &str) {
         self.version = Some(version);
+        self.notes_loaded(changelog);
+    }
+
+    /// The running version arrived. Releases already listed are drawn
+    /// again, for their "Installed" badge.
+    pub fn version_read(&mut self, version: String) {
+        self.version = Some(version);
+        if !self.releases.is_empty() {
+            self.releases_round += 1;
+        }
+    }
+
+    /// The changelog arrived: its releases, newest first.
+    pub fn notes_loaded(&mut self, changelog: &str) {
         self.releases = release_history(changelog);
         self.releases_round += 1;
+    }
+
+    /// Whether the changelog is to be read now: the first time Release
+    /// notes is the tab. The other tabs never show the releases, so the
+    /// page reads and parses the changelog only for this one.
+    pub fn ask_notes(&mut self) -> bool {
+        if self.tab != Tab::Releases || self.notes_asked {
+            return false;
+        }
+        self.notes_asked = true;
+        true
     }
 
     /// Copy diagnostics was pressed: the copy's round, or `None` while one

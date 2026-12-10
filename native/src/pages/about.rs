@@ -202,20 +202,37 @@ impl AboutController {
         self.inner.clipboard.wait(IDLE_WAIT);
     }
 
-    /// The page opened: the version and the releases.
+    /// The page opened: the version, and the releases if it opened on
+    /// Release notes (else when that tab is first shown).
     pub fn start(&self) {
         self.run(|engine, page| {
             let version = engine.version();
-            let changelog = engine.changelog();
             if let Some(page) = page.upgrade() {
-                page.change(|m| m.loaded(version, &changelog));
+                page.change(|m| m.version_read(version));
             }
         });
+        self.read_notes_if_asked();
     }
 
     /// A tab was chosen (a click, the arrow keys, the "What's new" line).
     pub fn set_tab(&self, tab: Tab) {
         self.change(|m| m.tab = tab);
+        self.read_notes_if_asked();
+    }
+
+    /// Reads and parses the changelog the first time Release notes is the
+    /// tab: the other tabs never show it, and parsing every release (and
+    /// keeping it) on each opening of App details cost memory for nothing.
+    fn read_notes_if_asked(&self) {
+        if !self.change(AboutModel::ask_notes) {
+            return;
+        }
+        self.run(|engine, page| {
+            let changelog = engine.changelog();
+            if let Some(page) = page.upgrade() {
+                page.change(|m| m.notes_loaded(&changelog));
+            }
+        });
     }
 
     /// Copy diagnostics: the report on the clipboard, "Copied" for 2.5 s,

@@ -357,7 +357,20 @@ fn the_controller_reads_copies_and_opens_through_the_engine() {
     page.start();
     page.wait_idle();
     assert_eq!(page.model().version.as_deref(), Some(fixtures::VERSION));
+    // App details shows no notes: the changelog waits for Release notes,
+    // is read once, and keeps its round when the tab comes back.
+    assert!(page.model().releases.is_empty());
+    assert!(!engine.calls().contains(&"changelog".to_string()));
+    page.set_tab(Tab::Releases);
+    page.wait_idle();
     assert_eq!(page.model().releases.len(), 4);
+    let round = page.model().releases_round;
+    page.set_tab(Tab::Details);
+    page.set_tab(Tab::Releases);
+    page.wait_idle();
+    assert_eq!(page.model().releases_round, round);
+    let reads = engine.calls().iter().filter(|c| *c == "changelog").count();
+    assert_eq!(reads, 1);
 
     page.copy_diagnostics();
     page.wait_idle();
