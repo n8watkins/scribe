@@ -99,6 +99,9 @@ export component Button {
     in property <bool> dense;
     callback clicked <=> press.clicked;
     out property <bool> has-focus: press.has-focus;
+    // The focus came from the keyboard (its ring shows): a page that swaps
+    // the button for another can hand the focus on only then.
+    out property <bool> focus-visible: press.focus-visible;
     property <bool> compact: root.kind == ButtonKind.compact;
     property <bool> lifted: press.hovered || press.pressed;
     property <length> pad: root.compact ? 7px : root.dense ? 9px : 10px;

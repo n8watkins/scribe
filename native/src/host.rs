@@ -1,6 +1,6 @@
 //! [`NativeHost`]: the engine's [`Host`] with no Tauri and no web view.
 //!
-//! `native/README.md` lists each of the 19 calls as real, partial or stub.
+//! `native/README.md` lists each of the 20 calls as real, partial or stub.
 //! Events and the tray's two lines go to the [`ShellState`] the window
 //! shows; files, links, notifications and global hotkeys go through
 //! `scribe-desktop`, the same code the Tauri shell runs; the window calls go
@@ -286,6 +286,23 @@ impl Host for NativeHost {
         self.flavor
     }
 
+    /// The installed copy (the one the sign-in entry is allowed for,
+    /// `sign_in_for_this_copy`: this exe is the installed Scribe and the run
+    /// is not a test copy's) keeps the GitHub sign-in where the Tauri app
+    /// has always kept it, the plain identifier, so a user signed in with
+    /// today's app is signed in after the switch. Every other copy has an
+    /// entry of its own, as the notification sender (`<identifier>.native`):
+    /// GitHub's refresh tokens are single-use, so sharing one entry with the
+    /// installed Scribe would sign it out (`native/README.md`, "Switching
+    /// over").
+    fn credential_service(&self) -> String {
+        if self.sign_in.is_allowed() {
+            self.flavor.identifier().to_string()
+        } else {
+            format!("{}.native", self.flavor.identifier())
+        }
+    }
+
     /// Real: the tray tooltip's status word (`tray`), also shown in the
     /// window.
     fn update_tray_status(&self, status: AppStatus) {
@@ -442,6 +459,111 @@ mod tests {
                 assert_ne!(sender.identifier(), installed.identifier());
             }
         }
+    }
+
+    /// The GitHub sign-in is this copy's own: never the entry an installed
+    /// Scribe of either flavor keeps its token under.
+    #[test]
+    fn the_github_credential_is_never_the_installed_scribes() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let host = NativeHost::new(
+                Folders::under("/tmp/scribe-native-host-test").paths(),
+                flavor,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap();
+            let service = host.credential_service();
+            assert_eq!(service, format!("{}.native", flavor.identifier()));
+            for installed in [Flavor::Stable, Flavor::Dev] {
+                assert_ne!(service, installed.identifier());
+            }
+        }
+    }
+
+    /// The installed copy's host (the sign-in entry is allowed) reads the
+    /// entry today's app wrote, the plain identifier; a test copy's (the
+    /// entry is refused, as every run before the switch is) never does.
+    #[test]
+    fn the_installed_copy_keeps_the_plain_credential_entry_and_a_test_copy_never_does() {
+        use scribe_desktop::autostart::{Entry, MemoryRunKeys, SignInEntry};
+
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let make = || {
+                NativeHost::new(
+                    Folders::under("/tmp/scribe-native-host-test").paths(),
+                    flavor,
+                    Arc::new(ShellState::new()),
+                    Box::new(NoWindow),
+                    false,
+                )
+                .unwrap()
+            };
+            let installed = make().with_sign_in(SignInEntry::new(
+                Entry::new(
+                    flavor.product_name(),
+                    r"C:\Program Files\Scribe\scribe-native.exe",
+                    &[scribe_core::autostart::SIGN_IN_FLAG],
+                ),
+                MemoryRunKeys::with_startup_list(),
+            ));
+            assert!(installed.sign_in_allowed());
+            assert_eq!(installed.credential_service(), flavor.identifier());
+
+            let test_copy = make().with_sign_in(SignInEntry::refused("a test copy"));
+            assert!(!test_copy.sign_in_allowed());
+            assert_eq!(
+                test_copy.credential_service(),
+                format!("{}.native", flavor.identifier())
+            );
+        }
+    }
+
+    /// The decision is the one the other switch-time gates use: a run on a
+    /// data folder of its own is a test copy wherever its exe sits, so its
+    /// credential entry is never the plain one; only a run that is neither
+    /// (the installed copy) gets the plain entry.
+    #[test]
+    fn the_credential_entry_follows_the_installed_copy_rule() {
+        use scribe_desktop::autostart::{Entry, MemoryRunKeys, SignInEntry};
+
+        let entry = || {
+            Some(SignInEntry::new(
+                Entry::new(
+                    Flavor::Stable.product_name(),
+                    r"C:\Program Files\Scribe\scribe-native.exe",
+                    &[scribe_core::autostart::SIGN_IN_FLAG],
+                ),
+                MemoryRunKeys::with_startup_list(),
+            ))
+        };
+        let host_with = |sign_in: SignInEntry| host().with_sign_in(sign_in);
+        let service_of = |args: &Args, installed: bool| {
+            host_with(sign_in_for(args, || installed, entry)).credential_service()
+        };
+
+        let own_folder = Args {
+            data_dir: Some("a-folder".into()),
+            ..Args::default()
+        };
+        let plain = Flavor::Dev.identifier().to_string();
+        let own = format!("{plain}.native");
+        assert_eq!(
+            service_of(&own_folder, true),
+            own,
+            "a data folder of its own"
+        );
+        assert_eq!(
+            service_of(&Args::default(), false),
+            own,
+            "not the installed exe"
+        );
+        assert_eq!(
+            service_of(&Args::default(), true),
+            plain,
+            "the installed copy"
+        );
     }
 
     #[test]

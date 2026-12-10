@@ -77,6 +77,15 @@ pub trait Host: Send + Sync + 'static {
     /// Stable or Dev.
     fn flavor(&self) -> Flavor;
 
+    /// The system credential store's service name for this shell's GitHub
+    /// sign-in. By default the flavor's identifier, where the Tauri app has
+    /// always kept it. A shell that must not share the installed app's
+    /// entry overrides it: GitHub's refresh tokens are single-use, so two
+    /// apps refreshing one entry sign each other out.
+    fn credential_service(&self) -> String {
+        self.flavor().identifier().to_string()
+    }
+
     /// The tray's status word (tooltip and title).
     fn update_tray_status(&self, status: AppStatus);
 

@@ -84,11 +84,14 @@ Without `--updates` that folder is neither read nor deleted.
 Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
 At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
-Still shared with an installed Scribe, because the engine does not go through `Paths` for them: the GitHub token in the system's credential store, and the microphone.
-Nothing in the shell starts a GitHub action.
+The installed Scribe's GitHub sign-in is never read, refreshed or deleted.
+The engine keeps the token in the system's credential store under `Host::credential_service`: the flavor's identifier for the Tauri app, and `<identifier>.native` for this shell, an entry of its own.
+Sharing one entry would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
+
+Still shared with an installed Scribe: the microphone.
 A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
 
-## The 19 `Host` calls
+## The 20 `Host` calls
 
 Real means the call does on this shell what it does on the Tauri shell.
 Stub means a clearly named function that does nothing or refuses.
@@ -114,8 +117,21 @@ Stub means a clearly named function that does nothing or refuses.
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
 | 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
 | 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
+| 20 | `credential_service` | Real | The plain identifier in the installed copy (the sign-in entry is allowed: the exe is the installed Scribe and the run is not a test copy's, `sign_in_for`); `<identifier>.native` in every other copy, the GitHub sign-in's own entry, never the installed Scribe's. |
 
-All nineteen are real; three only with `--hotkeys`, and two only in the installed copy.
+All twenty are real; three only with `--hotkeys`, and two only in the installed copy.
+
+### Switching over: the GitHub sign-in
+
+`NativeHost::credential_service` follows the same installed-copy rule as the launch-at-startup entry (`sign_in_for`, tested in `host.rs`): the installed Scribe (this exe, run plainly, no data folder of its own, no proof) gets the plain identifier, the entry the Tauri app has always used; every other copy gets `<identifier>.native`.
+So at the switch, a user who is signed in with today's app opens the native Scribe already signed in: the page reads the same entry, and its refresh token carries on.
+Nothing is copied or asked.
+
+Switch checklist for this entry (not built yet, to do at the switch):
+
+- Delete the stale `<identifier>.native` entry a test copy may have left, once and best-effort, through the credential store's delete (never read, never copied over the plain one: that token belongs to a test copy, and the plain entry holds the user's real sign-in).
+- Test it with a fake credential store: the plain entry is untouched, the `.native` one is gone, and a failed delete is only logged.
+- Until the Tauri app is uninstalled, the two apps must not both run as the installed Scribe: GitHub's refresh tokens are single-use, so two apps refreshing one entry sign each other out.
 
 ## Known gaps
 
@@ -123,14 +139,11 @@ All nineteen are real; three only with `--hotkeys`, and two only in the installe
   Settings can move future data to a custom folder (`settings.data_dir`, `data_hygiene::effective_data_dir`).
   That folder is known only from the installed app's database, and the shell does not open that database, not even to read it: opening a live SQLite file can create files beside it, and the installed app's data is exactly what this copy must not touch.
   So do not pass such a folder as `--data-dir`.
-- **The GitHub credential is shared with the installed app.**
-  The engine names it after the flavor's identifier (`crates/scribe-core/src/note_sync.rs`, `core.flavor().identifier()`), not after the data folder, so a native Dev copy reads and would overwrite Scribe Dev's token.
-  This must be solved before any stage that lets the user sign in to GitHub or set a repository.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
 - Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose until the switch.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
-- History's Notes tab has no "Sync to GitHub" (the GitHub credential above), and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
+- History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" (or General's switch, the same `settings_store::set_launch_at_startup`) is refused in any copy that is not the installed Scribe, and the tick goes back.
   The installed copy's writes are tested on a fake registry only; nothing has run them on Windows.

@@ -31,6 +31,8 @@ const NAMES = [
   "maximize-2",
   // Your data (Stage 4).
   "hard-drive", "upload", "file-json",
+  // GitHub backup (Stage 4).
+  "git-branch", "cloud-off",
   // Hotkeys (Stage 4).
   "rotate-ccw",
   // Models and language (Stage 4).
