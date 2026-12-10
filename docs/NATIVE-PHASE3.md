@@ -890,8 +890,8 @@ An independent review of pull request #228 found six problems, and a review of t
 
 Pull request #281.
 Every Stage 6 item a runner can check is a check in "Native proofs (Windows)", and every item only a person can check is in the owner's checklist below.
-The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); Local AI, Models and language and About are in it.
-GitHub backup (#260) is one line when it lands, written out in a comment above the table; until then `K every-page-listed` fails as soon as its page has a control to focus, so whichever of #260 and this pull request merges second must add the line.
+The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`): all 15 sidebar pages (Developer's entry shows with developer settings on); GitHub backup (#260) is checked connected, as its own proof opens it, with its 6 stops.
+`K every-page-listed` fails as soon as a page with a control to focus has no line, so a new page cannot go unchecked.
 
 ### What runs on the runner
 
@@ -1059,13 +1059,14 @@ A second review (at 75a5f1d) found what this branch then changed:
 - The log file scenario runs on native (the same logger and format, the native startup line); the other skips say what each would really need.
 - Stage 6 ran only on shared changes; it now runs on page pull requests for those pages (`-Pages`).
 - The pill's known faults must name 'Scribe Pill' and refuse "deactivated", "minimized" and 'Scribe Dev'.
+- GitHub backup (#260, on main at b0b265b) joined `$STAGE6_PAGES`, connected, with the 6 stops of its own proof's Tab order; no sidebar page is a placeholder any more, and the lost-keys clicks into GitHub backup now open a real page.
 - About's first Stage 6 run found a nameless image: the Slint badge inside the "Made with Slint" button was its own element in the tree; it now has no role of its own (`about.slint`), and the button keeps the name.
 - The owner's checklist is cut to what only a person can check, with memory limits from the figures with the engine and tray and a memory step with Narrator on.
 
 ### Not checked
 
 - Narrator by ear, memory with a screen reader attached, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.
-- GitHub backup (#260) is not on main yet and is a placeholder here, so none of its controls, dialogs or live regions were checked; its line is written out above `$STAGE6_PAGES`, and `K every-page-listed` fails until it is added.
+- GitHub backup is checked connected only: its sign-in, not-connected and failed states were not walked by Tab (its own proof walks them).
 - About is checked on App details only (its first tab); Release notes, What Scribe does and Setup were not walked by Tab.
 - Each page on its fixture's first scene only: other states (an error showing, a download running, an empty history) were not walked by Tab.
 - The light theme (Daylight) and the update screens: the rounds ran on the default theme, and in High Contrast.

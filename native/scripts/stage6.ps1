@@ -113,11 +113,10 @@ $STAGE6_PAGES = @(
   # stop, the arrow keys move inside it) and its three buttons (about.ps1's
   # tab order: Open General, Copy diagnostics, Made with Slint).
   @{ page = "About"; proof = "about"; stops = 4; dialog = ""; before = "" }
-  # GitHub backup (#260) is still a placeholder on main. When it lands, its
-  # line is @{ page = "GitHub backup"; proof = "github_backup"; stops =
-  # <its count>; dialog = ""; before = "github-backup account connected" };
-  # until then the every-page-listed check fails for it, whichever of #260
-  # and this list merges second.
+  # GitHub backup (#260), connected as its own proof opens it: Disconnect,
+  # the repository's More link, the field, the two switches and Sync now
+  # (github_backup.ps1's $GB_TAB_ORDER).
+  @{ page = "GitHub backup"; proof = "github_backup"; stops = 6; dialog = ""; before = "github-backup account connected" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 # The pages this run checks: all, or those -Pages names. A name with no line
