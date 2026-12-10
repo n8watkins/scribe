@@ -1059,6 +1059,7 @@ A second review (at 75a5f1d) found what this branch then changed:
 - The log file scenario runs on native (the same logger and format, the native startup line); the other skips say what each would really need.
 - Stage 6 ran only on shared changes; it now runs on page pull requests for those pages (`-Pages`).
 - The pill's known faults must name 'Scribe Pill' and refuse "deactivated", "minimized" and 'Scribe Dev'.
+- About's first Stage 6 run found a nameless image: the Slint badge inside the "Made with Slint" button was its own element in the tree; it now has no role of its own (`about.slint`), and the button keeps the name.
 - The owner's checklist is cut to what only a person can check, with memory limits from the figures with the engine and tray and a memory step with Narrator on.
 
 ### Not checked

@@ -51,13 +51,17 @@ param(
   [string]$Out = "stage6-out",
   [int]$LimitSeconds = 3600,
   # Comma-separated NATIVE_PAGES names (`proof` below): only those pages'
-  # rounds run. Empty: every page.
-  [string]$Pages = ""
+  # rounds run. Empty: every page. Untyped on purpose: PowerShell's names
+  # ignore case, so this is the same variable as $PAGES (the sidebar's pages,
+  # which proof-kit reads), and a [string] here would turn that list into
+  # one string.
+  $Pages = ""
 )
 $ErrorActionPreference = "Stop"
-# Kept before $PAGES (the sidebar's pages, which proof-kit reads) is set
-# below: PowerShell's names ignore case, so that line replaces -Pages.
-$STAGE6_PAGES_ARG = $Pages
+# Kept before $PAGES is set below, which replaces -Pages; the parameter's
+# variable is removed first so nothing of it (a type, an attribute) is left.
+$STAGE6_PAGES_ARG = "$Pages"
+Remove-Variable -Name Pages
 if ($env:GITHUB_ACTIONS -ne "true") { throw "stage6.ps1 takes the keyboard, the mouse and the screen: it runs on a GitHub-hosted runner only" }
 
 $exePath = (Resolve-Path $Exe).Path
