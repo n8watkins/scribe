@@ -899,9 +899,9 @@ Two jobs, both on every pull request that changes shared native code and on ever
 | Stage 6 item | Check | What it reads |
 | --- | --- | --- |
 | Every page reached by keyboard and by mouse | `K reach-<page>`, `K mouse-<page>` | the page's name after Ctrl+K, Escape, Tab to its sidebar entry and Enter; after a click on the entry |
-| A sane Tab order, every control reached, in view, no keyboard trap | `K tab-<page>` | Tab one key at a time round the whole window back to the stop it started on: every stop named and a control a person can operate, every page stop inside the window when it has the focus, every keyboard-focusable control the page's tree lists among the stops, at least the page's number of stops, and no stop met twice before the start comes back |
+| A sane Tab order, every control reached, in view, no keyboard trap | `K tab-<page>` | Tab one key at a time round the whole window back to the stop it started on: every stop named and a control a person can operate, every page stop inside the window when it has the focus, every enabled control a person can operate among the stops (one stop for a radio group or a page's tab list, which arrows move inside; a list's rows act through their buttons; a date field opens its calendar with Space or F4), exactly the page's number of stops, and no stop met twice before the start comes back |
 | Shift+Tab walks back the same way | `K back-<page>` | the Shift+Tab round, stop by stop (UI Automation's runtime ids), equal to the Tab round reversed |
-| The focus can be seen | `K ring-<page>` | a picture of each page stop (and the 4 px around it) with the focus and after the focus left: at least 20 pixels change; a stop that moved as the focus left (the page scrolled) is counted apart |
+| The focus can be seen | `K ring-<page>` | a picture of each page stop (and the 4 px around it, 12 px around a field) with the focus and after the focus left: at least 40 pixels change by more than 16 in a channel (a caret alone is about 19); a stop that moved as the focus left (the page scrolled) is counted apart |
 | Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format) | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener |
 | Every control has a name and a role | `S names-<page>` | every element in the page's control view; the tree is written as `tree-<page>.txt` |
 | Headings | `S headings` | heading levels through UI Automation's COM client, on every page |
@@ -929,6 +929,7 @@ Afterwards quit the test copy from its tray icon and start the installed Scribe 
    Turn Narrator on (Ctrl + Windows key + Enter).
    Click the Scribe window, then press Tab slowly through the sidebar: each entry is read by its page's name.
    Open each page with Enter and Tab through it: every button, switch, field and list is read with a name and what kind of control it is; nothing is read as "unlabeled", "button" alone or "group" alone.
+   Watch the screen too: the control Narrator reads has a ring around it; on text fields and History's check boxes the ring is faint (as in today's app): say whether you can see it.
    On Home, turn off "Live transcription" and on again: Narrator says nothing unexpected; if a red error line appears anywhere, Narrator reads it out without the focus moving.
    Open a dialog (History, Clear all) and press Escape: the dialog closes and Narrator is back where it was.
    Turn Narrator off (Ctrl + Windows key + Enter).
@@ -969,8 +970,19 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
 - **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
   Fixed here: the page now gives it its `label` (one line in `dictation_page.slint`).
-- **The switches and Appearance's cards are not keyboard-focusable in UI Automation's tree**: every kit switch (a 38 x 20 Button, on General, Dictation, Your data, Words and Microphone) and every Appearance theme and size card say `IsKeyboardFocusable` false, because the kit's `Toggle` forwards its focus to an inner element.
-  Whether Tab still reaches them is what the Tab round's "every control a person can operate was a stop" says.
+- **The switches and Appearance's cards say they cannot take the keyboard focus**, though Tab reaches every one of them: every kit switch (a 38 x 20 Button, on General, Dictation, Your data, Words and Microphone) and every Appearance theme and size card report `IsKeyboardFocusable` false in UI Automation, because the kit's `Toggle` and the cards forward their focus to an inner element.
+  A screen reader that lists focusable controls may leave them out; the kit lane owns it (`native/ui/kit/choices.slint`).
+
+Run 48434059877 (with every Tab round running): 1174 keys sent, 0 lost, 0 resent; every page's Tab round comes back to its start with no trap, every stop named and a control, and in view; every page's Shift+Tab round is its Tab round reversed, stop by stop; the counts of stops are now exact in `$STAGE6_PAGES`.
+What it found, and what this branch changed after it:
+
+- **The focus on a text field and on History's row check boxes is faint.**
+  Both draw today's ring, the accent at 12 to 14 percent (`--scribe-accent-ring`, the kit's `FieldRing` and `Checkbox`), which changes a channel by about 20 to 25 over the dark themes: the first run's measure (a change of more than 40) did not see it, and a field's ring is around its box, outside the 4 px around the text.
+  The measure now counts a change of more than 16 and looks 12 px around a field.
+  It is as faint as today's, not a regression; whether it is enough to see is part of the owner's checklist (step 1).
+- Controls Tab passes by: disabled buttons (Words' Add, Transcribe, Play test, Load production defaults, Keep the current size, Combine (0)) were counted as missed; they are no longer counted.
+  Dictation's Copy only and Save only and History's Notes are reached with the arrows from their tab list's one stop, a list's rows act through their buttons, and History's Show calendar opens with Space or F4 in its date field: these are listed in each Tab check's evidence as "not stops by design".
+- Words: one element went away on each of three reads of the page's tree (the page's assertive live region is empty, and its polite one is the "56 / 450" count); it is now reported in the names check's evidence and not judged.
 - Home's error line is announced: its LiveRegionChanged event is heard, assertive, as it appears, and nothing before it.
 - The lost keys of pull request #236 did not come back: Enter into Models and language, clicks into Local AI and GitHub backup, then 12 Tabs and a Tab after Enter into GitHub backup: 13 keys sent, 0 lost, 0 resent.
 - End to end on the native exe: 30 scenarios passed, 15 skipped with why (they need the web view or the Tauri app), and the two pill scenarios above failed.

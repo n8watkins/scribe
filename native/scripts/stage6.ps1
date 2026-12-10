@@ -66,22 +66,24 @@ $report = [ordered]@{
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
 
 # ---- the pages -------------------------------------------------------------------
-# One line per built page: its sidebar name; the fewest Tab stops its page
-# has on its fixture's first scene (a lower count fails: something stopped
-# being reachable); the button that opens its dialog, or ""; and a proof
-# request sent before the page opens, or "". Add a page by adding its line.
+# One line per built page: its sidebar name; the Tab stops its page has on
+# its fixture's first scene, exactly (another count fails: a control
+# stopped being reachable, or a new one needs looking at; run 48434059877
+# counted these, the same in High Contrast); the button that opens its
+# dialog, or ""; and a proof request sent before the page opens, or "".
+# Add a page by adding its line (its stops from its first run's report).
 $STAGE6_PAGES = @(
-  @{ page = "Home"; stops = 1; dialog = ""; before = "" }
-  @{ page = "History"; stops = 1; dialog = "Clear all"; before = "" }
+  @{ page = "Home"; stops = 13; dialog = ""; before = "" }
+  @{ page = "History"; stops = 74; dialog = "Clear all"; before = "" }
   @{ page = "Transcribe a file"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Dictation"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Words"; stops = 1; dialog = "Format"; before = "" }
-  @{ page = "Microphone"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Hotkeys"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Your data"; stops = 1; dialog = "All history"; before = "" }
-  @{ page = "Appearance"; stops = 1; dialog = ""; before = "" }
-  @{ page = "General"; stops = 1; dialog = ""; before = "" }
-  @{ page = "Developer"; stops = 1; dialog = ""; before = "developer on" }
+  @{ page = "Dictation"; stops = 4; dialog = ""; before = "" }
+  @{ page = "Words"; stops = 21; dialog = "Format"; before = "" }
+  @{ page = "Microphone"; stops = 6; dialog = ""; before = "" }
+  @{ page = "Hotkeys"; stops = 13; dialog = ""; before = "" }
+  @{ page = "Your data"; stops = 19; dialog = "All history"; before = "" }
+  @{ page = "Appearance"; stops = 13; dialog = ""; before = "" }
+  @{ page = "General"; stops = 10; dialog = ""; before = "" }
+  @{ page = "Developer"; stops = 3; dialog = ""; before = "developer on" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
@@ -104,9 +106,14 @@ $STAGE6_CONTROLS = @("Button", "CheckBox", "Edit", "ComboBox", "TabItem", "ListI
 # The controls a person operates: each must be a Tab stop.
 $STAGE6_OPERABLE = @("Button", "CheckBox", "Edit", "ComboBox", "TabItem", "Hyperlink", "Slider", "RadioButton", "MenuItem", "Spinner")
 # A focus drawn: at least this many pixels of a stop (and the 4 px around
-# it) differ by more than 40 in a channel between the stop with the focus
-# and the stop after the focus left.
-$STAGE6_RING_PIXELS = 20
+# it, 12 px around a field) differ by more than 16 in a channel between the
+# stop with the focus and the stop after the focus left. A field's and a
+# check box's ring is the accent at 12 to 14 percent (today's
+# `--scribe-accent-ring`), about 20 to 25 in a channel over the dark
+# themes; a text caret alone is about 19 pixels.
+$STAGE6_RING_PIXELS = 40
+$STAGE6_RING_DELTA = 16
+$STAGE6_FIELD_MARGIN = 12
 
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Threading;
@@ -213,9 +220,9 @@ function S6-InView($s6Rect, $s6Client) {
     ($s6Rect[0] + $s6Rect[2]) -le ($s6Client.x + $s6Client.w + 1) -and ($s6Rect[1] + $s6Rect[3]) -le ($s6Client.y + $s6Client.h + 1)
 }
 # A stop's picture with the 4 px around it, inside the window's client area.
-function S6-Grab($s6Rect, $s6Client) {
-  $s6X = [math]::Max($s6Client.x, $s6Rect[0] - 4); $s6Y = [math]::Max($s6Client.y, $s6Rect[1] - 4)
-  $s6R = [math]::Min($s6Client.x + $s6Client.w, $s6Rect[0] + $s6Rect[2] + 4); $s6B = [math]::Min($s6Client.y + $s6Client.h, $s6Rect[1] + $s6Rect[3] + 4)
+function S6-Grab($s6Rect, $s6Client, [int]$s6Margin = 4) {
+  $s6X = [math]::Max($s6Client.x, $s6Rect[0] - $s6Margin); $s6Y = [math]::Max($s6Client.y, $s6Rect[1] - $s6Margin)
+  $s6R = [math]::Min($s6Client.x + $s6Client.w, $s6Rect[0] + $s6Rect[2] + $s6Margin); $s6B = [math]::Min($s6Client.y + $s6Client.h, $s6Rect[1] + $s6Rect[3] + $s6Margin)
   if ($s6R - $s6X -lt 2 -or $s6B - $s6Y -lt 2) { return $null }
   [ordered]@{ x = $s6X; y = $s6Y; w = $s6R - $s6X; h = $s6B - $s6Y; bmp = [Px]::Grab($s6X, $s6Y, $s6R - $s6X, $s6B - $s6Y) }
 }
@@ -246,13 +253,13 @@ function S6-Round($s6Window, [string]$s6Page, [switch]$back, [switch]$pictures, 
       } else {
         $s6G = $s6Pending.grab
         $s6After = [Px]::Grab($s6G.x, $s6G.y, $s6G.w, $s6G.h)
-        $s6Diff = [int](([Px]::Diff($s6G.bmp, $s6After, 0, 0, $s6G.w, $s6G.h, 40)).Split(",")[0])
+        $s6Diff = [int](([Px]::Diff($s6G.bmp, $s6After, 0, 0, $s6G.w, $s6G.h, $STAGE6_RING_DELTA)).Split(",")[0])
         $s6Pending.stop.ring = $s6Diff
         if ($s6Diff -ge $STAGE6_RING_PIXELS) { $s6Res.ringDrawn++ } else {
           [void]$s6Res.ringMissing.Add("$($s6Pending.stop.type) '$($s6Pending.stop.name)' ($s6Diff px)")
           if ($s6Res.ringMissing.Count -le 4) {
             $s6File = Join-Path $out ("ring-{0}{1}-{2}.png" -f ($s6Page -replace '[^A-Za-z]', ''), ($s6Tag -replace '[^A-Za-z]', ''), $s6Res.ringMissing.Count)
-            [Px]::SideBySide($s6G.bmp, $s6After, 40, $s6File)
+            [Px]::SideBySide($s6G.bmp, $s6After, $STAGE6_RING_DELTA, $s6File)
           }
         }
         $s6After.Dispose()
@@ -267,7 +274,8 @@ function S6-Round($s6Window, [string]$s6Page, [switch]$back, [switch]$pictures, 
       rect = $s6F.d.rect; inView = [bool](S6-InView $s6F.d.rect $s6Client); focusable = $s6F.d.focusable; ring = $null }
     [void]$s6Res.stops.Add($s6Stop)
     if ($pictures -and $s6Stop.inPage -and $s6Stop.inView) {
-      $s6Grab = S6-Grab $s6F.d.rect $s6Client
+      # A field's ring is around its box, outside the text's own padding.
+      $s6Grab = S6-Grab $s6F.d.rect $s6Client $(if ($s6Stop.type -eq "Edit") { $STAGE6_FIELD_MARGIN } else { 4 })
       if ($s6Grab) { $s6Pending = @{ el = $s6F.el; rect = $s6F.d.rect; grab = $s6Grab; stop = $s6Stop } }
     }
     $s6Prev = $s6F.rid
@@ -336,7 +344,7 @@ function S6-Focusables($s6Window, [string]$s6Page) {
   $s6G = Find-El $s6Window $s6Page "Group"
   if (-not $s6G) { return @() }
   @(foreach ($s6E in @($s6G.FindAll($Desc, [Windows.Automation.Condition]::TrueCondition))) {
-    try { if ($s6E.Current.IsKeyboardFocusable -and $s6E.Current.IsControlElement -and -not $s6E.Current.IsOffscreen) {
+    try { if ($s6E.Current.IsKeyboardFocusable -and $s6E.Current.IsEnabled -and $s6E.Current.IsControlElement -and -not $s6E.Current.IsOffscreen) {
       [ordered]@{ rid = (S6-Rid $s6E); name = $s6E.Current.Name; type = (Type-Name $s6E) } } } catch {}
   })
 }
@@ -346,7 +354,7 @@ function S6-PageElements($s6Window, [string]$s6Page) {
   $s6G = Find-El $s6Window $s6Page "Group"
   if (-not $s6G) { return $null }
   @(foreach ($s6E in @($s6G.FindAll($Desc, [Windows.Automation.Condition]::TrueCondition))) {
-    try { if ($s6E.Current.IsControlElement) { Describe $s6E } } catch {}
+    try { if ($s6E.Current.IsControlElement) { $s6D = Describe $s6E; $s6D.enabled = $s6E.Current.IsEnabled; $s6D } } catch {}
   })
 }
 
@@ -386,7 +394,7 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
   Mouse-Away
   $s6Before = @(S6-Focusables $h $s6Page)
   # Every control a person can operate, focusable or not as the tree says.
-  $s6Operable = @(S6-PageElements $h $s6Page | Where-Object { $STAGE6_OPERABLE -contains $_.type })
+  $s6Operable = @(S6-PageElements $h $s6Page | Where-Object { $STAGE6_OPERABLE -contains $_.type -and $_.enabled -ne $false })
 
   # The Tab round, with the focus judged at every page stop.
   $s6Fwd = $null
@@ -398,23 +406,37 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
     $s6NotControl = @($s6Fwd.stops | Where-Object { $STAGE6_CONTROLS -notcontains $_.type } | ForEach-Object { "$($_.type) '$($_.name)'" })
     $s6OutOfView = @($s6InPage | Where-Object { -not $_.inView } | ForEach-Object { "$($_.type) '$($_.name)' at $($_.rect -join ',')" })
     $s6Reached = @{}; foreach ($s6S in $s6Fwd.stops) { $s6Reached[$s6S.rid] = $true; $s6Reached["$($s6S.type)|$($s6S.name)"] = $true }
-    $s6Missed = @($s6Before | Where-Object { -not $s6Reached[$_.rid] -and -not $s6Reached["$($_.type)|$($_.name)"] } | ForEach-Object { "$($_.type) '$($_.name)'" })
-    # Radio buttons: arrows move inside a group, so one stop in it is enough
-    # (one radio button reached counts for the page's radio buttons).
-    $s6RadioReached = @($s6Fwd.stops | Where-Object { $_.type -eq "RadioButton" }).Count -gt 0
-    $s6Unreached = @($s6Operable | Where-Object { -not $s6Reached["$($_.type)|$($_.name)"] -and -not ($_.type -eq "RadioButton" -and $s6RadioReached) } | ForEach-Object { "$($_.type) '$($_.name)'" })
+    # Not every control is its own stop, by design (as in today's window):
+    # arrows move inside a radio group and a page's tab list (Dictation's
+    # After dictation, History's Dictations and Notes), so one stop of that
+    # kind in the page is enough; a list's row is acted on through its own
+    # buttons; and Space or F4 in a date field opens its calendar, as in
+    # Chromium, so its calendar button is no stop. Each is still listed.
+    $s6Group = @{}; foreach ($s6S in @($s6Fwd.stops | Where-Object { $_.inPage })) { $s6Group[$s6S.type] = $true }
+    $s6Excused = New-Object System.Collections.ArrayList
+    $s6NeedsStop = {
+      param($s6C)
+      if ($s6Reached[$s6C.rid] -or $s6Reached["$($s6C.type)|$($s6C.name)"]) { return $false }
+      $s6Why = if ($s6C.type -in @("RadioButton", "TabItem") -and $s6Group[$s6C.type]) { "arrows" }
+        elseif ($s6C.type -eq "ListItem") { "a row" } elseif ($s6C.name -eq "Show calendar") { "Space or F4" } else { "" }
+      if ($s6Why) { [void]$s6Excused.Add("$($s6C.type) '$($s6C.name)' ($s6Why)"); return $false }
+      $true
+    }
+    $s6Missed = @($s6Before | Where-Object { & $s6NeedsStop $_ } | ForEach-Object { "$($_.type) '$($_.name)'" })
+    $s6Unreached = @($s6Operable | Where-Object { & $s6NeedsStop $_ } | ForEach-Object { "$($_.type) '$($_.name)'" })
+    $s6Info.notStops = @($s6Excused | Select-Object -Unique)
     $s6Info.stops = $s6InPage.Count; $s6Info.frameStops = $s6Fwd.stops.Count - $s6InPage.Count
     $s6Info.order = @($s6InPage | ForEach-Object { "$($_.type) '$($_.name)'" })
     S6-Check "tab-$s6Slug" "$s6Page`: Tab reaches every control once, named, in view, and comes back round" ([ordered]@{
       "back at the start ($($s6Fwd.start)) with no trap" = @($s6Fwd.closed, $(if ($s6Fwd.trap) { $s6Fwd.trap } else { "$($s6Fwd.stops.Count) stops" }))
-      "$($s6InPage.Count) stops in the page, at least $($s6Line.stops)" = ($s6InPage.Count -ge $s6Line.stops -and $s6InPage.Count -ge 1)
+      "$($s6InPage.Count) stops in the page, exactly $($s6Line.stops)" = ($s6InPage.Count -eq $s6Line.stops -and $s6InPage.Count -ge 1)
       "every stop named" = @(($s6Nameless.Count -eq 0), $(if ($s6Nameless.Count) { $s6Nameless -join "; " } else { "all $($s6Fwd.stops.Count)" }))
       "every stop a control" = @(($s6NotControl.Count -eq 0), $(if ($s6NotControl.Count) { $s6NotControl -join "; " } else { "all" }))
       "every page stop in view when it had the focus" = @(($s6OutOfView.Count -eq 0), $(if ($s6OutOfView.Count) { $s6OutOfView -join "; " } else { "all $($s6InPage.Count)" }))
       "every keyboard-focusable control the page's tree listed ($($s6Before.Count)) was a stop" = @(($s6Missed.Count -eq 0), $(if ($s6Missed.Count) { "missed: " + ($s6Missed -join "; ") } else { "all" }))
       "every control a person can operate ($($s6Operable.Count)) was a stop" = @(($s6Unreached.Count -eq 0), $(if ($s6Unreached.Count) { "$($s6Unreached.Count) never reached: " + ($s6Unreached -join "; ") } else { "all" }))
       "no key lost ($($s6Fwd.lost) lost, $($s6Fwd.resent) resent)" = ($s6Fwd.lost -eq 0)
-    }) "the round: $(S6-Path $s6Fwd)" $s6Proof
+    }) "not stops by design: $(if ($s6Info.notStops.Count) { $s6Info.notStops -join '; ' } else { 'none' }); the round: $(S6-Path $s6Fwd)" $s6Proof
   }
   S6-Try $s6Proof "ring-$s6Slug" "$s6Page`: the focus is drawn at every page stop" {
     $s6Fwd = $s6Hold.fwd
@@ -521,8 +543,10 @@ function Run-Proofs {
       if ($s6Away) { Log "names-$s6Slug`: $s6Away element(s) went away while read $s6Reads times" }
       $s6Lines = @($s6Els | ForEach-Object { "{0} | '{1}' | said as: {2} | focusable: {3} | {4}" -f $_.type, $_.name, $_.said, $_.focusable, ($_.rect -join ",") })
       Set-Content (Join-Path $out "tree-$s6Slug.txt") $s6Lines -Encoding utf8
+      # An element that went away on every read is reported, not judged.
+      $s6Els = @($s6Els | Where-Object { $_.type -ne "(went away)" })
       $s6Nameless = @($s6Els | Where-Object { -not $_.name } | ForEach-Object { "$($_.type) at $($_.rect -join ',')" })
-      $s6Roleless = @($s6Els | Where-Object { $_.type -in @("Custom", "Pane", "Unknown", "(went away)") } | ForEach-Object { "$($_.type) '$($_.name)'" })
+      $s6Roleless = @($s6Els | Where-Object { $_.type -in @("Custom", "Pane", "Unknown") } | ForEach-Object { "$($_.type) '$($_.name)'" })
       $s6Com = @(Uia-Elements $h)
       $s6Live = @($s6Com | Where-Object { $_.live -ne "off" } | ForEach-Object { "$($_.live): '$($_.name)'" })
       $s6Heads = @($s6Com | Where-Object { $_.heading -gt 0 } | ForEach-Object { "h$($_.heading) '$($_.name)'" })
@@ -533,7 +557,7 @@ function Run-Proofs {
         "every element named" = @(($s6Nameless.Count -eq 0), $(if ($s6Nameless.Count) { "$($s6Nameless.Count) nameless: " + ($s6Nameless -join "; ") } else { "all" }))
         "every element has a role" = @(($s6Roleless.Count -eq 0), $(if ($s6Roleless.Count) { $s6Roleless -join "; " } else { "all" }))
         "the COM client read the window ($($s6Com.Count) elements)" = ($s6Com.Count -ge $s6Els.Count)
-      }) "live regions: $(if ($s6Live.Count) { $s6Live -join '; ' } else { 'none' }); headings: $(if ($s6Heads.Count) { $s6Heads -join '; ' } else { 'none' })" "S"
+      }) "went away while read ($s6Reads reads): $s6Away; live regions: $(if ($s6Live.Count) { $s6Live -join '; ' } else { 'none' }); headings: $(if ($s6Heads.Count) { $s6Heads -join '; ' } else { 'none' })" "S"
     }
     Save-Report
   }
