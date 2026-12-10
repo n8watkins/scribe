@@ -59,9 +59,12 @@ $never = Wait-Shown $null { param($w) $false } "never" 1
 Expect "Wait-Shown gives false when the time is up" ($never -eq $false -and ((Get-Date) - $shownBefore).TotalSeconds -ge 1)
 $script:waitTries = 0
 Reset-Report
-$mixed = Wait-Shown $null { param($w) $script:waitTries++; if ($script:waitTries -eq 1) { throw "the row went away" }; $false } "some tries threw" 1
+# 3 s, not 1: the first exception thrown in a fresh Windows PowerShell can
+# take a second on a busy runner, which left one attempt, all of them
+# thrown (a failure seen on the Local AI page's run, 2026-12-09).
+$mixed = Wait-Shown $null { param($w) $script:waitTries++; if ($script:waitTries -eq 1) { throw "the row went away" }; $false } "some tries threw" 3
 $logged = Get-Content -Raw (Join-Path $out $LOG_NAME)
-Expect "Wait-Shown counts an exception as not yet, and logs the last one" ($mixed -eq $false -and $logged -like "*not shown within 1 s: some tries threw (1 of * attempts threw; the last: the row went away)*")
+Expect "Wait-Shown counts an exception as not yet, and logs the last one" ($mixed -eq $false -and $script:waitTries -ge 2 -and $logged -like "*not shown within 3 s: some tries threw (1 of * attempts threw; the last: the row went away)*") "tries: $script:waitTries"
 Expect "Wait-Shown throws the last exception when every try threw" (Throws { Wait-Shown $null { param($w) throw "no such element" } "always throws" 1 } "*every one of * attempts threw; the last: no such element*") $script:THROWN
 Expect "Wait-Shown refuses a test that gives a value leaked into the pipeline" (Throws { Wait-Shown $null { param($w) "leaked"; $true } "two values" 1 } "*gave String, Boolean, not one bool*") $script:THROWN
 Expect "Wait-Shown refuses a test that gives an element, not a bool" (Throws { Wait-Shown $null { param($w) Get-Date } "an object" 1 } "*gave DateTime, not one bool*") $script:THROWN
