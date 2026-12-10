@@ -26,9 +26,12 @@
 //   changes no check. A change to NATIVE_READS (the end-to-end runner and
 //   its fixtures, outside native/) runs every native check too.
 // - the shared checks (`shared`: the window, frame, memory over round trips,
-//   dictation and look jobs) run only when everything runs, never for one
-//   page's files: native/scripts/round_trips.ps1 and native/src/heap.rs are
-//   not a page's, so a change to them runs everything.
+//   dictation, look and native end-to-end jobs) run only when everything
+//   runs, never for one page's files: native/scripts/round_trips.ps1 and
+//   native/src/heap.rs are not a page's, so a change to them runs everything.
+// - Stage 6 runs on every pull request with a native page in `pages`: for
+//   those pages alone (stage6.ps1 -Pages) when nothing shared changed, for
+//   every page when it did.
 // - on main and on a manual run, everything runs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

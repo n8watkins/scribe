@@ -120,10 +120,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The rules' tests read the end-to-end runner's native tables.
+          # The rules' tests read the end-to-end runner's native tables and
+          # the hotkey defaults it copies (scribe-core's settings.rs).
           sparse-checkout: |
             .github/scripts
             app/e2e/windows
+            crates/scribe-core/src
 
       - name: Test the rules
         run: node --test .github/scripts/native-ci.test.mjs
@@ -792,11 +794,13 @@ jobs:
   # round and back, the focus drawn, Escape and dialogs), what a screen
   # reader reads (names, live regions and their announcements, headings),
   # High Contrast Black, and the About lane's lost keys
-  # (native/scripts/stage6.ps1).
+  # (native/scripts/stage6.ps1). A pull request that changes one page's
+  # files runs it for those pages (-Pages); a shared change and main run
+  # every page.
   stage6:
     name: Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.pages != '[]' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -811,7 +815,15 @@ jobs:
 
       - name: Every page by keyboard, screen reader and High Contrast
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6
+        env:
+          SHARED: ${{ needs.changes.outputs.shared }}
+          PAGES_JSON: ${{ needs.changes.outputs.pages }}
+        run: |
+          # Every page on a shared change; else the pages the change touched.
+          $pages = if ($env:SHARED -eq "true") { "" } else { @(ConvertFrom-Json $env:PAGES_JSON) -join "," }
+          Write-Host "Stage 6 pages: $(if ($pages) { $pages } else { 'every page' })"
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6 -Pages "$pages"
+          exit $LASTEXITCODE
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
