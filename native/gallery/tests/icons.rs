@@ -41,7 +41,7 @@ fn every_icon_has_its_own_file_written_by_icons_mjs() {
     let base = read(&kit().join("base.slint"));
     let script = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("web/icons.mjs"));
     let names = names(&base);
-    for wanted in ["arrow-up-right", "circle-check", "mic"] {
+    for wanted in ["arrow-up-right", "circle-check", "mic", "languages", "cpu"] {
         assert!(names.iter().any(|n| n == wanted), "{wanted} is an IconName");
     }
     let mut files = Vec::new();
