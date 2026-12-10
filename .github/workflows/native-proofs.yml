@@ -822,7 +822,10 @@ jobs:
           # Every page on a shared change; else the pages the change touched.
           $pages = if ($env:SHARED -eq "true") { "" } else { @(ConvertFrom-Json $env:PAGES_JSON) -join "," }
           Write-Host "Stage 6 pages: $(if ($pages) { $pages } else { 'every page' })"
-          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6 -Pages "$pages"
+          # -Pages only with pages: powershell.exe -File drops an empty "" and
+          # then refuses -Pages for a missing argument.
+          $only = if ($pages) { @("-Pages", $pages) } else { @() }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6 @only
           exit $LASTEXITCODE
 
       - if: always()
