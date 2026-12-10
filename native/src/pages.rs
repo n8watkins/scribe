@@ -14,6 +14,7 @@ pub mod github_backup;
 pub mod history;
 pub mod home;
 pub mod hotkeys;
+pub mod local_ai;
 pub mod microphone;
 pub mod settings_sync;
 pub mod transcribe;
@@ -38,6 +39,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::YourData => PageKind::YourData,
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
+        Page::LocalAi => PageKind::LocalAi,
         _ => PageKind::None,
     }
 }

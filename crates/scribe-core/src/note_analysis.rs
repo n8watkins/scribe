@@ -441,4 +441,66 @@ mod tests {
         assert!(status.error.is_some());
         assert!(status.endpoint.is_empty());
     }
+
+    /// A server that answers each of `count` requests with a 307 to another
+    /// listener, and that listener, which no request should reach.
+    fn redirecting_to_a_listener(
+        count: usize,
+    ) -> (String, std::thread::JoinHandle<()>, TcpListener) {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let location = format!(
+            "http://{}/v1/chat/completions",
+            elsewhere.local_addr().unwrap()
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0_u8; 65536];
+                let _ = stream.read(&mut buffer).unwrap();
+                let payload = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(payload.as_bytes()).unwrap();
+            }
+        });
+        (endpoint, handle, elsewhere)
+    }
+
+    /// A followed redirect would have connected before the call returned.
+    fn nobody_arrived(listener: &TcpListener) -> bool {
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn a_redirect_never_carries_the_text_elsewhere() {
+        // The request that carries the note or selection, with a model set.
+        let (endpoint, handle, elsewhere) = redirecting_to_a_listener(1);
+        let error = analyze_text(&endpoint, "m", "p", "secret note").unwrap_err();
+        handle.join().unwrap();
+        assert!(error.to_string().contains("HTTP 307"), "{error}");
+        assert!(nobody_arrived(&elsewhere), "the redirect was followed");
+    }
+
+    #[test]
+    fn a_redirect_from_the_model_list_is_not_followed() {
+        // With the Model field empty, the model list is asked for first.
+        let (endpoint, handle, elsewhere) = redirecting_to_a_listener(1);
+        assert!(analyze_text(&endpoint, "", "p", "secret note").is_err());
+        handle.join().unwrap();
+        assert!(nobody_arrived(&elsewhere), "the redirect was followed");
+
+        // Test connection's probe.
+        let (endpoint, handle, elsewhere) = redirecting_to_a_listener(1);
+        let status = check_status(&endpoint);
+        handle.join().unwrap();
+        assert!(!status.reachable);
+        assert!(
+            status.error.as_deref().unwrap().contains("307"),
+            "{status:?}"
+        );
+        assert!(nobody_arrived(&elsewhere), "the redirect was followed");
+    }
 }

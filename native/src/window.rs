@@ -79,6 +79,11 @@ use crate::pages::{
         engine::{CoreHotkeys, HotkeysEngine},
         fixtures::FixtureHotkeys,
     },
+    local_ai::{
+        Kept as LocalAiKept, LocalAiController, WeakLocalAi,
+        engine::{CoreLocalAi, LocalAiEngine},
+        fixtures::FixtureLocalAi,
+    },
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
     },
@@ -190,6 +195,9 @@ pub const MICROPHONE_CALLS_FILE: &str = "microphone-calls.txt";
 /// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
 /// command it hears.
 pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
+/// Where a proof run's Local AI engine ([`FixtureLocalAi`]) writes each
+/// command it hears.
+pub const LOCAL_AI_CALLS_FILE: &str = "local-ai-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
@@ -558,6 +566,15 @@ struct Inner {
     developer: RefCell<Option<DeveloperController>>,
     developer_source: RefCell<Option<Arc<dyn DeveloperEngine>>>,
     developer_fixture: RefCell<Option<Arc<FixtureDeveloper>>>,
+    /// The same three for the Local AI page (`pages::local_ai`), and what
+    /// outlives one opening of it: its one settings thread, and a save
+    /// refused after the page closed, shown when it opens next.
+    local_ai: RefCell<Option<LocalAiController>>,
+    local_ai_events: Arc<Mutex<Option<WeakLocalAi>>>,
+    local_ai_source: RefCell<Option<Arc<dyn LocalAiEngine>>>,
+    local_ai_kept: LocalAiKept,
+    /// A proof run's Local AI fixture engine, which its requests drive.
+    local_ai_fixture: RefCell<Option<Arc<FixtureLocalAi>>>,
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
@@ -659,6 +676,11 @@ impl MainWindow {
             developer: RefCell::new(None),
             developer_source: RefCell::new(None),
             developer_fixture: RefCell::new(None),
+            local_ai: RefCell::new(None),
+            local_ai_events: Arc::default(),
+            local_ai_source: RefCell::new(None),
+            local_ai_kept: LocalAiKept::new(),
+            local_ai_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
             dialog: RefCell::default(),
             toasts: Toasts::new(&state),
@@ -780,6 +802,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakMicrophone::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Local AI.
+        let local_ai = inner.local_ai_events.clone();
+        state.on_event(move |event| {
+            let open = local_ai
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakLocalAi::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1103,6 +1137,24 @@ impl MainWindow {
     pub fn developer(&self) -> Option<DeveloperController> {
         self.inner.developer.borrow().clone()
     }
+
+    /// The Local AI page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_local_ai(&self, engine: Arc<dyn LocalAiEngine>) {
+        *self.inner.local_ai_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Local AI page's controller while the page is open.
+    pub fn local_ai(&self) -> Option<LocalAiController> {
+        self.inner.local_ai.borrow().clone()
+    }
+
+    /// Whether the Local AI page's settings thread runs: from the page's
+    /// first opening until it is gone and its saves have run (tests).
+    #[doc(hidden)]
+    pub fn local_ai_thread_running(&self) -> bool {
+        self.inner.local_ai_kept.running()
+    }
 }
 
 impl Inner {
@@ -1211,6 +1263,7 @@ impl Inner {
         self.sync_your_data(ui);
         self.sync_microphone(ui);
         self.sync_developer(ui);
+        self.sync_local_ai(ui);
         let wanted = self.page.get() == Page::History;
         let open = self.history.borrow().is_some();
         if wanted && !open {
@@ -1504,6 +1557,70 @@ impl Inner {
         }
     }
 
+    /// The same for Local AI.
+    fn sync_local_ai(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::LocalAi;
+        let open = self.local_ai.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.local_ai_engine() else {
+                log::warn!("The Local AI page has no engine yet");
+                return;
+            };
+            let controller = LocalAiController::keeping(engine, &self.local_ai_kept);
+            pages::local_ai::show::bind(ui, &controller);
+            *self
+                .local_ai_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.local_ai.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_local_ai();
+        }
+    }
+
+    /// Local AI closes: what was typed and not saved is saved first.
+    fn drop_local_ai(&self) {
+        let controller = self.local_ai.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.close();
+        }
+        *self
+            .local_ai_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// What the Local AI page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; it never reaches
+    /// a server or another app), or the real engine once it runs.
+    fn local_ai_engine(&self) -> Option<Arc<dyn LocalAiEngine>> {
+        if let Some(engine) = self.local_ai_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.local_ai_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreLocalAi(self.core()?)))
+    }
+
+    /// A proof run's Local AI fixture, made once (by the page's first
+    /// opening or the first request that sets it up); `None` outside a
+    /// proof run.
+    fn local_ai_fixture(&self) -> Option<Arc<FixtureLocalAi>> {
+        let requests = self.requests.as_ref()?;
+        let fixture = self
+            .local_ai_fixture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(FixtureLocalAi::new(Some(
+                    requests.with_file_name(LOCAL_AI_CALLS_FILE),
+                )))
+            })
+            .clone();
+        Some(fixture)
+    }
+
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
@@ -1514,6 +1631,7 @@ impl Inner {
         self.drop_home();
         self.drop_hotkeys();
         self.drop_your_data();
+        self.drop_local_ai();
         self.transcribe_shown.set(false);
         self.drop_microphone();
         self.developer.borrow_mut().take();
@@ -2696,6 +2814,40 @@ impl Inner {
                 ("appearance-fail", words) => match self.appearance_fixture.borrow().as_ref() {
                     Some(fixture) => fixture.fail_next(&words.join(" ")),
                     None => log::warn!("Proof run: the Appearance page has not opened yet"),
+                },
+                // The Local AI page's fixture (made here if the page has
+                // not opened): a scene's settings and server, read when the
+                // page opens next; the server Test connection meets; the
+                // next save or transform refused; a slow server held and
+                // let go. No request reaches a real server.
+                (
+                    "local-ai"
+                    | "local-ai-server"
+                    | "local-ai-fail"
+                    | "local-ai-transform-fail"
+                    | "local-ai-hold",
+                    words,
+                ) => match self.local_ai_fixture() {
+                    Some(fixture) => match (verb, words) {
+                        ("local-ai", [scene]) => match pages::local_ai::fixtures::scene(scene) {
+                            Some(scene) => fixture.set_scene(&scene),
+                            None => log::warn!("Proof run: no Local AI scene {scene}"),
+                        },
+                        ("local-ai-server", [server]) => {
+                            match pages::local_ai::fixtures::server(server) {
+                                Some(server) => fixture.set_server(server),
+                                None => log::warn!("Proof run: no Local AI server {server}"),
+                            }
+                        }
+                        ("local-ai-fail", words) => fixture.fail_next(&words.join(" ")),
+                        ("local-ai-transform-fail", words) => {
+                            fixture.fail_transform(&words.join(" "))
+                        }
+                        ("local-ai-hold", ["on"]) => fixture.hold(),
+                        ("local-ai-hold", ["off"]) => fixture.release(),
+                        _ => log::warn!("Proof run: not a Local AI request"),
+                    },
+                    None => log::warn!("Proof run: no Local AI fixture"),
                 },
                 ("hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai", words) => {
                     // The fixture is made here if the page has not opened.

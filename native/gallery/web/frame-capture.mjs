@@ -116,6 +116,7 @@
 //          [--history <file> [--only-history]] [--general] [--appearance]
 //          [--github-backup] [--your-data] [--transcribe] [--dictation-page] [--hotkeys]
 //          [--words <file>] [--microphone] [--developer] [--home]
+//          [--local-ai]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -137,6 +138,7 @@ import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as s
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
 import { LOOK_SCENES as DEVELOPER_SCENES, stage as stageDeveloper, geometry as developerGeometryOf } from "./developer-scenes.mjs";
+import { SCENES as LOCAL_AI_SCENES, stage as stageLocalAi, geometry as localAiGeometryOf } from "./local_ai-scenes.mjs";
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -172,6 +174,8 @@ const MICROPHONE = args.includes("--microphone");
 // The Developer page's scenes (native/scripts/developer.ps1 -Look).
 const DEVELOPER = args.includes("--developer");
 if (GENERAL && !UPDATE_STATES) throw new Error("--general needs --update-states (its update scene)");
+// The Local AI page's scenes (native/scripts/local_ai.ps1 -Look).
+const LOCAL_AI = args.includes("--local-ai");
 if (!CDP || !OUT) throw new Error("usage: node frame-capture.mjs --cdp <url> --out <folder> [--width 1120] [--height 760] [--scale 1]");
 mkdirSync(OUT, { recursive: true });
 
@@ -615,4 +619,29 @@ await capturePage("dictation_page", DICTATION_PAGE, (dir) =>
     check: checkDrawn,
   }),
 );
+
+// With --local-ai, the Local AI page in each scene today's fixture IPC can
+// show (local_ai-scenes.mjs), in Midnight and Daylight:
+//
+//   <out>/local_ai/<scene>-<theme>.png   on, off, connected, down;
+//   <out>/local_ai/geometry.json         each scene's boxes in CSS pixels,
+//                                        by the names of local_ai-scenes.mjs
+//                                        BOXES, and how many it counts.
+// Passed at 100, 125 and 150 percent (today-baseline.ps1).
+await capturePage("local_ai", LOCAL_AI, captureLocalAi);
+
+async function captureLocalAi(dir) {
+  const localAiGeometry = {};
+  for (const scene of LOCAL_AI_SCENES) {
+    for (const theme of ["midnight", "daylight"]) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, ...scene.scenario });
+      await stageLocalAi(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene.scene}-${theme}.png`) });
+      if (theme === "midnight") localAiGeometry[scene.scene] = await localAiGeometryOf(page, scene.scene);
+      console.log(`today's Local AI, ${scene.scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(localAiGeometry, null, 2));
+}
 await browser.close().catch(() => {});
