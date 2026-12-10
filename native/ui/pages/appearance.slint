@@ -241,7 +241,7 @@ component SizePreset {
     accessible-label: root.label + " " + root.size;
     accessible-checked: root.active;
     accessible-checkable: true;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {

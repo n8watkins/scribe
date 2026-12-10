@@ -236,8 +236,9 @@ fn the_microphone_page_works_on_the_fixture_engine() {
 
     // ---- Advanced timing: closed, then opened by keyboard ----
     assert!(with_role(&ui, "Split on pause", AccessibleRole::Switch).is_none());
-    // From Auto-stop on silence: Live transcription, then the summary.
-    tabs(&ui, 2);
+    // The screen reader's action focused Live transcription (as a key
+    // would have): one Tab reaches the summary.
+    tabs(&ui, 1);
     press(&ui, Key::Return);
     pump(&main);
     let split = switch(&ui, "Split on pause");

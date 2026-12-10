@@ -17,7 +17,7 @@ component WindowButton {
     width: 44px;
     accessible-role: button;
     accessible-label: root.label;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {

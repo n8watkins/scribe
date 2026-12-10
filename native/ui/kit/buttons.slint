@@ -4,6 +4,61 @@
 import { Theme } from "theme.slint";
 import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
 
+// Where the focus goes when a dialog or a page's overlay closes: back to
+// the control that had it as the dialog opened (WAI-ARIA's dialog
+// pattern), not to the window. Slint has no way to name the focused
+// element, so every `Pressable` has a number and says here when it gains
+// and loses the focus. Each dialog and overlay calls `remember(level)` in
+// its `init`, before it takes the focus; the frame calls `give-back(level)`
+// as it closes, and that control takes the focus back, if it is still
+// there, with the ring only if its last press was a key's.
+//
+// Two levels, so a frame dialog asked from a page's overlay keeps the
+// overlay's opener: `overlay` (a page's overlay) and `dialog` (the frame's
+// dialogs). A dialog that replaces an open one keeps the first opener.
+// A control that loses the focus while the window is inactive keeps it
+// (Your data's "Choose backup" goes through the Windows file picker
+// before its restore overlay opens); with no control focused, the one
+// activated last is the opener (a button disabled while it works).
+export global FocusReturn {
+    out property <int> overlay: 0;
+    out property <int> dialog: 1;
+    in-out property <int> made;
+    in-out property <int> focused: -1;
+    in-out property <int> activated: -1;
+    in-out property <int> opener-overlay: -1;
+    in-out property <int> opener-dialog: -1;
+    in-out property <bool> dialog-open;
+    in-out property <int> target: -1;
+    in-out property <int> returns;
+    // Whether the control given the focus back shows the ring (for tests).
+    in-out property <bool> returned-ring;
+    public function remember(level: int) {
+        if level == self.dialog {
+            if !self.dialog-open {
+                self.opener-dialog = self.focused >= 0 ? self.focused : self.activated;
+            }
+            self.dialog-open = true;
+        } else {
+            self.opener-overlay = self.focused >= 0 ? self.focused : self.activated;
+        }
+        self.activated = -1;
+    }
+    public function give-back(level: int) {
+        if level == self.dialog {
+            self.target = self.opener-dialog;
+            self.opener-dialog = -1;
+            self.dialog-open = false;
+        } else {
+            self.target = self.opener-overlay;
+            self.opener-overlay = -1;
+        }
+        if self.target >= 0 {
+            self.returns += 1;
+        }
+    }
+}
+
 // What every control does with the pointer and the keyboard: hover, press,
 // Tab focus with Chromium's `:focus-visible` rule (a ring for the keyboard,
 // none for a click), Enter and Space to activate.
@@ -27,6 +82,35 @@ export component Pressable {
 
     property <bool> clicking;
 
+    // Its number for `FocusReturn`, and the focus taken back when asked,
+    // with the ring as its last press had it (a key's: yes; a click: no).
+    property <int> number: -1;
+    property <bool> by-key: true;
+    property <bool> returning;
+    init => {
+        FocusReturn.made += 1;
+        root.number = FocusReturn.made;
+    }
+    // A click, Enter or Space, or a screen reader's default action (which
+    // gives it the focus first, as a key would have).
+    public function activate(key: bool) {
+        if key && !focus.has-focus {
+            focus.focus();
+        }
+        root.by-key = key;
+        FocusReturn.activated = root.number;
+        root.clicked();
+    }
+    property <int> returns: FocusReturn.returns;
+    changed returns => {
+        if FocusReturn.target == root.number && root.enabled {
+            root.returning = true;
+            focus.focus();
+            root.returning = false;
+            FocusReturn.returned-ring = root.focus-visible;
+        }
+    }
+
     @children
     // The focus scope sits under the touch area: on top it took the press
     // and the hover with it, so a pressed button lost its hover look (today
@@ -41,10 +125,22 @@ export component Pressable {
             // showing (Chromium's `:focus-visible` too). Without this, a
             // clicked title bar button wore the ring after the window was
             // minimized and restored (Stage 3 proof).
-            if reason != FocusReason.window-activation {
+            if root.returning {
+                root.keyboard = root.by-key;
+            } else if reason != FocusReason.window-activation {
                 root.keyboard = reason != FocusReason.pointer-click && !root.clicking;
+                root.by-key = root.keyboard;
             }
             root.clicking = false;
+            FocusReturn.focused = root.number;
+            if FocusReturn.activated != root.number {
+                FocusReturn.activated = -1;
+            }
+        }
+        focus-lost(reason) => {
+            if reason != FocusReason.window-activation && FocusReturn.focused == root.number {
+                FocusReturn.focused = -1;
+            }
         }
         key-pressed(event) => {
             // Activated by a key's first press only: a held Space or Enter
@@ -52,7 +148,7 @@ export component Pressable {
             // opened (a danger dialog's focused confirm button).
             if event.text == " " || event.text == Key.Return {
                 if !event.repeat {
-                    root.clicked();
+                    root.activate(true);
                 }
                 return accept;
             }
@@ -69,7 +165,7 @@ export component Pressable {
             }
         }
         clicked => {
-            root.clicked();
+            root.activate(false);
         }
     }
 }
@@ -114,7 +210,7 @@ export component Button {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     property <color> fill: root.kind == ButtonKind.primary ? Theme.p.accent
@@ -210,7 +306,7 @@ export component IconButton {
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     changed tip => {
@@ -273,7 +369,7 @@ export component LinkButton {
     preferred-width: label.preferred-width + 2 * root.padding-x;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {
@@ -325,7 +421,7 @@ export component TextButton {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {
@@ -375,7 +471,7 @@ export component OutsetStopButton {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { press.clicked(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     press := Pressable {

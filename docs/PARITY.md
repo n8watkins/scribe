@@ -682,6 +682,11 @@ Differs between systems:
   The Windows end-to-end scenarios "Over a full-screen game" and "Over a normal window" check it.
 - The selection transform's capture depends on per-OS permissions.
 
+Differs between today's window and the native Windows shell (Stage 6, `docs/NATIVE-PHASE3.md` "Stage 6 results"):
+
+- A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`): with the ring if that control was last pressed by a key or a screen reader, with none after a click; today's dialogs (`components/modal.tsx`) unmount and leave the focus on the page's body.
+  A screen reader's default action on a native control gives it the focus first, as a key press would.
+
 Unverified (cannot tell from the code):
 
 - Start-failure guard and session end on macOS and Linux.
