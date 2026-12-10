@@ -3025,6 +3025,14 @@ impl Inner {
                         }),
                     );
                 }
+                // The memory proofs: the bytes the shell's own allocations
+                // hold now (`heap`), beside the working set Windows reports.
+                ("heap", []) => {
+                    let _ = std::fs::write(
+                        path.with_file_name(ANSWER_FILE),
+                        crate::heap::live_bytes().to_string(),
+                    );
+                }
                 // The Models and language page's fixture
                 // (`pages::models::fixtures`): a scene and the model in use
                 // (`none` for none), read when the page next opens; the next

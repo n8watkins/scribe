@@ -81,14 +81,6 @@ $MD_MEMORY_OPEN_MB = 20
 $MD_MEMORY_CLOSED_MB = 8
 $MD_MEMORY_GROWTH_MB = 2
 
-# Lets go of the UI Automation elements this script no longer holds: each
-# keeps a provider object inside Scribe's process until .NET finalizes it,
-# so a memory sample taken before would count the proof's own lookups.
-function Let-Go-Elements {
-  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
-  Start-Sleep -Seconds 2
-}
-
 function Calls { $f = Join-Path $script:dataDir "models-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 # How many calls are `call`, or match it when it holds a wildcard.
 function Count-Calls([string]$call) { @(Calls | Where-Object { $_ -like $call }).Count }
@@ -150,6 +142,30 @@ function Fresh-Shell([string]$name, [string]$selected = "small.en-q5_1") {
 function Open-Catalog($h) {
   Click-El (Btn $h "Browse models"); Mouse-Away
   [void](Wait-Shown $h { param($w) [bool](Row $h "Tiny English") } "the catalog's rows" 10)
+}
+
+# A memory sample with, beside Windows' figures, the bytes the shell's own
+# Rust allocations hold (the `heap` request, `native/src/heap.rs`): memory
+# still counted by Windows but no longer held there is the allocator's.
+function Heap-Sample([string]$point) {
+  $m = Sample $point
+  Request "heap"
+  $bytes = Answer
+  $m.heapMb = if ($bytes -match '^\d+$') { [math]::Round([double]$bytes / 1MB, 2) } else { $null }
+  Log "memory, ${point}: $($m.heapMb) MB held by the shell's Rust allocations, $($m.threads) threads, $($m.handles) handles"
+  $m
+}
+function Memory-Said($samples) {
+  ($samples | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB, Rust heap $($_.heapMb) MB, $($_.threads) threads, $($_.handles) handles)" }) -join "; "
+}
+# One opening of the page, for the memory checks: the probe's answer, then
+# by `how` nothing more (page), the catalog (catalog), or the catalog walked
+# by Tab from Browse models to past its last row (scrolled).
+function Memory-Round($h, [string]$how) {
+  Open-Page $h $PAGE_NAME
+  [void](Wait-Shown $h { param($w) [bool](Text-Like $h "Detected:*") } "the probe's answer" 15)
+  if ($how -ne "page") { Open-Catalog $h }
+  if ($how -eq "scrolled") { Press "Tab" @() 45 }
 }
 
 # ---- the proofs ------------------------------------------------------------------
@@ -368,40 +384,26 @@ function Run-Proofs {
   Try-Check "M" "memory" $memoryTitle {
     Start-Shell "memory" "" @("--minimized")
     Start-Sleep -Seconds 12
-    $m0 = Sample "window never opened (12 s after a sign-in start)"
+    $m0 = Heap-Sample "window never opened (12 s after a sign-in start)"
     Second-Launch
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
-    Let-Go-Elements; $m1 = Sample "window open on Home"
-    # One opening of the page: the probe's answer, then the catalog.
-    $openPage = {
-      Open-Page $hm $PAGE_NAME
-      [void](Wait-Shown $hm { param($w) [bool](Text-Like $hm "Detected:*") } "the probe's answer" 15)
-      Open-Catalog $hm
-    }
-    & $openPage; Mouse-Away; Start-Sleep -Seconds 2
-    Let-Go-Elements; $m2 = Sample "the page open with its catalog, first"
+    $m1 = Heap-Sample "window open on Home"
+    Memory-Round $hm "catalog"; Mouse-Away; Start-Sleep -Seconds 2
+    $m2 = Heap-Sample "the page open with its catalog, first"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
-    Let-Go-Elements; $m3 = Sample "after leaving the page (Home open)"
+    $m3 = Heap-Sample "after leaving the page (Home open)"
     # The second opening is the base, so the growth counts the reopenings,
     # not the first drawing of the page's glyphs and icons.
-    & $openPage; Mouse-Away; Start-Sleep -Seconds 2
-    Let-Go-Elements; $m4 = Sample "the page open with its catalog, second"
-    for ($i = 0; $i -lt 5; $i++) { Open-Page $hm "Home"; & $openPage }
+    Memory-Round $hm "catalog"; Mouse-Away; Start-Sleep -Seconds 2
+    $m4 = Heap-Sample "the page open with its catalog, second"
+    for ($i = 0; $i -lt 5; $i++) { Open-Page $hm "Home"; Memory-Round $hm "catalog" }
     Mouse-Away; Start-Sleep -Seconds 2
-    # Each UI Automation element this script found holds a provider object
-    # inside Scribe's process until .NET finalizes the element. Sampled
-    # before and after the script lets go of them, so the evidence shows
-    # what is the page's and what is the proof's.
-    $m5held = Sample "the page open with its catalog, after five reopenings, the proof's elements still held"
-    Let-Go-Elements
-    $m5 = Sample "the page open with its catalog, after five reopenings"
+    $m5 = Heap-Sample "the page open with its catalog, after five reopenings"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
-    Let-Go-Elements; $m6 = Sample "after leaving the page again (Home open)"
+    $m6 = Heap-Sample "after leaving the page again (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
-    $m7held = Sample "window closed, 5 s after, the proof's elements still held"
-    $hm = $null; Let-Go-Elements
-    $m7 = Sample "window closed, 5 s after"
-    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5held, $m5, $m6, $m7held, $m7)) { [void]$report.memory.Add($m) }
+    $m7 = Heap-Sample "window closed, 5 s after"
+    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5, $m6, $m7)) { [void]$report.memory.Add($m) }
     $open = @($m1, $m2, $m3, $m4, $m5, $m6)
     $over = @($open | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $MD_MEMORY_OPEN_MB })
     $growth = if ($null -ne $m4.privateWorkingSetMb -and $null -ne $m5.privateWorkingSetMb) { [math]::Round($m5.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
@@ -412,8 +414,33 @@ function Run-Proofs {
       "at most $MD_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m7.privateWorkingSetMb -and $m7.privateWorkingSetMb -le $MD_MEMORY_CLOSED_MB), "$($m7.privateWorkingSetMb) MB")
       "the window there with the page open" = [bool]$m5.windowExists
       "the window gone after closing" = [bool](-not $m7.windowExists)
-    }) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") "M"
+    }) (Memory-Said @($m0, $m1, $m2, $m3, $m4, $m5, $m6, $m7)) "M"
     Stop-Shell
+  }
+
+  # What the memory left after closing comes from, by measurement (report
+  # only): the same seven openings with the catalog never opened, and with
+  # the catalog opened and walked by Tab from its first row to past its
+  # last (each row scrolled into view), each on a shell of its own.
+  $whyTitle = "Memory left after closing: seven openings without the catalog, and with the whole catalog scrolled"
+  Try-Check "M" "memory-why" $whyTitle {
+    $said = @(); $gone = $true
+    foreach ($how in @("page", "scrolled")) {
+      Start-Shell "memory-$how"
+      $hw = Wait-Window; Start-Sleep -Seconds 3; [void](Bring-Front $hw); Mouse-Away
+      $w1 = Heap-Sample "$($how): window open on Home"
+      for ($i = 0; $i -lt 7; $i++) { Memory-Round $hw $how; Open-Page $hw "Home" }
+      Mouse-Away; Start-Sleep -Seconds 3
+      $w2 = Heap-Sample "$($how): after seven openings (Home open)"
+      Click-El (Btn $hw "Close"); Start-Sleep -Seconds 5
+      $w3 = Heap-Sample "$($how): window closed, 5 s after"
+      if ($w3.windowExists) { $gone = $false }
+      $said += Memory-Said @($w1, $w2, $w3)
+      Stop-Shell
+    }
+    Check-All "memory-why" $whyTitle ([ordered]@{
+      "the window gone after closing, both times" = $gone
+    }) ($said -join "; ") "M"
   }
 }
 
