@@ -202,7 +202,8 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
     step("the engine shuts down");
     drop(call);
     drop(page);
-    let shutdown = EngineShutdown::new(move || core.shutdown());
+    // As the shell quits (`engine::stop`).
+    let shutdown = EngineShutdown::new(move || engine::stop(&core));
     let _ = shutdown.run("test");
     step("done");
 }

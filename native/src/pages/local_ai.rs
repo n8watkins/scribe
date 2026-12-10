@@ -51,24 +51,52 @@ type Job = Box<dyn FnOnce() + Send>;
 /// Local AI opens next, so a lost change is never silent.
 type LeftBehind = Arc<Mutex<Option<String>>>;
 
-/// What outlives one opening of Local AI, kept by the window: the one
-/// settings thread every opening sends its saves to, in order (a save
-/// queued as a page closed runs before the next page reads the settings),
-/// and a save refused after its page closed.
-#[derive(Clone)]
+/// What outlives one opening of Local AI, kept by the window: the settings
+/// thread every opening sends its saves to, in order (a save queued as a
+/// page closed runs before the next page reads the settings), and a save
+/// refused after its page closed.
+///
+/// The thread starts when a page first needs it, as every other page's
+/// does, and ends once no page holds it and what was sent has run: a
+/// window that never opens Local AI has none, and a closed page leaves
+/// none behind. A thread started while the last one still runs what a
+/// closing page sent waits for it first, so the order holds.
+#[derive(Clone, Default)]
 pub struct Kept {
-    jobs: Arc<Mutex<mpsc::Sender<Job>>>,
+    thread: Arc<Mutex<Settings>>,
     left: LeftBehind,
 }
 
+/// The settings thread as [`Kept`] knows it: the pages' way to it, held
+/// only by them, and the thread itself, to wait on.
+#[derive(Default)]
+struct Settings {
+    jobs: Weak<Mutex<mpsc::Sender<Job>>>,
+    last: Option<std::thread::JoinHandle<()>>,
+}
+
 impl Kept {
-    /// Starts the settings thread; it ends when the last clone goes, after
-    /// the jobs already sent.
     pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The way to the settings thread, started if no page holds it.
+    fn jobs(&self) -> Arc<Mutex<mpsc::Sender<Job>>> {
+        let mut thread = lock(&self.thread);
+        if let Some(jobs) = thread.jobs.upgrade() {
+            return jobs;
+        }
         let (send, receive) = mpsc::channel::<Job>();
+        let before = thread.last.take();
         let spawned = std::thread::Builder::new()
             .name("local-ai".into())
             .spawn(move || {
+                // What the last opening sent runs first.
+                if let Some(before) = before {
+                    let _ = before.join();
+                }
+                // Until every page holding the way here is gone and what
+                // they sent has run.
                 for job in receive {
                     // A job that panics stops alone; the saves after it
                     // still run.
@@ -77,19 +105,22 @@ impl Kept {
                     }
                 }
             });
-        if let Err(error) = spawned {
-            log::warn!("The Local AI page's thread could not start: {error}");
+        match spawned {
+            Ok(handle) => thread.last = Some(handle),
+            Err(error) => log::warn!("The Local AI page's thread could not start: {error}"),
         }
-        Self {
-            jobs: Arc::new(Mutex::new(send)),
-            left: LeftBehind::default(),
-        }
+        let jobs = Arc::new(Mutex::new(send));
+        thread.jobs = Arc::downgrade(&jobs);
+        jobs
     }
-}
 
-impl Default for Kept {
-    fn default() -> Self {
-        Self::new()
+    /// Whether the settings thread runs (tests).
+    #[doc(hidden)]
+    pub fn running(&self) -> bool {
+        lock(&self.thread)
+            .last
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
     }
 }
 
@@ -174,7 +205,7 @@ impl LocalAiController {
                 engine,
                 model: Mutex::new(LocalAiModel::default()),
                 changed: Mutex::new(None),
-                jobs: kept.jobs.clone(),
+                jobs: kept.jobs(),
                 aside: Arc::default(),
                 left: kept.left.clone(),
             }),
@@ -301,7 +332,6 @@ impl LocalAiController {
 
     /// The page opened, or Refresh: the stored settings.
     pub fn start(&self) {
-        let left = lock(&self.inner.left).take();
         let page = self.downgrade();
         self.act(
             move |engine| {
@@ -312,7 +342,12 @@ impl LocalAiController {
             },
             move |this, (heard, answer)| {
                 // A save refused after the last page closed shows on the
-                // error line, as a refused save does on an open page.
+                // error line, as a refused save does on an open page. Taken
+                // here, on the settings thread, after every save sent before
+                // this read: one refused while this page was opening shows
+                // too. Only a page that is open takes it (`act` hands the
+                // answer to an open page only).
+                let left = lock(&this.inner.left).take();
                 if let Some(message) = left {
                     this.change(|m| m.error = Some(message));
                 }
@@ -333,31 +368,35 @@ impl LocalAiController {
             self.change(|_| ());
             return;
         };
-        let patch = save.patch.clone();
+        let engine = self.inner.engine.clone();
         let page = self.downgrade();
         let left = self.inner.left.clone();
-        self.act(
-            move |engine| {
-                let answer = contained("save", || engine.patch(&patch));
-                if let Err(error) = &answer {
-                    let closed = page.upgrade().is_none();
-                    log_refusal(&patch, error, closed);
-                    if closed {
+        self.send(Box::new(move || {
+            let answer = contained("save", || engine.patch(&save.patch));
+            // One look at the page, after the call: the answer goes to it
+            // while it is open, else a refusal waits for its next opening.
+            // Never neither.
+            match page.upgrade() {
+                Some(this) => {
+                    if let Err(error) = &answer {
+                        log_refusal(&save.patch, error, false);
+                    }
+                    let again = this.change(|m| {
+                        m.saved(&save, answer);
+                        m.read_again()
+                    });
+                    if again {
+                        this.start();
+                    }
+                }
+                None => {
+                    if let Err(error) = &answer {
+                        log_refusal(&save.patch, error, true);
                         *lock(&left) = Some(error_text(error));
                     }
                 }
-                answer
-            },
-            move |this, answer| {
-                let again = this.change(|m| {
-                    m.saved(&save, answer);
-                    m.read_again()
-                });
-                if again {
-                    this.start();
-                }
-            },
-        );
+            }
+        }));
     }
 
     /// "Use local AI" was flipped.

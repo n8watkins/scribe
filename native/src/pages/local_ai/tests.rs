@@ -146,6 +146,41 @@ fn another_windows_change_moves_a_field_only_when_its_value_changed() {
     assert_eq!(model.model, "typing", "an unchanged value keeps the typing");
 }
 
+/// Today's Transform selection panel unmounts when Local AI is turned off,
+/// so its instruction and its failure go with it; turning Local AI on again
+/// shows an empty instruction. Whether by this page's switch or by another
+/// window.
+#[test]
+fn turning_local_ai_off_clears_the_instruction_and_its_failure() {
+    let mut model = LocalAiModel::default();
+    model.settings = LocalAiSettings::from_settings(&app_settings(true));
+    model.instruction = "shorter".into();
+    model.transform_error = Some("No text was selected.".into());
+    let save = model.flip(false).expect("a save");
+    assert_eq!(model.instruction, "", "the instruction went with the card");
+    assert_eq!(model.transform_error, None, "and its failure");
+    model.saved(&save, Ok(model.settings.clone()));
+    let on = model.flip(true).expect("a save");
+    model.saved(&on, Ok(model.settings.clone()));
+    assert_eq!(model.instruction, "", "on again: empty");
+    // Another window turns it off: the same.
+    model.instruction = "longer".into();
+    model.transform_error = Some("No model is loaded.".into());
+    let mut elsewhere = model.settings.clone();
+    elsewhere.enabled = false;
+    model.follow(elsewhere);
+    assert_eq!(model.instruction, "");
+    assert_eq!(model.transform_error, None);
+    // A change that leaves it on keeps both.
+    let mut model = LocalAiModel::default();
+    model.settings = LocalAiSettings::from_settings(&app_settings(true));
+    model.instruction = "kept".into();
+    let mut elsewhere = model.settings.clone();
+    elsewhere.model = "other".into();
+    model.follow(elsewhere);
+    assert_eq!(model.instruction, "kept");
+}
+
 #[test]
 fn the_connection_card_says_todays_words() {
     let mut model = LocalAiModel::default();
@@ -352,6 +387,79 @@ fn a_save_refused_after_the_page_closed_shows_when_it_opens_again() {
         Some("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled.")
     );
     assert_eq!(page.model().endpoint, "http://127.0.0.1:1234/v1");
+}
+
+/// The page opens again while the closing page's save still waits on a
+/// slow engine; the save is refused after the new page asked to read: the
+/// new page shows the refusal (its read runs after the save, and takes
+/// what the save left there).
+#[test]
+fn a_save_refused_after_the_page_opened_again_shows_on_the_new_page() {
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let kept = Kept::new();
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    page.wait_idle();
+    engine.hold_saves();
+    page.edit(Field::Endpoint, "nonsense");
+    page.close();
+    drop(page);
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    assert!(kept.left.lock().unwrap().is_none(), "not refused yet");
+    engine.release_saves();
+    page.wait_idle();
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled.")
+    );
+    assert!(kept.left.lock().unwrap().is_none(), "shown once, not kept");
+}
+
+/// A save refused while its page is open shows on that page, never left
+/// for the next opening as well.
+#[test]
+fn a_save_refused_on_an_open_page_is_not_left_for_the_next() {
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let kept = Kept::new();
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    page.wait_idle();
+    page.edit(Field::Endpoint, "nonsense");
+    page.leave(Field::Endpoint);
+    page.wait_idle();
+    assert!(page.model().error.is_some());
+    assert!(kept.left.lock().unwrap().is_none());
+}
+
+/// The settings thread starts when a page first needs it and ends once no
+/// page holds it and what was sent has run, as every other page's does.
+#[test]
+fn the_settings_thread_lives_only_while_a_page_needs_it() {
+    let engine = Arc::new(FixtureLocalAi::new(None));
+    let kept = Kept::new();
+    assert!(!kept.running(), "no thread before a page opens");
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    page.wait_idle();
+    assert!(kept.running());
+    // A save sent as the page closes still runs, then the thread ends.
+    engine.hold_saves();
+    page.edit(Field::Model, "llama3");
+    page.close();
+    drop(page);
+    assert!(kept.running(), "the closing page's save is still to run");
+    engine.release_saves();
+    until("the thread to end", || !kept.running());
+    assert_eq!(engine.stored().model, "llama3");
+    // The next opening starts one again.
+    let page = LocalAiController::keeping(engine.clone(), &kept);
+    page.start();
+    page.wait_idle();
+    assert!(kept.running());
+    assert_eq!(page.model().model, "llama3");
+    drop(page);
+    until("the thread to end again", || !kept.running());
 }
 
 #[test]

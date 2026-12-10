@@ -281,11 +281,20 @@ function Run-Proofs {
     $model = Heard-Exactly "patch notesAnalysisModel=gemma-3-4b-it-q4" 1
     $shown = (Value-Of (Field $h $LA_MODEL)) -eq "gemma-3-4b-it-q4"
     $focus = Focused
-    $promptLength = (Value-Of (Field $h $LA_PROMPT)).Length + 1 + $LA_PROMPT_MARK.Length
+    $promptBefore = Value-Of (Field $h $LA_PROMPT)
+    $promptLength = $promptBefore.Length + 1 + $LA_PROMPT_MARK.Length
     Press End @("Ctrl"); Type-Keys " $LA_PROMPT_MARK"
     $promptWhileTyping = Like-Count "patch notesAnalysisPrompt *"
     Press Tab
     $prompt = Heard-Exactly "patch notesAnalysisPrompt ($promptLength characters)" 1
+    $saved = Like-Count "patch *"
+    # The prompt is put back before any picture is taken: pictures are
+    # uploaded, and the privacy check reads text files only. Tab leaves it
+    # for Test connection, where the next check starts.
+    Retype $h $LA_PROMPT $promptBefore
+    Press Tab
+    $back = (Value-Of (Field $h $LA_PROMPT)) -eq $promptBefore
+    $backSaved = Heard-Exactly "patch notesAnalysisPrompt ($($promptBefore.Length) characters)" 1
     Check-All "fields" "A field is saved when Tab leaves it, never while typing: the model by its name, the prompt by its length" ([ordered]@{
       "nothing saved while typing the model" = @(($whileTyping -eq $saves), "$whileTyping saves, $saves before")
       "Tab out of the model saved it, once" = $model
@@ -293,7 +302,8 @@ function Run-Proofs {
       "Tab went on to the prompt" = @(($focus.name -eq $LA_PROMPT), (Short $focus))
       "nothing saved while typing the prompt" = @(($promptWhileTyping -eq 0), "$promptWhileTyping")
       "Tab out of the prompt saved it, once, written by its length only" = @($prompt, "$promptLength characters")
-      "two saves in all" = @(((Like-Count "patch *") -eq $saves + 2), "$(Like-Count 'patch *') of $($saves + 2)")
+      "two saves in all" = @(($saved -eq $saves + 2), "$saved of $($saves + 2)")
+      "the prompt was put back and saved before any picture was taken" = @(($back -and $backSaved), "$($promptBefore.Length) characters")
     })
   }
 
@@ -344,6 +354,7 @@ function Run-Proofs {
     $stillChecking = Shows $h "Checking..."
     Request "local-ai-hold off"
     $connected = Wait-Shown $h { param($w) [bool](Btn $w $LA_TEST) } "Test connection again"
+    $connectedShown = Wait-Shown $h { param($w) [bool](Shows $w "Connected") } "Connected"
     $once = Heard-Exactly "status *" ($probes + 1)
     $script:laConnections = $connections
     Check-All "slow-server" "A slow server: Checking... waits disabled, the window keeps answering, a save goes through, then Connected" ([ordered]@{
@@ -353,6 +364,7 @@ function Run-Proofs {
       "a save went through meanwhile, once" = $saved
       "the probe was still waiting then" = $stillChecking
       "Test connection came back once the server answered" = $connected
+      "and the page says Connected" = $connectedShown
       "a click on Checking... asked nothing more" = @($once, "$(Like-Count 'status *') of $($probes + 1)")
     })
   }
@@ -492,7 +504,7 @@ function Privacy-Check {
       "the report does not hold them" = (-not $inReport)
     }
     if ($null -ne $script:laConnections) {
-      $facts["the shell had no connection open while Test connection waited"] = @((@($script:laConnections).Count -eq 0), $(if (@($script:laConnections).Count) { @($script:laConnections) -join ", " } else { "none" }))
+      $facts["the shell had no connection open while Test connection waited"] = @((@($script:laConnections).Count -eq 0), "$(if (@($script:laConnections).Count) { @($script:laConnections) -join ', ' } else { 'none' }) (with the fixture engine only; the real engine's probe does connect, see tests/local_ai_engine.rs)")
     }
     Check-All "no-private-words" "No password, prompt or instruction typed in any evidence, tree, journal or log of the run; no connection to a model server" $facts "" "P"
   }

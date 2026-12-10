@@ -162,9 +162,14 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     // Standard's size, so the whole page is in view.
     ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0));
     assert!(main.local_ai().is_none(), "no page state before it opens");
+    assert!(
+        !main.local_ai_thread_running(),
+        "no settings thread before the page first opens"
+    );
     main.navigate(Page::LocalAi);
     pump(&main);
     assert!(main.local_ai().is_some());
+    assert!(main.local_ai_thread_running());
     assert_eq!(ui.get_page_title(), "Local AI");
     assert!(engine.calls().contains(&"settings".to_string()));
 
@@ -413,4 +418,8 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(!main.is_open());
     assert!(main.local_ai().is_none());
+    // With the page gone and nothing queued, its settings thread ends.
+    until("the settings thread to end", || {
+        !main.local_ai_thread_running()
+    });
 }

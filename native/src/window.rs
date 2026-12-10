@@ -1088,6 +1088,13 @@ impl MainWindow {
     pub fn local_ai(&self) -> Option<LocalAiController> {
         self.inner.local_ai.borrow().clone()
     }
+
+    /// Whether the Local AI page's settings thread runs: from the page's
+    /// first opening until it is gone and its saves have run (tests).
+    #[doc(hidden)]
+    pub fn local_ai_thread_running(&self) -> bool {
+        self.inner.local_ai_kept.running()
+    }
 }
 
 impl Inner {

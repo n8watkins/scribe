@@ -160,12 +160,18 @@ impl LocalAiModel {
 
     /// New stored settings: a field whose stored value changed shows it
     /// (today's `useEffect(() => setDraft(value), [value])`); one whose
-    /// value is the same keeps what is typed in it.
+    /// value is the same keeps what is typed in it. Local AI turned off
+    /// takes the Transform selection card away with its instruction and
+    /// its failure, as today's panel unmounts and loses its own state.
     fn store(&mut self, next: LocalAiSettings) {
         for field in Field::ALL {
             if field.stored(&next) != field.stored(&self.settings) {
                 *self.draft_mut(field) = field.stored(&next).to_string();
             }
+        }
+        if self.settings.enabled && !next.enabled {
+            self.instruction.clear();
+            self.transform_error = None;
         }
         self.settings = next;
     }
