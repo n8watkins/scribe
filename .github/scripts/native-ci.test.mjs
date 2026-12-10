@@ -20,11 +20,12 @@ test("the end-to-end runner and its fixtures run every native check, and the app
 test("every scenario the native end-to-end run skips or knows is a method of the runner", () => {
   const source = readFileSync(new URL("../../app/e2e/windows/run.py", import.meta.url), "utf8");
   const methods = new Set([...source.matchAll(/^    def ([a-z_0-9]+)\(/gm)].map((m) => m[1]));
-  for (const table of ["NATIVE_SKIPS", "NATIVE_KNOWN"]) {
-    const block = source.match(new RegExp(`^${table}\\b[^\\n]*\\{\\n([\\s\\S]*?)^\\}`, "m"));
+  // NATIVE_KNOWN may be empty (`{}`): no native fault is known.
+  for (const [table, mayBeEmpty] of [["NATIVE_SKIPS", false], ["NATIVE_KNOWN", true]]) {
+    const block = source.match(new RegExp(`^${table}\\b[^\\n]*\\{(?:\\}$|\\n([\\s\\S]*?)^\\})`, "m"));
     assert.ok(block, `${table} is in run.py`);
-    const keys = [...block[1].matchAll(/^    "([a-z_0-9]+)":/gm)].map((m) => m[1]);
-    assert.ok(keys.length > 0, `${table} lists scenarios`);
+    const keys = [...(block[1] ?? "").matchAll(/^    "([a-z_0-9]+)":/gm)].map((m) => m[1]);
+    if (!mayBeEmpty) assert.ok(keys.length > 0, `${table} lists scenarios`);
     for (const key of keys) assert.ok(methods.has(key), `${table} names ${key}, which is no method of the runner`);
   }
 });

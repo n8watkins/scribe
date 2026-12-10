@@ -919,24 +919,7 @@ NATIVE_SKIPS = {
 # as KNOWN only while they fail with every required word and none of the
 # refused ones; any other failure is a FAIL (a worse shape of the same
 # fault included), and a pass is a FAIL until the entry is taken off.
-NATIVE_KNOWN: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
-    # The click stops the dictation and the game gets no click, but the pill
-    # becomes the foreground window and takes the keyboard focus, although it
-    # has WS_EX_NOACTIVATE (docs/NATIVE-PHASE3.md, "Stage 6 results"; pill lane).
-    # Only the pill may be named; the game losing activation or minimizing,
-    # or the dashboard coming forward, is worse, and fails.
-    "pill_click_over_a_game_goes_to_the_game": (
-        "a click on the native pill takes the foreground from the game (pill lane)",
-        ("Scribe took the foreground during a click on the pill", "'Scribe Pill'"),
-        ("deactivated", "minimized", "'Scribe Dev'"),
-    ),
-    # The drag presses the mouse on the pill the same way.
-    "pill_drag_over_a_game_goes_to_the_game": (
-        "a mouse press on the native pill takes the foreground from the game (pill lane)",
-        ("Scribe took the foreground during a drag of the pill", "'Scribe Pill'"),
-        ("deactivated", "minimized", "'Scribe Dev'"),
-    ),
-}
+NATIVE_KNOWN: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {}
 
 
 def known_fault(known: tuple[str, tuple[str, ...], tuple[str, ...]] | None, error: BaseException) -> bool:
@@ -2997,16 +2980,8 @@ class Run:
         self.mouse_on_the_pill_over_a_game("a click on the pill", click)
 
     def pill_drag_over_a_game_goes_to_the_game(self) -> None:
-        if NATIVE:
-            # The click before left the pill as Scribe's active window (the
-            # known fault): a second launch brings the window forward, so it
-            # is Scribe's active window again and the drag is judged on its own.
-            self.app.second_copy()
-            wait_until(
-                "the window in front",
-                lambda: (h := self.app.main_window()) and user32.GetForegroundWindow() == h,
-                10,
-            )
+        # Right after the click: its precondition (the pill is not Scribe's
+        # active window) also proves the click left no activation behind.
         self.mouse_on_the_pill_over_a_game("a drag of the pill", self.drag)
 
     def pill_click_over_a_window_stops(self) -> None:

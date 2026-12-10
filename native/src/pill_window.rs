@@ -8,8 +8,11 @@
 //! shows it, so after the first show (off screen, while the window is made)
 //! it is shown and hidden only with Windows calls (`win`), with a
 //! never-activate tool-window style (`spikes/slint-trial/RESULTS.md`,
-//! surprises 1 and 2; N8 Tray's D39). The window is made the first time the
-//! pill has something to show, and kept, hidden, after that.
+//! surprises 1 and 2; N8 Tray's D39), and a click or a drag on it never
+//! activates it either (`win::style_pill` answers `WM_MOUSEACTIVATE` with
+//! `MA_NOACTIVATE`), so a full-screen game under it keeps the foreground.
+//! The window is made the first time the pill has something to show, and
+//! kept, hidden, after that.
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
