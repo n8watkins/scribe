@@ -1170,10 +1170,14 @@ impl MainWindow {
         self.inner.github_backup_network.clone()
     }
 
-    /// What the quit waits for before the engine stops
-    /// (`EngineShutdown::run_after`): the GitHub backup page's work, which
-    /// outlives the page and the window.
-    pub fn quit_work(&self) -> Arc<dyn crate::shutdown::QuitWait> {
+    /// The shell is quitting: the window is hidden and destroyed now (its
+    /// pages dropped, a GitHub sign-in waiting for the user canceled), so
+    /// nothing stays on screen, answering no messages, while the quit waits
+    /// and the engine stops. Returns what the quit waits for before the
+    /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
+    /// work, which outlives the page and the window.
+    pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
+        self.inner.destroy();
         self.inner.github_backup_network.clone()
     }
 

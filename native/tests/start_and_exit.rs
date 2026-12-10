@@ -70,9 +70,12 @@ fn safe_mode_acts_only_with_updates_on() {
             "if !cfg!(windows)",
             "START.begin_in(",
             // Watched from the start: a Restart Manager close before the
-            // host exists ends the process, after it through the host.
+            // host exists ends the process, after it through the host,
+            // marked first so that quit waits for no page's work.
             "START.watch_session_end(",
-            "Some(host) => host.exit(0)",
+            "Some(host) => {",
+            "SESSION_ENDING.store(true, Ordering::SeqCst);",
+            "host.exit(0)",
             "if !args.updates {",
             "SafeModeUpdatesByFileName(SafeModeUpdates {",
             "START.run_safe_mode(",
@@ -112,13 +115,19 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "START.window_answered();",
             "run_event_loop_until_quit",
             "updates::exit_requested(&core, asked)",
+            // No link opens from here on, and the pill and the tray icon go.
+            "host.quitting();",
+            "drop(surfaces);",
             "take_pending_install()",
-            // The pages' work that holds the engine is waited for (on a
-            // quit only), then the engine stops.
-            "Screen::Main(window) => Some(window.quit_work()),",
+            // The window goes off the screen, then the pages' work that
+            // holds the engine is waited for (on a quit only; none at the
+            // end of the Windows session), then the engine stops.
+            "Screen::Main(window) => Some(window.close_for_quit()),",
+            "proofs.close_for_quit();",
             // One line each: a Windows checkout ends lines with CRLF.
             "shutdown.run_after(",
             "&quit_work,",
+            "quit_wait(SESSION_ENDING.load(Ordering::SeqCst)),",
             "after_engine_stopped(end, pending, args.updates, &START, launch_setup)",
         ],
     );

@@ -64,7 +64,8 @@ struct NetState {
     /// Bumped by every new action and by Cancel: an answer for an older
     /// one is ignored (today's `connectEpoch`).
     epoch: u64,
-    /// GitHub threads still running, by [`Work`].
+    /// GitHub threads still running, and settings saves queued and not yet
+    /// run, by [`Work`].
     running: [usize; Work::ALL.len()],
     /// How many sign-ins wait for the user to authorize (a canceled poll
     /// can still be ending while a new sign-in waits).
@@ -72,8 +73,8 @@ struct NetState {
 }
 
 impl NetState {
-    /// The work still busy: a sign-in waiting for the user is not (it only
-    /// polls GitHub, and stores nothing once canceled).
+    /// The work still busy, for tests and proofs ([`Network::wait_settled`]):
+    /// a sign-in waiting for the user is not.
     fn working(&self) -> Vec<Work> {
         Work::ALL
             .into_iter()
@@ -81,23 +82,37 @@ impl NetState {
                 let running = self.running[*work as usize];
                 match work {
                     Work::SignIn => running > self.waiting_user,
-                    Work::Disconnect | Work::Sync => running > 0,
+                    Work::Disconnect | Work::Sync | Work::Save => running > 0,
                 }
             })
             .collect()
     }
+
+    /// The work a quit waits for: what writes the database or the
+    /// credential store (a disconnect, a backup, a queued settings save).
+    /// Never a sign-in: before the user authorizes it only asks GitHub for
+    /// a code and opens the browser, and after it only reads; the quit
+    /// cancels it instead ([`Network::detach`]).
+    fn holding_quit(&self) -> Vec<Work> {
+        [Work::Disconnect, Work::Sync, Work::Save]
+            .into_iter()
+            .filter(|work| self.running[*work as usize] > 0)
+            .collect()
+    }
 }
 
-/// What a GitHub thread of the page does.
+/// What the page's GitHub work does: a thread of its own each, but a
+/// settings save, which queues on the page's job thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
     SignIn,
     Disconnect,
     Sync,
+    Save,
 }
 
 impl Work {
-    const ALL: [Work; 3] = [Work::SignIn, Work::Disconnect, Work::Sync];
+    const ALL: [Work; 4] = [Work::SignIn, Work::Disconnect, Work::Sync, Work::Save];
 
     /// Its thread's name.
     fn thread(self) -> &'static str {
@@ -105,6 +120,7 @@ impl Work {
             Work::SignIn => "github-sign-in",
             Work::Disconnect => "github-disconnect",
             Work::Sync => "github-sync",
+            Work::Save => "github-backup",
         }
     }
 
@@ -115,7 +131,27 @@ impl Work {
             Work::SignIn => "a GitHub sign-in",
             Work::Disconnect => "a GitHub disconnect",
             Work::Sync => "a GitHub backup",
+            Work::Save => "a GitHub backup setting being saved",
         }
+    }
+}
+
+/// A settings save queued on the page's job thread, counted until it has
+/// run, or was dropped without running (no job thread), so the quit waits
+/// for a switch flipped just before it.
+struct Saving(Arc<Network>);
+
+impl Saving {
+    fn new(network: &Arc<Network>) -> Self {
+        lock(&network.state).running[Work::Save as usize] += 1;
+        Self(network.clone())
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        lock(&self.0.state).running[Work::Save as usize] -= 1;
+        self.0.settled.notify_all();
     }
 }
 
@@ -285,19 +321,19 @@ impl Network {
     /// proofs).
     pub fn wait_settled(&self) {
         if !self
-            .settle_by(Instant::now() + Duration::from_secs(20))
+            .settle_by(Instant::now() + Duration::from_secs(20), NetState::working)
             .is_empty()
         {
             log::warn!("The GitHub backup page's work did not settle");
         }
     }
 
-    /// Waits until no GitHub thread is working, or until `deadline`: the
-    /// work still running then, by kind.
-    fn settle_by(&self, deadline: Instant) -> Vec<Work> {
+    /// Waits until `busy` names no work, or until `deadline`: the work
+    /// still running then, by kind.
+    fn settle_by(&self, deadline: Instant, busy: fn(&NetState) -> Vec<Work>) -> Vec<Work> {
         let mut state = lock(&self.state);
         loop {
-            let working = state.working();
+            let working = busy(&state);
             let left = deadline.saturating_duration_since(Instant::now());
             if working.is_empty() || left.is_zero() {
                 return working;
@@ -311,18 +347,20 @@ impl Network {
     }
 }
 
-/// The shell is quitting: a sign-in still waiting for the user is canceled
+/// The shell is quitting: a sign-in waiting for the user is canceled
 /// (`Network::detach`; `Core::shutdown` does not cancel device flows; the
-/// canceled poll stores nothing and is not waited for), and a sign-in still
-/// asking GitHub for its code or reading the connection after it, a
-/// disconnect or a backup is waited for, until `deadline`: each holds the
-/// engine and may be writing its database or the credential store. Only
-/// the quit waits: closing the page or the window to the tray never does,
-/// and a backup goes on there.
+/// canceled poll stores nothing) and never waited for, at any step: before
+/// the user authorizes it writes nothing (it asks GitHub for a code and
+/// opens the browser, which the host refuses once the shell is quitting,
+/// `NativeHost::open_url`), and after it only reads. A disconnect, a backup
+/// or a queued settings save is waited for, until `deadline`: each holds
+/// the engine and writes its database or the credential store. Only the
+/// quit waits: closing the page or the window to the tray never does, and
+/// a backup goes on there.
 impl QuitWait for Network {
     fn wait_until(&self, deadline: Instant) -> Vec<&'static str> {
         self.detach();
-        self.settle_by(deadline)
+        self.settle_by(deadline, NetState::holding_quit)
             .into_iter()
             .map(Work::words)
             .collect()
@@ -576,7 +614,11 @@ impl GitHubBackupController {
             self.change(|_| ());
             return;
         };
+        // Counted until it has run, also after the page closed: the quit
+        // waits for it (`QuitWait for Network`).
+        let saving = Saving::new(&self.inner.network);
         self.run(move |task| {
+            let _saving = saving;
             let answer = task.engine.set(&save.patch);
             if let Err(error) = &answer {
                 let keys: Vec<&str> = save.patch.0.iter().map(|(key, _)| *key).collect();

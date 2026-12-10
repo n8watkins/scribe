@@ -1,13 +1,19 @@
 //! The quit waits for the GitHub backup page's work before the engine stops
-//! (`EngineShutdown::run_after` with the window's `quit_work`, what `main`
-//! runs on every quit: the tray's Quit, an update's exit, `--exit-after-ms`),
-//! on Slint's headless platform and the fixture engine:
+//! (the window's `close_for_quit`, then `EngineShutdown::run_after` with
+//! `quit_wait`, what `main` runs on every quit: the tray's Quit, an
+//! update's exit, `--exit-after-ms`, the end of the Windows session), on
+//! Slint's headless platform and the fixture engine:
 //!
 //! - closing the window to the tray does not wait, and the backup goes on;
 //! - a quit while a slow backup runs stops the engine only after it ended;
-//! - a backup that never ends holds the quit for the bound only, and the log
-//!   says so by kind, without the account or the repository;
-//! - a sign-in waiting for the user is canceled and does not hold the quit.
+//! - a backup that never ends holds the quit for the bound only, with the
+//!   window already off the screen, and the log says so by kind, without
+//!   the account or the repository;
+//! - at the end of the Windows session nothing is waited for;
+//! - a sign-in waiting for the user is canceled and never holds the quit,
+//!   even while it has not yet seen the cancel;
+//! - a settings save queued just before Quit is stored before the engine
+//!   stops.
 //!
 //! One test, so the testing backend is set up once.
 
@@ -24,10 +30,11 @@ use scribe_native::{
         engine::{BackupSettings, Connection, GitHubBackupEngine, Patch, SignIn},
         fixtures::{self, Account, FixtureGitHubBackup},
     },
-    shutdown::{EngineShutdown, Outcome, QUIT_WAIT},
+    shutdown::{EngineShutdown, Outcome, QUIT_WAIT, QuitWait, quit_wait},
     state::ShellState,
     window::MainWindow,
 };
+use slint::ComponentHandle;
 
 /// The fixture engine, with "Sync now" telling when it has returned.
 struct Slow {
@@ -151,19 +158,48 @@ fn sync_calls(fixture: &FixtureGitHubBackup) -> usize {
         .count()
 }
 
-/// What the engine's shutdown saw when it ran: whether the backup had
-/// returned, and when.
+/// What the engine's shutdown saw when it ran: whether the work had ended,
+/// and when.
 type Seen = Arc<Mutex<Option<(bool, Instant)>>>;
 
-/// The engine's shutdown, which records what it saw ([`Seen`]).
+/// The engine's shutdown, which records what it saw ([`Seen`]): whether
+/// the backup had returned.
 fn recording_shutdown(slow: &Arc<Slow>) -> (EngineShutdown, Seen) {
+    let slow = slow.clone();
+    shutdown_seeing(move || slow.synced.load(Ordering::SeqCst))
+}
+
+/// The engine's shutdown, recording what `ended` says when it runs.
+fn shutdown_seeing(ended: impl Fn() -> bool + Send + 'static) -> (EngineShutdown, Seen) {
     let seen = Arc::new(Mutex::new(None));
     let shutdown = EngineShutdown::new({
-        let slow = slow.clone();
         let seen = seen.clone();
-        move || *seen.lock().unwrap() = Some((slow.synced.load(Ordering::SeqCst), Instant::now()))
+        move || *seen.lock().unwrap() = Some((ended(), Instant::now()))
     });
     (shutdown, seen)
+}
+
+/// Records whether the main window is on screen when the quit's wait
+/// starts (it runs first among the quit's work).
+struct WindowAtWait {
+    ui: scribe_native::ui::ScribeWindow,
+    visible: Mutex<Option<bool>>,
+}
+
+impl QuitWait for WindowAtWait {
+    fn wait_until(&self, _deadline: Instant) -> Vec<&'static str> {
+        *self.visible.lock().unwrap() = Some(self.ui.window().is_visible());
+        Vec::new()
+    }
+}
+
+/// The page is opened again on a fresh window (a quit closed the last).
+fn reopen(main: &MainWindow) {
+    if main.is_open() {
+        main.close();
+        until("the window to close", || !main.is_open());
+    }
+    open_page(main);
 }
 
 #[test]
@@ -205,10 +241,10 @@ fn the_quit_waits_for_the_github_work_and_closing_to_the_tray_does_not() {
         })
     };
     let (shutdown, seen) = recording_shutdown(&slow);
-    let work = main.quit_work();
     let asked = Instant::now();
+    let work = main.close_for_quit();
     assert_eq!(
-        shutdown.run_after(&[work.as_ref()], QUIT_WAIT, "test quit"),
+        shutdown.run_after(&[work.as_ref()], quit_wait(false), "test quit"),
         Outcome::Finished
     );
     releaser.join().unwrap();
@@ -224,15 +260,31 @@ fn the_quit_waits_for_the_github_work_and_closing_to_the_tray_does_not() {
     assert!(!network.busy());
     assert!(quit_lines().is_empty(), "nothing was left running");
 
-    // ---- a backup that never ends holds the quit for the bound only ----
-    open_page(&main);
+    // ---- a backup that never ends holds the quit for the bound only, ----
+    // ---- with the window already off the screen ----
+    reopen(&main);
     start_held_sync(&main, &slow);
+    let at_wait = WindowAtWait {
+        ui: main.window().expect("the window is open"),
+        visible: Mutex::new(None),
+    };
+    assert!(
+        at_wait.ui.window().is_visible(),
+        "on screen before the quit"
+    );
     let bound = Duration::from_millis(400);
     let (shutdown, seen) = recording_shutdown(&slow);
     let asked = Instant::now();
+    let work = main.close_for_quit();
+    assert!(!main.is_open(), "the quit destroyed the window");
     assert_eq!(
-        shutdown.run_after(&[work.as_ref()], bound, "test quit"),
+        shutdown.run_after(&[&at_wait, work.as_ref()], bound, "test quit"),
         Outcome::Finished
+    );
+    assert_eq!(
+        *at_wait.visible.lock().unwrap(),
+        Some(false),
+        "the window was off the screen when the wait began"
     );
     let (synced_first, stopped_at) = seen.lock().unwrap().expect("the engine was stopped");
     assert!(!synced_first, "the backup never ended");
@@ -257,19 +309,46 @@ fn the_quit_waits_for_the_github_work_and_closing_to_the_tray_does_not() {
     until("the held backup to end", || !network.busy());
     network.wait_settled();
 
-    // ---- a sign-in waiting for the user is canceled, not waited for ----
-    // The quit above let go of the open page: a fresh opening, as after a
-    // start.
-    main.close();
-    until("the window to close", || !main.is_open());
+    // ---- the end of the Windows session (a Restart Manager close): ----
+    // ---- no wait at all, straight to the engine's shutdown ----
+    reopen(&main);
+    start_held_sync(&main, &slow);
+    let (shutdown, seen) = recording_shutdown(&slow);
+    let asked = Instant::now();
+    let work = main.close_for_quit();
+    assert_eq!(
+        shutdown.run_after(&[work.as_ref()], quit_wait(true), "test session end"),
+        Outcome::Finished
+    );
+    let (synced_first, stopped_at) = seen.lock().unwrap().expect("the engine was stopped");
+    assert!(!synced_first, "the engine stopped with the backup running");
+    assert!(
+        stopped_at.duration_since(asked) < Duration::from_secs(1),
+        "nothing was waited for"
+    );
+    assert_eq!(
+        quit_lines().last().map(String::as_str),
+        Some("WARN Quitting without waiting longer for a GitHub backup: still running after 0 ms")
+    );
+    fixture.hold_sync(false);
+    until("the held backup to end", || !network.busy());
+    network.wait_settled();
+
+    // ---- a sign-in waiting for the user is canceled, never waited for, ----
+    // ---- even while its poll has not yet seen the cancel ----
+    let lines_before = quit_lines().len();
     fixture.set_account(Account::Disconnected);
-    open_page(&main);
+    reopen(&main);
     main.github_backup().unwrap().connect();
     until("the sign-in to wait for the user", || network.signing_in());
+    // The engine's poll sees a cancel only after its interval: here the
+    // canceled sign-in goes on waiting until released below.
+    fixture.hold_cancels(true);
     let (shutdown, _) = recording_shutdown(&slow);
     let began = Instant::now();
+    let work = main.close_for_quit();
     assert_eq!(
-        shutdown.run_after(&[work.as_ref()], QUIT_WAIT, "test quit"),
+        shutdown.run_after(&[work.as_ref()], quit_wait(false), "test quit"),
         Outcome::Finished
     );
     assert!(
@@ -281,6 +360,41 @@ fn the_quit_waits_for_the_github_work_and_closing_to_the_tray_does_not() {
         "the quit canceled it, so it stores nothing"
     );
     assert!(!network.signing_in());
-    assert_eq!(quit_lines().len(), 1, "no new line: nothing was left");
+    assert_eq!(
+        quit_lines().len(),
+        lines_before,
+        "no new line: nothing the quit waits for was left"
+    );
+    fixture.hold_cancels(false);
     network.wait_settled();
+
+    // ---- a settings save queued just before Quit is waited for ----
+    fixture.set_account(Account::Connected);
+    reopen(&main);
+    assert!(fixture.stored().notes, "notes are backed up to start with");
+    fixture.hold_saves(true);
+    main.github_backup().unwrap().set_notes(false);
+    let releaser = {
+        let fixture = fixture.clone();
+        std::thread::spawn(move || {
+            // The slow save: it lands a moment after the quit was asked.
+            std::thread::sleep(Duration::from_millis(300));
+            fixture.hold_saves(false);
+        })
+    };
+    let (shutdown, seen) = shutdown_seeing({
+        let fixture = fixture.clone();
+        move || !fixture.stored().notes
+    });
+    let asked = Instant::now();
+    let work = main.close_for_quit();
+    assert_eq!(
+        shutdown.run_after(&[work.as_ref()], quit_wait(false), "test quit"),
+        Outcome::Finished
+    );
+    releaser.join().unwrap();
+    let (saved_first, stopped_at) = seen.lock().unwrap().expect("the engine was stopped");
+    assert!(saved_first, "the engine stopped before the save was stored");
+    assert!(stopped_at.duration_since(asked) < QUIT_WAIT);
+    assert_eq!(quit_lines().len(), lines_before, "nothing was left");
 }
