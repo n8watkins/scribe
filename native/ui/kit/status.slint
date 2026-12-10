@@ -12,6 +12,11 @@ export component Badge {
     in property <string> text;
     in property <BadgeKind> kind: BadgeKind.idle;
     in property <IconName> icon: IconName.none;
+    // The icon's size and its gap to the text: 11 px and 3 px as the models'
+    // "Active" has them; 13 px and 4 px for the GitHub head's "Unavailable"
+    // (`.sync-destination-state .pill`).
+    in property <length> icon-size: 11px;
+    in property <length> icon-gap: 3px;
     property <color> ink: root.kind == BadgeKind.ready ? Theme.p.success
         : root.kind == BadgeKind.recording || root.kind == BadgeKind.pending ? Theme.p.warning
         : root.kind == BadgeKind.selected ? Theme.p.info
@@ -25,7 +30,7 @@ export component Badge {
     preferred-height: 18px;
     max-height: 18px;
     // 7 px of padding inside a 1 px border (`Theme.hairline`) each side.
-    preferred-width: 14px + 2 * Theme.hairline + (root.icon == IconName.none ? 0px : 14px) + label.preferred-width;
+    preferred-width: 14px + 2 * Theme.hairline + (root.icon == IconName.none ? 0px : root.icon-size + root.icon-gap) + label.preferred-width;
     min-width: self.preferred-width;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
@@ -51,11 +56,11 @@ export component Badge {
     HorizontalLayout {
         padding-left: 7px + Theme.hairline;
         padding-right: 7px + Theme.hairline;
-        spacing: 3px;
+        spacing: root.icon-gap;
         if root.icon != IconName.none: Icon {
             y: (parent.height - self.height) / 2;
             name: root.icon;
-            size: 11px;
+            size: root.icon-size;
             colorize: root.ink;
         }
         label := Label {

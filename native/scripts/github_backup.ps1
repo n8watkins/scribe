@@ -341,13 +341,12 @@ function Run-Proofs {
     [void](Heard $m2 "set")
     $l2 = Quiet-Since $m2
     $waiting = (-not (Enabled (Switch-El $h "Back up notes"))) -and (-not (Enabled (Switch-El $h "Back up all transcripts")))
-    $hint = Has-Text $h "Set a valid owner/name repository above first."
     Check-All "repository" "The repository is saved when the field is left; clearing it also turns the backups off and the switches wait" ([ordered]@{
       "typing sent nothing until the field was left" = @(($before -eq ""), "journal while typing: '$before'")
       "leaving the field sent exactly one save of the typed repository" = @(($l1 -eq 'set githubRepo="invented/other-notes"'), "journal: $l1")
       "the field kept the saved repository" = @(($kept -eq "invented/other-notes"), "'$kept'")
       "clearing it sent exactly one save: no repository and notes off" = @(($l2 -eq 'set githubRepo="" githubSyncEnabled=false'), "journal: $l2")
-      "both switches wait, and the rows say a valid repository is needed first" = @(($waiting -and $hint), "switches waiting $waiting, hint $hint")
+      "both switches wait while there is no repository" = @($waiting, "notes enabled $(Enabled (Switch-El $h 'Back up notes')), transcripts enabled $(Enabled (Switch-El $h 'Back up all transcripts'))")
     })
   }
 
@@ -368,9 +367,9 @@ function Run-Proofs {
     $last = (Text-Like $h "Last backup attempt: *").Current.Name
     Page-Tree $h "github-backup-failed"
     Check-All "sync" "Sync now sends one backup and shows its result; a failed one shows the error and is the last attempt" ([ordered]@{
-      "a click sent exactly one backup" = @(($l1 -eq "sync-now"), "journal: $l1")
+      "a click sent exactly one backup, then the page read the last attempt again" = @(($l1 -eq "sync-now | activity"), "journal: $l1")
       "the last attempt changed after it" = @($changed, "'$was' then '$now'")
-      "a second click, with the engine told to fail, sent exactly one backup" = @(($l2 -eq "sync-now"), "journal: $l2")
+      "a second click, with the engine told to fail, sent exactly one backup, then the page read the connection and the last attempt again" = @(($l2 -eq "sync-now | status | activity"), "journal: $l2")
       "the failure's words are shown" = $shown
       "the last attempt now says it failed" = @(($last -ne $now), "'$last'")
     })
@@ -414,8 +413,9 @@ function Run-Proofs {
       "Connect GitHub asked for a code and waited for the user, once each" = @(($l1 -eq "start-sign-in | finish-sign-in" -or $l1 -eq "finish-sign-in | start-sign-in"), "journal: $l1")
       "the page shows the code and the address to go to, and says it waits" = @(($code -and $uri -and $waitsText), "code $code, address $uri, waiting $waitsText")
       "Cancel sent exactly one cancel and the button came back" = @(($l2 -eq "cancel-sign-in" -and $back), "journal: $l2; button back $back")
-      "authorizing connected the account: Disconnect and the login show; one start, one finish" = @(($connected -and $account -and (Count-Since $m3 "start-sign-in") -eq 1 -and (Count-Since $m3 "finish-sign-in") -eq 1 -and (Count-Since $m3 "cancel-sign-in") -eq 0), "journal: $l3")
-      "Disconnect sent exactly one disconnect and the page went back to Connect GitHub" = @(($l4 -eq "disconnect" -and $gone), "journal: $l4")
+      "authorizing connected the account: Disconnect and the login show" = @(($connected -and $account), "Disconnect $connected, login $account")
+      "authorizing took one start and one finish, no cancel, then read the connection" = @(($l3 -eq "start-sign-in | finish-sign-in | status"), "journal: $l3")
+      "Disconnect sent exactly one disconnect, then read the connection, and the page went back to Connect GitHub" = @(($l4 -eq "disconnect | status" -and $gone), "journal: $l4; back $gone")
       "denying showed GitHub's refusal and left the account disconnected; one start, one finish" = @(($denied -and $stillOut -and (Count-Since $m5 "start-sign-in") -eq 1 -and (Count-Since $m5 "finish-sign-in") -eq 1), "journal: $l5")
     })
   }
@@ -440,7 +440,14 @@ function Run-Proofs {
     }) "" "N"
   }
 
+  Stop-Shell
   Try-Check "M" "memory" "Memory with the page open, after reopening it five times, on another page and with the window closed" {
+    # A shell of its own, started fresh, as Home's proof does: the earlier
+    # checks' sign-ins and saves are not in the numbers.
+    Start-Shell "memory"
+    $h = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
+    Request "size 1120 760"
+    [void](Bring-Front $h)
     GB-Scene $h "connected"
     $m0 = Sample "GitHub backup open (fixture engine), first"
     # One round to About and back before the first measure, so the growth

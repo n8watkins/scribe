@@ -402,12 +402,8 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
             "repository",
             within("SettingBlock", &what).into_iter().next(),
         );
-        put(
-            "repo field",
-            ElementHandle::find_by_accessible_label(ui, "GitHub repository")
-                .map(|e| boxed(&e))
-                .find(|b| b[2] > 0.0 && b[3] > 0.0),
-        );
+        // The field's own box (the kit's `TextField`), not the text inside.
+        put("repo field", within("TextField", &what).into_iter().next());
         let rows = within("SettingRow", &what);
         put("notes row", rows.first().copied());
         put("transcripts row", rows.get(1).copied());
@@ -445,7 +441,14 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
         data.get_error()
     };
     if !line.is_empty() {
-        put("line 0", named(&line, AccessibleRole::Text));
+        // The result or error line under the cards (`StatusLine`), not the
+        // "Backup status" card's own message, which can say the same words.
+        put(
+            "line 0",
+            ElementHandle::find_by_element_type_name(ui, "StatusLine")
+                .find(|e| e.accessible_label().as_deref() == Some(line.as_str()))
+                .map(|e| boxed(&e)),
+        );
     }
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();

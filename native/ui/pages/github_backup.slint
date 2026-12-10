@@ -120,6 +120,8 @@ component DestinationHead {
         y: (root.band -root.meta-height) / 2;
         width: root.meta-width;
         text: "GitHub";
+        accessible-role: text;
+        accessible-label: self.text;
         font-size: 13px;
         font-weight: Theme.weight-button;
         color: Theme.p.text;
@@ -130,6 +132,8 @@ component DestinationHead {
         width: root.meta-width;
         height: self.preferred-height;
         text: "Back up your notes as dated Markdown to a private GitHub repo.";
+        accessible-role: text;
+        accessible-label: self.text;
         font-size: 11.5px;
         line-height: 1.45;
         color: Theme.p.text-faint;
@@ -144,6 +148,8 @@ component DestinationHead {
             text: "Unavailable";
             kind: BadgeKind.error;
             icon: IconName.cloud-off;
+            icon-size: 13px;
+            icon-gap: 4px;
         }
         if !GitHubBackupData.unconfigured && GitHubBackupData.connected: VerticalLayout {
             alignment: center;
