@@ -1158,6 +1158,13 @@ impl MainWindow {
         self.inner.github_backup_network.clone()
     }
 
+    /// What the quit waits for before the engine stops
+    /// (`EngineShutdown::run_after`): the GitHub backup page's work, which
+    /// outlives the page and the window.
+    pub fn quit_work(&self) -> Arc<dyn crate::shutdown::QuitWait> {
+        self.inner.github_backup_network.clone()
+    }
+
     /// The Models and language page runs on `engine` from its next opening
     /// on (a test's), instead of the real engine.
     pub fn use_models(&self, engine: Arc<dyn ModelsEngine>) {

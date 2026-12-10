@@ -26,7 +26,7 @@ use scribe_native::{
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
     instance_identifier, pill_window,
     proof::ProofScreen,
-    shutdown::{AfterStop, EngineShutdown, RunEnd, after_engine_stopped},
+    shutdown::{AfterStop, EngineShutdown, QUIT_WAIT, QuitWait, RunEnd, after_engine_stopped},
     state::ShellState,
     window::{self, MainWindow},
 };
@@ -394,11 +394,23 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     // The setup is taken before the engine stops and started only after
     // (the Tauri shell's `RunEvent::Exit` and `hand_off_to_setup`).
     let pending = core.updates().take_pending_install();
-    shutdown.run(if pending.is_some() {
-        "an update asked the shell to exit"
-    } else {
-        "the shell is quitting"
-    });
+    // The pages' own work that holds the engine (a GitHub backup, a
+    // disconnect, a sign-in) ends first, for `QUIT_WAIT` at most. Only here:
+    // closing the window to the tray waits for nothing.
+    let quit_work = match &screen {
+        Screen::Main(window) => Some(window.quit_work()),
+        Screen::Proofs(_) => None,
+    };
+    let quit_work: Vec<&dyn QuitWait> = quit_work.iter().map(|work| work.as_ref()).collect();
+    shutdown.run_after(
+        &quit_work,
+        QUIT_WAIT,
+        if pending.is_some() {
+            "an update asked the shell to exit"
+        } else {
+            "the shell is quitting"
+        },
+    );
     // The setup is logged by file name only (no path, no parameters).
     after_engine_stopped(end, pending, args.updates, &START, launch_setup)
 }

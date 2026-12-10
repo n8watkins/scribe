@@ -113,7 +113,10 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "run_event_loop_until_quit",
             "updates::exit_requested(&core, asked)",
             "take_pending_install()",
-            "shutdown.run(if pending.is_some()",
+            // The pages' work that holds the engine is waited for (on a
+            // quit only), then the engine stops.
+            "Screen::Main(window) => Some(window.quit_work()),",
+            "shutdown.run_after(\n        &quit_work,\n        QUIT_WAIT,",
             "after_engine_stopped(end, pending, args.updates, &START, launch_setup)",
         ],
     );
