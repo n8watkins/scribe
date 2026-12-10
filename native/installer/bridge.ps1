@@ -189,10 +189,15 @@ function Check-Answers([string] $exe, [bool] $minimized) {
       Check "it answers /v1/status" $false "($($_.Exception.Message))"
     }
   }
+  # The shell writes its start line ("started (native shell, ..., data
+  # folder ...)") only after the engine, the tray and the window are up
+  # (native/src/main.rs, run), so after the discovery file and /v1/status
+  # answer: it is waited for, not read once.
   $log = Join-Path $localData "logs\Scribe.log"
-  $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
-  $line = ([regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*')) | Select-Object -Last 1
-  Check "its log in $log says it runs in $roamingData" ($line -and $line.Value -like "*data folder $roamingData*") "('$line')"
+  $started = Wait-Until { $t = Read-Log $log; $m = Start-Line $t; if ($m) { [pscustomobject]@{ text = $t; line = $m } } } 60
+  $text = if ($started) { $started.text } else { Read-Log $log }
+  $line = if ($started) { $started.line } else { $null }
+  Check "its log in $log says it runs in $roamingData" ($line -and $line.Value -like "*data folder $roamingData*") "('$line'$(if (-not $line) { ', no start line within 60 s' }))"
   # The log file is shared with the Tauri app the setup replaced: only what
   # follows the native exe's start line (the one found above) is its own.
   $at = if ($line) { $line.Index } else { 0 }
@@ -201,6 +206,16 @@ function Check-Answers([string] $exe, [bool] $minimized) {
   $panics = @($text.Substring($at) -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
   Check "its log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
   Keep-Log
+}
+
+# The shared log file as it is now (the running shell keeps it open).
+function Read-Log([string] $log) {
+  if (Test-Path -LiteralPath $log) { "$(Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue)" } else { "" }
+}
+
+# The native shell's last start line in a log text, or $null.
+function Start-Line([string] $text) {
+  [regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*') | Select-Object -Last 1
 }
 
 # Kept for the uploaded results: Clean-All empties the data folders.
@@ -221,9 +236,10 @@ function Check-CleanExit([System.Diagnostics.Process] $process, [int] $afterMs, 
   Check "it exits by itself through its usual exit path (--exit-after-ms $afterMs)" $exited
   if (-not $exited) { return }
   Check "its exit code is 0" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+  # Read once the process has ended, so the file is final.
   $log = Join-Path $localData "logs\Scribe.log"
-  $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
-  $line = ([regex]::Matches($text, '[^\n]*\(native shell[^\n]*data folder [^\n]*')) | Select-Object -Last 1
+  $text = Read-Log $log
+  $line = Start-Line $text
   $own = if ($line) { $text.Substring($line.Index) } else { "" }
   $last = @($own -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 1) -join ""
   Check "its log says it was asked to exit and exited (0)" ($own.Contains("Exiting after $afterMs ms") -and $own.Contains("The native shell exited (0)")) "(last line: '$($last.Trim())')"
