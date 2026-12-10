@@ -141,7 +141,7 @@ jobs:
 
       # The job that saves the Windows cache: on main it also builds the
       # release profile (the last step), so the one cache holds both.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native
           workspaces: native
@@ -269,7 +269,7 @@ jobs:
       # desktop pieces) compile on every run whatever the cache holds: a
       # fresh checkout makes their files newer than any cached build, and fat
       # LTO links the whole program again anyway.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native
           workspaces: native
@@ -348,7 +348,7 @@ jobs:
 
       # The Linux cache of the native workspace: only this job compiles it
       # on Linux, and it saves on main.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native
           workspaces: native
@@ -606,7 +606,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native
           workspaces: native
@@ -789,7 +789,7 @@ jobs:
       # Today's app (the root workspace) in its release profile: a cache of
       # its own, saved from main.
       - if: steps.lookup.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: today-app
           workspaces: ". -> target"
