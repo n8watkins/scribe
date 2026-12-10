@@ -57,6 +57,11 @@ use crate::pages::{
         engine::{CoreGeneral, GeneralEngine, Switch},
         fixtures::FixtureGeneral,
     },
+    github_backup::{
+        GitHubBackupController, Network, WeakGitHubBackup,
+        engine::{CoreGitHubBackup, GitHubBackupEngine},
+        fixtures::FixtureGitHubBackup,
+    },
     history::{
         HistoryController, WeakHistory,
         engine::{CoreHistory, HistoryEngine},
@@ -138,6 +143,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// (the custom words become "Scribe" n times, and the open page hears an
 /// engine event, so it reads again) and `home-live` (the open page hears
 /// the fixture's dictation words); for the
+/// GitHub backup page `github-backup <request>`
+/// (`pages::github_backup::show::proof_request` lists them); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe <request>`
@@ -228,6 +235,9 @@ pub const DICTATION_PAGE_CALLS_FILE: &str = "dictation-page-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's GitHub backup engine ([`FixtureGitHubBackup`])
+/// writes each command it hears.
+pub const GITHUB_BACKUP_CALLS_FILE: &str = "github-backup-calls.txt";
 /// Where a proof run's Models and language engine ([`FixtureModels`])
 /// writes each command it hears.
 pub const MODELS_CALLS_FILE: &str = "models-calls.txt";
@@ -578,6 +588,15 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same four for the GitHub backup page (`pages::github_backup`),
+    /// and its GitHub work, which outlives the page (a sign-in or a backup
+    /// goes on while the page is closed).
+    github_backup: RefCell<Option<GitHubBackupController>>,
+    github_backup_events: Arc<Mutex<Option<WeakGitHubBackup>>>,
+    github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
+    github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
+    github_backup_network: Arc<Network>,
+    github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
     models_events: Arc<Mutex<Option<WeakModels>>>,
@@ -705,6 +724,12 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            github_backup: RefCell::new(None),
+            github_backup_events: Arc::default(),
+            github_backup_source: RefCell::new(None),
+            github_backup_fixture: RefCell::new(None),
+            github_backup_network: Network::new(),
+            github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
             models_events: Arc::default(),
             models_source: RefCell::new(None),
@@ -835,6 +860,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakHome::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does GitHub backup.
+        let github_backup = inner.github_backup_events.clone();
+        state.on_event(move |event| {
+            let open = github_backup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakGitHubBackup::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1110,6 +1147,29 @@ impl MainWindow {
         self.inner.appearance.borrow().clone()
     }
 
+    /// The GitHub backup page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_github_backup(&self, engine: Arc<dyn GitHubBackupEngine>) {
+        *self.inner.github_backup_source.borrow_mut() = Some(engine);
+    }
+
+    /// The GitHub backup page shows times in `zone` from its next opening
+    /// on, instead of the system's (tests and pictures).
+    pub fn set_github_backup_zone(&self, zone: chrono::FixedOffset) {
+        self.inner.github_backup_zone.set(Some(zone));
+    }
+
+    /// The GitHub backup page's controller while the page is open.
+    pub fn github_backup(&self) -> Option<GitHubBackupController> {
+        self.inner.github_backup.borrow().clone()
+    }
+
+    /// The GitHub backup page's work, which goes on while the page is
+    /// closed.
+    pub fn github_backup_network(&self) -> Arc<Network> {
+        self.inner.github_backup_network.clone()
+    }
+
     /// The Models and language page runs on `engine` from its next opening
     /// on (a test's), instead of the real engine.
     pub fn use_models(&self, engine: Arc<dyn ModelsEngine>) {
@@ -1322,6 +1382,7 @@ impl Inner {
         self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_github_backup(ui);
         self.sync_models(ui);
         self.sync_home(ui);
         self.sync_transcribe(ui);
@@ -1422,6 +1483,31 @@ impl Inner {
             controller.start();
         } else if !wanted && open {
             self.drop_appearance();
+        }
+    }
+
+    /// The same for GitHub backup, on the window's [`Network`], so a
+    /// sign-in or a backup that is running shows again when it reopens.
+    fn sync_github_backup(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::GitHubBackup;
+        let open = self.github_backup.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.github_backup_engine() else {
+                log::warn!("The GitHub backup page has no engine yet");
+                return;
+            };
+            let controller =
+                GitHubBackupController::with_network(engine, self.github_backup_network.clone());
+            controller.set_zone(self.github_backup_zone.get());
+            pages::github_backup::show::bind(ui, &controller);
+            *self
+                .github_backup_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.github_backup.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_github_backup();
         }
     }
 
@@ -1760,6 +1846,7 @@ impl Inner {
         self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
+        self.drop_github_backup();
         self.drop_models();
         self.drop_home();
         self.drop_hotkeys();
@@ -1854,6 +1941,50 @@ impl Inner {
             .words_events
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Drops the GitHub backup page's state and empties what it showed, so
+    /// the sign-in code and the account leave the window too.
+    fn drop_github_backup(&self) {
+        self.github_backup.borrow_mut().take();
+        self.github_backup_network.detach();
+        *self
+            .github_backup_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Ok(window) = self.window.try_borrow()
+            && let Some(ui) = window.as_ref()
+        {
+            pages::github_backup::show::clear(ui);
+        }
+    }
+
+    /// What the GitHub backup page runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; it never reaches
+    /// GitHub or the credential store), or the real engine once it runs.
+    fn github_backup_engine(&self) -> Option<Arc<dyn GitHubBackupEngine>> {
+        if let Some(engine) = self.github_backup_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.github_backup_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreGitHubBackup(self.core()?)))
+    }
+
+    /// A proof run's GitHub backup fixture, made on first use.
+    fn github_backup_fixture(&self) -> Option<Arc<FixtureGitHubBackup>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.github_backup_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureGitHubBackup::new(Some(
+                        requests.with_file_name(GITHUB_BACKUP_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
     }
 
     fn drop_about(&self) {
@@ -2854,6 +2985,15 @@ impl Inner {
                     let message = words.join(" ");
                     self.history_fixture_do(|engine, _| engine.fail_next(&message));
                 }
+                // The GitHub backup page's fixture and states
+                // (`pages::github_backup::show::proof_request`).
+                ("github-backup", words) => match self.github_backup_fixture() {
+                    Some(fixture) => {
+                        let window = self.window.borrow();
+                        pages::github_backup::show::proof_request(window.as_ref(), &fixture, words);
+                    }
+                    None => log::warn!("Proof run: no GitHub backup fixture"),
+                },
                 ("home", [scene]) => {
                     // The fixture is made here if the page has not opened.
                     let _ = self.home_engine();

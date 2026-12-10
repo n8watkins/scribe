@@ -85,9 +85,9 @@ Without `--updates` that folder is neither read nor deleted.
 Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
 At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
-The installed Scribe's GitHub sign-in is never read, refreshed or deleted.
-The engine keeps the token in the system's credential store under `Host::credential_service`: the flavor's identifier for the Tauri app, and `<identifier>.native` for this shell, an entry of its own.
-Sharing one entry would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
+A test copy of this shell never reads, refreshes or deletes the installed Scribe's GitHub sign-in.
+The engine keeps the token in the system's credential store under `Host::credential_service`: the plain identifier (the Tauri app's entry) in the installed copy, which is meant to use the app's own entry, and `<identifier>.native`, an entry of its own, in every other copy (see "Switching over: the GitHub sign-in" below).
+Sharing one entry between two running apps would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
 
 Still shared with an installed Scribe: the microphone.
 A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.

@@ -66,6 +66,22 @@
 //   <out>/general/geometry.json         where the page's parts are, in CSS
 //                                       pixels, per scene.
 //
+// With --github-backup, also the GitHub backup page in Midnight and
+// Daylight, fed the answers the native page's fixture engine gives (all
+// invented; no account or token), in each state the native pictures draw
+// at this window size (github_backup-scenes.mjs):
+//
+//   <out>/github_backup/<scene>-<theme>.png  connected, disconnected,
+//                                            unconfigured, signing-in,
+//                                            synced, failed,
+//                                            nothing-selected;
+//   <out>/github_backup/geometry.json        per scene, where the page's
+//                                            parts are in CSS pixels
+//                                            (`boxes`) and how many the
+//                                            look compares (`expected`),
+//                                            both from
+//                                            github_backup-scenes.mjs's
+//                                            BOXES;
 // With --about, also the About page in Midnight and Daylight, each of its
 // four tabs, as the native proof pictures it (native/scripts/about.ps1
 // -Look):
@@ -105,7 +121,7 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--about] [--your-data] [--transcribe] [--dictation-page]
+//          [--github-backup] [--about] [--your-data] [--transcribe] [--dictation-page]
 //          [--hotkeys] [--words <file>] [--microphone] [--developer] [--home]
 //          [--models] [--local-ai]
 //
@@ -122,6 +138,7 @@ import { SCENES as ABOUT_SCENES, stage as aboutStage, geometry as aboutGeometryO
 import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
 import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
+import { WINDOW_SCENES as GITHUB_BACKUP_SCENES, EXTRA_MOCK as GITHUB_BACKUP_MOCK, stage as githubBackupStage, geometry as githubBackupGeometryOf } from "./github_backup-scenes.mjs";
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
@@ -149,6 +166,8 @@ const ONLY_HISTORY = args.includes("--only-history");
 const GENERAL = args.includes("--general");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The GitHub backup page's scenes.
+const GITHUB_BACKUP = args.includes("--github-backup");
 // The About page's tabs (native/scripts/about.ps1 -Look).
 const ABOUT = args.includes("--about");
 // The Hotkeys page's scenes (hotkeys-scenes.mjs).
@@ -451,6 +470,25 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --github-backup (described at the top). Passed at every scale
+// (today-baseline.ps1), so a page's look at 125 percent has pictures too.
+await capturePage("github_backup", GITHUB_BACKUP, captureGitHubBackup);
+
+async function captureGitHubBackup(dir) {
+  const githubGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const { scene, github } of GITHUB_BACKUP_SCENES) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true, github, githubScene: scene }, GITHUB_BACKUP_MOCK);
+      await githubBackupStage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") githubGeometry[scene] = await githubBackupGeometryOf(page, scene);
+      console.log(`today's GitHub backup, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(githubGeometry, null, 2));
 }
 
 // With --about, the About page in Midnight and Daylight, each of its four

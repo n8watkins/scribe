@@ -11,6 +11,7 @@ pub mod appearance;
 pub mod developer;
 pub mod dictation_page;
 pub mod general;
+pub mod github_backup;
 pub mod history;
 pub mod home;
 pub mod hotkeys;
@@ -25,7 +26,7 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page: a built page, or the empty placeholder.
+/// What the frame draws for a page: every page is built now.
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,
@@ -34,6 +35,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::About => PageKind::About,
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
+        Page::GitHubBackup => PageKind::GithubBackup,
         Page::TranscribeFile => PageKind::Transcribe,
         Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
@@ -42,6 +44,5 @@ pub fn kind(page: Page) -> PageKind {
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
         Page::LocalAi => PageKind::LocalAi,
-        _ => PageKind::None,
     }
 }
