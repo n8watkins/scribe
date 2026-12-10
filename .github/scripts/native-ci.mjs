@@ -23,8 +23,12 @@
 //   files beside them, anything else under native/ (kit, frame, src outside
 //   a page's folder and the list, Cargo files, shared scripts) and any other
 //   change to the workflow run every native check. Markdown under native/
-//   changes no check. So does a change to NATIVE_READS (the end-to-end
-//   runner and its fixtures, outside native/).
+//   changes no check. A change to NATIVE_READS (the end-to-end runner and
+//   its fixtures, outside native/) runs every native check too.
+// - the shared checks (`shared`: the window, frame, memory over round trips,
+//   dictation and look jobs) run only when everything runs, never for one
+//   page's files: native/scripts/round_trips.ps1 and native/src/heap.rs are
+//   not a page's, so a change to them runs everything.
 // - on main and on a manual run, everything runs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

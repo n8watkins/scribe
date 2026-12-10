@@ -225,6 +225,12 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
   The Look job also draws the frame at today's size, at 100 and 150 percent, beside today's window (`frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
   It draws all seven themes on main and when a theme, kit or frame file changed, and Midnight and Daylight on other pull requests (`frame.ps1 -Themes`).
 
+- **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
+  It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
+  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
+  The artifact is `native-proofs-round-trips`.
+
 - **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
   The job writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-<page>` artifact, and fails when a check fails.
   It then draws the page in each pictured state beside today's at 100, 125 and 150 percent (`<page>.ps1 -Look`) as the `native-proofs-look-<page>` artifact, and fails when a look check fails.
@@ -245,7 +251,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 - When a page's own files change: that page's job (proof and look) and its comparison in Chromium.
   A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures), `scripts/<page>.ps1` and `gallery/web/<page>-*.mjs`.
 - A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/frame-capture.mjs`, `gallery/web/mock-ipc.js`, `gallery/web/icons.mjs`, `scripts/today-baseline.ps1`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
-  The window, frame, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
+  The window, frame, memory over round trips, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
   The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
 - When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
   A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
