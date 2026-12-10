@@ -887,7 +887,7 @@ An independent review of pull request #228 found six problems, and a review of t
 
 Pull request #281.
 Every Stage 6 item a runner can check is a check in "Native proofs (Windows)", and every item only a person can check is in the owner's checklist below.
-The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); Local AI is in it; About, Models and language and GitHub backup are one line each when they land.
+The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); Local AI and Models and language are in it; About and GitHub backup are one line each when they land.
 
 ### What runs on the runner
 
@@ -980,7 +980,7 @@ Each step takes a few minutes and says what passes; a step that does not pass is
     Pass: it redraws sharp, and the text stays the same size to the eye.
 14. **The tray icon** in the taskbar: hover, right-click, Open Scribe.
     Pass: hover shows "Scribe Dev" and the speech model; the menu has eight items; Open Scribe opens the window.
-15. **Switching engines**, once Models and language lands (#259): switch from Whisper to Parakeet and back, and dictate after each.
+15. **Switching engines** on Models and language: choose a Parakeet model, then a Whisper one again, and dictate after each.
     Pass: each dictation uses the engine just chosen (Home says which) and transcribes.
 
 When all are done, say "desktop ok", with anything that looked or sounded wrong.
@@ -1050,11 +1050,12 @@ A review after it found what this branch then changed:
 - A known end-to-end fault now counts only when the scenario fails with that fault's words.
 - The lost-keys check needed three placeholder pages and would have gone "not run" once a page landed; it now uses #236's three entries whatever they hold, and any check that does not run fails the script.
 - A change to the end-to-end runner or its fixtures now runs every native check (`.github/scripts/native-ci.mjs`).
+- Models and language (#259, main at 08cf59a) joined `$STAGE6_PAGES` on its own proof's scene, with the 12 stops of that proof's Tab walk.
 
 ### Not checked
 
 - Narrator and NVDA by ear, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.
-- The pages not on main yet: About (#236), Models and language (#259) and GitHub backup (#260) are placeholders here, so none of their controls, dialogs or live regions were checked; each is one line in `$STAGE6_PAGES` when it lands (its stops from its first run).
+- The pages not on main yet: About (#236) and GitHub backup (#260) are placeholders here, so none of their controls, dialogs or live regions were checked; each is one line in `$STAGE6_PAGES` when it lands (its stops from its first run).
 - Each page on its fixture's first scene only: other states (an error showing, a download running, an empty history) were not walked by Tab.
 - The light theme (Daylight) and the update screens: the rounds ran on the default theme, and in High Contrast.
 - Every dialog: the three with a button on a page's first scene (History's Clear all, Your data's All history, Words' Format); not dialogs that open from other states (a row's delete, a failed save).

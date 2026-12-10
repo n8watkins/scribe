@@ -86,6 +86,9 @@ $STAGE6_PAGES = @(
   @{ page = "Developer"; stops = 3; dialog = ""; before = "developer on" }
   # Local AI (#258): the 8 stops of its own proof's Tab order (local_ai.ps1).
   @{ page = "Local AI"; stops = 8; dialog = ""; before = "" }
+  # Models & language (#259): on its own proof's scene, the 12 stops of its
+  # tab-stops.txt (models.ps1, run 48467017549: Refresh to Graphics card).
+  @{ page = "Models & language"; stops = 12; dialog = ""; before = "models-scene models small.en-q5_1" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
