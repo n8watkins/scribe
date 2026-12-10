@@ -24,7 +24,7 @@ use scribe_native::{
         engine::{BackupSettings, Connection, GitHubBackupEngine, Patch, SignIn},
         fixtures::{self, Account, FixtureGitHubBackup},
     },
-    shutdown::{EngineShutdown, Outcome, QUIT_WAIT, QuitWait},
+    shutdown::{EngineShutdown, Outcome, QUIT_WAIT},
     state::ShellState,
     window::MainWindow,
 };
@@ -151,9 +151,12 @@ fn sync_calls(fixture: &FixtureGitHubBackup) -> usize {
         .count()
 }
 
-/// The engine's shutdown, which records whether the backup had returned
-/// when it ran, and when.
-fn recording_shutdown(slow: &Arc<Slow>) -> (EngineShutdown, Arc<Mutex<Option<(bool, Instant)>>>) {
+/// What the engine's shutdown saw when it ran: whether the backup had
+/// returned, and when.
+type Seen = Arc<Mutex<Option<(bool, Instant)>>>;
+
+/// The engine's shutdown, which records what it saw ([`Seen`]).
+fn recording_shutdown(slow: &Arc<Slow>) -> (EngineShutdown, Seen) {
     let seen = Arc::new(Mutex::new(None));
     let shutdown = EngineShutdown::new({
         let slow = slow.clone();
