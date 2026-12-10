@@ -1,0 +1,360 @@
+name: Native installer
+
+# Phase 4 prep (docs/NATIVE-PHASE4.md): the native Windows exe packaged as
+# today's NSIS setup and MSI by route A of the bundle bridge spike
+# (`tauri bundle` on an exe Tauri did not build, spikes/bundle-bridge/
+# RESULTS.md), then installed over the newest published Tauri release on
+# this runner (native/installer/bridge.ps1): in place, the sign-in entry,
+# shortcuts and data kept, the old files the native build does not ship
+# gone, the leftover WebView2 data folder removed, the native app started
+# on the real data and answering, and an uninstall that leaves what today's
+# leaves.
+#
+# It is never part of a release: nothing here signs, tags or publishes, and
+# no release workflow calls it. The exe is built with the installed-data
+# switch (native/src/data_folder.rs), which no release turns on. It runs on
+# draft pull requests too, since only the files below start it.
+#
+# The paths: what decides the installer (the hooks, the configs, the
+# engine lists in release.yml) and what decides whether the installed exe
+# starts on the real data and exits cleanly: the shell's own modules
+# (native/src/*.rs: start, arguments, data folder, host, engine, shutdown,
+# tray, windows), its build script and manifest, and scribe-core's paths.rs,
+# which picks the installed Scribe's folders. Left out, so the 10-minute
+# Windows job does not run on most native pull requests: the pages
+# (native/src/pages, native/src/update_view, native/ui), the goldens, and
+# native/Cargo.lock. A dependency bump or a page that breaks the start is
+# caught by native-proofs.yml, whose release build starts and stops the exe.
+on:
+  pull_request:
+    paths:
+      - "native/installer/**"
+      - "native/src/*.rs"
+      - "native/build.rs"
+      - "native/Cargo.toml"
+      - "crates/scribe-core/src/paths.rs"
+      - "app/src-tauri/installer-hooks.nsh"
+      - "app/src-tauri/tauri.conf.json"
+      - ".github/workflows/release.yml"
+      - "spikes/bundle-bridge/scripts/common.ps1"
+      - ".github/workflows/native-installer.yml"
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Above every published version, so each installer is an upgrade.
+  TEST_VERSION: 0.99.0
+
+jobs:
+  bridge:
+    name: Native installer over the newest release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      # The setup stops and the uninstaller deletes engine files by name
+      # only, so its list must be the one release.yml builds and checks.
+      - name: The engine file lists agree
+        shell: pwsh
+        run: ./native/installer/check-engine-lists.ps1
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # The native jobs' cache (saved from main by native-proofs.yml).
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: native
+          workspaces: native
+          save-if: false
+
+      # Only for the Tauri CLI the release uses (the version app/package-lock.json pins).
+      - name: Install the Tauri CLI
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      # Stable flavor (Scribe, com.natkins.scribe), the test version, and
+      # the switch that lets the installed exe run on the real data.
+      - name: Build the native exe with the installed-data switch
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data
+
+      # The shell's own tests with the switch on (native-proofs.yml runs
+      # them without it), so the switch's test runs somewhere; it must be
+      # among the passed ones.
+      - name: The native shell's tests with the installed-data switch
+        shell: pwsh
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+        run: |
+          $out = cargo test --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data --lib --bins 2>&1
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          if ($code -ne 0) { throw "cargo test failed (exit code $code)" }
+          $line = @($out | Where-Object { "$_" -match 'the_switch_runs_in_the_installed_scribes_folders \.\.\. ok' })
+          if ($line.Count -ne 1) { throw "the_switch_runs_in_the_installed_scribes_folders did not run and pass" }
+          Write-Host "Ran and passed with the switch on: $($line[0])"
+
+      - name: Download the newest published release's setup and MSI
+        id: old
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
+          $dir = "$env:RUNNER_TEMP\old"
+          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --pattern "*_x64_en-US.msi" --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installers" }
+          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
+          $msi = @(Get-ChildItem $dir -Filter "*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI for $tag" }
+          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append
+          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # The speech engine files the native build ships are the ones a
+      # release builds (release.yml builds whisper.cpp with Vulkan and the
+      # Parakeet sidecar); here they are taken from the newest release's own
+      # setup, which was built from the same reviewed whisper.cpp commit, so
+      # the job need not build them. Extracted with 7-Zip; nothing runs.
+      - name: Take the engine files from the release's setup
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\release-files"
+          7z x "${{ steps.old.outputs.setup }}" "-o$out" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip could not read the setup" }
+          Get-ChildItem $out -Recurse -File | ForEach-Object { $_.FullName.Substring($out.Length + 1) } | Write-Host
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\engine\bin\windows", "$env:RUNNER_TEMP\engine\models" | Out-Null
+          foreach ($file in Get-ChildItem $out -Recurse -File) {
+            $rel = $file.FullName.Substring($out.Length + 1)
+            if ($rel -match '(^|\\)bin\\windows\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\bin\windows\$($Matches[2])" }
+            elseif ($rel -match '(^|\\)models\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\models\$($Matches[2])" }
+          }
+          # v0.20.0 predates the voice detector: its setup has neither
+          # whisper-vad-speech-segments.exe nor the models folder. The model
+          # is in the repository; the tool is built only by release.yml's
+          # whisper.cpp build, so a release this old is staged without it.
+          if (-not (Test-Path "$env:RUNNER_TEMP\engine\models\ggml-silero-v5.1.2.bin")) {
+            Write-Host "The release has no models folder; taking app/src-tauri/resources/models"
+            Copy-Item app/src-tauri/resources/models/* "$env:RUNNER_TEMP\engine\models\"
+          }
+
+      - name: Stage the native exe for tauri bundle
+        shell: pwsh
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle" -AllowMissing whisper-vad-speech-segments.exe
+
+      # The exe the setup and MSI carry (the bridge recognizes the installed
+      # one by this file's hash): the stable flavor's version information
+      # (product name and publisher from tauri.conf.json), the test
+      # version, the icon, the manifest and the C runtime (native/build.rs).
+      # Reads the file, runs nothing.
+      - name: The staged exe carries the stable flavor's version information, icon and manifest
+        shell: pwsh
+        run: ./native/scripts/exe-resources.ps1 -Exe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe" -Flavor stable -Version $env:TEST_VERSION
+
+      # Route A: the CLI's packaging-only command. Unsigned, as the spike:
+      # Authenticode is not part of today's release either, and the updater
+      # signature is its own step (release.yml, "Sign with the updater key").
+      - name: "Route A: tauri bundle (NSIS and MSI)"
+        id: bundle
+        working-directory: ${{ runner.temp }}/native-bundle
+        shell: pwsh
+        run: |
+          node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis,msi --no-sign
+          if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe")
+          $msi = @(Get-ChildItem target/release/bundle/msi -Filter "*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI, found $($setup.Count) and $($msi.Count)" }
+          if ($setup[0].Name -ne "Scribe_$($env:TEST_VERSION)_x64-setup.exe") { throw "The setup is $($setup[0].Name), not the name release.yml and the feed expect" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\candidate" | Out-Null
+          Copy-Item $setup[0].FullName, $msi[0].FullName "$env:RUNNER_TEMP\candidate\"
+          "setup=$env:RUNNER_TEMP\candidate\$($setup[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$env:RUNNER_TEMP\candidate\$($msi[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # The shared hooks file gained three `!ifmacrodef SCRIBE_NATIVE_*`
+      # blocks. Today's Tauri build defines none of those macros, so
+      # `!ifmacrodef` drops them and its installer is as before. Proved on the
+      # installer script `tauri bundle` just generated, with its include of
+      # the native hooks pointed once at main's hooks file and once at this
+      # branch's (what today's Tauri build includes):
+      # 1. compiled by Tauri's own makensis as Tauri runs it, the two setups
+      #    are byte for byte the same (SHA-256), and differ from the native
+      #    setup (so the hooks do reach the output);
+      # 2. preprocessed (makensis /PPO), the two scripts are the same;
+      # 3. the branch's file without those blocks (comments aside) is
+      #    main's, and nothing the Tauri build reads defines such a macro.
+      # /PPO does not run the script's `!addplugindir`, so Tauri's plugins are
+      # copied into this runner's makensis plugin folder first.
+      - name: Today's installer is unchanged by the hooks edit
+        shell: pwsh
+        run: |
+          $failures = [System.Collections.Generic.List[string]]::new()
+          $nsiDir = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64"
+          $nsi = Join-Path $nsiDir "installer.nsi"
+          if (-not (Test-Path $nsi)) { throw "No generated installer.nsi at $nsi" }
+          $nativeHooks = (Resolve-Path native/installer/hooks.nsh).Path
+          $branchHooks = (Resolve-Path app/src-tauri/installer-hooks.nsh).Path
+          $text = [IO.File]::ReadAllText($nsi)
+          $include = "!include `"$nativeHooks`""
+          if (-not $text.Contains($include)) { throw "installer.nsi has no line $include" }
+          git fetch --no-tags --depth 1 origin main
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch main" }
+          $main = git show FETCH_HEAD:app/src-tauri/installer-hooks.nsh
+          if ($LASTEXITCODE -ne 0) { throw "Could not read main's hooks file" }
+          $check = "$env:RUNNER_TEMP\hooks-check"
+          New-Item -ItemType Directory -Force "$check\main" | Out-Null
+          $mainHooks = "$check\main\installer-hooks.nsh"
+          Set-Content $mainHooks $main -Encoding utf8NoBOM
+          $variants = [ordered]@{ main = $mainHooks; branch = $branchHooks }
+
+          $nsis = "$env:LOCALAPPDATA\tauri\NSIS"
+          $makensis = "$nsis\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "No makensis.exe at $makensis" }
+          Copy-Item "$nsis\Plugins\x86-unicode\additional\*.dll" "$nsis\Plugins\x86-unicode\" -Force
+          $bom = [System.Text.UTF8Encoding]::new($true)
+          $hash = @{}
+          $ppo = @{}
+          foreach ($name in $variants.Keys) {
+            $script = Join-Path $nsiDir "installer-$name.nsi"
+            [IO.File]::WriteAllText($script, $text.Replace($include, "!include `"$($variants[$name])`""), $bom)
+            Push-Location $nsiDir
+            try {
+              Remove-Item nsis-output.exe -ErrorAction SilentlyContinue
+              # As the Tauri bundler runs it (tauri-bundler, nsis.rs).
+              $out = & $makensis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 $script 2>&1
+              if ($LASTEXITCODE -ne 0) {
+                $out | Write-Host
+                $failures.Add("makensis could not compile the installer with $name's hooks")
+              } else {
+                Move-Item nsis-output.exe "$check\$name-setup.exe" -Force
+                $hash[$name] = (Get-FileHash "$check\$name-setup.exe" -Algorithm SHA256).Hash
+                Write-Host "Compiled with $name's hooks: SHA-256 $($hash[$name]), $((Get-Item "$check\$name-setup.exe").Length) bytes"
+              }
+              $pp = & $makensis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 /PPO $script 2> "$check\$name-ppo.err"
+              $ppCode = $LASTEXITCODE
+            } finally { Pop-Location }
+            $pp | Set-Content "$check\$name-ppo.nsi" -Encoding utf8NoBOM
+            if ($ppCode -ne 0) {
+              Get-Content "$check\$name-ppo.err" | Write-Host
+              @($pp) | Select-Object -Last 15 | Write-Host
+              $failures.Add("makensis /PPO failed with $name's hooks (exit code $ppCode)")
+              continue
+            }
+            # Comments and blank lines aside; the file names are the only
+            # text that differs by design.
+            $ppo[$name] = @($pp | ForEach-Object { "$_".Trim().Replace($variants[$name], "<hooks>").Replace("installer-$name.nsi", "<script>") } |
+              Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") })
+          }
+          if ($hash.Count -eq 2) {
+            if ($hash.main -ne $hash.branch) {
+              $failures.Add("Compiled with main's hooks and with this branch's, the setups differ ($($hash.main) and $($hash.branch))")
+            } else {
+              Write-Host "makensis with main's and with this branch's hooks: the two setups are byte for byte the same (SHA-256 $($hash.main))."
+            }
+            $native = (Get-FileHash (Get-ChildItem "$env:RUNNER_TEMP\candidate" -Filter "*-setup.exe")[0].FullName -Algorithm SHA256).Hash
+            if ($native -eq $hash.main) { $failures.Add("The native setup equals the one with main's hooks, so the comparison proves nothing") }
+          }
+          if ($ppo.Count -eq 2) {
+            $diff = Compare-Object $ppo.main $ppo.branch -SyncWindow 0
+            if ($diff) {
+              $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+              $failures.Add("makensis /PPO: the preprocessed scripts differ with main's and this branch's hooks")
+            } else {
+              Write-Host "makensis /PPO with main's and with this branch's hooks: the preprocessed scripts are the same ($($ppo.main.Count) code lines)."
+            }
+          }
+
+          $branch = Get-Content $branchHooks
+          function Code-Lines($lines) { @($lines | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_.Trim() -and -not $_.TrimStart().StartsWith(";") }) }
+          $kept = [System.Collections.Generic.List[string]]::new()
+          $blocks = 0
+          $code = Code-Lines $branch
+          for ($i = 0; $i -lt $code.Count; $i++) {
+            if ($code[$i] -match '^\s*!ifmacrodef (SCRIBE_NATIVE_\w+)$') {
+              $name = $Matches[1]
+              if ($i + 2 -ge $code.Count -or $code[$i + 1] -notmatch "^\s*!insertmacro $name$" -or $code[$i + 2] -notmatch '^\s*!endif$') {
+                throw "The $name block is not exactly !ifmacrodef, !insertmacro, !endif"
+              }
+              $blocks++; $i += 2; continue
+            }
+            $kept.Add($code[$i])
+          }
+          if ($blocks -ne 3) { $failures.Add("Expected three SCRIBE_NATIVE_* blocks, found $blocks") }
+          # Once the blocks are on main, later edits to the hooks are their own.
+          $textSame = $true
+          if (-not ($main -match '!ifmacrodef SCRIBE_NATIVE_')) {
+            $diff = Compare-Object (Code-Lines $main) $kept -SyncWindow 0
+            if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 400 | Write-Host; $textSame = $false; $failures.Add("Without its SCRIBE_NATIVE_* blocks, the hooks file is not main's") }
+          }
+          $defined = @(Get-ChildItem app/src-tauri -Recurse -File -Include *.nsh, *.nsi, *.json -Exclude node_modules |
+            Select-String -Pattern '!macro\s+SCRIBE_NATIVE_|"SCRIBE_NATIVE_')
+          if ($defined) { $defined | Out-String | Write-Host; $failures.Add("The Tauri build defines a SCRIBE_NATIVE_* macro") }
+          if ($blocks -eq 3 -and $textSame -and -not $defined) {
+            Write-Host "Without its $blocks SCRIBE_NATIVE_* blocks the hooks file is main's ($($kept.Count) code lines); the Tauri build defines none."
+          }
+          if ($failures.Count) { throw "$($failures.Count) check(s) failed: $($failures -join '; ')" }
+
+      # Runs even when the script comparison above fails, so one run
+      # reports both.
+      - name: Install over the newest release, launch, uninstall
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        shell: pwsh
+        run: >-
+          ./native/installer/bridge.ps1
+          -Setup "${{ steps.bundle.outputs.setup }}"
+          -Msi "${{ steps.bundle.outputs.msi }}"
+          -NativeExe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe"
+          -OldSetup "${{ steps.old.outputs.setup }}"
+          -OldMsi "${{ steps.old.outputs.msi }}"
+          -OldTag "${{ steps.old.outputs.tag }}"
+          -Version $env:TEST_VERSION
+          -ResultsPath "$env:RUNNER_TEMP\native-installer-results.md"
+          -Staged "$env:RUNNER_TEMP\native-bundle"
+
+      - name: Collect logs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $logs = "$env:RUNNER_TEMP\logs"
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          foreach ($dir in "$env:LOCALAPPDATA\com.natkins.scribe\logs") {
+            if (Test-Path $dir) { Copy-Item "$dir\*" $logs -Recurse -ErrorAction SilentlyContinue }
+          }
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-installer-results
+          path: |
+            ${{ runner.temp }}/native-installer-results.md
+            ${{ runner.temp }}/logs/
+            ${{ runner.temp }}/native-bundle/tauri.conf.json
+            ${{ runner.temp }}/native-bundle/target/release/nsis/x64/installer.nsi
+            ${{ runner.temp }}/hooks-check/*-ppo.*
+          if-no-files-found: warn
+          retention-days: 14

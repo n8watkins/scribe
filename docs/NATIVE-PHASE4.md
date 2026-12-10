@@ -1,0 +1,119 @@
+# Phase 4: the switch (plan, not started)
+
+Phase 4 puts the native Slint shell (`native/`) in front of every Windows install in place of the Tauri app.
+It starts only when the owner has said both "gate ok" (Track R) and "desktop ok" (Stage 6), as `docs/NATIVE-PHASE3.md`, "The gates for Phase 4 and Phase 5", says.
+This file is the plan for that switch and the list of what is already prepared.
+It gives order and scope only, with no time or effort estimates, by the owner's rule.
+Nothing in it has changed what today's release produces.
+
+## What is prepared
+
+The owner said "gate ok" on 2026-12-09; "desktop ok" is still to come.
+Nothing below changes what today's release produces.
+
+| Pull request | What it holds | Proved on a runner |
+| --- | --- | --- |
+| #267 (merged) | The native exe gets today's version information, icon, an application manifest and the Visual C++ runtime linked in (`native/build.rs`, `native/windows/scribe.exe.manifest`; the names read from the Tauri configs), checked in the Windows build job (`native/scripts/exe-resources.ps1`). | The build job reads the built Dev exe; the installer job reads the stable exe it installs. |
+| #269 `build/native-installer` | The native hooks (`native/installer/hooks.nsh`), the staging of the exe for `tauri bundle` (`native/installer/stage.ps1`), the `installed-data` switch (`native/src/data_folder.rs`, off by default), the job `.github/workflows/native-installer.yml` with its scenarios (`native/installer/bridge.ps1`), and this plan. | Install over the newest release, NSIS and MSI, and in a folder shared with another tool; see the pull request. |
+
+## The installer
+
+- **Route A** (`spikes/bundle-bridge/RESULTS.md`): `tauri bundle --bundles nsis,msi` on the native exe, staged as `target/release/Scribe.exe` beside a stand-in `Cargo.toml`, with a config derived from the real `app/src-tauri/tauri.conf.json` (`native/installer/stage.ps1`).
+  Everything that names the product is the real config's: `productName`, `mainBinaryName`, `identifier`, `publisher`, the NSIS install mode and Start menu folder, the WiX settings, the icons.
+  WebView2 is not installed (`webviewInstallMode` skip).
+- **The speech engine still ships.**
+  The native shell runs the same engine (`crates/scribe-core`), which finds `bin\windows\whisper-cli.exe`, `whisper-server.exe`, `whisper-vad-speech-segments.exe`, `scribe-parakeet.exe` and their DLLs beside the exe (`paths.rs`, `whisper.rs`, `voice.rs`, `parakeet.rs`), and `models\ggml-silero-v5.1.2.bin`.
+  So the native setup ships the same ten engine files and the models folder, in today's layout; only `bin\windows\README.md`, a repository placeholder, is dropped.
+- **The old engine files go, by name only.**
+  The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`spikes/bundle-bridge/RESULTS.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
+  So `native/installer/hooks.nsh` names every file a Scribe build has shipped under `bin\windows` (the ten engine files, and `README.md`, the only one retired), and never deletes or stops anything by folder:
+  - PREINSTALL stops the app (the template's own check, run early) and every engine exe by its full path in `bin\windows`, and deletes nothing.
+  - POSTINSTALL, once this build's files are written, deletes the retired files (`README.md`).
+  - A real uninstall deletes every listed file, then `bin\windows`, `bin` and the install folder, each only if that leaves it empty (`RMDir` without `/r`).
+  - Each step does nothing when `$INSTDIR` is empty or a drive root.
+  - A name a later build drops moves to the retired list, never out of the file; `native/installer/check-engine-lists.ps1` fails the job when the hooks' list, `stage.ps1`'s and `release.yml`'s (its build and its smoke test) differ.
+  An install that fails or is cancelled leaves the old app's files where they were, as today's update does: nothing is deleted before this build's files are written.
+  The job's shared-folder scenario installs the release with `/D=` into a folder holding another tool's files in `bin\` and `bin\windows\` and its program running from `bin\`; all of them must outlive the native update and the uninstall.
+- **The leftover WebView2 data folder.**
+  Tauri 2 gives WebView2 the app's local data folder, so today's app keeps its WebView data in `%LOCALAPPDATA%\com.natkins.scribe\EBWebView` (the job finds it there after starting the real release).
+  The native setup's POSTINSTALL stops only the WebView2 processes whose `--user-data-dir` names that folder, then removes that one folder, for this build's identifier only; the app's cache and logs beside it stay, and Scribe Dev's folder is never named.
+  The MSI has no hooks, so an MSI copy keeps the folder (see the open decisions).
+- **Shared hooks, one file.**
+  `app/src-tauri/installer-hooks.nsh` ends each of its three hooks with an `!ifmacrodef SCRIBE_NATIVE_*` block; only `native/installer/hooks.nsh` defines those macros, before it includes the shared file.
+  The Tauri build defines none, so `!ifmacrodef` drops the blocks and its installer is as before.
+  The job proves it on the installer script `tauri bundle` generates, with its hooks include pointed once at main's file and once at this one: compiled by Tauri's own `makensis` the two setups are byte for byte the same (SHA-256), and preprocessed (`makensis /PPO`, with Tauri's plugins in the runner's `makensis` plugin folder, since preprocess-only mode does not run the script's `!addplugindir`) the two scripts are the same.
+  It also checks that the file without those three blocks is main's, line for line, and that nothing the Tauri build reads defines such a macro.
+
+## The data folder
+
+Until the switch the shell refuses to run without a data folder of its own (`native/src/data_folder.rs`).
+The draft adds the switch the installer proof needs, off by default: built with `--features installed-data`, the shell given no data folder runs in the installed Scribe's own folders for its flavor (`Paths::resolve`, exactly the Tauri app's); a folder given is still checked as before.
+At the switch it becomes the rule, with one more condition from Traybay's D47: the real folders are the installed exe's alone (`autostart::is_installed_copy`, added by the launch-at-startup lane, #265); any other copy still refuses unless it is given a folder.
+The feature then goes away.
+
+## The release pipeline at the switch
+
+`release.yml` is not edited by any draft.
+At the switch it changes as follows; macOS and Linux keep building the Tauri app exactly as today.
+
+1. **`build-windows`**, after "Build reviewed whisper.cpp source with Vulkan" (unchanged; it already writes the ten engine files into `app/src-tauri/resources/bin/windows`):
+   - Keep the frontend, Rust format, clippy and backend test steps: they cover the engine the native shell links.
+   - Add the native checks: `cargo fetch` and the lock check, `cargo fmt`, `cargo clippy` and `cargo test` for `native/Cargo.toml` (as `native-proofs.yml`'s shell job).
+   - Build the native exe: `cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native`, with `SCRIBE_NATIVE_FLAVOR=stable` and `SCRIBE_NATIVE_VERSION=<version>` (the beta version for a beta).
+   - Replace "Build installers" (`npm run tauri -- build`) with `native/installer/stage.ps1 -Resources app/src-tauri/resources` and `tauri bundle --bundles nsis,msi` from the staged folder (`--bundles nsis` only for a beta, as today).
+   - "Check the build has no test input": run it on `native/target/release/*.exe` as well (the `e2e-audio` feature's `SCRIBE_E2E_AUDIO_WAV`, and the update test markers).
+   - "Check the build has the production updater config": run `check-updater-config.ps1 -Mode release` on the staged `Scribe.exe`; the native exe carries the production key as the engine's `updates::PUBLIC_KEY`, which a test keeps equal to `tauri.conf.json`'s.
+   - Add `native/scripts/exe-resources.ps1 -Flavor stable -Version <version>` on the staged exe.
+   - "Stage and validate release candidate" is unchanged: the setup is still `Scribe_<version>_x64-setup.exe` and the MSI `Scribe_<version>_x64_en-US.msi`.
+   - Keep `app/src-tauri/tauri.conf.json`'s `version` as the single version (release-kit bumps it); `stage.ps1` reads everything else from it.
+2. **`smoke-install`**: the installed native exe has no `--self-test-transcribe` (a Tauri app flag).
+   Either the native shell gains the same flag (a lane in `native/src/args.rs` and `main.rs`), or the smoke test transcribes through the dictation-state interface and the CLI as `native/scripts/dictation.ps1` does.
+   The launch check reads the native shell's log line ("started (native shell") instead of the Tauri one.
+3. **A new required job, the bridge**: `native/installer/bridge.ps1` against the candidate's own setup and MSI (built with the release's flags, not the `installed-data` feature once the rule above replaces it), over the newest published release.
+   The candidate build refuses a commit whose bridge job is not green (`docs/NATIVE-PHASE3.md`, risk 7).
+4. **`linux`, `macos`, `assemble`**: unchanged.
+5. **Signing (`sign-real`, `sign-throwaway`)**: unchanged.
+   `tauri signer sign --app-version <version>` signs any file; the spike proved the plugin's check accepts a native setup signed this way.
+6. **`feed`**: unchanged in shape.
+   `latest.json` keeps one entry, `platforms."windows-x86_64"`, with the native setup's URL and its signature.
+   - Today's Tauri copies (the plugin fallback, `requireSignedVersion` on) take it: they look for `windows-x86_64-nsis`, then `windows-x86_64`, and accept a signature whose trusted comment names the feed's version.
+   - Today's native updater (in the Tauri build since v0.18.0) takes it the same way (`updates.rs`: `windows-x86_64-nsis`, then `windows-x86_64`; the file name must start `Scribe_`; the version in the signature must match).
+   - The native app's own updater, once the start-and-updates lane lands, reads the same feed with the same key and runs the setup with the same `/S /UPDATE /R /ARGS` arguments.
+   - So the bridge release needs no feed change and no second entry; a `windows-x86_64-msi` entry stays out (MSI copies link to the release page, `updates.rs` `ManualReason::Msi`).
+7. **`publish`**: unchanged.
+8. **`beta.yml`**: calls `release.yml` with `flavor: beta`, so it builds the native setup with the same change; nothing else.
+
+Rollback: until Phase 5 the Tauri Windows build stays buildable from the same commit (`npm run tauri -- build` still works), so a withdrawn native release is replaced by a patch built the Tauri way.
+
+## The order
+
+1. The prepared pull requests merge after "gate ok" (given 2026-12-09); merging them releases nothing.
+2. The lanes that end the native shell's "before the switch" list merge: launch at startup (#265), start-up and updates (the native updater installs, safe mode, the start counter), toasts under the real name, hotkeys on by default, the pre-rebrand migration.
+3. The data folder rule above replaces the `installed-data` feature.
+4. `release.yml` changes as above, in one pull request, with a manual run of Release (throwaway key, publishes nothing) attached.
+5. A beta (`0.X.0-rc.1`) built by `beta.yml`, which the owner installs over his own copy through "Get beta versions" (`docs/BETA.md`); he checks Task Manager (no WebView2 process), the memory, dictation, and that his Run value, shortcuts, history and settings are kept.
+6. The stable release, behind his approval of the run in GitHub (`docs/BETA.md`, "The owner's approval").
+
+## Decisions
+
+These stand at their defaults unless the owner says otherwise (2026-12-09).
+
+| Decision | Default | Why |
+| --- | --- | --- |
+| Where the WebView2 folder is deleted | In the setup (built here), for NSIS installs; the native shell does nothing. | The setup runs once, after the old app has stopped; the shell would need a first-start step in `main.rs`, which three other lanes own. Traybay deletes it in the shell at each start until it is gone. |
+| MSI copies and the WebView2 folder | Leave it (about the size of a browser profile) for MSI copies. | The MSI has no hooks, and MSI copies never update through the feed. If wanted, the native shell's first start can remove it later. |
+| `smoke-install` transcription | Add a `--self-test-transcribe` flag to the native shell. | One flag keeps the release's end-to-end check as it is today. |
+| The single-copy guard between a Tauri and a native copy | None needed. | An update runs only after the old copy exited; the native guard is per data folder. The case it leaves: a Tauri MSI copy in Program Files and a native NSIS copy in the user's folder are two installs, and both can run at once on one database and one set of hotkeys (the Tauri guard and the native guard do not see each other). |
+| Pin the MSI UpgradeCode | Pin `bundle.windows.wix.upgradeCode` to `ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54`. | It derives from `productName` alone today; pinning keeps it if the name ever changes. |
+| An MSI copy updated through the feed | Unchanged (it gets a download link). | `spikes/bundle-bridge/RESULTS.md`, "Findings outside the bridge itself". |
+
+## What cannot be proved before the switch
+
+- Signing: the job builds and installs unsigned setups; the updater signature of a native setup was proved by the spike with a throwaway key, and the real key is used only by `release.yml`'s approved job.
+- The real updater flow end to end (a published Tauri copy downloading the native setup from the real feed) needs a release signed with the real key: the beta over the owner's copy is that proof.
+- `/R` relaunch for a non-elevated user (`RunAsUser`), SmartScreen, Authenticode and antivirus: the runner is elevated, and no build is Authenticode-signed today either.
+- Interactive and per-machine runs: every scenario is a silent per-user NSIS run or a quiet MSI run.
+- Install folders beyond the job's: the default folder, Program Files for the MSI, and one shared folder (`C:\SharedApps`, with another tool's files and program under `bin`). Not run: a drive root or an empty `$INSTDIR` (the hooks skip every step there, checked by reading the script only), a folder on another drive, a network folder, or an NSIS folder with spaces in its path.
+- Whether `RMDir /r` follows junctions: the only recursive delete left is the WebView2 folder's (`%LOCALAPPDATA%\com.natkins.scribe\EBWebView`), and no scenario puts a junction in it.
+- The voice detector tool: the newest release (v0.20.0) predates `whisper-vad-speech-segments.exe`, so the tested setup lacks it (`stage.ps1 -AllowMissing`) until a release ships it; its model is in the tested setup.
+- The uninstaller's own exit code: it hands over to its copy in `%TEMP%`, as from Installed apps, so the job checks what it leaves, not its code.

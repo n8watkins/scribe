@@ -45,9 +45,18 @@
   ${EndIf}
 !macroend
 
+; NATIVE BUILD: each hook below ends with a SCRIBE_NATIVE_* macro, which only
+; the native build's hooks file (native/installer/hooks.nsh) defines before it
+; includes this one. The Tauri build defines none, so `!ifmacrodef` drops the
+; lines and its installer compiles exactly as before
+; (.github/workflows/native-installer.yml compiles the installer with this
+; file and with main's and compares the two setups byte for byte).
 !macro NSIS_HOOK_POSTINSTALL
   DeleteRegKey HKCU "Software\${SCRIBE_OLD_MANUFACTURER}\${PRODUCTNAME}"
   DeleteRegKey /ifempty HKCU "Software\${SCRIBE_OLD_MANUFACTURER}"
+  !ifmacrodef SCRIBE_NATIVE_POSTINSTALL
+    !insertmacro SCRIBE_NATIVE_POSTINSTALL
+  !endif
 !macroend
 
 ; The default uninstall keeps the folder key so a reinstall goes to the same
@@ -60,6 +69,9 @@
     DeleteRegKey HKCU "Software\${SCRIBE_OLD_MANUFACTURER}\${PRODUCTNAME}"
     DeleteRegKey /ifempty HKCU "Software\${SCRIBE_OLD_MANUFACTURER}"
   ${EndIf}
+  !ifmacrodef SCRIBE_NATIVE_POSTUNINSTALL
+    !insertmacro SCRIBE_NATIVE_POSTUNINSTALL
+  !endif
 !macroend
 
 ;
@@ -82,4 +94,7 @@
   ${EndIf}
   nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$names = 'whisper-server.exe', 'scribe-parakeet.exe', 'whisper-cli.exe'; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows"`
   Sleep 300
+  !ifmacrodef SCRIBE_NATIVE_PREINSTALL
+    !insertmacro SCRIBE_NATIVE_PREINSTALL
+  !endif
 !macroend
