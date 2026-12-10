@@ -326,8 +326,14 @@ function Look-Scene($h, [string]$scene) {
   Request "update $(if ($scene -eq 'update') { 'available' } else { 'idle' })"
   $size = Look-Size $scene
   Request "size $($size[0]) $($size[1])"
+  $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
   Request "page General"
   [void](Wait-Until "the General page's switches" { (Page-Title $h) -eq "General" -and (Switch-El $h "Launch at startup") } 10)
+  # The switches are drawn before the page's opening settings read has
+  # answered, and `general-fail` refuses whichever call comes next: wait for
+  # that read first, or it takes the refusal and no error line shows (a
+  # 125% look stopped on it, run 48281673516).
+  [void](Wait-Until "the General page's opening settings read" { @(Calls | Where-Object { $_ -eq "settings" }).Count -gt $reads } 10)
   if ($scene -eq "update") {
     [void](Wait-Until "the card's Install v0.20.0 button" { Btn $h "Install v0.20.0" } 10)
   }

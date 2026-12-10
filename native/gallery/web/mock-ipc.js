@@ -45,6 +45,7 @@
     recordingMode: "both",
     minRecordingMs: 300,
     maxRecordingMs: 600000,
+    recordingCeilingMs: 1800000,
     silenceTrimEnabled: true,
     silenceAutoStopEnabled: true,
     silenceAutoStopMs: 60000,
@@ -52,7 +53,8 @@
     segmentPauseEnabled: true,
     segmentPauseMs: 3000,
     segmentMaxMs: 25000,
-    selectedMicId: null,
+    // The Microphone page's scenes: a saved device, which may be gone.
+    selectedMicId: S.selectedMicId ?? null,
     selectedModelId: "small.en-q5_1",
     language: "en",
     translateToEnglish: false,
@@ -106,6 +108,7 @@
     dataDir: null,
     windowWidth: null,
     windowHeight: null,
+    ...(S.homeSettings || {}),
   };
 
   const texts = [
@@ -236,7 +239,10 @@
       return Object.assign(settings, a.patch);
     },
     stop_dictation: () => null,
-    get_last_transcript: () => transcripts.find((t) => !t.isNote) || null,
+    // Home's pictures fix its date (`homeLastAt`) to the native fixture's.
+    get_last_transcript: () => ((t) => (t && S.homeLastAt ? { ...t, createdAt: S.homeLastAt } : t))(transcripts.find((t) => !t.isNote) || null),
+    // Home's scenes: the replacements file and settings the scene changes.
+    ...(S.homeReplacements ? { get_replacements: () => S.homeReplacements } : {}),
     list_recent_transcripts: (a) => transcripts.slice(0, (a && a.limit) || 8),
     search_transcripts: (a) => {
       if (fixtureHistory) {
@@ -271,7 +277,13 @@
     get_basic_stats: () => stats,
     refresh_basic_stats: () => stats,
     list_models: () => models,
-    list_microphones: () => mics,
+    // `micsFail`: the devices cannot be listed (the native fixture's
+    // `failing` scene); `holdRecord`: a test clip that keeps recording.
+    list_microphones: () => {
+      if (S.micsFail) throw { code: "microphone_unavailable_list", message: S.micsFail };
+      return mics;
+    },
+    ...(S.holdRecord ? { record_test_clip: () => new Promise(() => {}) } : {}),
     get_data_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe",
     get_logs_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\logs",
     get_failed_recordings_dir: () => "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\failed-recordings",
@@ -299,13 +311,25 @@
     dismiss_whats_new: () => null,
     collect_diagnostics: () => "Scribe diagnostics\nApp: Scribe 0.8.0 (com.natkins.scribe)\n",
     "plugin:app|version": () => "0.8.0",
-    "plugin:app|name": () => "Scribe",
+    "plugin:app|name": () => S.appName || "Scribe",
+    // The Developer page's "Outer window": the window's device pixels.
+    "plugin:window|outer_size": () => ({ width: Math.round(window.innerWidth * window.devicePixelRatio), height: Math.round(window.innerHeight * window.devicePixelRatio) }),
+    load_production_hotkey_defaults: () => ({ bindings, noteChordActive: true, holdReleaseVerificationRequired: false }),
     "plugin:app|tauri_version": () => "2.9.0",
     "plugin:updater|check": () =>
       S.update
         ? { rid: 1, currentVersion: "0.8.0", version: "0.9.0", date: iso(600), body: "Security fixes and faster model loading.", rawJson: {} }
         : null,
     "plugin:notification|is_permission_granted": () => true,
+    // Transcribe a file (transcribe-scenes.mjs): `transcribe` is "done" (the
+    // text and time given), "busy" (never answers) or "error" (the error
+    // given, thrown as the backend rejects).
+    transcribe_file: () => {
+      if (S.transcribe === "busy") return new Promise(() => {});
+      if (S.transcribe === "error") throw S.transcribeError;
+      return { text: S.transcribeText || "", durationMs: null, latencyMs: S.transcribeLatencyMs || 0 };
+    },
+    save_text_file: (a) => `${String(a.path || "").trim()}.txt`,
   };
 
   const listeners = new Map();

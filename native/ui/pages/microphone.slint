@@ -1,0 +1,485 @@
+// The Microphone page (Stage 4 of docs/NATIVE-PHASE3.md): today's
+// `MicrophoneView` (app/src/views/Audio.tsx), a two-column grid
+// (`.split-grid`: `minmax(0, 1.08fr) minmax(270px, 0.92fr)`, 8 px apart,
+// each card as tall as its own content) of the "Input" card (the device a
+// recording uses, the waveform and level, the microphone choice, Record
+// test and Play test) and the "Recording" card (three switches and the
+// "Advanced timing" disclosure), built from the kit.
+//
+// The page draws what `MicrophoneData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/microphone/show.rs`, `window.rs`) fills it.
+//
+// A window 880 px wide or less puts the cards one under the other
+// (`@media (max-width: 880px)`). When
+// they do not fit, the page scrolls with today's bar in the frame's 10 px
+// gutter.
+import {
+    Theme, IconName, Card, SettingRow, Toggle, InlineNotice, NoticeKind, Button, ButtonKind,
+    ScrollArea, Badge, BadgeKind, Meter, DropDown, TextField, Label, WrapLabel, SectionHeading,
+    Disclosure,
+} from "../kit/kit.slint";
+
+// The "Recording" card's switches, in today's order.
+export enum MicSwitch { silence-trim, auto-stop, live, split-on-pause }
+
+export global MicrophoneData {
+    // Every word the page shows that changes comes from Rust
+    // (`src/pages/microphone/model.rs`); the fixed names and descriptions
+    // are below, once.
+    // The badge beside "Input" (Ready, Scanning, Needs attention) and its
+    // look: 0 ready, 1 pending, 2 error.
+    in property <string> badge;
+    in property <int> badge-tone;
+    out property <BadgeKind> badge-kind: root.badge-tone == 0 ? BadgeKind.ready : root.badge-tone == 1 ? BadgeKind.pending : BadgeKind.error;
+    // The device a recording uses, and the note when the saved one is not
+    // connected.
+    in property <string> name;
+    in property <string> fallback;
+    // The devices could not be listed, a test failed, or the engine said a
+    // recording failed (with Refresh).
+    in property <string> list-error;
+    // The waveform's 15 bars (their `scaleY`) and the meter (0 to 1).
+    in property <[float]> bars: [0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14];
+    in property <float> level: 0.04;
+    // The microphone drop-down, and the device id of each row as drawn ("" for
+    // the default device): a click saves the row it landed on, as today's
+    // `select` whose values are the ids, even when the list was read again
+    // in between.
+    in property <[string]> options;
+    in property <[string]> option-ids;
+    in-out property <int> current;
+    in property <string> record-label;
+    in property <bool> record-enabled;
+    in property <string> play-label;
+    in property <bool> play-enabled;
+    // Why the clip did not play.
+    in property <string> clip-error;
+    // The switches. A switch sets its own value when clicked (at once, as
+    // today's); a refused save sets it back from Rust.
+    in-out property <bool> silence-trim;
+    in-out property <bool> auto-stop;
+    in-out property <bool> live;
+    in-out property <bool> split-on-pause;
+    // What turns "Split on pause" off, if anything.
+    in property <string> split-blocked;
+    // The six millisecond fields, in today's order (Auto-stop pause, Pause
+    // before splitting, Longest phrase, Shortest recording, Silence stops
+    // any recording after, Hard stop): what each holds, its "≈ 1 min", the
+    // note on what turns it off, and whether it takes input.
+    in property <[string]> drafts: ["", "", "", "", "", ""];
+    in property <[string]> readable: ["", "", "", "", "", ""];
+    in property <[string]> blocked: ["", "", "", "", "", ""];
+    in property <[bool]> field-enabled: [true, true, true, true, true, true];
+    // A save is running: every setting waits (`savingSettings`).
+    in property <bool> saving;
+    // The last refused save (today's `saveError`), with Refresh.
+    in property <string> error;
+    // "Advanced timing" is open.
+    in-out property <bool> advanced;
+    callback flipped(MicSwitch, bool);
+    callback chosen(string);
+    callback record();
+    callback play();
+    // Refresh on the page's error line (the settings) and on the Input
+    // card's (the devices).
+    callback retry();
+    callback rescan();
+    // A field's text as typed (field, text): the text to show (digits
+    // only).
+    callback edited(int, string) -> string;
+    // A field lost the focus or took Enter.
+    callback committed(int);
+}
+
+// One `.settings-row` with its switch at the right.
+component SwitchSetting inherits SettingRow {
+    in property <MicSwitch> switch;
+    in property <bool> blocked-off;
+    in-out property <bool> on;
+    wrap-label: true;
+    Toggle {
+        label: root.label;
+        checked <=> root.on;
+        enabled: !MicrophoneData.saving && !root.blocked-off;
+        toggled(checked) => {
+            MicrophoneData.flipped(root.switch, checked);
+        }
+    }
+}
+
+// `MsInput`: a 132 px field, digits only, saved when it loses the focus or
+// takes Enter, with "≈ 1 min" under it at the right.
+component MsField {
+    in property <int> index;
+    in property <string> label;
+    property <string> draft: MicrophoneData.drafts[root.index];
+    changed draft => {
+        field.text = root.draft;
+    }
+    preferred-width: 132px;
+    VerticalLayout {
+        spacing: 4px;
+        alignment: center;
+        field := TextField {
+            width: 132px;
+            text: root.draft;
+            label: root.label;
+            enabled: MicrophoneData.field-enabled[root.index];
+            edited(text) => {
+                self.text = MicrophoneData.edited(root.index, text);
+            }
+            accepted => {
+                MicrophoneData.committed(root.index);
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    MicrophoneData.committed(root.index);
+                }
+            }
+        }
+        Label {
+            text: "≈ " + MicrophoneData.readable[root.index];
+            horizontal-alignment: right;
+            color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
+// A `.settings-row` whose description ends with "More": the link, then
+// the words behind it in place of the link once clicked.
+component MoreSetting inherits SettingRow {
+    in property <string> words;
+    in property <string> more-words;
+    in property <[string]> split;
+    property <bool> opened;
+    description: root.opened ? root.words + " " + root.more-words : root.words;
+    description-words: root.opened ? [] : root.split;
+    more: root.opened ? "" : "More";
+    more-label: "More about " + root.label;
+    wrap-label: true;
+    more-clicked => {
+        root.opened = true;
+    }
+}
+
+// The badge beside "Input".
+component InputBadge inherits Badge {
+    text: MicrophoneData.badge;
+    kind: MicrophoneData.badge-kind;
+}
+
+component InputCard inherits Card {
+    accessible-label: "Input";
+    // `.section-heading.compact`: "Input" at the left and the badge at
+    // the right, 18 px tall (the badge's), 8 px above the rows (6 in
+    // Compact; the card's own gap is 6 or 4). The same in one column:
+    // measured, today's narrow window keeps the badge at the right.
+    VerticalLayout {
+        padding-bottom: 2px;
+        HorizontalLayout {
+            height: 18px;
+            SectionHeading {
+                y: (parent.height - self.height) / 2;
+                title: "Input";
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            InputBadge { }
+        }
+    }
+    // `.audio-input-name`: one line, cut with "…"; its whole name is what a
+    // screen reader reads (today's `title`).
+    Label {
+        text: MicrophoneData.name;
+        color: Theme.p.text-muted;
+        accessible-role: text;
+        accessible-label: MicrophoneData.name;
+    }
+    // `role="status"`.
+    if MicrophoneData.fallback != "": WrapLabel {
+        text: MicrophoneData.fallback;
+        color: Theme.p.warning;
+        accessible-role: text;
+        accessible-label: MicrophoneData.fallback;
+    }
+    // `InlineError`, with its 8 px under it.
+    if MicrophoneData.list-error != "": VerticalLayout {
+        padding-bottom: 8px;
+        InlineNotice {
+            kind: NoticeKind.error;
+            text: MicrophoneData.list-error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    MicrophoneData.rescan();
+                }
+            }
+        }
+    }
+    // `.recording-visual`: 15 bars, 7 px wide and 3 px apart, centered,
+    // each 20 px tall scaled from its middle, cyan fading to purple; 6 px
+    // above it.
+    Rectangle {
+        height: 28px;
+        property <length> span: 15 * 7px + 14 * 3px;
+        for scale[i] in MicrophoneData.bars: Rectangle {
+            property <length> tall: 20px * scale;
+            x: (parent.width - parent.span) / 2 + i * 10px;
+            y: 6px + 1px + (20px - self.tall) / 2;
+            width: 7px;
+            height: self.tall;
+            border-radius: min(3.5px, self.tall / 2);
+            background: @linear-gradient(180deg, #67e8f9 0%, #8b5cf6 100%);
+            opacity: 0.92;
+        }
+    }
+    // `.meter`, 2 px under the waveform.
+    VerticalLayout {
+        padding-top: 2px;
+        Meter {
+            level: MicrophoneData.level;
+        }
+    }
+    // `.control-grid label`: "Microphone" over the drop-down, which takes
+    // its 11 px at 760.
+    VerticalLayout {
+        spacing: 4px;
+        Label {
+            text: "Microphone";
+            font-size: 11px;
+            font-weight: 760;
+            color: Theme.p.text-muted;
+        }
+        DropDown {
+            label: "Microphone";
+            options: MicrophoneData.options;
+            current <=> MicrophoneData.current;
+            font-size: 11px;
+            font-weight: 760;
+            enabled: !MicrophoneData.saving;
+            selected(index) => {
+                MicrophoneData.chosen(MicrophoneData.option-ids[index]);
+            }
+        }
+    }
+    // `.button-row`: 7 px apart.
+    HorizontalLayout {
+        alignment: start;
+        spacing: 7px;
+        Button {
+            text: MicrophoneData.record-label;
+            icon: IconName.mic;
+            icon-size: 16px;
+            kind: ButtonKind.primary;
+            enabled: MicrophoneData.record-enabled;
+            clicked => {
+                MicrophoneData.record();
+            }
+        }
+        Button {
+            text: MicrophoneData.play-label;
+            icon: IconName.play;
+            icon-size: 15px;
+            kind: ButtonKind.secondary;
+            enabled: MicrophoneData.play-enabled;
+            clicked => {
+                MicrophoneData.play();
+            }
+        }
+    }
+    // `.field-error`, 7 px under the buttons.
+    if MicrophoneData.clip-error != "": VerticalLayout {
+        padding-top: 7px;
+        WrapLabel {
+            text: MicrophoneData.clip-error;
+            font-size: 11.5px;
+            color: Theme.p.danger;
+            accessible-role: text;
+            accessible-label: MicrophoneData.clip-error;
+        }
+    }
+}
+
+component RecordingCard inherits Card {
+    title: "Recording";
+    SwitchSetting {
+        compact: root.compact;
+        switch: MicSwitch.silence-trim;
+        label: "Silence trim";
+        description: "Remove quiet space around speech.";
+        on <=> MicrophoneData.silence-trim;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: MicSwitch.auto-stop;
+        label: "Auto-stop on silence";
+        description: "End a hands-free recording after a long pause.";
+        on <=> MicrophoneData.auto-stop;
+    }
+    SwitchSetting {
+        compact: root.compact;
+        switch: MicSwitch.live;
+        label: "Live transcription";
+        description: "Transcribe while you talk, so text is ready when you stop.";
+        on <=> MicrophoneData.live;
+    }
+    Disclosure {
+        summary: "Advanced timing";
+        open <=> MicrophoneData.advanced;
+        // Built only while open: the rows' own least heights would
+        // otherwise keep the closed disclosure as tall as the open one.
+        if MicrophoneData.advanced: VerticalLayout {
+            spacing: root.compact ? 4px : 6px;
+            SettingRow {
+                compact: root.compact;
+                wrap-label: true;
+                label: "Auto-stop pause (ms)";
+                description: "How long a pause ends the recording.";
+                blocked: MicrophoneData.blocked[0];
+                MsField {
+                    index: 0;
+                    label: "Auto-stop pause length in milliseconds";
+                }
+            }
+            MoreSetting {
+                compact: root.compact;
+                label: "Split on pause";
+                words: "Start a new phrase when you pause.";
+                split: ["Start", "a", "new", "phrase", "when", "you", "pause."];
+                more-words: "Off: phrases split only at the longest phrase length, so fewer sentence breaks but bigger chunks.";
+                blocked: MicrophoneData.split-blocked;
+                Toggle {
+                    label: "Split on pause";
+                    checked <=> MicrophoneData.split-on-pause;
+                    enabled: !MicrophoneData.saving && MicrophoneData.split-blocked == "";
+                    toggled(checked) => {
+                        MicrophoneData.flipped(MicSwitch.split-on-pause, checked);
+                    }
+                }
+            }
+            MoreSetting {
+                compact: root.compact;
+                label: "Pause before splitting (ms)";
+                words: "How long a pause starts a new phrase.";
+                split: ["How", "long", "a", "pause", "starts", "a", "new", "phrase."];
+                more-words: "Higher means fewer stray periods mid-sentence, with a little more delay (200 to 10000 ms).";
+                blocked: MicrophoneData.blocked[1];
+                MsField {
+                    index: 1;
+                    label: "Pause length before splitting a phrase, in milliseconds";
+                }
+            }
+            MoreSetting {
+                compact: root.compact;
+                label: "Longest phrase (ms)";
+                words: "Split a phrase after this long, pause or not.";
+                split: ["Split", "a", "phrase", "after", "this", "long,", "pause", "or", "not."];
+                more-words: "The speech model handles about 30 seconds at once (10000 to 25000 ms).";
+                blocked: MicrophoneData.blocked[2];
+                MsField {
+                    index: 2;
+                    label: "Maximum phrase length before forced split, in milliseconds";
+                }
+            }
+            SettingRow {
+                compact: root.compact;
+                wrap-label: true;
+                label: "Shortest recording (ms)";
+                description: "Recordings shorter than this are ignored.";
+                blocked: MicrophoneData.blocked[3];
+                MsField {
+                    index: 3;
+                    label: "Minimum duration in milliseconds";
+                }
+            }
+            MoreSetting {
+                compact: root.compact;
+                label: "Silence stops any recording after (ms)";
+                words: "After this long, a pause ends hold-to-talk recordings too.";
+                split: ["After", "this", "long,", "a", "pause", "ends", "hold-to-talk", "recordings", "too."];
+                more-words: "Nobody is cut off while talking. 600000 ms is 10 minutes.";
+                blocked: MicrophoneData.blocked[4];
+                MsField {
+                    index: 4;
+                    label: "Length after which silence stops any recording, in milliseconds";
+                }
+            }
+            MoreSetting {
+                compact: root.compact;
+                label: "Hard stop (ms)";
+                words: "Stops a stuck or forgotten recording; the text is kept.";
+                split: ["Stops", "a", "stuck", "or", "forgotten", "recording;", "the", "text", "is", "kept."];
+                more-words: "It stops even mid-sentence. 1800000 ms is 30 minutes (60000 to 3600000).";
+                blocked: MicrophoneData.blocked[5];
+                MsField {
+                    index: 5;
+                    label: "Hard stop length in milliseconds";
+                }
+            }
+        }
+    }
+}
+
+export component MicrophonePage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    // `.split-grid`'s gap, the same in Compact.
+    property <length> gap: 8px;
+    // Today's InlineError above the page, with its 8 px under it.
+    property <length> top: MicrophoneData.error != "" ? notice.preferred-height + 8px : 0px;
+    // `minmax(0, 1.08fr) minmax(270px, 0.92fr)`.
+    property <length> right-width: root.narrow ? root.width : max(270px, (root.width - root.gap) * 0.92 / 2);
+    property <length> left-width: root.narrow ? root.width : root.width - root.gap - root.right-width;
+    property <length> content: root.top + (root.narrow ? input.preferred-height + root.gap + recording.preferred-height : max(input.preferred-height, recording.preferred-height));
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding (16 px left and right, the bar in the right
+    // padding's 10 px gutter, to the window's bottom and up to the top
+    // bar), so the cards' shadows are cut where today's are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: MicrophoneData.error != "";
+            kind: NoticeKind.error;
+            text: MicrophoneData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    MicrophoneData.retry();
+                }
+            }
+        }
+        input := InputCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.left-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        recording := RecordingCard {
+            x: root.left + (root.narrow ? 0px : root.left-width + root.gap);
+            y: root.above + root.top + (root.narrow ? input.preferred-height + root.gap : 0px);
+            width: root.right-width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+    }
+}

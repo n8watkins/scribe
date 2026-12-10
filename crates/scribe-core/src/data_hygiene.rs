@@ -24,7 +24,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::{backend::BackendState, core::Core, error::CommandError, host::Host};
+use crate::{
+    backend::BackendState, core::Core, error::CommandError, host::Host, rebrand::LogPaths,
+};
 
 /// Temp recordings and segment WAVs older than this are leftovers from a
 /// crash or an interrupted session.
@@ -113,19 +115,73 @@ pub fn any_inside(stored: &[String], dir: &Path) -> bool {
         .any(|path| relative_to(Path::new(path), dir).is_some())
 }
 
+/// What the rebrand repair reports in the log.
+enum RepairLine<'a> {
+    Repointed(usize),
+    Kept,
+    Removed,
+    NotRemoved(&'a std::io::Error),
+}
+
+/// A line of the rebrand repair's, naming the folders as `log_paths` says:
+/// with [`LogPaths::Full`] the lines the Tauri shell has always written.
+fn repair_line(
+    line: RepairLine<'_>,
+    log_paths: LogPaths,
+    old_dir: &Path,
+    new_dir: &Path,
+) -> String {
+    let full = log_paths == LogPaths::Full;
+    match line {
+        RepairLine::Repointed(changed) if full => format!(
+            "Repointed {} references from {} to the copies in {}",
+            changed,
+            old_dir.display(),
+            new_dir.display()
+        ),
+        RepairLine::Repointed(changed) => format!(
+            "Repointed {changed} references from the old data folder to the copies in the data folder"
+        ),
+        RepairLine::Kept if full => format!(
+            "Keeping the old data folder {}: Scribe still uses files in it",
+            old_dir.display()
+        ),
+        RepairLine::Kept => {
+            "Keeping the old data folder: Scribe still uses files in it".to_string()
+        }
+        RepairLine::Removed if full => format!(
+            "Removed the old data folder {}; its contents were copied to {}",
+            old_dir.display(),
+            new_dir.display()
+        ),
+        RepairLine::Removed => {
+            "Removed the old data folder; its contents were copied to the data folder".to_string()
+        }
+        RepairLine::NotRemoved(error) if full => format!(
+            "Could not remove the old data folder {}: {}",
+            old_dir.display(),
+            error
+        ),
+        RepairLine::NotRemoved(error) => format!("Could not remove the old data folder: {error}"),
+    }
+}
+
 /// Repoints the database's references from the pre-rename folder to the
 /// copies in the current data folder, then deletes the old folder when the
 /// copy step had finished (`migration_complete`) and nothing refers to it any
-/// more. Safe to run on every launch.
+/// more. Safe to run on every launch. `log_paths` says how the log lines
+/// name the two folders.
 pub fn repair_rebrand_paths(
     state: &BackendState,
     old_dir: &Path,
     new_dir: &Path,
     migration_complete: bool,
+    log_paths: LogPaths,
 ) -> Result<(), CommandError> {
     if !old_dir.is_dir() {
         return Ok(());
     }
+    let line = |line| repair_line(line, log_paths, old_dir, new_dir);
     // Compare files without holding the database lock: model files are large.
     let stored = state.db()?.stored_file_paths()?;
     let repoints = plan_rebrand_repoints(&stored, old_dir, new_dir);
@@ -135,36 +191,20 @@ pub fn repair_rebrand_paths(
             .iter()
             .map(|(old, new)| db.replace_stored_path(old, new))
             .sum::<Result<usize, _>>()?;
-        log::info!(
-            "Repointed {} references from {} to the copies in {}",
-            changed,
-            old_dir.display(),
-            new_dir.display()
-        );
+        log::info!("{}", line(RepairLine::Repointed(changed)));
     }
 
     let stored = state.db()?.stored_file_paths()?;
     if any_inside(&stored, old_dir) {
-        log::warn!(
-            "Keeping the old data folder {}: Scribe still uses files in it",
-            old_dir.display()
-        );
+        log::warn!("{}", line(RepairLine::Kept));
         return Ok(());
     }
     if !migration_complete {
         return Ok(());
     }
     match fs::remove_dir_all(old_dir) {
-        Ok(()) => log::info!(
-            "Removed the old data folder {}; its contents were copied to {}",
-            old_dir.display(),
-            new_dir.display()
-        ),
-        Err(error) => log::warn!(
-            "Could not remove the old data folder {}: {}",
-            old_dir.display(),
-            error
-        ),
+        Ok(()) => log::info!("{}", line(RepairLine::Removed)),
+        Err(error) => log::warn!("{}", line(RepairLine::NotRemoved(&error))),
     }
     Ok(())
 }
@@ -229,12 +269,27 @@ pub fn run_startup_maintenance(
     pre_rebrand_dir: Option<PathBuf>,
     migration_complete: bool,
 ) {
+    run_startup_maintenance_logged(state, pre_rebrand_dir, migration_complete, LogPaths::Full);
+}
+
+/// [`run_startup_maintenance`], with the rebrand repair's log lines naming
+/// the folders as `log_paths` says.
+pub fn run_startup_maintenance_logged(
+    state: &BackendState,
+    pre_rebrand_dir: Option<PathBuf>,
+    migration_complete: bool,
+    log_paths: LogPaths,
+) {
     let dirs = state.dirs().clone();
 
     if let Some(old_dir) = pre_rebrand_dir {
-        if let Err(error) =
-            repair_rebrand_paths(state, &old_dir, &dirs.data_dir, migration_complete)
-        {
+        if let Err(error) = repair_rebrand_paths(
+            state,
+            &old_dir,
+            &dirs.data_dir,
+            migration_complete,
+            log_paths,
+        ) {
             log::warn!("Could not repair pre-rename paths: {}", error.message);
         }
     }
@@ -278,9 +333,18 @@ pub fn run_startup_maintenance(
     }
 }
 
-// "Clear history", "Clear notes" and saving a combined transcript, shared by
-// both shells. Each lets go of the database before it touches the kept
-// "Nothing heard" recording (the lock order rule at `nothing_heard::LOCK`).
+// "Clear history", "Clear notes", clearing the Last Transcript Buffer and
+// saving a combined transcript, shared by both shells. Each lets go of the
+// database before it touches the kept "Nothing heard" recording (the lock
+// order rule at `nothing_heard::LOCK`).
+
+/// Clears the Last Transcript Buffer: a dictation that could not be saved
+/// and the saved one (`clear_last_transcript`, the native Home page's Clear).
+/// History keeps its rows.
+pub fn clear_last_transcript(state: &BackendState) -> Result<(), CommandError> {
+    state.set_unsaved_last_transcript(None);
+    state.db()?.clear_last_transcript()
+}
 
 /// "Clear history": the History rows and everything that still holds a copy
 /// of them: the Last Transcript Buffer, failed recordings, the last "Nothing
@@ -650,7 +714,7 @@ mod tests {
         insert_with_audio(&db, "a dictation", &old_clip.to_string_lossy());
         let state = state_with(db, root.path());
 
-        repair_rebrand_paths(&state, &old, &new, true).unwrap();
+        repair_rebrand_paths(&state, &old, &new, true, LogPaths::Full).unwrap();
 
         let stored = state.db().unwrap().stored_file_paths().unwrap();
         assert!(!any_inside(&stored, &old));
@@ -665,7 +729,7 @@ mod tests {
         assert!(!old.exists(), "old folder is removed once unreferenced");
 
         // A second run is a no-op.
-        repair_rebrand_paths(&state, &old, &new, true).unwrap();
+        repair_rebrand_paths(&state, &old, &new, true, LogPaths::ByKind).unwrap();
     }
 
     #[test]
@@ -679,9 +743,44 @@ mod tests {
         insert_with_audio(&db, "a dictation", &old_clip.to_string_lossy());
         let state = state_with(db, root.path());
 
-        repair_rebrand_paths(&state, &old, &new, true).unwrap();
+        repair_rebrand_paths(&state, &old, &new, true, LogPaths::ByKind).unwrap();
 
         assert!(old_clip.exists());
+    }
+
+    #[test]
+    fn repair_lines_name_folders_by_kind_or_keep_the_full_paths() {
+        let old = Path::new("/home/someone/appdata/com.natkins.localdictate");
+        let new = Path::new("/home/someone/appdata/com.natkins.scribe");
+        let error = std::io::Error::other("denied");
+        let lines = |log_paths| {
+            [
+                repair_line(RepairLine::Repointed(2), log_paths, old, new),
+                repair_line(RepairLine::Kept, log_paths, old, new),
+                repair_line(RepairLine::Removed, log_paths, old, new),
+                repair_line(RepairLine::NotRemoved(&error), log_paths, old, new),
+            ]
+        };
+        assert_eq!(
+            lines(LogPaths::ByKind),
+            [
+                "Repointed 2 references from the old data folder to the copies in the data folder",
+                "Keeping the old data folder: Scribe still uses files in it",
+                "Removed the old data folder; its contents were copied to the data folder",
+                "Could not remove the old data folder: denied",
+            ]
+        );
+        // The Tauri shell's lines are unchanged.
+        let (o, n) = (old.display(), new.display());
+        assert_eq!(
+            lines(LogPaths::Full),
+            [
+                format!("Repointed 2 references from {o} to the copies in {n}"),
+                format!("Keeping the old data folder {o}: Scribe still uses files in it"),
+                format!("Removed the old data folder {o}; its contents were copied to {n}"),
+                format!("Could not remove the old data folder {o}: denied"),
+            ]
+        );
     }
 
     #[test]
@@ -691,7 +790,14 @@ mod tests {
         write(&old.join("localdictate.sqlite3"), b"old db");
         let state = state_with(Database::in_memory().unwrap(), root.path());
 
-        repair_rebrand_paths(&state, &old, &root.path().join("data"), false).unwrap();
+        repair_rebrand_paths(
+            &state,
+            &old,
+            &root.path().join("data"),
+            false,
+            LogPaths::Full,
+        )
+        .unwrap();
 
         assert!(old.exists());
     }
@@ -736,6 +842,25 @@ mod tests {
             remove_files_older_than(&root.path().join("missing"), SystemTime::now()),
             SweepReport::default()
         );
+    }
+
+    #[test]
+    fn clearing_the_last_transcript_forgets_unsaved_and_saved_and_keeps_history() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let saved = Transcript::new_last_buffer("saved", None, None, None).unwrap();
+        db.save_last_transcript_with_history(&saved, true).unwrap();
+        let state = state_with(db, root.path());
+        state.set_unsaved_last_transcript(Some(
+            Transcript::new_last_buffer("unsaved", None, None, None).unwrap(),
+        ));
+
+        clear_last_transcript(&state).unwrap();
+
+        assert!(state.last_transcript().unwrap().is_none());
+        let db = state.db().unwrap();
+        assert!(db.get_last_transcript().unwrap().is_none());
+        assert!(db.get_transcript_by_id(&saved.id).unwrap().is_some());
     }
 
     #[test]

@@ -212,6 +212,14 @@ pub const SPECIMENS: &[Specimen] = &[
         states: &["rest"],
     },
     Specimen {
+        control: "setting-block",
+        states: &["rest", "blocked"],
+    },
+    Specimen {
+        control: "section-heading",
+        states: &["rest"],
+    },
+    Specimen {
         control: "sidebar-item",
         states: &["rest", "hover", "active", "focused"],
     },
@@ -269,6 +277,10 @@ pub const SPECIMENS: &[Specimen] = &[
     },
     Specimen {
         control: "kbd",
+        states: &["rest"],
+    },
+    Specimen {
+        control: "kbd-failed",
         states: &["rest"],
     },
     Specimen {
