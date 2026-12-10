@@ -402,12 +402,21 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
 Nsis-Scenario "app closed" $false "/S /UPDATE" $true
 Nsis-Scenario "app and WebView2 running" $true "/S /UPDATE /R /ARGS" $false
 
-# TEMPORARY, reverted before review: the relaunch block 25 more times, then stop.
-for ($loop = 1; $loop -le 25; $loop++) { Nsis-Scenario "app and WebView2 running, loop $loop" $true "/S /UPDATE /R /ARGS" $false }
+# TEMPORARY, reverted before review: the relaunch block 20 more times, then stop.
+$loopStart = Get-Date
+for ($loop = 1; $loop -le 20; $loop++) {
+  $t0 = Get-Date
+  Nsis-Scenario "app and WebView2 running, loop $loop" $true "/S /UPDATE /R /ARGS" $false
+  $runs = $loop
+  $os = Get-CimInstance Win32_OperatingSystem
+  $fails = @($script:failures | Where-Object { "$_" -like "*] its log in*says it runs in*" }).Count
+  Write-Host "LOOP PROGRESS: $loop done in $([int]((Get-Date) - $t0).TotalSeconds) s; log check failures so far $fails; free memory $([int]($os.FreePhysicalMemory / 1024)) MB; processes $(@(Get-Process).Count), WebView2 $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count), Scribe $(@(Get-Process Scribe -ErrorAction SilentlyContinue).Count)"
+  if (((Get-Date) - $loopStart).TotalMinutes -gt 40) { Write-Host "LOOP STOPPED after $loop runs: over 40 minutes"; break }
+}
 Clean-All
 Write-Results $ResultsPath "Loop of the relaunch block"
 $logFails = @($script:failures | Where-Object { "$_" -like "*] its log in*says it runs in*" }).Count
-Write-Host "LOOP RESULT: 'its log ... says it runs in' failed in $logFails of 26 runs of the relaunch block; failed checks of any kind: $($script:failures.Count) ($(@($script:failures | Select-Object -Unique) -join '; '))"
+Write-Host "LOOP RESULT: 'its log ... says it runs in' failed in $logFails of $($runs + 1) runs of the relaunch block; failed checks of any kind: $($script:failures.Count) ($(@($script:failures | Select-Object -Unique) -join '; '))"
 exit 0
 
 # ---- a folder shared with another tool --------------------------------------
