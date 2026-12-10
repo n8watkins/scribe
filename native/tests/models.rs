@@ -300,6 +300,15 @@ fn the_models_page_works_on_the_fixture_engine() {
     main.navigate(Page::Home);
     pump(&main);
     assert!(main.models().is_none());
+    // The closed page keeps none of what it showed (its rows and lists).
+    {
+        use slint::Model;
+        let data = ui.global::<scribe_native::ui::ModelsData>();
+        assert_eq!(data.get_rows().row_count(), 0, "the rows are let go");
+        assert_eq!(data.get_language_options().row_count(), 0);
+        assert_eq!(data.get_gpu_devices().row_count(), 0);
+        assert!(!data.get_catalog_open());
+    }
     engine.release("download tiny.en");
     pump_until(&main, "the end", || {
         engine.status_of("tiny.en") == Some(ModelStatus::Downloaded)

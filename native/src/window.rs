@@ -1280,6 +1280,7 @@ impl Inner {
             *self.models.borrow_mut() = Some(controller.clone());
             controller.start();
         } else if !wanted && open {
+            pages::models::show::unbind(ui);
             self.drop_models();
         }
     }

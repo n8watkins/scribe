@@ -350,7 +350,10 @@ Every behavior of today's Appearance page (`AppearancePage` in `views/pages.tsx`
 
 Every behavior of today's Models and language page (`ModelsAndLanguagePage` in `views/pages.tsx`: `ModelsView` in `views/Models.tsx`, `LanguageSettings` in `views/Settings.tsx`, `GpuSettings` in `views/Audio.tsx`, `lib/engineStatus.ts`, `App.css`), and what the native page does.
 "Proof" names where it is checked: "headless" is `native/tests/models.rs`, "unit" is `native/src/pages/models/tests.rs`, "pictures" is `native/tests/models_pictures.rs` (Midnight and Daylight, drawn in Inter on Linux).
-Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/models-scenes.mjs`), not yet compared with the native pictures.
+Today's side is captured by `frame-capture.mjs --models` (`native/gallery/web/models-scenes.mjs`); the Windows proof (`native/scripts/models.ps1 -Look`) compares the boxes of both pages at 100%, 125% and 150%.
+One exception in that comparison: the catalog row's "Active" badge is compared on its top and bottom only.
+Its left and right follow the row's right edge, which ends at the scrollbar's gutter, and Chromium rounds that gutter to whole device pixels.
+Measured side offsets (native minus today, device px, left / right): 100% -0.11 / 0, 125% -1.16 / -1, 150% -0.15 / +0.01.
 
 | Behavior today | Native | Proof |
 | --- | --- | --- |

@@ -13,8 +13,9 @@
 #      and by mouse, "More", and a refused save rolled back with the reason;
 #   K  every control named for a screen reader, and Tab through the page in
 #      today's order;
-#   M  memory: never opened, the page open, the catalog open, after leaving
-#      the page and after closing the window.
+#   M  memory: never opened, the page open with its catalog, after
+#      reopening it five times, and after closing the window, judged by the
+#      standard limits (20 MB open, 2 MB for five reopenings, 8 MB closed).
 #
 # Every count of the engine's calls is taken before the action (a mark) and
 # compared exactly after it, so a call an earlier action made never passes
@@ -73,6 +74,12 @@ $report = [ordered]@{
 $PAGE_NAME = "Models & language"
 $DELETE = "Delete model"
 $SAVE_REFUSED = "The settings could not be saved."
+# The memory ceilings, in MB of private working set, as Home's and Your
+# data's proofs set them for the same shell: one page open, the window
+# closed, and what five reopenings of the page may add.
+$MD_MEMORY_OPEN_MB = 20
+$MD_MEMORY_CLOSED_MB = 8
+$MD_MEMORY_GROWTH_MB = 2
 
 function Calls { $f = Join-Path $script:dataDir "models-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 # How many calls are `call`, or match it when it holds a wildcard.
@@ -349,30 +356,47 @@ function Run-Proofs {
   if ($script:proc) { Stop-Shell }
 
   # ---- memory ----
-  Try-Check "M" "memory" "Memory: never opened, the page open, the catalog open, after leaving it, after closing" {
+  $memoryTitle = "Memory: never opened, the page open with its catalog, after reopening it five times, after closing"
+  Try-Check "M" "memory" $memoryTitle {
     Start-Shell "memory" "" @("--minimized")
     Start-Sleep -Seconds 12
     $m0 = Sample "window never opened (12 s after a sign-in start)"
     Second-Launch
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     $m1 = Sample "window open on Home"
-    Open-Page $hm $PAGE_NAME; [void](Wait-Shown $hm { param($w) [bool](Text-Like $hm "Detected:*") } "the probe's answer" 15); Mouse-Away; Start-Sleep -Seconds 2
-    $m2 = Sample "Models and language open"
-    Open-Catalog $hm; Start-Sleep -Seconds 2
-    $m3 = Sample "the catalog open"
+    # One opening of the page: the probe's answer, then the catalog.
+    $openPage = {
+      Open-Page $hm $PAGE_NAME
+      [void](Wait-Shown $hm { param($w) [bool](Text-Like $hm "Detected:*") } "the probe's answer" 15)
+      Open-Catalog $hm
+    }
+    & $openPage; Mouse-Away; Start-Sleep -Seconds 2
+    $m2 = Sample "the page open with its catalog, first"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
-    $m4 = Sample "after leaving the page (Home open)"
+    $m3 = Sample "after leaving the page (Home open)"
+    # The second opening is the base, so the growth counts the reopenings,
+    # not the first drawing of the page's glyphs and icons.
+    & $openPage; Mouse-Away; Start-Sleep -Seconds 2
+    $m4 = Sample "the page open with its catalog, second"
+    for ($i = 0; $i -lt 5; $i++) { Open-Page $hm "Home"; & $openPage }
+    Mouse-Away; Start-Sleep -Seconds 2
+    $m5 = Sample "the page open with its catalog, after five reopenings"
+    Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
+    $m6 = Sample "after leaving the page again (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
-    $m5 = Sample "window closed, 5 s after"
-    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5)) { [void]$report.memory.Add($m) }
-    # Judged: the never-opened shell at most 2.6 MB, the window there while
-    # the page is open and gone after closing. The sizes in between are
-    # report-only (no budget is set for an open page yet).
-    Check-All "memory" "Memory: never opened, the page open, the catalog open, after leaving it, after closing" ([ordered]@{
+    $m7 = Sample "window closed, 5 s after"
+    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5, $m6, $m7)) { [void]$report.memory.Add($m) }
+    $open = @($m1, $m2, $m3, $m4, $m5, $m6)
+    $over = @($open | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $MD_MEMORY_OPEN_MB })
+    $growth = if ($null -ne $m4.privateWorkingSetMb -and $null -ne $m5.privateWorkingSetMb) { [math]::Round($m5.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
+    Check-All "memory" $memoryTitle ([ordered]@{
       "never opened: at most 2.6 MB" = @([bool]($null -ne $m0.privateWorkingSetMb -and $m0.privateWorkingSetMb -le 2.6), "$($m0.privateWorkingSetMb) MB")
-      "the window there with the page open" = [bool]$m2.windowExists
-      "the window gone after closing" = [bool](-not $m5.windowExists)
-    }) ("report-only: " + (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ")) "M"
+      "at most $MD_MEMORY_OPEN_MB MB private working set with the window open" = @(($over.Count -eq 0), (($open | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB" }) -join "; "))
+      "five reopenings added at most $MD_MEMORY_GROWTH_MB MB" = @(($null -ne $growth -and $growth -le $MD_MEMORY_GROWTH_MB), "$growth MB")
+      "at most $MD_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m7.privateWorkingSetMb -and $m7.privateWorkingSetMb -le $MD_MEMORY_CLOSED_MB), "$($m7.privateWorkingSetMb) MB")
+      "the window there with the page open" = [bool]$m5.windowExists
+      "the window gone after closing" = [bool](-not $m7.windowExists)
+    }) (($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") "M"
     Stop-Shell
   }
 }
@@ -454,7 +478,8 @@ $CATALOG_TABLE = @(
 # The Active badge's top and bottom only: its left and right follow its
 # row's right edge (compared with the row), which ends at the scrollbar's
 # gutter, and Chromium rounds that gutter to whole device pixels (a 1 px
-# difference at 125%); at 100% the badge's left edge is within 0.11 px.
+# difference at 125%). Measured left / right offsets, device px: 100%
+# -0.11 / 0, 125% -1.16 / -1, 150% -0.15 / +0.01 (docs/PARITY.md, Models).
 $BOX_EDGES = @{ "catalog badge Active" = @(1, 3) }
 # The catalog's rows, by the models' names (the fixture's catalog, which is
 # the mock's), compared in the catalog scene.

@@ -195,6 +195,22 @@ pub fn delete_confirm(model: &ModelsModel, id: &str) -> Option<Confirm> {
     })
 }
 
+/// Lets go of what the page showed once it closes: the catalog's rows (each
+/// with its strings and support list), the lists and the longer words, so
+/// a closed page keeps nothing but the data global's empty defaults.
+pub fn unbind(ui: &ScribeWindow) {
+    let data = ui.global::<ModelsData>();
+    data.set_rows(ModelRc::default());
+    data.set_language_options(ModelRc::default());
+    data.set_unload_options(ModelRc::default());
+    data.set_gpu_devices(ModelRc::default());
+    data.set_language_text(ModelsMore::default());
+    data.set_translate_text(ModelsMore::default());
+    data.set_gpu_text(ModelsMore::default());
+    data.set_parakeet_text(ModelsMore::default());
+    data.set_catalog_open(false);
+}
+
 /// Wires the open page to `controller`: what it shows follows the model,
 /// and its controls reach the controller. `shell` asks before a delete.
 pub fn bind(ui: &ScribeWindow, controller: &ModelsController, shell: Rc<dyn PageShell>) {
