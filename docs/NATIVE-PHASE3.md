@@ -902,7 +902,7 @@ Two jobs, both on every pull request that changes shared native code and on ever
 | A sane Tab order, every control reached, in view, no keyboard trap | `K tab-<page>` | Tab one key at a time round the whole window back to the stop it started on: every stop named and a control a person can operate, every page stop inside the window when it has the focus, every enabled control a person can operate among the stops (one stop for a radio group or a page's tab list, which arrows move inside; a list's rows act through their buttons; a date field opens its calendar with Space or F4), exactly the page's number of stops, and no stop met twice before the start comes back |
 | Shift+Tab walks back the same way | `K back-<page>` | the Shift+Tab round, stop by stop (UI Automation's runtime ids), equal to the Tab round reversed |
 | The focus can be seen | `K ring-<page>` | a picture of each page stop (and the 4 px around it, 12 px around a field) with the focus and after the focus left: at least 40 pixels change by more than 16 in a channel (a caret alone is about 19); a stop that moved as the focus left (the page scrolled) is counted apart |
-| Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format), `K dialog-<page>-mouse` | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener; then the same dialog opened by a click: the focus back on the opener with no ring (pictures of the opener: its ring after the keyboard close differs from it unfocused by 40 pixels or more, after the click by fewer) |
+| Escape closes a dialog and the focus goes back to the control that opened it | `K dialog-<page>` (History's Clear all, Your data's All history, Words' Format), `K dialog-<page>-mouse` | the dialog's focused control after Enter, then after Escape the dialog gone and the focus on the opener; then the same dialog opened by a click and closed by a click on its scrim: the focus back on the opener with no ring (pictures of the opener: its ring after the keyboard close differs from it unfocused by 40 pixels or more, after the click close by fewer) |
 | Every control has a name and a role | `S names-<page>` | every element in the page's control view; the tree is written as `tree-<page>.txt` |
 | Headings | `S headings` | heading levels through UI Automation's COM client, on every page |
 | Live regions | `S names-<page>` (the list), `S announce` | each element's live setting through the COM client; Home's error line heard as a LiveRegionChanged event, as Narrator hears it, and nothing of it before |
@@ -1000,7 +1000,8 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
   **Fixed in the kit, for every page, by pull request #286** (split out of this one; it merges first).
   Every `Pressable` tells a new global, `FocusReturn` (`native/ui/kit/buttons.slint`), when it gains and loses the focus; each dialog and overlay keeps the control that had it as it opens, and gives it back as it closes, with the ring only if that control's last press was a key's or a screen reader's.
   Its own description and headless tests are in #286.
-  Here, the three dialog checks are off `$STAGE6_KNOWN`, and each dialog is also opened by a click (`K dialog-<page>-mouse`): the focus comes back with no ring.
+  Here, the three dialog checks are off `$STAGE6_KNOWN`, and each dialog is also opened by a click and closed by a click on its scrim (`K dialog-<page>-mouse`): the focus comes back with no ring.
+  The ring follows how the dialog closed (#286's review): Escape after a click open gives the ring, as Chromium's `:focus-visible` does.
 - **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
 - **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
@@ -1044,7 +1045,7 @@ The first `FocusReturn` timed the opener with `animation-tick()`, and reading it
 Run 48462505589 (5c7927c): every job passed; Stage 6 141 checks, 140 passed, 1 known (headings); 1258 keys sent, 0 lost, 0 resent; end to end 31 passed, 2 known, 15 skipped.
 A review after it found what this branch then changed:
 
-- A dialog opened by a click gave the focus back with the ring, and a screen reader's action recorded no opener: fixed in #286, and the mouse case is a check here.
+- A dialog opened by a click gave the focus back with the ring, and a screen reader's action recorded no opener: fixed in #286, where the ring now follows how the dialog closed; the click case is a check here.
 - The native end-to-end run left out 10 scenarios without a line (the default hotkey group returned when its connection was skipped): each now appears, Open Dashboard runs on the native window (it is destroyed on close, so the hotkey builds it again), and the other nine are SKIP with their own reasons.
 - `keep_loaded_off` and the window-open-behind-a-game scenario now run on native (their skip reasons were wrong); the other skips name their real reason, and those that leave a gap are under "Not checked".
 - A known end-to-end fault now counts only when the scenario fails with that fault's words.
