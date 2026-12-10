@@ -83,6 +83,13 @@ function Heard([string]$call, [int]$since) {
   (& $after) -eq 1
 }
 function Btn($h, [string]$name) { Find-El $h $name "Button" }
+# Lets go of the UI Automation elements this script still holds, so a
+# memory sample does not count, in the app, the providers kept alive for
+# them.
+function Let-Go-Of-Elements {
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+  Start-Sleep -Milliseconds 500
+}
 function Tab-Of($h, [string]$name) { Find-El $h $name "TabItem" }
 function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $e; Click-At $p[0] $p[1] }
 function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
@@ -395,20 +402,33 @@ function Run-Proofs {
     $m1 = Sample "window open on Home"
     Open-Page $hm "About"; Mouse-Away; Start-Sleep -Seconds 2
     $m2 = Sample "About open, App details"
+    # Every search walks the whole window (`All-Els`): with the list open
+    # it would walk every word, and the app keeps a provider for each
+    # element walked. So App details' tab is found before the list opens.
+    $detailsAt = Center (Tab-Of $hm "App details")
     Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
     $m3 = Sample "About open, Release notes (the bundled changelog)"
     # Back on App details: what the list's rows and their elements gave
     # back while the page is still open.
-    Click-El (Tab-Of $hm "App details"); Mouse-Away; Start-Sleep -Seconds 2
+    Click-At $detailsAt[0] $detailsAt[1]; Mouse-Away; Start-Sleep -Seconds 2
+    Let-Go-Of-Elements
     $m3b = Sample "About open, back on App details"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
+    Let-Go-Of-Elements
     $m4 = Sample "after leaving About (Home open)"
-    # Release notes a second time: a cache that is full stays the same
-    # size, what is lost on each visit would add again.
+    # Release notes a second time, left straight for Home: a cache that is
+    # full stays the same size, what is lost on each visit would add
+    # again. Home's entry is found before the list opens and clicked where
+    # it is: a UI Automation search with the list open walks every word of
+    # it (in run 48455927529 a visit left that way added 1.99 MB).
+    $homeAt = Center (Entry $hm "Home")
     Open-Page $hm "About"; Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
-    Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
+    Click-At $homeAt[0] $homeAt[1]; [void](Wait-Until "the Home page" { (Page-Title $hm) -eq "Home" } 10)
+    Mouse-Away; Start-Sleep -Seconds 3
+    Let-Go-Of-Elements
     $m4b = Sample "after Release notes a second time (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
+    Let-Go-Of-Elements
     $m5 = Sample "window closed, 5 s after"
     foreach ($m in @($m0, $m1, $m2, $m3, $m3b, $m4, $m4b, $m5)) { [void]$report.memory.Add($m) }
     # Release notes measured 26.8 MB with only the releases in view built
@@ -425,7 +445,10 @@ function Run-Proofs {
     # 7.43 MB, as after five trips to Hotkeys (7.41). What Home keeps
     # (3.61 MB) is held by the window, not the page: at most 4 MB, at
     # most 1 MB more after a second visit, and closed at most 8 MB, the
-    # limit of every page (docs/PARITY.md).
+    # limit of every page (docs/PARITY.md). In run 48455927529 a second
+    # visit left by a UI Automation search over the open list added 1.99
+    # MB and the closed window held 8.65 MB; this check now leaves the list
+    # by where the controls are, so it measures the page, not the search.
     $detailsUp = if ($m2.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $kept = if ($m4.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m4.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $again = if ($m4b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m4b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
