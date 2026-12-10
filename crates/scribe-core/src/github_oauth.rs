@@ -142,13 +142,28 @@ impl DeviceFlowRegistry {
 }
 
 /// What the UI needs to show the user to complete the device flow.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DeviceCode {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
     pub expires_in: u64,
     pub interval: u64,
+}
+
+/// The codes are hidden, so a `{:?}` in a log or a failed assertion never
+/// writes a one-time code.
+impl std::fmt::Debug for DeviceCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeviceCode")
+            .field("device_code", &"[redacted]")
+            .field("user_code", &"[redacted]")
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
 }
 
 /// True once the shipped client id has been filled in. The UI uses this to
@@ -287,7 +302,7 @@ pub fn ensure_attempt_active(cancelled: &AtomicBool) -> Result<(), CommandError>
     if cancelled.load(Ordering::SeqCst) {
         Err(CommandError::new(
             "github_auth_cancelled",
-            "GitHub sign-in was canceled.",
+            "GitHub sign-in was cancelled.",
         ))
     } else {
         Ok(())
@@ -633,7 +648,7 @@ pub struct GithubStatus {
 
 /// The device-flow payload the UI shows the user to authorize. The frontend
 /// passes `deviceCode` + `intervalSecs` back into `github_device_poll`.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubDeviceStart {
     pub device_code: String,
@@ -641,6 +656,20 @@ pub struct GithubDeviceStart {
     pub verification_uri: String,
     pub expires_in_secs: u64,
     pub interval_secs: u64,
+}
+
+/// The codes are hidden from `{:?}` (what is sent to the page is unchanged).
+impl std::fmt::Debug for GithubDeviceStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GithubDeviceStart")
+            .field("device_code", &"[redacted]")
+            .field("user_code", &"[redacted]")
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in_secs", &self.expires_in_secs)
+            .field("interval_secs", &self.interval_secs)
+            .finish()
+    }
 }
 
 /// Best-effort: opens the device flow's verification page in the browser so
@@ -690,7 +719,7 @@ pub fn reset_backup_settings(
 //
 // What the page's buttons do, shared by the Tauri commands
 // (`app/src-tauri/src/commands/sync.rs`) and the native page
-// (`native/src/pages/github_backup`). Each call blocks (keychain, database or
+// native shell's GitHub backup page. Each call blocks (keychain, database or
 // network); callers run it off their interface thread. The token is looked up
 // under the Core's flavor, the app's identifier, as everywhere else.
 
@@ -744,16 +773,31 @@ pub fn finish_device_flow(
         )
     })?;
     let service = core.credential_service();
-    let polled = poll_for_token(device_code, interval, cancelled.as_ref()).and_then(|credential| {
-        ensure_attempt_active(cancelled.as_ref())?;
-        store_credential(&service, &credential)
-    });
+    let polled = poll_then_store(
+        cancelled.as_ref(),
+        |flag| poll_for_token(device_code, interval, flag),
+        |credential| store_credential(&service, credential),
+    );
     flows.finish(device_code);
     polled?;
 
     // The login is for display only: an empty one is fine.
     let login = fetch_login(&service).unwrap_or_default();
     save_connected_login(core.backend(), core.host().as_ref(), login)
+}
+
+/// The poll, then the check that the attempt is still active, then the
+/// store: a cancel that lands while the poll runs stores nothing, even if
+/// GitHub answers with a token afterwards. `poll` and `store` are the
+/// network and the credential store, passed in so a test can stand in.
+fn poll_then_store(
+    cancelled: &AtomicBool,
+    poll: impl FnOnce(&AtomicBool) -> Result<StoredCredential, CommandError>,
+    store: impl FnOnce(&StoredCredential) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    let credential = poll(cancelled)?;
+    ensure_attempt_active(cancelled)?;
+    store(&credential)
 }
 
 /// Cancels an active device flow (`github_device_cancel`), so its token is
@@ -1242,9 +1286,10 @@ mod tests {
         let cancelled = core.backend().github_device_flows().start("invented-code");
         cancel_device_flow(core, "invented-code");
         assert!(cancelled.load(Ordering::SeqCst), "the poll is told to stop");
-        // A poll that ends after the cancel says so in American spelling.
+        // A poll that ends after the cancel says so in today's words (the
+        // native page words it by the code, not by this text).
         let late = ensure_attempt_active(cancelled.as_ref()).unwrap_err();
-        assert_eq!(late.message, "GitHub sign-in was canceled.");
+        assert_eq!(late.message, "GitHub sign-in was cancelled.");
         let error = finish_device_flow(core, "invented-code", 1).unwrap_err();
         assert_eq!(error.code, "github_auth_cancelled");
         assert!(core
@@ -1252,6 +1297,62 @@ mod tests {
             .github_device_flows()
             .get("invented-code")
             .is_none());
+        test.core.shutdown();
+    }
+
+    /// A cancel that lands while the poll runs: GitHub still answers with a
+    /// token (the user authorized just as Cancel was pressed), the attempt
+    /// ends as cancelled, nothing is stored and the flow is gone from the
+    /// registry. The poll and the store are stand-ins: no network, no
+    /// credential store.
+    #[test]
+    fn a_cancel_landing_while_the_poll_runs_stores_nothing() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+
+        let test = crate::core::test_core::TestCore::new();
+        let core = test.core.clone();
+        let flows = core.backend().github_device_flows();
+        let flag = flows.start("invented-code");
+        let stored = Arc::new(AtomicUsize::new(0));
+        let (polling_tx, polling_rx) = mpsc::channel::<()>();
+        let (answer_tx, answer_rx) = mpsc::channel::<()>();
+
+        let worker = {
+            let core = core.clone();
+            let flag = flag.clone();
+            let stored = stored.clone();
+            std::thread::spawn(move || {
+                let result = poll_then_store(
+                    flag.as_ref(),
+                    |_| {
+                        polling_tx.send(()).unwrap();
+                        answer_rx.recv().unwrap();
+                        Ok(StoredCredential {
+                            version: CREDENTIAL_VERSION,
+                            access_token: "invented-token".into(),
+                            refresh_token: None,
+                            expires_at: None,
+                            refresh_token_expires_at: None,
+                        })
+                    },
+                    |_| {
+                        stored.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                );
+                core.backend().github_device_flows().finish("invented-code");
+                result
+            })
+        };
+
+        polling_rx.recv().unwrap();
+        cancel_device_flow(&core, "invented-code");
+        answer_tx.send(()).unwrap();
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "github_auth_cancelled");
+        assert_eq!(stored.load(Ordering::SeqCst), 0, "no credential is stored");
+        assert!(flows.get("invented-code").is_none(), "the flow is gone");
         test.core.shutdown();
     }
 
@@ -1274,6 +1375,10 @@ mod tests {
     /// identifier as a credential service again would share one entry
     /// between the native shell and the installed app, and GitHub's
     /// single-use refresh tokens would sign each out.
+    ///
+    /// This is a text tripwire, not a proof: it finds the one spelling of
+    /// the mistake in these two files, so a lookup written another way (or
+    /// in another file) passes it. It guards against a slip, nothing more.
     #[test]
     fn no_credential_is_looked_up_by_the_flavor_identifier() {
         let needle = concat!("flavor()", ".identifier()");
