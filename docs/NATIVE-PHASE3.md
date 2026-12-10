@@ -133,7 +133,7 @@ Three lanes, then the owner's desktop check.
 - The Windows end-to-end job run against the native exe.
 - A list of every error message the web view writes itself.
 - About's Release notes on the owner's PC: Task Manager's Memory for Scribe with Home open, with Release notes open, after going back to Home, and 5 s after closing the window.
-  On a runner (run 48462008591), Home kept 3.42 MB more after Release notes until the window closed, and the closed window held 7.55 MB, as after trips to Hotkeys (7.63 MB).
+  On a runner with the segment heap (run 48485939443), Home kept 1.52 MB more after Release notes, a second visit added 0.7 MB, and the closed window held 5.2 MB.
   The proof's own UI Automation searches over the open list added memory in the app; a screen reader reading the list may do the same, so watch the figures with Narrator on too (`docs/PARITY.md`, "About, behavior by behavior").
 
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
