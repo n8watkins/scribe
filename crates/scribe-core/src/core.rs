@@ -81,6 +81,13 @@ impl Core {
         self.0.host.flavor()
     }
 
+    /// Where this shell's GitHub sign-in is kept in the system credential
+    /// store ([`Host::credential_service`]). Every GitHub credential read,
+    /// write and delete goes through this name.
+    pub fn credential_service(&self) -> String {
+        self.0.host.credential_service()
+    }
+
     /// The database, the dictation state machine, the audio service and the
     /// other state the commands share.
     pub fn backend(&self) -> &BackendState {

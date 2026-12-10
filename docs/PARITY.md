@@ -31,6 +31,7 @@ Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or w
 | File transcription | shared core | Same | Not started | `file_transcribe.rs`. |
 | Export (Markdown, CSV, JSON) and import | shared core | Same | Not started | `export.rs`, `import.rs`. |
 | GitHub backup, sign-in, restore | shared core | Unverified | Not started | `github_backup.rs`, `github_oauth.rs`, `note_sync.rs`; same code, but the sign-in opens the browser through the per-OS opener. Hands-on run on macOS and Linux would settle it (README calls those builds betas with little hands-on use). |
+| GitHub sign-in: words and what is hidden | shared core | Differs on purpose | Built (kit) | Today's app (and the engine's error) says "cancelled"; the native page says "GitHub sign-in canceled." (American spelling), from its own page text by error code, never from the engine's string. The device and user codes are hidden from `Debug` (`DeviceCode`, `GithubDeviceStart`); what is sent to the page is unchanged. The three sign-in commands still return `github_auth_failed` when their worker panics. Known gap, left as today's: the "GitHub returned an unexpected response." error carries up to 300 characters of GitHub's reply. |
 | Local AI: transform selection, note analysis | shared core | Differs | Not started | `selection_transform.rs`, `note_analysis.rs`; selection capture is per-OS (`can_capture_selection` in `platform/*`), so Wayland and macOS permission limits apply. |
 | Start and stop sounds, error sound | shared core | Unverified | Not started | `sounds.rs` (cpal, no webview). Only Windows was hand-tried (owner heard it in Scribe Dev); a listen on macOS and Linux would settle it. |
 | Microphone choice, fallback, record and play test | shared core, page in web UI | Same | Built (Stage 4, the Microphone page) | `audio.rs`, `test_audio.rs`, `views/Audio.tsx`. Slint: `native/src/pages/microphone*` on the real engine (`CoreMicrophone`); the test clip plays through the shell's clip player (History's), not the web view's audio element. See "Microphone, behavior by behavior" below. |
@@ -112,7 +113,7 @@ Every behavior of today's History page (`HistoryPage` in `views/pages.tsx`, `His
 | Delete with its dialog ("Delete this transcript?" or "…note?", the clip named when there is one), Working… until done | Done | H delete, headless, engine |
 | Clear all (Dictations), off with nothing listed, its dialog; notes are kept | Done | H clear-all, headless, engine |
 | Notes tab: "Dictate notes: hold ~ and tap Q", no Clear all | Done | H notes |
-| Sync to GitHub (Notes, with GitHub backup on) | Left out: the GitHub credential is shared with an installed Scribe (`native/README.md`, "Known gaps"), and nothing in the shell starts a GitHub action before that is solved | |
+| Sync to GitHub (Notes, with GitHub backup on) | Left out: not built yet (the shell's GitHub sign-in is now an entry of its own, `native/README.md`, "What it leaves out before the switch") | |
 | Settings opens Your data (Dictations) or Local AI (Notes) | Done | H settings, headless |
 | The error line with Refresh | Done | H error, headless |
 | "History is disabled…" when saving history is off | Done | unit (view), pictures not taken |
@@ -302,7 +303,7 @@ The native boxes in `L`'s box check come from that headless layout, laid out at 
 | The restore dialog's check box | Different: today's takes the global `input` rule (full width, 28 px tall) and squeezes its two lines into a narrow column; the native one is a 13 px check box beside them, as the markup means (today's to be fixed in `sync.css`, not here) | pictures (`restore-replace`, not measured) |
 | The dialogs and the keyboard | Different, as the frame's dialogs: Tab and Shift+Tab stay inside (today's let the focus walk to the page behind); the confirm button has the focus, Escape and a click beside them cancel. A held Space or Enter on All history (or History's Clear all) opens the dialog and confirms nothing: the kit's buttons act on a key's first press only | headless (held keys on All history and History's Clear all), D restore |
 | The cards' result and error line (`.sync-status-line`) in the next cell, 2 px up | Done | pictures (`exported`) |
-| The GitHub backup's status and activity that `SyncView` reads as it mounts (whose failure would show on this page's line) | Left out: this page shows only the export and restore part, and the shell does not read the GitHub credential (`native/README.md`, "Known gaps") | |
+| The GitHub backup's status and activity that `SyncView` reads as it mounts (whose failure would show on this page's line) | Left out: this page shows only the export and restore part; the GitHub backup has a page of its own | |
 | Every control a Tab stop in page order | Done | K tab-order |
 | Each setting found by the settings search (Ctrl+K) | Opens Your data and says the setting, but does not scroll to it or flash it | not checked |
 | The page starts fresh each time it opens ("More" closed, the default export choices) | Done | headless |

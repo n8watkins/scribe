@@ -60,6 +60,8 @@ It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `Settin
 
 Microphone (Stage 4) added `font-size` and `font-weight` to `DropDown` (a `select` takes its label's font: the microphone's is 11 px at 760), gave `SettingRow` `wrap-label` (off by default; the page's rows wrap a long name, as today's `strong` does in a narrow row), and drew `Badge`'s border and `Disclosure`'s line as `Theme.hairline` (both were a literal 1 px, a device pixel too wide at 150 percent in the Windows look); no golden picture changed.
 A `Disclosure`'s content takes room while closed when its rows have a least height: put them under `if open:` (Microphone's "Advanced timing").
+GitHub backup (Stage 4) added two icons, `git-branch` (the GitHub destination and "Connect GitHub") and `cloud-off` (the "Unavailable" badge), and `focus-visible` on `Button` (a button swapped for another hands the focus on only when it came from the keyboard); no golden picture changed.
+`gallery/tests/icons.rs` checks that every icon file is one `web/icons.mjs` writes and one `Icon` draws.
 
 Hotkeys (Stage 4) added the `rotate-ccw` icon, `dense` on `Button` (the Hotkeys toolbar's 26 px buttons: 9 px a side, 11.5 px text; specimen `button-dense`), and `dense` and `label` on `Segmented` (2 px of padding and 22 px options, 28 px in all, the Press and Release choice; specimen `segmented-dense`; `label` is the group's accessible name); no golden picture changed.
 

@@ -16,6 +16,7 @@ export enum IconName {
     arrow-up-right,
     maximize,
     hard-drive, upload, file-json,
+    git-branch, cloud-off,
     rotate-ccw,
     languages, cpu,
     wand,
@@ -91,6 +92,8 @@ export component Icon {
         : root.name == IconName.hard-drive ? @image-url("icons/hard-drive.svg")
         : root.name == IconName.upload ? @image-url("icons/upload.svg")
         : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
+        : root.name == IconName.git-branch ? @image-url("icons/git-branch.svg")
+        : root.name == IconName.cloud-off ? @image-url("icons/cloud-off.svg")
         : root.name == IconName.rotate-ccw ? @image-url("icons/rotate-ccw.svg")
         : root.name == IconName.languages ? @image-url("icons/languages.svg")
         : root.name == IconName.cpu ? @image-url("icons/cpu.svg")
