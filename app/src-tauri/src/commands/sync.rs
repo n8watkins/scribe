@@ -88,6 +88,19 @@ pub async fn llm_status(
 /// The GitHub backup page's commands below are thin: the work is in
 /// `scribe_core::github_oauth` and `note_sync`, which the native page calls
 /// too. Each runs on a blocking worker.
+///
+/// The three sign-in commands run on the worker as they always did: a panic
+/// in one comes back as `github_auth_failed`, not `command_failed`.
+async fn auth_blocking<T, F>(core: Core, work: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Core) -> Result<T, CommandError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || work(&core))
+        .await
+        .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))?
+}
+
 #[tauri::command]
 pub async fn github_status(core: tauri::State<'_, Core>) -> Result<GithubStatus, CommandError> {
     off_main_core(core.inner().clone(), crate::github_oauth::status).await
@@ -100,7 +113,7 @@ pub async fn github_status(core: tauri::State<'_, Core>) -> Result<GithubStatus,
 pub async fn github_device_start(
     core: tauri::State<'_, Core>,
 ) -> Result<GithubDeviceStart, CommandError> {
-    off_main_core(core.inner().clone(), crate::github_oauth::start_device_flow).await
+    auth_blocking(core.inner().clone(), crate::github_oauth::start_device_flow).await
 }
 
 /// Step 2 of the GitHub device flow: polls until the user authorizes (or the
@@ -112,7 +125,7 @@ pub async fn github_device_poll(
     device_code: String,
     interval: u64,
 ) -> Result<AppSettings, CommandError> {
-    off_main_core(core.inner().clone(), move |core| {
+    auth_blocking(core.inner().clone(), move |core| {
         crate::github_oauth::finish_device_flow(core, &device_code, interval)
     })
     .await
@@ -135,7 +148,7 @@ pub fn github_device_cancel(
 /// repo. Returns the updated settings.
 #[tauri::command]
 pub async fn github_disconnect(core: tauri::State<'_, Core>) -> Result<AppSettings, CommandError> {
-    off_main_core(core.inner().clone(), crate::github_oauth::disconnect).await
+    auth_blocking(core.inner().clone(), crate::github_oauth::disconnect).await
 }
 
 /// Pushes the current notes (is_note=1 only) to the configured GitHub repo as

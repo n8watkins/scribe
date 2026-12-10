@@ -117,15 +117,21 @@ Stub means a clearly named function that does nothing or refuses.
 | 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
 | 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
 | 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
-| 20 | `credential_service` | Real | `<identifier>.native` before the switch: the GitHub sign-in's own entry in the credential store, never the installed Scribe's. |
+| 20 | `credential_service` | Real | The plain identifier in the installed copy (the sign-in entry is allowed: the exe is the installed Scribe and the run is not a test copy's, `sign_in_for`); `<identifier>.native` in every other copy, the GitHub sign-in's own entry, never the installed Scribe's. |
 
 All twenty are real; three only with `--hotkeys`, and two only in the installed copy.
 
 ### Switching over: the GitHub sign-in
 
-At the switch, when this shell becomes the installed Scribe, `NativeHost::credential_service` returns the plain identifier, the entry the Tauri app has always used, so the user's existing sign-in is already there.
-Then, once and best-effort, the shell deletes the stale `<identifier>.native` entry its test copies may have left.
-It never copies a `.native` token over the plain one: that token belongs to a test copy, and the plain entry holds the user's real sign-in.
+`NativeHost::credential_service` follows the same installed-copy rule as the launch-at-startup entry (`sign_in_for`, tested in `host.rs`): the installed Scribe (this exe, run plainly, no data folder of its own, no proof) gets the plain identifier, the entry the Tauri app has always used; every other copy gets `<identifier>.native`.
+So at the switch, a user who is signed in with today's app opens the native Scribe already signed in: the page reads the same entry, and its refresh token carries on.
+Nothing is copied or asked.
+
+Switch checklist for this entry (not built yet, to do at the switch):
+
+- Delete the stale `<identifier>.native` entry a test copy may have left, once and best-effort, through the credential store's delete (never read, never copied over the plain one: that token belongs to a test copy, and the plain entry holds the user's real sign-in).
+- Test it with a fake credential store: the plain entry is untouched, the `.native` one is gone, and a failed delete is only logged.
+- Until the Tauri app is uninstalled, the two apps must not both run as the installed Scribe: GitHub's refresh tokens are single-use, so two apps refreshing one entry sign each other out.
 
 ## Known gaps
 

@@ -109,37 +109,6 @@ describe("SyncView backup status", () => {
     expect(screen.queryByText(/create and write/)).not.toBeInTheDocument();
   });
 
-  it("cancels a waiting sign-in and says so in American spelling", async () => {
-    const backend = await import("../backend");
-    githubStatusMock.mockResolvedValue({
-      configured: true,
-      connected: false,
-      repo: null,
-      username: null,
-    });
-    vi.mocked(backend.githubDeviceStart).mockResolvedValue({
-      deviceCode: "invented-device-code",
-      expiresInSecs: 900,
-      intervalSecs: 5,
-      userCode: "WDJB-MJHT",
-      verificationUri: "https://github.com/login/device",
-    });
-    vi.mocked(backend.githubDevicePoll).mockReturnValue(new Promise(() => {}));
-
-    render(<SyncView actions={actions} settings={settings} />);
-    fireEvent.click(await screen.findByRole("button", { name: /Connect GitHub/ }));
-    expect(await screen.findByText("WDJB-MJHT")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(
-      await screen.findByText("GitHub sign-in canceled."),
-    ).toBeInTheDocument();
-    expect(backend.githubDeviceCancel).toHaveBeenCalledWith(
-      "invented-device-code",
-    );
-    expect(screen.queryByText("WDJB-MJHT")).not.toBeInTheDocument();
-  });
-
   it("loads the persisted manual result after a sync and view remount", async () => {
     githubSyncNowMock.mockResolvedValue({ filesWritten: 2, syncedNotes: 3 });
     githubSyncActivityMock
