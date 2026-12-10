@@ -929,7 +929,7 @@ Afterwards quit the test copy from its tray icon and start the installed Scribe 
    Turn Narrator on (Ctrl + Windows key + Enter).
    Click the Scribe window, then press Tab slowly through the sidebar: each entry is read by its page's name.
    Open each page with Enter and Tab through it: every button, switch, field and list is read with a name and what kind of control it is; nothing is read as "unlabeled", "button" alone or "group" alone.
-   Watch the screen too: the control Narrator reads has a ring around it; on text fields and History's check boxes the ring is faint (as in today's app): say whether you can see it.
+   Watch the screen too: the control Narrator reads has a ring around it; History's check boxes have a faint one, and History's search and Words' Custom words and Filler words have none (all as in today's app): say whether that is good enough.
    On Home, turn off "Live transcription" and on again: Narrator says nothing unexpected; if a red error line appears anywhere, Narrator reads it out without the focus moving.
    Open a dialog (History, Clear all) and press Escape: the dialog closes and Narrator is back where it was.
    Turn Narrator off (Ctrl + Windows key + Enter).
@@ -964,8 +964,10 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
   Over a real full-screen game that can drop the game out of full screen.
   The pill lane owns it (`native/src/pill_window.rs`, `native/src/win.rs`); listed in `run.py`'s `NATIVE_KNOWN`, with the drag scenario after it, which then starts with the pill still active.
 - **Escape gives the focus to the window, not to the control that opened the dialog**, on History (Clear all), Your data (All history) and Words (Format), with and without High Contrast: after Escape the focus is on Window 'Scribe Dev'.
-  The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`); it would have to remember the opener.
-  The frame lane owns it; listed in `$STAGE6_KNOWN`.
+  The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`), and Words' Format is the page's own `InfoDialog`, which does the same.
+  Today's window does the same: its `ConfirmDialog` and `InfoDialog` (`app/src/components/modal.tsx`) focus their own button as they open and simply unmount as they close, so the focus falls to the page's body; it is a gap of both windows, not a regression.
+  Slint 1.19 has no way to read or restore which element had the focus, so the fix is a design, not a line in the kit: a dialog request carries a callback to its opener (each page's `open-dialog` call names the control), the frame calls it as the dialog closes, and the page focuses that control; Words' `InfoDialog` takes the same callback.
+  It touches every page that opens a dialog, so it is reported rather than half-done here; the check stays strict and listed in `$STAGE6_KNOWN`, and it fails once the focus does come back, so the list is kept true.
 - **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
 - **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
@@ -976,10 +978,14 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
 Run 48434059877 (with every Tab round running): 1174 keys sent, 0 lost, 0 resent; every page's Tab round comes back to its start with no trap, every stop named and a control, and in view; every page's Shift+Tab round is its Tab round reversed, stop by stop; the counts of stops are now exact in `$STAGE6_PAGES`.
 What it found, and what this branch changed after it:
 
-- **The focus on a text field and on History's row check boxes is faint.**
-  Both draw today's ring, the accent at 12 to 14 percent (`--scribe-accent-ring`, the kit's `FieldRing` and `Checkbox`), which changes a channel by about 20 to 25 over the dark themes: the first run's measure (a change of more than 40) did not see it, and a field's ring is around its box, outside the 4 px around the text.
-  The measure now counts a change of more than 16 and looks 12 px around a field.
-  It is as faint as today's, not a regression; whether it is enough to see is part of the owner's checklist (step 1).
+- **Three text fields show no focus at all, as in today's window**: History's search, and Words' Custom words and Filler words.
+  The pictures (`ring-History-1.png`, `ring-Words-1.png` and `-2.png` in run 48440298357's artifact: with the focus, after it left, and the difference) show the box's border the same in both, and only the caret: 17 and 19 pixels change.
+  Today's `App.css` gives them none either: `textarea` and `.search-field input` have `outline: none`, the focus rule names only `input` and `select`, and `.search-field input` sets `border: 0; box-shadow: none`; the kit's `Editor` and unboxed `SearchField` copy that on purpose (`native/ui/kit/fields.slint`).
+  So the kit is not weaker than today's, and every other field (the kit's `TextField`, Words' boxed search, the date fields) draws its accent border and ring.
+  It is a gap of both windows (WCAG 2.4.7, focus visible) for the owner to decide: these three are listed by name in `$STAGE6_NO_RING` and judged apart, so a missing focus anywhere else still fails, and a ring that appears on one of them fails until it is taken off the list.
+- **History's row check boxes draw a faint focus**: today's ring, the accent at 12 to 14 percent (`--scribe-accent-ring`), which changes a channel by about 20 to 25 over the dark themes; the first run's measure (a change of more than 40) did not see it.
+  The measure now counts a pixel when a channel changes by more than 16, needs 40 such pixels (a caret alone is about 19; the smallest ring, a check box's, is about 130), and looks 12 px around a field, whose ring is around its box, outside its text's padding.
+  As faint as today's, not a regression; whether it is enough to see is in the owner's checklist (step 1).
 - Controls Tab passes by: disabled buttons (Words' Add, Transcribe, Play test, Load production defaults, Keep the current size, Combine (0)) were counted as missed; they are no longer counted.
   Dictation's Copy only and Save only and History's Notes are reached with the arrows from their tab list's one stop, a list's rows act through their buttons, and History's Show calendar opens with Space or F4 in its date field: these are listed in each Tab check's evidence as "not stops by design".
 - Words: one element went away on each of three reads of the page's tree (the page's assertive live region is empty, and its polite one is the "56 / 450" count); it is now reported in the names check's evidence and not judged.
@@ -991,3 +997,7 @@ What it found, and what this branch changed after it:
 ### Not checked
 
 - Narrator and NVDA by ear, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.
+- The pages not on main yet: About (#236), Models and language (#259), Local AI (#258) and GitHub backup (#260) are placeholders here, so none of their controls, dialogs or live regions were checked; each is one line in `$STAGE6_PAGES` when it lands (its stops from its first run).
+- Each page on its fixture's first scene only: other states (an error showing, a download running, an empty history) were not walked by Tab.
+- The light theme (Daylight) and the update screens: the rounds ran on the default theme, and in High Contrast.
+- Every dialog: the three with a button on a page's first scene (History's Clear all, Your data's All history, Words' Format); not dialogs that open from other states (a row's delete, a failed save).

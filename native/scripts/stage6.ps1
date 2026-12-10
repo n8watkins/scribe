@@ -92,9 +92,13 @@ $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ }
 $STAGE6_KNOWN = [ordered]@{}
 # A dialog that closes gives the focus to the window, not to the control
 # that opened it (native/ui/frame/frame.slint, `keys.focus()` as a dialog
-# closes): the frame would have to remember the opener. Frame lane.
+# closes; Words' Format is the page's own InfoDialog). Today's dialogs
+# (app/src/components/modal.tsx) do the same: they unmount, and the focus
+# falls to the page's body. Slint 1.19 cannot name or restore the focused
+# element, so the fix is a design (each dialog request carries its opener),
+# not a line in the kit.
 foreach ($STAGE6_ID in @("dialog-history", "dialog-your-data", "dialog-words")) {
-  $STAGE6_KNOWN[$STAGE6_ID] = $STAGE6_KNOWN["$STAGE6_ID-hc"] = "Escape gives the focus to the window, not to the opener (frame.slint keys.focus() when a dialog closes; frame lane)"
+  $STAGE6_KNOWN[$STAGE6_ID] = $STAGE6_KNOWN["$STAGE6_ID-hc"] = "Escape gives the focus to the window, not to the opener (frame.slint keys.focus() when a dialog closes; today's modal.tsx drops it to the page's body the same way); needs each dialog request to carry its opener, docs/NATIVE-PHASE3.md Stage 6 results"
 }
 # Slint 1.19 has no heading role (AccessibleRole), so no page has headings
 # where today's has its title at level 1 and its cards' titles at level 2.
@@ -112,6 +116,17 @@ $STAGE6_OPERABLE = @("Button", "CheckBox", "Edit", "ComboBox", "TabItem", "Hyper
 # `--scribe-accent-ring`), about 20 to 25 in a channel over the dark
 # themes; a text caret alone is about 19 pixels.
 $STAGE6_RING_PIXELS = 40
+# Fields today's window shows no focus on, which the kit copies: its
+# `textarea` and History's `.search-field input` have `outline: none` and
+# no focus border or ring (app/src/App.css: the `input:focus, select:focus`
+# rule leaves textareas out, and `.search-field input` sets `border: 0;
+# box-shadow: none`). Run 48440298357: 17 and 19 pixels, the caret alone.
+# A gap of both windows (WCAG 2.4.7), for the owner to decide.
+$STAGE6_NO_RING = @{
+  "Edit|Search transcripts" = "History's search (.search-field input)"
+  "Edit|Custom words" = "Words' custom words (textarea)"
+  "Edit|Filler words, comma-separated" = "Words' filler words (textarea)"
+}
 $STAGE6_RING_DELTA = 16
 $STAGE6_FIELD_MARGIN = 12
 
@@ -416,8 +431,9 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
     $s6Excused = New-Object System.Collections.ArrayList
     $s6NeedsStop = {
       param($s6C)
-      if ($s6Reached[$s6C.rid] -or $s6Reached["$($s6C.type)|$($s6C.name)"]) { return $false }
-      $s6Why = if ($s6C.type -in @("RadioButton", "TabItem") -and $s6Group[$s6C.type]) { "arrows" }
+      # A page element (S6-PageElements) has no runtime id: name and type.
+      if (($s6C.rid -and $s6Reached[[string]$s6C.rid]) -or $s6Reached["$($s6C.type)|$($s6C.name)"]) { return $false }
+      $s6Why = if ($s6C.type -in @("RadioButton", "TabItem") -and $s6Group["$($s6C.type)"]) { "arrows" }
         elseif ($s6C.type -eq "ListItem") { "a row" } elseif ($s6C.name -eq "Show calendar") { "Space or F4" } else { "" }
       if ($s6Why) { [void]$s6Excused.Add("$($s6C.type) '$($s6C.name)' ($s6Why)"); return $false }
       $true
@@ -443,10 +459,19 @@ function S6-Keyboard-Page($h, $s6Line, [switch]$contrast) {
     if (-not $s6Fwd) { throw "the Tab round did not run" }
     $s6Judged = $s6Fwd.ringDrawn + $s6Fwd.ringMissing.Count
     $s6InPage = @($s6Fwd.stops | Where-Object { $_.inPage }).Count
+    # The stops today's window shows no focus on ($STAGE6_NO_RING): judged
+    # apart, so a ring missing anywhere else still fails, and a ring that
+    # appears on one of them fails until it is taken off the list.
+    $s6Judge = @($s6Fwd.stops | Where-Object { $_.inPage -and $null -ne $_.ring -and $_.ring -ne "moved" })
+    $s6Listed = { param($s6S) $STAGE6_NO_RING.Contains("$($s6S.type)|$($s6S.name)") }
+    $s6Missing = @($s6Judge | Where-Object { [int]$_.ring -lt $STAGE6_RING_PIXELS -and -not (& $s6Listed $_) } | ForEach-Object { "$($_.type) '$($_.name)' ($($_.ring) px)" })
+    $s6AsToday = @($s6Judge | Where-Object { [int]$_.ring -lt $STAGE6_RING_PIXELS -and (& $s6Listed $_) } | ForEach-Object { "$($_.type) '$($_.name)' ($($_.ring) px)" })
+    $s6NowDrawn = @($s6Judge | Where-Object { [int]$_.ring -ge $STAGE6_RING_PIXELS -and (& $s6Listed $_) } | ForEach-Object { "$($_.type) '$($_.name)' ($($_.ring) px)" })
     S6-Check "ring-$s6Slug" "$s6Page`: the focus is drawn at every page stop" ([ordered]@{
       "$s6Judged of $s6InPage page stops judged (at least one; $($s6Fwd.ringMoved) moved as the focus left, not judged)" = ($s6Judged -ge 1)
-      "the focus drawn at every judged stop ($STAGE6_RING_PIXELS pixels or more changed)" = @(($s6Fwd.ringMissing.Count -eq 0), $(if ($s6Fwd.ringMissing.Count) { "not seen: " + ($s6Fwd.ringMissing -join "; ") } else { "all $s6Judged" }))
-    }) "" $s6Proof
+      "the focus drawn at every judged stop ($STAGE6_RING_PIXELS pixels or more changed)" = @(($s6Missing.Count -eq 0), $(if ($s6Missing.Count) { "not seen: " + ($s6Missing -join "; ") } else { "all $($s6Judged - $s6AsToday.Count) others" }))
+      "no stop listed as showing no focus (as today's) draws one now" = @(($s6NowDrawn.Count -eq 0), $(if ($s6NowDrawn.Count) { "take off `$STAGE6_NO_RING: " + ($s6NowDrawn -join "; ") } else { "none" }))
+    }) "no focus drawn, as in today's window: $(if ($s6AsToday.Count) { $s6AsToday -join '; ' } else { 'none here' })" $s6Proof
   }
   if ($contrast) {
     S6-Try "H" "drawn-$s6Slug" "$s6Page draws in High Contrast" {
