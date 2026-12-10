@@ -43,6 +43,9 @@ test("shared native code runs every page and every shared check", () => {
     "native/ui/shell.slint",
     "native/Cargo.toml",
     "native/scripts/proof-kit.ps1",
+    // The memory over round trips: a shared proof, not a page's.
+    "native/scripts/round_trips.ps1",
+    "native/src/heap.rs",
     "native/gallery/web/frontend.mjs",
     "native/tests/window.rs",
     // A name that only starts like a page's.

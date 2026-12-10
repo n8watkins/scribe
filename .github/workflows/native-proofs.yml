@@ -23,6 +23,11 @@ name: Native proofs (Windows)
 #           closing to the tray and the memory it gives back, reopening,
 #           scaling and High Contrast; and Stage 5's update screens in it
 #           (native/scripts/frame.ps1).
+#   memory  memory over 40 round trips across every page, opened by proof
+#           request with no UI Automation: it must level off, and closing
+#           the window must give it back; then the same trips with a UI
+#           Automation walk each trip, report only
+#           (native/scripts/round_trips.ps1).
 #   page    one job per page of the main window (NATIVE_PAGES below), each
 #           Stage 4: the page with real keys and mouse on its fixture engine
 #           (native/scripts/<page>.ps1), then its look beside today's at
@@ -470,6 +475,38 @@ jobs:
         with:
           name: native-proofs-frame
           path: proofs-frame/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Memory over many round trips across every page: it must level off, and
+  # closing the window must give it back (native/scripts/round_trips.ps1).
+  # A shared check, as the frame's: on anything shared and on main, not on a
+  # pull request that changes one page.
+  memory:
+    name: Native proofs, memory over round trips (Windows)
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-release
+          path: native/target/release
+
+      - name: Round trips across every page, with no UI Automation and with a walk each trip
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-round-trips
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-round-trips
+          path: proofs-round-trips/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -1120,7 +1157,7 @@ jobs:
   # is the single native check to look at.
   result:
     name: Native checks
-    needs: [changes, shell, build, gallery, window, frame, page, dictation, baseline, look, compare]
+    needs: [changes, shell, build, gallery, window, frame, memory, page, dictation, baseline, look, compare]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
