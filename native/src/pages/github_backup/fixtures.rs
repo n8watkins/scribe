@@ -88,8 +88,12 @@ pub struct FixtureGitHubBackup {
     saves_released: Condvar,
     /// The next command fails with this message.
     fail_next: Mutex<Option<String>>,
+    /// The next command whose journal line starts with this panics.
+    panic_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
+    /// Held while a journal line is written.
+    journal_lock: Mutex<()>,
 }
 
 /// The settings of an account.
@@ -146,8 +150,10 @@ impl FixtureGitHubBackup {
             saves_held: Mutex::new(false),
             saves_released: Condvar::new(),
             fail_next: Mutex::new(None),
+            panic_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
+            journal_lock: Mutex::new(()),
         }
     }
 
@@ -211,6 +217,12 @@ impl FixtureGitHubBackup {
         *lock(&self.fail_next) = Some(message.to_string());
     }
 
+    /// The next command whose journal line starts with `call` panics (a bug
+    /// in the engine), to show the page contains it.
+    pub fn panic_next(&self, call: &str) {
+        *lock(&self.panic_next) = Some(call.to_string());
+    }
+
     pub fn calls(&self) -> Vec<String> {
         lock(&self.calls).clone()
     }
@@ -218,11 +230,15 @@ impl FixtureGitHubBackup {
     fn record(&self, call: String) -> Result<(), CommandError> {
         log::info!("Fixture GitHub backup engine: {call}");
         if let Some(path) = &self.journal {
+            // The lock is held while a line is written, and a line is one
+            // `write_all`: lines from the page's threads never mix.
+            let _writing = lock(&self.journal_lock);
+            let line = format!("{call}\n");
             let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut file| writeln!(file, "{call}"));
+                .and_then(|mut file| file.write_all(line.as_bytes()));
             if let Err(error) = written {
                 log::warn!(
                     "The fixture GitHub backup engine could not write {}: {error}",
@@ -230,7 +246,18 @@ impl FixtureGitHubBackup {
                 );
             }
         }
-        lock(&self.calls).push(call);
+        lock(&self.calls).push(call.clone());
+        let panics = {
+            let mut next = lock(&self.panic_next);
+            match next.take() {
+                Some(failing) if call.starts_with(failing.as_str()) => true,
+                other => {
+                    *next = other;
+                    false
+                }
+            }
+        };
+        assert!(!panics, "the fixture GitHub backup engine panics on {call}");
         match lock(&self.fail_next).take() {
             Some(message) => Err(CommandError::new("fixture_failure", message)),
             None => Ok(()),

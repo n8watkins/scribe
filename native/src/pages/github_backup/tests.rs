@@ -30,16 +30,15 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 }
 
 fn connected() -> GitHubBackupModel {
-    GitHubBackupModel {
-        settings: fixtures::settings_of(Account::Connected),
-        connection: Some(Connection {
-            configured: true,
-            connected: true,
-            username: fixtures::LOGIN.into(),
-        }),
-        activity: Some(fixtures::last_backup()),
-        ..GitHubBackupModel::default()
-    }
+    let mut model = GitHubBackupModel::default();
+    model.settings = fixtures::settings_of(Account::Connected);
+    model.connection = Some(Connection {
+        configured: true,
+        connected: true,
+        username: fixtures::LOGIN.into(),
+    });
+    model.activity = Some(fixtures::last_backup());
+    model
 }
 
 fn opened(engine: &Arc<FixtureGitHubBackup>) -> GitHubBackupController {
@@ -523,4 +522,116 @@ fn no_device_code_in_what_the_page_shows_or_logs() {
     );
     page.cancel_sign_in();
     page.wait_idle();
+}
+
+#[test]
+fn a_panic_in_a_queued_job_stays_in_it() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    // A bug in the engine's save: the page ends the save, says there is
+    // nothing to show, and its next job still runs.
+    engine.panic_next("set ");
+    page.set_notes(false);
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.saving, "the save ended");
+    assert_eq!(
+        model.save_error.as_deref(),
+        Some(crate::friendly_error::NOTHING_TO_SHOW)
+    );
+    page.set_all_transcripts(true);
+    page.wait_idle();
+    assert!(engine.stored().all_transcripts, "the next job ran");
+}
+
+#[test]
+fn a_panic_in_a_github_action_ends_it_and_says_so() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    engine.panic_next("sync-now");
+    page.sync_now();
+    page.wait_idle();
+    let model = page.model();
+    assert!(!model.busy, "the action ended");
+    assert_eq!(
+        model.error.as_deref(),
+        Some(crate::friendly_error::NOTHING_TO_SHOW)
+    );
+    page.sync_now();
+    page.wait_idle();
+    assert!(page.model().error.is_none(), "a new action starts clean");
+}
+
+#[test]
+fn a_settings_event_heard_during_a_save_is_not_undone_by_its_answer() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    engine.hold_saves(true);
+    page.set_notes(false);
+    wait_for("the save", || page.model().saving);
+    // Another window stored a repository meanwhile.
+    let settings = scribe_core::settings::AppSettings {
+        github_repo: "alice/elsewhere".into(),
+        ..scribe_core::settings::AppSettings::default()
+    };
+    page.on_event(&scribe_core::events::CoreEvent::SettingsChanged(settings));
+    assert!(
+        !page.model().settings.notes,
+        "the save's change still shows"
+    );
+    engine.hold_saves(false);
+    page.wait_idle();
+    assert_eq!(page.model().settings.repo, "alice/elsewhere");
+}
+
+#[test]
+fn a_read_older_than_an_event_is_not_shown() {
+    let mut model = connected();
+    let asked = model.heard();
+    let newer = BackupSettings {
+        repo: "alice/newer".into(),
+        ..BackupSettings::default()
+    };
+    model.follow(newer);
+    model.loaded(BackupSettings::default(), asked);
+    assert_eq!(model.settings.repo, "alice/newer");
+    let asked = model.heard();
+    model.loaded(fixtures::settings_of(Account::Connected), asked);
+    assert_eq!(model.settings.repo, fixtures::REPO);
+}
+
+#[test]
+fn errors_are_shown_through_the_friendly_text_and_nowhere_else() {
+    use super::model::error_text;
+    let known = CommandError::new("app_database_error", "a raw message");
+    assert_eq!(
+        error_text(&known),
+        crate::friendly_error::friendly_text("app_database_error").unwrap()
+    );
+    let plain = CommandError::new("github_repo_unset", "Set a repository.");
+    assert_eq!(error_text(&plain), "Set a repository.");
+    assert_eq!(error_text(&CommandError::new("some_code", "")), "some_code");
+}
+
+#[test]
+fn the_journal_has_one_whole_line_per_command_whatever_the_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("github-backup-calls.txt");
+    let engine = Arc::new(FixtureGitHubBackup::new(Some(path.clone())));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                for _ in 0..25 {
+                    let _ = super::engine::GitHubBackupEngine::settings(engine.as_ref());
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_eq!(text.lines().count(), 200);
+    assert!(text.lines().all(|line| line == "settings"), "{text}");
 }

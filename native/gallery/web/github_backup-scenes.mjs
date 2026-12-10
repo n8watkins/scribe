@@ -142,28 +142,66 @@ export async function stage(page, scene, width, height) {
   await page.waitForTimeout(900);
 }
 
-// Where the page's parts are, in CSS pixels.
-export async function geometry(page) {
-  return page.evaluate(() => {
-    const box = (el) => {
-      if (!el) return null;
+// The boxes the Windows look compares, by name, as the native page names
+// them (tests/github_backup_pictures.rs, `write_geometry`): a selector, which
+// of the elements it finds (`nth`), and an element inside it (`inner`, its
+// own `nth`). `only` and `not` name the scenes that have the box; each
+// scene's count is what the table says it shows, so a box that is missing
+// on one side is counted missing, not dropped.
+const connectedScenes = ["connected", "synced", "failed", "nothing-selected"];
+const box = (name, selector, over = {}) => ({ name, selector, nth: 0, innerNth: 0, only: null, not: [], ...over });
+export const BOXES = [
+  box("connection", "main .panel-card", { nth: 0 }),
+  box("what", "main .panel-card", { nth: 1, only: connectedScenes }),
+  box("status", "main .panel-card", { nth: 2, only: connectedScenes }),
+  box("head", "main .sync-destination-head"),
+  box("chip", "main .sync-destination-icon"),
+  box("state", "main .sync-destination-state .pill"),
+  box("dot", "main .sync-destination-state .status-dot", { only: connectedScenes }),
+  // "This build isn't configured" and the line above Connect GitHub.
+  box("hint", "main .panel-card", { nth: 0, inner: "p.vocab-hint", only: ["disconnected", "unconfigured"] }),
+  box("connect", "main .panel-card", { nth: 0, inner: ".primary-button", only: ["disconnected"] }),
+  box("flow", "main .sync-device-flow", { only: ["signing-in"] }),
+  box("code", "main .sync-device-flow .pill", { only: ["signing-in"] }),
+  box("cancel", "main .sync-device-flow .secondary-button", { only: ["signing-in"] }),
+  box("account", "main .panel-card", { nth: 0, inner: ".settings-row", only: connectedScenes }),
+  box("disconnect", "main .panel-card", { nth: 0, inner: ".secondary-button", only: connectedScenes }),
+  box("repository", "main .panel-card", { nth: 1, inner: ".settings-row", innerNth: 0, only: connectedScenes }),
+  box("repo field", 'main input[aria-label="GitHub repository"]', { only: connectedScenes }),
+  box("notes row", "main .panel-card", { nth: 1, inner: ".settings-row", innerNth: 1, only: connectedScenes }),
+  box("notes switch", 'main button.toggle[aria-label="Back up notes"]', { only: connectedScenes }),
+  box("transcripts row", "main .panel-card", { nth: 1, inner: ".settings-row", innerNth: 2, only: connectedScenes }),
+  box("transcripts switch", 'main button.toggle[aria-label="Back up all transcripts"]', { only: connectedScenes }),
+  box("sync", "main .panel-card", { nth: 1, inner: ".secondary-button", only: connectedScenes }),
+  box("what hint", "main .panel-card", { nth: 1, inner: ".sync-inline-hint", only: ["nothing-selected"] }),
+  box("health 0", "main .sync-health-item", { nth: 0, only: connectedScenes }),
+  box("health 1", "main .sync-health-item", { nth: 1, only: connectedScenes }),
+  box("health 2", "main .sync-health-item", { nth: 2, only: connectedScenes }),
+  box("persisted error", "main .sync-persisted-error", { only: ["failed"] }),
+  box("status hint", "main .panel-card", { nth: 2, inner: ".sync-inline-hint", only: connectedScenes }),
+  box("line 0", "main .sync-status-line", { nth: 0, only: ["synced", "failed"] }),
+];
+
+// Whether `scene` shows the box `b`.
+export function shows(b, scene) {
+  return (b.only ? b.only.includes(scene) : true) && !b.not.includes(scene);
+}
+
+// The boxes of `scene` that today's page has, in CSS pixels, by name, and
+// how many the table says the scene shows (`expected`): a box the page does
+// not draw is left out here and counted missing by the look.
+export async function geometry(page, scene) {
+  const wanted = BOXES.filter((b) => shows(b, scene));
+  const boxes = await page.evaluate((wanted) => {
+    const found = {};
+    for (const b of wanted) {
+      let el = document.querySelectorAll(b.selector)[b.nth] ?? null;
+      if (el && b.inner) el = el.querySelectorAll(b.inner)[b.innerNth] ?? null;
+      if (!el) continue;
       const r = el.getBoundingClientRect();
-      return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
-    };
-    const q = (s) => document.querySelector(s);
-    const all = (s) => [...document.querySelectorAll(s)];
-    return {
-      cards: all("main .panel-card").map(box),
-      head: box(q(".sync-destination-head")),
-      chip: box(q(".sync-destination-icon")),
-      state: box(q(".sync-destination-state")),
-      settingRows: all("main .settings-row").map(box),
-      switches: all("main button.toggle").map(box),
-      repoField: box(q('input[aria-label="GitHub repository"]')),
-      deviceFlow: box(q(".sync-device-flow")),
-      healthItems: all(".sync-health-item").map(box),
-      persistedError: box(q(".sync-persisted-error")),
-      statusLines: all(".sync-status-line").map(box),
-    };
-  });
+      found[b.name] = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100);
+    }
+    return found;
+  }, wanted);
+  return { expected: wanted.length, boxes };
 }

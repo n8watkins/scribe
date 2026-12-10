@@ -16,15 +16,13 @@ use scribe_core::error::CommandError;
 use scribe_core::sync_history::{GitHubSyncActivity, SyncOutcome, SyncSource};
 
 use super::engine::{BackupSettings, Connection, Patch};
+use crate::pages::settings_sync::SettingsSync;
 
-/// Today's `commandErrorMessage` for these commands: the message, or the
-/// code when there is none (none of its friendly texts is about GitHub).
+/// Today's `commandErrorMessage`: the friendly text for the error's code,
+/// else its message, else its code. Errors are shown through this and
+/// nowhere else; the log gets the code only.
 pub fn error_text(error: &CommandError) -> String {
-    if error.message.is_empty() {
-        error.code.clone()
-    } else {
-        error.message.clone()
-    }
+    crate::friendly_error::friendly_message(error)
 }
 
 /// `formatCount`: "1 item", "2 items".
@@ -160,6 +158,9 @@ pub struct GitHubBackupModel {
     /// The zone times are shown in: the system's, or a fixed one (tests and
     /// pictures).
     pub zone: Option<FixedOffset>,
+    /// The settings events heard (`pages::settings_sync`): an older answer
+    /// or read does not undo another window's save.
+    sync: SettingsSync<BackupSettings>,
 }
 
 /// A settings save: the change and what to put back if it is refused.
@@ -265,12 +266,42 @@ impl GitHubBackupModel {
         self.saving || self.busy
     }
 
-    /// The stored settings changed elsewhere, or were read. A save that is
-    /// running wins: its answer comes next.
+    /// The engine announced the stored settings (another window, a sign-in
+    /// finishing, a save of this page). A save that is running keeps showing
+    /// its change; the event is kept for its answer.
     pub fn follow(&mut self, settings: BackupSettings) {
-        if !self.saving {
+        if let Some(settings) = self.sync.event(settings, self.saving) {
             self.settings = settings;
         }
+    }
+
+    /// The number a read of the settings is asked with (see
+    /// [`Self::loaded`]).
+    pub fn heard(&self) -> u64 {
+        self.sync.heard()
+    }
+
+    /// A read of the stored settings (the page opened, Refresh, an action's
+    /// answer), asked for when [`Self::heard`] was `asked`: an event heard
+    /// since is newer and stays; so does a running save.
+    pub fn loaded(&mut self, settings: BackupSettings, asked: u64) {
+        if let Some(settings) = self.sync.read(settings, asked, self.saving) {
+            self.settings = settings;
+        }
+    }
+
+    /// After a save's answer: whether the settings must be read again (a
+    /// read was dropped while it ran, it was refused and no event came).
+    pub fn read_again(&mut self) -> bool {
+        !self.saving && self.sync.read_again()
+    }
+
+    /// A job of the page's stopped unexpectedly (a panic, contained): no
+    /// save stays running, and the error line says there is nothing to show.
+    pub fn job_failed(&mut self) {
+        self.saving = false;
+        let _ = self.sync.answered(None);
+        self.save_error = Some(crate::friendly_error::NOTHING_TO_SHOW.into());
     }
 
     /// The repository field lost the focus with `draft` in it (`RepoInput`'s
@@ -320,6 +351,7 @@ impl GitHubBackupModel {
         let before = self.settings.clone();
         self.save_error = None;
         self.saving = true;
+        self.sync.save_started();
         self.settings = after;
         Some(Save {
             patch: Patch(changed),
@@ -330,12 +362,18 @@ impl GitHubBackupModel {
     /// The save's answer: the stored settings, or the refusal.
     pub fn saved(&mut self, save: Save, answer: Result<BackupSettings, CommandError>) {
         self.saving = false;
-        match answer {
-            Ok(stored) => self.settings = stored,
+        let stored = match answer {
+            Ok(stored) => Some(stored),
             Err(error) => {
                 self.settings = save.before;
                 self.save_error = Some(error_text(&error));
+                None
             }
+        };
+        // The last event heard while the save ran is shown in place of the
+        // answer, as it is never older (`pages::settings_sync`).
+        if let Some(settings) = self.sync.answered(stored) {
+            self.settings = settings;
         }
     }
 

@@ -19,11 +19,13 @@ How to read the tables:
 - The native shell has no toast stack and no app-wide error banner.
   Every toast row below (the App shell table) is therefore "not in native".
 - The web view maps 21 error codes to friendlier text in `commandErrorMessage` (`backend.ts:1187`).
-  The native pages do not do this: History, General, Your data and Appearance each have an `error_text` that shows the engine's message, else the code, else (update card only) "Something went wrong.".
-  The web view's fallback chain has no "Something went wrong." string at all.
-  Whether the native shell wants the 21 friendly texts is a decision for the owner; the table lists them so it can be made.
-- Three of the 21 codes (`audio_too_short`, `microphone_permission_denied`, `clipboard_restore_failed`) are not emitted by any `crates/` or `app/src-tauri/src` code under that exact string, so their friendly text may never show today.
-  This was checked only by searching for the quoted code, not by tracing every error path.
+  The native shell shows the same Windows texts, word for word (owner decision, 2026-12-09): History, General, Your data, Appearance and the Updates card each have an `error_text` that calls `friendly_message` (`native/src/friendly_error.rs:118`).
+  A test reads `backend.ts` and fails if a code or its Windows text differs.
+  The one difference is the last resort: an error with no code and no message shows "Something went wrong." (the web view shows "[object Object]").
+- Three of the 21 codes (`audio_too_short`, `microphone_permission_denied`, `clipboard_restore_failed`) are never produced by the engine under those names, so their friendly text never shows today.
+  They are dead variants of `AppErrorCode` (`crates/scribe-core/src/app_state.rs`).
+  The engine sends a `TooShort` recording status (`audio.rs:1475`) or a "Nothing heard" notice (`dictation.rs:34`), the codes `microphone_access_off` and `microphone_blocked` (`mic_check.rs:148`), and a `ClipboardRestoreFailed` output status (`output.rs:699`).
+  This was traced through `crates/` and `app/src-tauri/src`.
 
 ## Shared: `commandErrorMessage` (`backend.ts`)
 
@@ -33,41 +35,41 @@ The order it tries:
 
 | Step | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- | --- |
-| 1 | the friendly text for the error's `code`, if the table below has one | `backend.ts:1190-1194` | any failed command whose code is mapped | not in native (the native pages skip this step) |
-| 2 | the error's `message` | `backend.ts:1196-1198` | no mapped code | yes, `native/src/pages/history/model.rs:256`, `pages/general/model.rs:30`, `pages/your_data/model.rs:17`, `pages/appearance/model.rs:147`, `update_view.rs:1084` |
+| 1 | the friendly text for the error's `code`, if the table below has one | `backend.ts:1190-1194` | any failed command whose code is mapped | yes, `native/src/friendly_error.rs:118` (`friendly_message`), the table `FRIENDLY` from line 18 |
+| 2 | the error's `message` | `backend.ts:1196-1198` | no mapped code | yes, `native/src/friendly_error.rs:118`, called from `native/src/pages/history/model.rs:256`, `pages/general/model.rs:30`, `pages/your_data/model.rs:17`, `pages/appearance/model.rs:148`, `update_view.rs:1085` |
 | 3 | the error's `code` | `backend.ts:1199-1201` | no message either | yes, same functions |
-| 4 | the JavaScript error's message, or `String(error)` | `backend.ts:1204` | the thrown value is not a command error | not in native |
+| 4 | the JavaScript error's message, or `String(error)` | `backend.ts:1204` | the thrown value is not a command error | not in native (every native error is a `CommandError`; with no code and no message it shows "Something went wrong.", `friendly_error.rs:118`) |
 
-The 21 friendly texts (`friendlyCommandErrorMessage`, `backend.ts:1203` onward; all are "not in native"):
+The 21 friendly texts (`friendlyCommandErrorMessage`, `backend.ts:1203` onward; the Windows rows are in native at the `friendly_error.rs` line given, the macOS, Linux and other rows are not, because the shell is Windows only):
 
-| Code | Text | File:line |
-| --- | --- | --- |
-| `no_microphone_selected` | Choose a microphone before recording, or switch back to the default input device. | `backend.ts:1212` |
-| `microphone_permission_denied` (Windows) | Windows denied microphone access. Enable microphone permission for Scribe in Windows privacy settings. | `backend.ts:1215` |
-| `microphone_permission_denied` (macOS) | macOS denied microphone access. Allow Scribe under System Settings > Privacy & Security > Microphone. | `backend.ts:1217` |
-| `microphone_permission_denied` (Linux) | Microphone access was denied. Allow Scribe to use the microphone in your desktop's privacy or sound settings. | `backend.ts:1219` |
-| `microphone_unavailable` | The selected microphone is unavailable. Reconnect it or choose another input device. | `backend.ts:1222` |
-| `recording_failed` | Recording failed. Check the selected microphone, then try again. | `backend.ts:1224` |
-| `recording_not_active` | No recording is currently active. Start a new dictation first. | `backend.ts:1226` |
-| `recording_not_transcribable` | This recording cannot be transcribed. Record again and let the capture finish normally. | `backend.ts:1228` |
-| `audio_too_short` | The recording was too short. Hold the hotkey a little longer and try again. | `backend.ts:1230` |
-| `whisper_model_missing` | The selected speech model is missing. Re-download the model or choose another downloaded model. | `backend.ts:1232` |
-| `missing_whisper_executable` | The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/${whisperCli}. | `backend.ts:1234` |
-| `whisper_transcription_failed` | Whisper transcription failed. Try again or choose another model. | `backend.ts:1236` |
-| `empty_transcript` | Whisper returned an empty transcript. The previous Last Transcript Buffer was preserved. | `backend.ts:1238` |
-| `model_download_failed` | Model download failed. Check your connection and retry the download. | `backend.ts:1240` |
-| `model_checksum_mismatch` | The downloaded model failed verification. Delete it and retry the download. | `backend.ts:1242` |
-| `model_download_in_progress` | That model is already downloading. Wait for it to finish or cancel it first. | `backend.ts:1244` |
-| `autostart_failed` (Windows) | Windows rejected the startup registration, so Launch at startup was not changed. Try again or check Windows startup settings. | `backend.ts:1247` |
-| `autostart_failed` (macOS) | macOS rejected the login item, so Launch at startup was not changed. Try again or check Login Items in System Settings. | `backend.ts:1249` |
-| `autostart_failed` (Linux) | Scribe could not write its autostart entry, so Launch at startup was not changed. Check that ~/.config/autostart is writable and try again. | `backend.ts:1251` |
-| `autostart_dev_build` | This is a development build, so Launch at startup was not changed. Install Scribe to use it. | `backend.ts:1254` |
-| `hotkey_registration_failed` | Could not register the hotkey. Another app may be using it; choose a different shortcut. | `backend.ts:1256` |
-| `paste_failed` | Paste failed. Focus the target app and try again, or switch paste method in Settings. | `backend.ts:1258` |
-| `clipboard_restore_failed` | The transcript was pasted, but clipboard restore failed. Check your clipboard contents before continuing. | `backend.ts:1260` |
-| `app_database_error` | Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder. | `backend.ts:1262` |
-| `app_data_dir_unavailable` (Windows) | Scribe could not locate its app data folder. Check Windows profile permissions and restart. | `backend.ts:1265` |
-| `app_data_dir_unavailable` (other) | Scribe could not locate its app data folder. Check the permissions on your home folder and restart. | `backend.ts:1266` |
+| Code | Text | File:line | Native on main |
+| --- | --- | --- | --- |
+| `no_microphone_selected` | Choose a microphone before recording, or switch back to the default input device. | `backend.ts:1212` | yes, `native/src/friendly_error.rs:22` |
+| `microphone_permission_denied` (Windows) | Windows denied microphone access. Enable microphone permission for Scribe in Windows privacy settings. | `backend.ts:1215` | yes, `native/src/friendly_error.rs:26` |
+| `microphone_permission_denied` (macOS) | macOS denied microphone access. Allow Scribe under System Settings > Privacy & Security > Microphone. | `backend.ts:1217` | not in native (Windows-only shell) |
+| `microphone_permission_denied` (Linux) | Microphone access was denied. Allow Scribe to use the microphone in your desktop's privacy or sound settings. | `backend.ts:1219` | not in native (Windows-only shell) |
+| `microphone_unavailable` | The selected microphone is unavailable. Reconnect it or choose another input device. | `backend.ts:1222` | yes, `native/src/friendly_error.rs:30` |
+| `recording_failed` | Recording failed. Check the selected microphone, then try again. | `backend.ts:1224` | yes, `native/src/friendly_error.rs:34` |
+| `recording_not_active` | No recording is currently active. Start a new dictation first. | `backend.ts:1226` | yes, `native/src/friendly_error.rs:38` |
+| `recording_not_transcribable` | This recording cannot be transcribed. Record again and let the capture finish normally. | `backend.ts:1228` | yes, `native/src/friendly_error.rs:42` |
+| `audio_too_short` | The recording was too short. Hold the hotkey a little longer and try again. | `backend.ts:1230` | yes, `native/src/friendly_error.rs:46` |
+| `whisper_model_missing` | The selected speech model is missing. Re-download the model or choose another downloaded model. | `backend.ts:1232` | yes, `native/src/friendly_error.rs:50` |
+| `missing_whisper_executable` | The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/${whisperCli}. | `backend.ts:1234` | yes, `native/src/friendly_error.rs:54` |
+| `whisper_transcription_failed` | Whisper transcription failed. Try again or choose another model. | `backend.ts:1236` | yes, `native/src/friendly_error.rs:58` |
+| `empty_transcript` | Whisper returned an empty transcript. The previous Last Transcript Buffer was preserved. | `backend.ts:1238` | yes, `native/src/friendly_error.rs:62` |
+| `model_download_failed` | Model download failed. Check your connection and retry the download. | `backend.ts:1240` | yes, `native/src/friendly_error.rs:66` |
+| `model_checksum_mismatch` | The downloaded model failed verification. Delete it and retry the download. | `backend.ts:1242` | yes, `native/src/friendly_error.rs:70` |
+| `model_download_in_progress` | That model is already downloading. Wait for it to finish or cancel it first. | `backend.ts:1244` | yes, `native/src/friendly_error.rs:74` |
+| `autostart_failed` (Windows) | Windows rejected the startup registration, so Launch at startup was not changed. Try again or check Windows startup settings. | `backend.ts:1247` | yes, `native/src/friendly_error.rs:78` |
+| `autostart_failed` (macOS) | macOS rejected the login item, so Launch at startup was not changed. Try again or check Login Items in System Settings. | `backend.ts:1249` | not in native (Windows-only shell) |
+| `autostart_failed` (Linux) | Scribe could not write its autostart entry, so Launch at startup was not changed. Check that ~/.config/autostart is writable and try again. | `backend.ts:1251` | not in native (Windows-only shell) |
+| `autostart_dev_build` | This is a development build, so Launch at startup was not changed. Install Scribe to use it. | `backend.ts:1254` | yes, `native/src/friendly_error.rs:82` |
+| `hotkey_registration_failed` | Could not register the hotkey. Another app may be using it; choose a different shortcut. | `backend.ts:1256` | yes, `native/src/friendly_error.rs:86` |
+| `paste_failed` | Paste failed. Focus the target app and try again, or switch paste method in Settings. | `backend.ts:1258` | yes, `native/src/friendly_error.rs:90` |
+| `clipboard_restore_failed` | The transcript was pasted, but clipboard restore failed. Check your clipboard contents before continuing. | `backend.ts:1260` | yes, `native/src/friendly_error.rs:94` |
+| `app_database_error` | Scribe could not access its local database. Restart the app; if it persists, inspect the app data folder. | `backend.ts:1262` | yes, `native/src/friendly_error.rs:98` |
+| `app_data_dir_unavailable` (Windows) | Scribe could not locate its app data folder. Check Windows profile permissions and restart. | `backend.ts:1265` | yes, `native/src/friendly_error.rs:102` |
+| `app_data_dir_unavailable` (other) | Scribe could not locate its app data folder. Check the permissions on your home folder and restart. | `backend.ts:1266` | not in native (Windows-only shell) |
 
 `autostart_failed` and `autostart_dev_build` matter for the native General page: the Windows text is the one its "Launch at startup" row would need, and `docs/PARITY.md` already notes that the native tick is refused until the switch.
 
@@ -149,7 +151,7 @@ Toasts and the page-level error lines.
 | No audio duration | `format.ts:392` | a transcript has no recorded length | yes, `native/src/pages/history/model.rs:120` |
 | No model | `format.ts:429` | a transcript has no model name | yes, `native/src/pages/history/model.rs:134` |
 | Unknown time | `format.ts:381` | a transcript date cannot be read | not in native |
-| (commandErrorMessage) | `History.tsx:249`, `306`, `326`, `368`, `385`, `396`, `452`, `469`, `488`, `515`, `535`, `576` | any History action failed (load, paste, copy, delete, clear, combine, save, GitHub sync), shown by `InlineError` at `History.tsx:705` | partial: `native/src/pages/history/model.rs:256` and the notice at `native/ui/pages/history.slint:872`, with the engine's message or the code but none of the friendly texts |
+| (commandErrorMessage) | `History.tsx:249`, `306`, `326`, `368`, `385`, `396`, `452`, `469`, `488`, `515`, `535`, `576` | any History action failed (load, paste, copy, delete, clear, combine, save, GitHub sync), shown by `InlineError` at `History.tsx:705` | yes, `native/src/pages/history/model.rs:256` (through `friendly_message`) and the notice at `native/ui/pages/history.slint:872` |
 | (engine text) the paste's clipboard restore error | `History.tsx:302` | a paste worked but the clipboard could not be put back | not in native |
 | (commandErrorMessage) | `History.tsx:158` | "Transcribe anyway" failed (notice under the banner) | not in native |
 
@@ -157,7 +159,7 @@ Toasts and the page-level error lines.
 
 | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- |
-| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | not in native |
+| (commandErrorMessage) | `Transcribe.tsx:42`, `56`, `69`, shown at `Transcribe.tsx:122-125` | the file could not be transcribed, the text could not be copied (a browser clipboard error, so step 4 of the chain), or the .txt could not be saved | yes, `native/src/pages/transcribe/model.rs:98`, `117`, `147` (through `friendly_message`) and the notice at `native/ui/pages/transcribe.slint:140`; a refused copy's words differ: "Could not write the clipboard." and the system's reason, where today's shows the web view's own clipboard error |
 
 ## Words (`components/CustomWords.tsx`, `components/Replacements.tsx`)
 
@@ -246,14 +248,14 @@ Toasts and the page-level error lines.
 | Not run for this repository | `syncActivity.ts:36` | no backup has run for the current repository | not in native |
 | ${Automatic or Manual} backup failed ${date} | `syncActivity.ts:45` | the last attempt ended in an error | not in native |
 | The last GitHub backup did not complete. | `syncActivity.ts:61` | the last attempt failed and the engine gave no message (it is shown above the Backup status note, or the engine's text is) | not in native |
-| (commandErrorMessage) | `Sync.tsx:83`, `91`, `153`, `185`, `202`, `224`, `241`, `265`, shown at `Sync.tsx:578` | status, sign-in, backup, export, preview or restore failed | partial: `native/src/pages/your_data/model.rs:17` for the export and restore parts; GitHub parts not in native |
+| (commandErrorMessage) | `Sync.tsx:83`, `91`, `153`, `185`, `202`, `224`, `241`, `265`, shown at `Sync.tsx:578` | status, sign-in, backup, export, preview or restore failed | partial: `native/src/pages/your_data/model.rs:17` (through `friendly_message`) for the export and restore parts; GitHub parts not in native |
 
 ## Your data (`views/DataPrivacy.tsx`, `views/Sync.tsx`)
 
 | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- |
 | Keep history is off: new dictations aren't saved, notes still are. | `DataPrivacy.tsx:129`, `175` | the retention and audio-clip rows while Keep history is off | yes, `native/ui/pages/your_data.slint:91` |
-| (commandErrorMessage) | `DataPrivacy.tsx:62`, `94`, `106`, `307`, shown at `DataPrivacy.tsx:193`, `355` | loading, clearing, opening a folder or saving the window size failed | yes, `native/src/pages/your_data/model.rs:17` (message or code only) |
+| (commandErrorMessage) | `DataPrivacy.tsx:62`, `94`, `106`, `307`, shown at `DataPrivacy.tsx:193`, `355` | loading, clearing, opening a folder or saving the window size failed | yes, `native/src/pages/your_data/model.rs:17` (through `friendly_message`) |
 | No existing transcript ids conflict. | `Sync.tsx:641` | the restore preview found no conflicts | yes, `native/src/pages/your_data/model.rs:41` |
 | ${n} existing transcript(s) will be skipped unless replacement is selected. | `Sync.tsx:642` | the restore preview found conflicts | yes, `native/src/pages/your_data/model.rs:44` |
 | Review the selected backup before restoring it. | `Sync.tsx:637` | the restore dialog has no preview yet | not in native |
@@ -267,7 +269,7 @@ Toasts and the page-level error lines.
 | This copy was installed with the MSI package, so Scribe doesn't install updates itself. Download the new MSI from the release and run it. | `UpdatesPanel.tsx:251` | the copy came from the MSI | yes, `native/src/update_view.rs:1032` |
 | The macOS build is still in testing and doesn't install updates itself yet. Download the new version and drag it into Applications to replace this one. | `UpdatesPanel.tsx:254` | macOS | not in native (Windows-only shell) |
 | The Linux build is still in testing and doesn't install updates itself yet. Download the new .deb or AppImage and install it over this one. | `UpdatesPanel.tsx:256` | Linux | not in native (Windows-only shell) |
-| (commandErrorMessage) | `UpdatesPanel.tsx:83`, `100` | the update check or the install request failed (status line) | partial: `native/src/update_view.rs:1084` shows the message or code, then "Something went wrong." as a last resort (the web view has no such text) |
+| (commandErrorMessage) | `UpdatesPanel.tsx:83`, `100` | the update check or the install request failed (status line) | yes, `native/src/update_view.rs:1085` (through `friendly_message`); the last resort is "Something went wrong." where the web view shows "[object Object]" |
 | (engine text) the failed activity's message | `UpdatesPanel.tsx:70-71` | a manual install failed (status line) | yes, `native/src/update_view.rs:946-952` |
 | Update paused | `UpdateOverlay.tsx:51` | an automatic install failed (full-window overlay title) | yes, `native/src/update_view.rs:669` |
 | ${message} You can still install it from General, under Updates. | `updates.ts:160` | the same overlay, body | yes, `native/src/update_view.rs:661` |
@@ -301,5 +303,6 @@ Toasts and the page-level error lines.
   No page was run, so a row may never show in practice, and a string built from pieces in a way the search missed may be absent.
 - "Native on main" is a text search of `native/src` and `native/ui` for the same words (with straight and curly apostrophes tried), not a run of the native shell.
   Text that is present but worded a little differently is marked "partial" only where it was found by reading nearby code.
-- Which of the 21 friendly codes the engine can actually produce was checked by searching for the quoted code, not by tracing each error path.
+- Which of the 21 friendly codes the engine can actually produce was traced for three codes only (see the top); the other 18 were not traced.
+  `empty_transcript` is also the code of two other engine errors (`db.rs:743`, `data_hygiene.rs:325`), so its friendly text is wrong for them in both apps; the fix belongs in the engine.
 - The engine's own message texts (`crates/scribe-core/src/error.rs` and the event payloads) are not listed here.

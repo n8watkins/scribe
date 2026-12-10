@@ -33,9 +33,11 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+use scribe_core::error::CommandError;
 use scribe_core::events::CoreEvent;
 
 use engine::{BackupSettings, GitHubBackupEngine, SignIn};
@@ -163,11 +165,23 @@ impl Network {
             network: self.clone(),
             epoch,
         };
+        let label = name.to_string();
+        let network = self.clone();
         let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 let _done = done;
-                work();
+                // A panic stays in the work: the action ends and the page
+                // says there is nothing to show. The panic's own words are
+                // not logged: they can quote what the work held.
+                if catch_unwind(AssertUnwindSafe(work)).is_err() {
+                    log::error!("The GitHub backup page's {label} work stopped unexpectedly");
+                    if network.end(epoch) {
+                        network.to_page(|m| {
+                            m.error = Some(crate::friendly_error::NOTHING_TO_SHOW.into())
+                        });
+                    }
+                }
             });
         if let Err(error) = spawned {
             // The closure, and the guard in it, are dropped with the error.
@@ -260,9 +274,45 @@ struct Task {
 }
 
 impl Task {
-    fn change(&self, edit: impl FnOnce(&mut GitHubBackupModel)) {
-        if let Some(inner) = self.page.upgrade() {
-            GitHubBackupController { inner }.change(edit);
+    /// Changes the page's model, if the page is still open.
+    fn change<R>(&self, edit: impl FnOnce(&mut GitHubBackupModel) -> R) -> Option<R> {
+        let inner = self.page.upgrade()?;
+        Some(GitHubBackupController { inner }.change(edit))
+    }
+
+    /// Reads the stored settings and shows them, unless a settings event
+    /// came meanwhile (it is newer: `pages::settings_sync`), a save runs, or
+    /// the page closed.
+    fn reload(&self) -> Result<(), CommandError> {
+        let Some(asked) = self.page.upgrade().map(|inner| lock(&inner.model).heard()) else {
+            return Ok(());
+        };
+        let settings = self.engine.settings()?;
+        self.change(|m| m.loaded(settings, asked));
+        Ok(())
+    }
+
+    /// [`Self::reload`], with a refusal on the page's save error line (with
+    /// Refresh), as today's view shows it.
+    fn refresh(&self) {
+        if let Err(error) = self.reload() {
+            log::warn!("GitHub backup could not read the settings: {}", error.code);
+            self.change(|m| m.save_error = Some(error_text(&error)));
+        }
+    }
+}
+
+/// Runs one of the page's jobs so that a panic in it stays in it: the job
+/// thread goes on, and the page, still open, ends what the job was running
+/// and shows the error line with Refresh instead of waiting for good. The
+/// panic's own words are not logged: they can quote what the job held.
+fn contained(what: &str, page: &Weak<Inner>, job: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+        log::error!(
+            "A GitHub backup page job ({what}) stopped unexpectedly; the page offers Refresh"
+        );
+        if let Some(inner) = page.upgrade() {
+            GitHubBackupController { inner }.change(GitHubBackupModel::job_failed);
         }
     }
 }
@@ -348,7 +398,10 @@ impl GitHubBackupController {
     /// Runs `job` on the page's job thread, after what was asked before.
     fn run(&self, job: impl FnOnce(&Task) + Send + 'static) {
         let task = self.task();
-        let sent = lock(&self.inner.jobs).send(Box::new(move || job(&task)));
+        let sent = lock(&self.inner.jobs).send(Box::new(move || {
+            let page = task.page.clone();
+            contained("queued", &page, || job(&task));
+        }));
         if sent.is_err() {
             log::warn!("The GitHub backup page's thread is gone; an action was dropped");
         }
@@ -384,7 +437,7 @@ impl GitHubBackupController {
                     Err(error) => {
                         log::warn!(
                             "GitHub backup could not read the connection: {}",
-                            error.message
+                            error.code
                         );
                         m.error = Some(error_text(&error));
                     }
@@ -394,7 +447,7 @@ impl GitHubBackupController {
                     Err(error) => {
                         log::warn!(
                             "GitHub backup could not read the last attempt: {}",
-                            error.message
+                            error.code
                         );
                         m.error = Some(error_text(&error));
                     }
@@ -403,19 +456,11 @@ impl GitHubBackupController {
         });
     }
 
-    /// Refresh (the save error line's): the stored settings again. The
-    /// error line stays, as today's does.
+    /// Refresh (the save error line's): the stored settings again, unless an
+    /// event came meanwhile (`pages::settings_sync`). The error line stays,
+    /// as today's does.
     pub fn refresh(&self) {
-        self.run(|task| match task.engine.settings() {
-            Ok(settings) => task.change(|m| m.follow(settings)),
-            Err(error) => {
-                log::warn!(
-                    "GitHub backup could not read the settings: {}",
-                    error.message
-                );
-                task.change(|m| m.save_error = Some(error_text(&error)));
-            }
-        });
+        self.run(|task| task.refresh());
     }
 
     fn save(&self, save: Option<Save>) {
@@ -428,9 +473,17 @@ impl GitHubBackupController {
             let answer = task.engine.set(&save.patch);
             if let Err(error) = &answer {
                 let keys: Vec<&str> = save.patch.0.iter().map(|(key, _)| *key).collect();
-                log::warn!("Could not change {}. {}", keys.join(", "), error.message);
+                log::warn!("Could not change {}. {}", keys.join(", "), error.code);
             }
-            task.change(|m| m.saved(save, answer));
+            // A read dropped while the save ran, and the save refused with
+            // no event since: read again, or the page keeps its defaults.
+            let again = task.change(|m| {
+                m.saved(save, answer);
+                m.read_again()
+            });
+            if again == Some(true) {
+                task.refresh();
+            }
         });
     }
 
@@ -459,7 +512,10 @@ impl GitHubBackupController {
         let Some(epoch) = network.begin() else {
             return;
         };
-        self.change(|m| m.action_started());
+        let asked = self.change(|m| {
+            m.action_started();
+            m.heard()
+        });
         let engine = self.inner.engine.clone();
         let net = network.clone();
         network.spawn("github-sign-in", epoch, move || {
@@ -494,7 +550,7 @@ impl GitHubBackupController {
             }
             net.to_page(|m| {
                 match finished {
-                    Ok(settings) => m.follow(settings),
+                    Ok(settings) => m.loaded(settings, asked),
                     Err(error) => {
                         log::warn!("GitHub sign-in did not finish: {}", error.code);
                         m.error = Some(error_text(&error));
@@ -544,7 +600,10 @@ impl GitHubBackupController {
         let Some(epoch) = network.begin() else {
             return;
         };
-        self.change(|m| m.action_started());
+        let asked = self.change(|m| {
+            m.action_started();
+            m.heard()
+        });
         let engine = self.inner.engine.clone();
         let net = network.clone();
         network.spawn("github-disconnect", epoch, move || {
@@ -556,7 +615,7 @@ impl GitHubBackupController {
             net.to_page(|m| {
                 match result {
                     Ok(settings) => {
-                        m.follow(settings);
+                        m.loaded(settings, asked);
                         m.activity = None;
                     }
                     Err(error) => {
