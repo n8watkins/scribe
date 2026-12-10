@@ -339,6 +339,7 @@ component WhatCard inherits Card {
         text: "Choose what Scribe writes to GitHub. Backups are written automatically as you go, and you can force one any time.";
     }
     SettingBlock {
+        compact: root.compact;
         label: "Repository";
         description: root.more-open ? "Your private backup repo, as owner/name. It needs the Scribe Local Backup app installed. For example alice/scribe-notes." : "Your private backup repo, as owner/name.";
         description-words: root.more-open ? [] : ["Your", "private", "backup", "repo,", "as", "owner/name."];

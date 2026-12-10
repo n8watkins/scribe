@@ -80,6 +80,7 @@ env:
     developer
     home
     github_backup
+    models
     local_ai
 
   # Rust caches are saved from main only, one per system for all the native

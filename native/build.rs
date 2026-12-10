@@ -140,8 +140,9 @@ const SHELL_BIN: &str = "scribe-native";
 /// The manifest (`windows/scribe.exe.manifest`) has today's Common Controls
 /// v6 dependency, and adds what Tauri's leaves to code: per-monitor DPI
 /// awareness v2 (winit asks for it at run time too, which the manifest makes
-/// a no-op) and an explicit `asInvoker`, which is what an x64 exe with no
-/// requested level runs as.
+/// a no-op), an explicit `asInvoker`, which is what an x64 exe with no
+/// requested level runs as, and the segment heap, which gives freed memory
+/// back to the system (the classic heap kept it committed).
 fn windows_exe(manifest_dir: &Path, version: &str, flavor: &str, names: &ExeNames) {
     let icon = manifest_dir.join("../app/src-tauri/icons/icon.ico");
     let manifest = manifest_dir.join("windows/scribe.exe.manifest");
