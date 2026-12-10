@@ -66,6 +66,14 @@
 //   <out>/general/geometry.json         where the page's parts are, in CSS
 //                                       pixels, per scene.
 //
+// With --about, also the About page in Midnight and Daylight, each of its
+// four tabs, as the native proof pictures it (native/scripts/about.ps1
+// -Look):
+//
+//   <out>/about/<scene>-<theme>.png     details, releases, features, setup;
+//   <out>/about/geometry.json           where the page's parts are, in CSS
+//                                       pixels.
+//
 // With --your-data, also the Your data page in Midnight and Daylight, fed
 // the answers the native page's fixture engine gives, in each state the
 // native proof pictures at this window size (native/scripts/your_data.ps1
@@ -97,9 +105,9 @@
 // Usage: node frame-capture.mjs --cdp http://127.0.0.1:9222 --out <folder>
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
-//          [--your-data] [--transcribe] [--dictation-page] [--hotkeys]
-//          [--words <file>] [--microphone] [--developer] [--home] [--models]
-//          [--local-ai]
+//          [--about] [--your-data] [--transcribe] [--dictation-page]
+//          [--hotkeys] [--words <file>] [--microphone] [--developer] [--home]
+//          [--models] [--local-ai]
 //
 // --only-history leaves out the frame and the update screens (the 125
 // percent look, which has no frame pictures); the pages asked for are still
@@ -110,6 +118,7 @@ import { fileURLToPath } from "node:url";
 import { attach } from "./frontend.mjs";
 import { capturePage as capturePageIn } from "./capture-page.mjs";
 import { SCENES as HISTORY_SCENES, transcriptsFor, stage, geometry as historyGeometryOf } from "./history-scenes.mjs";
+import { SCENES as ABOUT_SCENES, stage as aboutStage, geometry as aboutGeometryOf } from "./about-scenes.mjs";
 import { LOOK_SCENES as WORDS_SCENES, sceneOf as wordsSceneOf, answerWords, stage as stageWords, geometry as wordsGeometryOf } from "./words-scenes.mjs";
 import * as general from "./general-scenes.mjs";
 import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as appearanceGeometryOf } from "./appearance-scenes.mjs";
@@ -140,6 +149,8 @@ const ONLY_HISTORY = args.includes("--only-history");
 const GENERAL = args.includes("--general");
 // The Appearance page's scenes (native/scripts/appearance.ps1 -Look).
 const APPEARANCE = args.includes("--appearance");
+// The About page's tabs (native/scripts/about.ps1 -Look).
+const ABOUT = args.includes("--about");
 // The Hotkeys page's scenes (hotkeys-scenes.mjs).
 const HOTKEYS = args.includes("--hotkeys");
 // The Home page's scenes (native/tests/home_pictures.rs).
@@ -440,6 +451,26 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --about, the About page in Midnight and Daylight, each of its four
+// tabs (native/scripts/about.ps1 -Look); at 125 percent too, where
+// today-baseline.ps1 passes it beside --only-history.
+await capturePage("about", ABOUT, captureAbout);
+
+async function captureAbout(dir) {
+  const aboutGeometry = {};
+  for (const theme of ["midnight", "daylight"]) {
+    for (const scene of ABOUT_SCENES) {
+      await reload({ theme, customTheme: CUSTOM, developer: false, status: "Idle", realShell: true });
+      await aboutStage(page, scene, WIDTH, HEIGHT);
+      await checkDrawn();
+      await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+      if (theme === "midnight") aboutGeometry[scene] = await aboutGeometryOf(page);
+      console.log(`today's About, ${scene}, ${theme}: ${WIDTH} x ${HEIGHT} at ${SCALE * 100}%`);
+    }
+  }
+  writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(aboutGeometry, null, 2));
 }
 
 // With --models, the Models and language page in each scene of

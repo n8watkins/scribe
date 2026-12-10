@@ -6,6 +6,7 @@
 //! The window (`window.rs`) builds a page's controller when the page opens
 //! and drops it when the page or the window closes.
 
+pub mod about;
 pub mod appearance;
 pub mod developer;
 pub mod dictation_page;
@@ -30,6 +31,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::Home => PageKind::Home,
         Page::History => PageKind::History,
         Page::General => PageKind::General,
+        Page::About => PageKind::About,
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
         Page::TranscribeFile => PageKind::Transcribe,
