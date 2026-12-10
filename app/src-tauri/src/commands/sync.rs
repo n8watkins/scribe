@@ -85,48 +85,35 @@ pub async fn llm_status(
     .await
 }
 
+/// The GitHub backup page's commands below are thin: the work is in
+/// `scribe_core::github_oauth` and `note_sync`, which the native page calls
+/// too. Each runs on a blocking worker.
+///
+/// The three sign-in commands run on the worker as they always did: a panic
+/// in one comes back as `github_auth_failed`, not `command_failed`.
+async fn auth_blocking<T, F>(core: Core, work: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Core) -> Result<T, CommandError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || work(&core))
+        .await
+        .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))?
+}
+
 #[tauri::command]
 pub async fn github_status(core: tauri::State<'_, Core>) -> Result<GithubStatus, CommandError> {
-    off_main_core(core.inner().clone(), move |core| {
-        let settings = core.backend().db()?.get_settings()?;
-        let service = core.flavor().identifier();
-        Ok(GithubStatus {
-            configured: crate::github_oauth::is_configured(),
-            // A stored access token is the source of truth for "connected"; the
-            // login is just for display.
-            connected: crate::github_oauth::has_stored_token(service),
-            username: settings.github_account_login,
-            repo: settings.github_repo,
-        })
-    })
-    .await
+    off_main_core(core.inner().clone(), crate::github_oauth::status).await
 }
 
 /// Step 1 of the GitHub device flow: requests a device + user code, opens the
 /// verification URL in the browser, and returns the code for the UI to show.
-/// Does NOT block on polling — the frontend then calls `github_device_poll`.
+/// Does NOT block on polling: the frontend then calls `github_device_poll`.
 #[tauri::command]
 pub async fn github_device_start(
     core: tauri::State<'_, Core>,
 ) -> Result<GithubDeviceStart, CommandError> {
-    let device = tauri::async_runtime::spawn_blocking(crate::github_oauth::request_device_code)
-        .await
-        .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))??;
-
-    // Best-effort: open the verification page so the user just types the code.
-    crate::github_oauth::open_verification_page(core.host().as_ref(), &device.verification_uri);
-
-    core.backend()
-        .github_device_flows()
-        .start(&device.device_code);
-
-    Ok(GithubDeviceStart {
-        device_code: device.device_code,
-        user_code: device.user_code,
-        verification_uri: device.verification_uri,
-        expires_in_secs: device.expires_in,
-        interval_secs: device.interval,
-    })
+    auth_blocking(core.inner().clone(), crate::github_oauth::start_device_flow).await
 }
 
 /// Step 2 of the GitHub device flow: polls until the user authorizes (or the
@@ -138,41 +125,8 @@ pub async fn github_device_poll(
     device_code: String,
     interval: u64,
 ) -> Result<AppSettings, CommandError> {
-    let cancelled = core
-        .backend()
-        .github_device_flows()
-        .get(&device_code)
-        .ok_or_else(|| {
-            CommandError::new(
-                "github_auth_cancelled",
-                "This GitHub sign-in attempt is no longer active.",
-            )
-        })?;
-    let service = core.flavor().identifier().to_string();
-    let poll_service = service.clone();
-    let poll_device_code = device_code.clone();
-    let poll_result = tauri::async_runtime::spawn_blocking(move || {
-        let credential =
-            crate::github_oauth::poll_for_token(&poll_device_code, interval, cancelled.as_ref())?;
-        crate::github_oauth::ensure_attempt_active(cancelled.as_ref())?;
-        crate::github_oauth::store_credential(&poll_service, &credential)
-    })
-    .await
-    .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))?;
-    core.backend().github_device_flows().finish(&device_code);
-    poll_result?;
-
-    // Fetch the login for display (best-effort: an empty login is fine).
-    let login_service = service.clone();
-    let login = tauri::async_runtime::spawn_blocking(move || {
-        crate::github_oauth::fetch_login(&login_service)
-    })
-    .await
-    .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))?
-    .unwrap_or_default();
-
-    off_main_core(core.inner().clone(), move |core| {
-        crate::github_oauth::save_connected_login(core.backend(), core.host().as_ref(), login)
+    auth_blocking(core.inner().clone(), move |core| {
+        crate::github_oauth::finish_device_flow(core, &device_code, interval)
     })
     .await
 }
@@ -184,7 +138,7 @@ pub fn github_device_cancel(
     core: tauri::State<'_, Core>,
     device_code: String,
 ) -> Result<(), CommandError> {
-    core.backend().github_device_flows().cancel(&device_code);
+    crate::github_oauth::cancel_device_flow(core.inner(), &device_code);
     Ok(())
 }
 
@@ -194,43 +148,21 @@ pub fn github_device_cancel(
 /// repo. Returns the updated settings.
 #[tauri::command]
 pub async fn github_disconnect(core: tauri::State<'_, Core>) -> Result<AppSettings, CommandError> {
-    let service = core.flavor().identifier().to_string();
-    tauri::async_runtime::spawn_blocking(move || crate::github_oauth::sign_out(&service))
-        .await
-        .map_err(|error| CommandError::new("github_auth_failed", error.to_string()))??;
-
-    off_main_core(core.inner().clone(), move |core| {
-        crate::github_oauth::reset_backup_settings(core.backend(), core.host().as_ref())
-    })
-    .await
+    auth_blocking(core.inner().clone(), crate::github_oauth::disconnect).await
 }
 
 /// Pushes the current notes (is_note=1 only) to the configured GitHub repo as
-/// dated Markdown, AND — when "Back up all transcripts" is on — the full-history
-/// transcript dump, so a user who enabled only that backup isn't met with a
-/// no-op. The daily files are regenerated from the DB, so this is safe to run
-/// repeatedly. Both `collect_*` helpers self-gate on their setting and return an
-/// empty report when off; the two reports are summed into one.
+/// dated Markdown, and, when "Back up all transcripts" is on, the full-history
+/// transcript dump (`note_sync::sync_now`). The daily files are regenerated
+/// from the DB, so this is safe to run repeatedly.
 #[tauri::command]
 pub async fn github_sync_now(
     core: tauri::State<'_, Core>,
 ) -> Result<crate::github_backup::SyncReport, CommandError> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        // Serialize against the debounce worker so the same daily file is never
-        // PUT concurrently. Held for the whole sync; recovers from a poisoned
-        // lock (the guarded value is `()`).
-        let _guard = core.backend().github_sync_lock();
-        let attempt = crate::note_sync::collect_sync_attempt(&core);
-        crate::note_sync::record_sync_attempt(
-            &core,
-            crate::sync_history::SyncSource::Manual,
-            &attempt,
-        );
-        attempt.into_result()
-    })
-    .await
-    .map_err(|error| CommandError::new("github_sync_failed", error.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || crate::note_sync::sync_now(&core))
+        .await
+        .map_err(|error| CommandError::new("github_sync_failed", error.to_string()))?
 }
 
 #[tauri::command]

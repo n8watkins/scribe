@@ -60,12 +60,15 @@ It added `link-label` to `FlowText` and `more-label` to `SettingRow` and `Settin
 
 Microphone (Stage 4) added `font-size` and `font-weight` to `DropDown` (a `select` takes its label's font: the microphone's is 11 px at 760), gave `SettingRow` `wrap-label` (off by default; the page's rows wrap a long name, as today's `strong` does in a narrow row), and drew `Badge`'s border and `Disclosure`'s line as `Theme.hairline` (both were a literal 1 px, a device pixel too wide at 150 percent in the Windows look); no golden picture changed.
 A `Disclosure`'s content takes room while closed when its rows have a least height: put them under `if open:` (Microphone's "Advanced timing").
+GitHub backup (Stage 4) added two icons, `git-branch` (the GitHub destination and "Connect GitHub") and `cloud-off` (the "Unavailable" badge), and `focus-visible` on `Button` (a button swapped for another hands the focus on only when it came from the keyboard); no golden picture changed.
+`gallery/tests/icons.rs` checks that every icon file is one `web/icons.mjs` writes and one `Icon` draws.
 
 Hotkeys (Stage 4) added the `rotate-ccw` icon, `dense` on `Button` (the Hotkeys toolbar's 26 px buttons: 9 px a side, 11.5 px text; specimen `button-dense`), and `dense` and `label` on `Segmented` (2 px of padding and 22 px options, 28 px in all, the Press and Release choice; specimen `segmented-dense`; `label` is the group's accessible name); no golden picture changed.
 
 Models and language (Stage 4) added two icons, `languages` and `cpu` (it uses Your data's `hard-drive` too); no golden picture changed.
 
 Local AI (Stage 4) added `blocked` to `SettingBlock` (the amber "Not used while Use local AI is off." under a stacked row's words, as `SettingRow`'s, a `SpokenLabel` read by a screen reader as today's `role="note"`), the `wand` icon (Lucide's `wand-2`), and a `Badge` whose preferred height is its 18 px (a flexbox measuring a line of badges took 15 px), with the gallery's `setting-block` and `section-heading` specimens and their golden pictures; no existing golden picture changed.
+It also drew `Kbd`'s border, height, width and label offset as `Theme.hairline` (a literal 1 px, a device pixel too wide at 150 percent in the Windows look), so every key cap is smaller by 0.4 logical px at 125 percent and 0.67 at 150 percent, on Hotkeys, Home and Local AI alike; at 100 percent nothing moves and no golden picture changed.
 
 ## Pictures
 

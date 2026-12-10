@@ -23,13 +23,13 @@ const DEBOUNCE: Duration = Duration::from_secs(3);
 /// so callers run it off the main thread. The DB lock is dropped before any
 /// network call.
 ///
-/// The sign-in is looked up under the Core's flavour, which is the app's
-/// identifier.
+/// The sign-in is looked up under the shell's credential service
+/// ([`Core::credential_service`]).
 pub fn collect_and_sync(core: &Core) -> Result<SyncReport, CommandError> {
     collect_notes(
         core.backend(),
         core.replacements(),
-        core.flavor().identifier(),
+        &core.credential_service(),
     )
 }
 
@@ -167,7 +167,7 @@ fn clear_token_if_unauthorized(
 /// network call. A no-op (empty report) when the setting is off or there are no
 /// dictation transcripts.
 pub fn collect_and_sync_all_transcripts(core: &Core) -> Result<SyncReport, CommandError> {
-    collect_transcripts(core.backend(), core.flavor().identifier())
+    collect_transcripts(core.backend(), &core.credential_service())
 }
 
 fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport, CommandError> {
@@ -239,6 +239,20 @@ pub fn collect_sync_attempt(core: &Core) -> SyncAttempt {
         collect_and_sync(core),
         collect_and_sync_all_transcripts(core),
     )
+}
+
+/// "Sync now" (`github_sync_now`, and the native GitHub backup page): pushes
+/// the notes and, when "Back up all transcripts" is on, every dictation, so a
+/// user who enabled only that backup is not met with a no-op. Serialized
+/// against the debounce worker (the same daily file is never written twice
+/// at once) and recorded as a manual attempt whatever its outcome. Blocking.
+pub fn sync_now(core: &Core) -> Result<SyncReport, CommandError> {
+    // Held for the whole sync; recovers from a poisoned lock (the guarded
+    // value is `()`).
+    let _guard = core.backend().github_sync_lock();
+    let attempt = collect_sync_attempt(core);
+    record_sync_attempt(core, SyncSource::Manual, &attempt);
+    attempt.into_result()
 }
 
 /// Saves the outcome of a sync attempt as the GitHub backup activity.
