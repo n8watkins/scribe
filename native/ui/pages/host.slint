@@ -34,9 +34,11 @@ import { MicrophonePage, MicrophoneData, MicSwitch } from "microphone.slint";
 export { MicrophoneData, MicSwitch }
 import { HomePage, HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy } from "home.slint";
 export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy }
+import { LocalAiPage, LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill } from "local_ai.slint";
+export { LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, transcribe, dictation, developer, microphone, home }
+export enum PageKind { none, history, general, appearance, hotkeys, your-data, words, transcribe, dictation, developer, microphone, home, local-ai }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -111,6 +113,12 @@ export component PageHost {
         window-height: root.window-height;
     }
     if root.kind == PageKind.microphone: MicrophonePage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+    }
+    if root.kind == PageKind.local-ai: LocalAiPage {
         width: 100%;
         height: 100%;
         compact: root.compact;
