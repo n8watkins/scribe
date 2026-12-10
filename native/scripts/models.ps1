@@ -15,7 +15,10 @@
 #      today's order;
 #   M  memory: never opened, the page open with its catalog, after
 #      reopening it five times, and after closing the window, judged by the
-#      standard limits (20 MB open, 2 MB for five reopenings, 8 MB closed).
+#      standard limits (20 MB open, 2 MB for five reopenings, 8 MB closed);
+#      and, report-only, what is left after closing with the catalog never
+#      opened and with it scrolled through, each sample with the bytes the
+#      shell's Rust allocations hold (native/src/heap.rs).
 #
 # Every count of the engine's calls is taken before the action (a mark) and
 # compared exactly after it, so a call an earlier action made never passes
