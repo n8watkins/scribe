@@ -85,6 +85,7 @@ env:
     hotkeys
     developer
     home
+    github_backup
     models
     local_ai
 
