@@ -418,48 +418,6 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
 Nsis-Scenario "app closed" $false "/S /UPDATE" $true
 Nsis-Scenario "app and WebView2 running" $true "/S /UPDATE /R /ARGS" $false
 
-# TEMPORARY, reverted before review: the relaunch block 20 more times, then stop.
-$loopStart = Get-Date
-for ($loop = 1; $loop -le 20; $loop++) {
-  $t0 = Get-Date
-  Nsis-Scenario "app and WebView2 running, loop $loop" $true "/S /UPDATE /R /ARGS" $false
-  $runs = $loop
-  $os = Get-CimInstance Win32_OperatingSystem
-  $fails = @($script:failures | Where-Object { "$_" -like "*] its log in*says it runs in*" }).Count
-  Write-Host "LOOP PROGRESS: $loop done in $([int]((Get-Date) - $t0).TotalSeconds) s; log check failures so far $fails; free memory $([int]($os.FreePhysicalMemory / 1024)) MB; processes $(@(Get-Process).Count), WebView2 $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count), Scribe $(@(Get-Process Scribe -ErrorAction SilentlyContinue).Count)"
-  if (((Get-Date) - $loopStart).TotalMinutes -gt 40) { Write-Host "LOOP STOPPED after $loop runs: over 40 minutes"; break }
-}
-# TEMPORARY: the race itself. The native exe installed once, then started
-# fresh 20 times (with its window, as /R /ARGS starts it); on each start the
-# old check (one read right after /v1/status answers) and the new one (wait
-# for the start line) on the lines written since that start.
-Scenario "race: a fresh start of the installed native exe, 20 times"
-Clean-All
-[void](Run-Wait $OldSetup "/S")
-[void](Run-Wait $Setup "/S /UPDATE")
-$raceExe = Join-Path $defaultDir "Scribe.exe"
-$raceLog = Join-Path $localData "logs\Scribe.log"
-$oldMiss = 0; $newMiss = 0; $gaps = @()
-for ($r = 1; $r -le 20; $r++) {
-  Stop-All
-  Remove-Item -LiteralPath $control -Force -ErrorAction SilentlyContinue
-  $from = (Read-Log $raceLog).Length
-  $p = Start-Process $raceExe -PassThru
-  $info = Wait-Until { try { $c = Get-Content $control -Raw | ConvertFrom-Json; if ($c.pid -eq $p.Id) { $c } } catch { $null } } 60
-  if ($info) { try { [void](Invoke-RestMethod -Uri ($info.baseUrl + $info.endpoints.status) -Headers @{ Authorization = "Bearer $($info.readToken)" } -TimeoutSec 10) } catch {} }
-  $answered = Get-Date
-  $t = Read-Log $raceLog
-  if (-not (Start-Line $t.Substring([Math]::Min($from, $t.Length)))) { $oldMiss++ }
-  $found = Wait-Until { $u = Read-Log $raceLog; Start-Line $u.Substring([Math]::Min($from, $u.Length)) } 60
-  if ($found) { $gaps += [int]((Get-Date) - $answered).TotalMilliseconds } else { $newMiss++ }
-}
-Write-Host "RACE RESULT: of 20 fresh starts, reading the log once right after /v1/status answered found no start line $oldMiss times; waiting for it (60 s deadline) found none $newMiss times; the line came this many ms after /v1/status answered: $($gaps -join ', ')"
-Clean-All
-Write-Results $ResultsPath "Loop of the relaunch block"
-$logFails = @($script:failures | Where-Object { "$_" -like "*] its log in*says it runs in*" }).Count
-Write-Host "LOOP RESULT: 'its log ... says it runs in' failed in $logFails of $($runs + 1) runs of the relaunch block; failed checks of any kind: $($script:failures.Count) ($(@($script:failures | Select-Object -Unique) -join '; '))"
-exit 0
-
 # ---- a folder shared with another tool --------------------------------------
 # The setup must stop and delete only what a Scribe build shipped, by name,
 # and remove a folder only once it is empty (native/installer/hooks.nsh).
