@@ -69,7 +69,7 @@ export component ColorField {
         width: root.boxed ? root.width : 28px;
         accessible-role: button;
         accessible-label: root.label + ": choose a color";
-        accessible-action-default => { root.show-palette(); }
+        accessible-action-default => { press.activate(true); }
         press := Pressable {
             width: 100%;
             height: 100%;

@@ -575,7 +575,7 @@ component ReplacementItem {
             height: 24px;
             accessible-role: button;
             accessible-label: "Remove " + root.item.from;
-            accessible-action-default => { root.remove(); }
+            accessible-action-default => { press.activate(true); }
             // `.replacement-remove`, at 0.55 until the row is hovered or
             // the button has the keyboard's focus.
             opacity: hover.has-hover || press.hovered || press.focus-visible ? 1 : 0.55;
@@ -892,6 +892,7 @@ export component FormatDialog {
                 focus-on-tab-navigation: false;
                 capture-key-pressed(event) => {
                     if event.text == Key.Escape {
+                        FocusReturn.by-key = true;
                         WordsData.close-format();
                         return accept;
                     }

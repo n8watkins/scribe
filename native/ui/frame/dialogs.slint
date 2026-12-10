@@ -37,6 +37,7 @@ component ConfirmActions {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
                 if !root.spec.busy {
+                    FocusReturn.by-key = true;
                     root.answered(false);
                 }
                 return accept;
@@ -88,6 +89,7 @@ component DangerActions {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
                 if !root.spec.busy {
+                    FocusReturn.by-key = true;
                     root.answered(false);
                 }
                 return accept;
@@ -136,6 +138,7 @@ component InfoActions {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
+                FocusReturn.by-key = true;
                 root.answered(true);
                 return accept;
             }
