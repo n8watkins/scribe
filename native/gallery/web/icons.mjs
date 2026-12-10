@@ -31,6 +31,8 @@ const NAMES = [
   "hard-drive", "upload", "file-json",
   // Hotkeys (Stage 4).
   "rotate-ccw",
+  // Local AI (Stage 4).
+  "wand-2",
 ];
 
 mkdirSync(out, { recursive: true });
