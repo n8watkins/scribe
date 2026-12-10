@@ -280,6 +280,14 @@ jobs:
       - name: Build the release exe, the proof programs and the kit's gallery
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native -p scribe-native-gallery
 
+      # What the installer and the updater read from the exe: today's
+      # version information (from tauri.conf.json, for this build's Dev
+      # flavor and version), the app icon, the manifest, and the Visual C++
+      # runtime linked in (native/build.rs). Reads the file, runs nothing.
+      - name: The exe carries today's version information, icon and manifest
+        shell: pwsh
+        run: ./native/scripts/exe-resources.ps1 -Exe native/target/release/scribe-native.exe -Flavor dev
+
       # The built exe on a throwaway runner: it refuses to start without a
       # data folder of its own, and with one it starts the engine, shows its
       # window, and stops the engine on its way out.

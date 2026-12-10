@@ -354,7 +354,7 @@ function Tray-Rect {
 # window"): it is not the icon, and a right-click on it opens the window's
 # jump list (seen once the exe carried version resources, #267).
 function Is-TaskButton($e) {
-  $e.Current.Name -match ' - \d+ running windows?$' -or $e.Current.ClassName -like "*TaskListButton*"
+  $e.Current.Name -match ' running windows?$' -or $e.Current.ClassName -like "*TaskListButton*"
 }
 function Named-Button($root) {
   foreach ($e in (All-Els $root)) {
