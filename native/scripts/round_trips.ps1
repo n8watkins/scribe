@@ -3,9 +3,9 @@
 # page on main, on the release exe's real window with its fixture engines
 # (`--frame-proof`), on a hosted Windows runner.
 #
-# A round trip opens every page once, in the sidebar's order, and ends on
-# Home: History, Hotkeys, Words, Dictation, General, Local AI, Transcribe a
-# file, Microphone, Developer, Appearance, Your data, Home. Pages are opened
+# A round trip opens every page once and ends on Home: History, Hotkeys,
+# Words, Dictation, General, Local AI, Transcribe a file, Microphone, Models
+# & language, Developer, Appearance, Your data, Home. Pages are opened
 # by proof request (`page <label>`, native/src/window.rs read_requests), not
 # by a click found through UI Automation, so no accessibility client is
 # attached to the window during the trips.
@@ -19,10 +19,13 @@
 #   M  plain: the trips with no UI Automation at all; judged: from trip 10 to
 #      the last trip the private working set grows by at most
 #      $RT_GROWTH_MB, and closed it is at most $RT_CLOSED_MB.
-#   M  reader: the same trips on a shell of its own with one UI Automation
-#      walk of the window each trip (a different page each time), the way a
-#      screen reader keeps the window's accessibility tree built; report
-#      only, beside the plain series.
+#   M  reader: $ReaderTrips of the same trips on a shell of its own with one
+#      UI Automation walk of the window each trip (a different page each
+#      time), the way a screen reader keeps the window's accessibility tree
+#      built; report only, beside the plain series.
+#
+# Each sample also counts the font files mapped into the shell (Maps,
+# below), which says whether Slint's font cache can grow with the trips.
 #
 # For a throwaway CI runner only: it takes the screen.
 #
@@ -36,6 +39,7 @@ param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "round-trips-out",
   [int]$Trips = 40,
+  [int]$ReaderTrips = 100,
   [int]$Every = 5,
   [switch]$ReportOnly,
   [int]$LimitSeconds = 3000
@@ -65,7 +69,7 @@ $report = [ordered]@{
 # One trip: every page on main, ending on Home (the page labels of
 # native/src/nav.rs). Developer is in the sidebar once `developer on`.
 $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", "Transcribe a file",
-  "Microphone", "Developer", "Appearance", "Your data", "Home")
+  "Microphone", "Models & language", "Developer", "Appearance", "Your data", "Home")
 
 # The judged limits, in MB of private working set. The growth from trip 10
 # to the last trip is set from the measured plateau with small headroom (the
@@ -74,20 +78,60 @@ $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", 
 $RT_GROWTH_MB = 1.0
 $RT_CLOSED_MB = 8
 
+# The font files mapped into a process, one view per mapping: fontique
+# memory-maps each font file it loads (source_cache.rs, load_blob), and
+# Slint's software renderer keeps every blob it drew with for good in
+# SWASH_FONTS (fonts/systemfonts.rs), keyed by the blob's id. A blob made
+# again for a font already loaded would be one more view here, so the count
+# says whether that map can grow with the trips. Gives "views|files".
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Maps {
+  [StructLayout(LayoutKind.Sequential)] struct MBI { public IntPtr Base, AllocBase; public uint AllocProtect; public IntPtr Size; public uint State, Protect, Type; }
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr VirtualQueryEx(IntPtr p, IntPtr a, out MBI m, IntPtr len);
+  [DllImport("psapi.dll", CharSet=CharSet.Unicode)] static extern uint GetMappedFileNameW(IntPtr p, IntPtr a, StringBuilder s, uint n);
+  public static string Fonts(uint pid) {
+    IntPtr p = OpenProcess(0x0410, false, pid);
+    if (p == IntPtr.Zero) return "-1|";
+    int views = 0; var files = new System.Collections.Generic.SortedSet<string>();
+    try {
+      long a = 0; MBI m;
+      while (VirtualQueryEx(p, new IntPtr(a), out m, (IntPtr)Marshal.SizeOf(typeof(MBI))) != IntPtr.Zero) {
+        if (m.Type == 0x40000 && m.State == 0x1000 && m.Base == m.AllocBase) {
+          var s = new StringBuilder(1024);
+          if (GetMappedFileNameW(p, m.Base, s, 1024) > 0) {
+            var n = s.ToString(); var l = n.ToLowerInvariant();
+            if (l.EndsWith(".ttf") || l.EndsWith(".ttc") || l.EndsWith(".otf")) { views++; files.Add(n.Substring(n.LastIndexOf('\\') + 1)); }
+          }
+        }
+        long next = m.Base.ToInt64() + m.Size.ToInt64();
+        if (next <= a) break; a = next;
+      }
+    } finally { CloseHandle(p); }
+    return views + "|" + String.Join(", ", files);
+  }
+}
+"@
+
 # A memory sample with the Rust heap beside Windows' figures (as models.ps1
-# on its branch does), and the trip it was taken after.
+# does), the font files mapped, and the trip it was taken after.
 function Heap-Sample([string]$rtPoint, [int]$rtTrip) {
   $rtM = Sample $rtPoint
   Request "heap"
   $rtBytes = Answer
   $rtM.heapMb = if ($rtBytes -match '^\d+$') { [math]::Round([double]$rtBytes / 1MB, 2) } else { $null }
+  $rtFonts = [Maps]::Fonts([uint32]$script:proc.Id).Split("|", 2)
+  $rtM.fontViews = [int]$rtFonts[0]
+  $rtM.fontFiles = $rtFonts[1]
   $rtM.trip = $rtTrip
   $rtM.seconds = [int]((Get-Date) - $started).TotalSeconds
-  Log "memory, ${rtPoint}: $($rtM.heapMb) MB Rust heap, $($rtM.threads) threads, $($rtM.handles) handles"
+  Log "memory, ${rtPoint}: $($rtM.heapMb) MB Rust heap, $($rtM.threads) threads, $($rtM.handles) handles, $($rtM.fontViews) font views ($($rtM.fontFiles))"
   $rtM
 }
 function Series-Said($rtSeries) {
-  ($rtSeries | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB, Rust heap $($_.heapMb) MB, $($_.handles) handles)" }) -join "; "
+  ($rtSeries | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB, Rust heap $($_.heapMb) MB, $($_.handles) handles, $($_.fontViews) font views)" }) -join "; "
 }
 # The sample taken after a trip, from a series.
 function At-Trip($rtSeries, [int]$rtTrip) { @($rtSeries | Where-Object { $_.trip -eq $rtTrip -and $_.windowExists }) | Select-Object -First 1 }
@@ -120,7 +164,7 @@ function Release-Client {
 
 # A shell of its own, the trips and the series. With -rtReader, one UI
 # Automation walk each trip, on the trip's page in turn.
-function Run-Trips([string]$rtName, $rtSeries, [switch]$rtReader) {
+function Run-Trips([string]$rtName, $rtSeries, [int]$rtCount, [switch]$rtReader) {
   Start-Shell $rtName
   $rtH = Wait-Window; Start-Sleep -Seconds 3
   [void](Bring-Front $rtH); Mouse-Away
@@ -129,7 +173,7 @@ function Run-Trips([string]$rtName, $rtSeries, [switch]$rtReader) {
   Start-Sleep -Seconds 2
   [void]$rtSeries.Add((Heap-Sample "$($rtName): window open on Home, before the trips" 0))
   $rtWalked = New-Object System.Collections.ArrayList
-  for ($rtTrip = 1; $rtTrip -le $Trips; $rtTrip++) {
+  for ($rtTrip = 1; $rtTrip -le $rtCount; $rtTrip++) {
     if (((Get-Date) - $started).TotalSeconds -gt $LimitSeconds) { throw "over the time limit at trip $rtTrip of the $rtName pass" }
     $rtWalkAt = if ($rtReader) { $RT_TRIP[($rtTrip - 1) % $RT_TRIP.Count] } else { "" }
     foreach ($rtPage in $RT_TRIP) {
@@ -144,8 +188,8 @@ function Run-Trips([string]$rtName, $rtSeries, [switch]$rtReader) {
   [void][W]::PostMessage($rtH, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
   [void](Wait-Shown $rtH { param($w) [bool](-not (Window-Shown)) } "the window to close" 15)
   Start-Sleep -Seconds 5
-  [void]$rtSeries.Add((Heap-Sample "$($rtName): window closed, 5 s after trip $Trips" ($Trips + 1)))
-  if ($rtReader) { Note "reader pass walks (page, elements read): $($rtWalked -join '; ')" }
+  [void]$rtSeries.Add((Heap-Sample "$($rtName): window closed, 5 s after trip $rtCount" ($rtCount + 1)))
+  if ($rtReader) { Note "reader pass walks (page, elements read), the first trip of each page: $(@($rtWalked | Select-Object -First $RT_TRIP.Count) -join '; ')" }
   # Its log is read once it has ended, so every line is written.
   Stop-Shell
   $rtPages = Page-Log
@@ -162,7 +206,7 @@ function Run-Proofs {
   $rtWant = $Trips * $RT_TRIP.Count + 1
   $title = "Memory over $Trips round trips across every page with no UI Automation: levels off, and closed after"
   Try-Check "M" "round-trips" $title {
-    $got = Run-Trips "plain" $report.plain
+    $got = Run-Trips "plain" $report.plain $Trips
     $series = $report.plain
     $closed = $series[$series.Count - 1]
     $growth = Growth $series 10 $Trips "privateWorkingSetMb"
@@ -177,23 +221,29 @@ function Run-Proofs {
     }) (Series-Said $series) "M"
   }
 
-  $title = "Memory over $Trips round trips with a UI Automation walk each trip (report only)"
+  # Longer than the plain pass: its first runs grew slowly to trip 40, and
+  # only a longer series tells a slow climb from a plateau.
+  $title = "Memory over $ReaderTrips round trips with a UI Automation walk each trip (report only)"
   Try-Check "M" "round-trips-reader" $title {
-    $got = Run-Trips "reader" $report.reader -rtReader
+    $got = Run-Trips "reader" $report.reader $ReaderTrips -rtReader
     $series = $report.reader
     $closed = $series[$series.Count - 1]
+    $readerWant = $ReaderTrips * $RT_TRIP.Count + 1
     Check-All "round-trips-reader" $title ([ordered]@{
-      "every page request was taken" = @([bool]($got.pages.taken -ge $rtWant), "$($got.pages.taken) taken of $rtWant")
-      "one walk each trip" = @([bool]($got.walks -eq $Trips), "$($got.walks) walks")
+      "every page request was taken" = @([bool]($got.pages.taken -ge $readerWant), "$($got.pages.taken) taken of $readerWant")
+      "one walk each trip" = @([bool]($got.walks -eq $ReaderTrips), "$($got.walks) walks")
       "the window gone after closing" = [bool](-not $closed.windowExists)
-    }) ("from trip 10 to trip ${Trips}: $(Growth $series 10 $Trips 'privateWorkingSetMb') MB private working set, $(Growth $series 10 $Trips 'heapMb') MB Rust heap; " + (Series-Said $series)) "M"
+    }) ("from trip 10 to trip ${Trips}: $(Growth $series 10 $Trips 'privateWorkingSetMb') MB private working set, $(Growth $series 10 $Trips 'privateBytesMb') MB commit, $(Growth $series 10 $Trips 'heapMb') MB Rust heap; from trip $Trips to trip ${ReaderTrips}: $(Growth $series $Trips $ReaderTrips 'privateWorkingSetMb') MB private working set, $(Growth $series $Trips $ReaderTrips 'privateBytesMb') MB commit, $(Growth $series $Trips $ReaderTrips 'heapMb') MB Rust heap; " + (Series-Said $series)) "M"
   }
 
   # Both series side by side in the log, for the pull request's table.
-  Log "trip | plain working set | plain commit | plain Rust heap | reader working set | reader commit | reader Rust heap"
-  foreach ($p in $report.plain) {
-    $r = @($report.reader | Where-Object { $_.trip -eq $p.trip }) | Select-Object -First 1
-    Log ("{0} | {1} | {2} | {3} | {4} | {5} | {6}" -f $(if ($p.trip -gt $Trips) { "closed" } else { $p.trip }), $p.privateWorkingSetMb, $p.privateBytesMb, $p.heapMb, $r.privateWorkingSetMb, $r.privateBytesMb, $r.heapMb)
+  Log "trip | plain working set | plain commit | plain Rust heap | plain font views | reader working set | reader commit | reader Rust heap | reader font views"
+  $rtRows = @(@($report.plain) + @($report.reader) | ForEach-Object { $_.trip } | Sort-Object -Unique)
+  foreach ($t in $rtRows) {
+    $p = @($report.plain | Where-Object { $_.trip -eq $t }) | Select-Object -First 1
+    $r = @($report.reader | Where-Object { $_.trip -eq $t }) | Select-Object -First 1
+    $said = if ($p -and $p.trip -gt $Trips) { "plain closed" } elseif ($r -and $r.trip -gt $ReaderTrips) { "reader closed" } else { "$t" }
+    Log ("{0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8}" -f $said, $p.privateWorkingSetMb, $p.privateBytesMb, $p.heapMb, $p.fontViews, $r.privateWorkingSetMb, $r.privateBytesMb, $r.heapMb, $r.fontViews)
   }
 }
 

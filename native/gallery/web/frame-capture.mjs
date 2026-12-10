@@ -98,7 +98,7 @@
 //          --width 1120 --height 760 [--scale 1] [--update-states <file>]
 //          [--history <file> [--only-history]] [--general] [--appearance]
 //          [--your-data] [--transcribe] [--dictation-page] [--hotkeys]
-//          [--words <file>] [--microphone] [--developer] [--home]
+//          [--words <file>] [--microphone] [--developer] [--home] [--models]
 //          [--local-ai]
 //
 // --only-history leaves out the frame and the update screens (the 125
@@ -116,6 +116,7 @@ import { LOOK_SCENES as APPEARANCE_SCENES, stage as stageAppearance, geometry as
 import { SCENES as HOTKEYS_SCENES, stage as stageHotkeys, geometry as hotkeysGeometryOf } from "./hotkeys-scenes.mjs";
 import { SCENES as HOME_SCENES, stage as stageHome, geometry as homeGeometryOf } from "./home-scenes.mjs";
 import { WINDOW_SCENES as YOUR_DATA_SCENES, EXTRA_MOCK as YOUR_DATA_MOCK, stage as yourDataStage, geometry as yourDataGeometryOf } from "./your_data-scenes.mjs";
+import { SCENES as MODELS_SCENES, THEMES as MODELS_THEMES, GEOMETRY_SCENES as MODELS_GEOMETRY_SCENES, engineStatus, stage as stageModels, geometry as modelsGeometryOf } from "./models-scenes.mjs";
 import { SCENES as TRANSCRIBE_SCENES, scenario as transcribeScenario, stage as stageTranscribe, geometry as transcribeGeometryOf } from "./transcribe-scenes.mjs";
 import { capture as captureDictationPage } from "./dictation_page-scenes.mjs";
 import * as microphone from "./microphone-scenes.mjs";
@@ -145,6 +146,8 @@ const HOTKEYS = args.includes("--hotkeys");
 const HOME = args.includes("--home");
 // The Your data page's scenes (native/scripts/your_data.ps1 -Look).
 const YOUR_DATA = args.includes("--your-data");
+// The Models and language page's scenes (native/scripts/models.ps1 -Look).
+const MODELS = args.includes("--models");
 // The Transcribe a file page's scenes (native/scripts/transcribe.ps1 -Look).
 const TRANSCRIBE = args.includes("--transcribe");
 // The Dictation page's states (native/scripts/dictation_page.ps1 -Look).
@@ -437,6 +440,52 @@ async function captureAppearance(dir) {
     }
   }
   writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(appearanceGeometry, null, 2));
+}
+
+// With --models, the Models and language page in each scene of
+// models-scenes.mjs, in Midnight and Daylight, at the window's size (the
+// narrow scene at its own):
+//
+//   <out>/models/<scene>-<theme>.png   default, catalog (open), delete (its
+//                                      dialog), suggestion (Base English in
+//                                      use), narrow (860 x 660);
+//   <out>/models/geometry.json         where the page's parts are, in CSS
+//                                      pixels, for the default and catalog
+//                                      scenes.
+// Passed at every scale, 125 percent beside --only-history (today-baseline.ps1).
+await capturePage("models", MODELS, captureModels);
+
+async function captureModels(dir) {
+  const modelsGeometry = {};
+  try {
+    for (const { scene, size, model } of MODELS_SCENES) {
+      const [width, height] = size ?? [WIDTH, HEIGHT];
+      for (const theme of MODELS_THEMES) {
+        await reload({
+          theme,
+          customTheme: CUSTOM,
+          developer: false,
+          status: "Idle",
+          realShell: true,
+          selectedModelId: model,
+          engineStatus: engineStatus(model),
+        });
+        // The scene's own window size, after the reload put the window's back.
+        await cdp.send("Emulation.setDeviceMetricsOverride", { ...METRICS, width, height });
+        await stageModels(page, scene, width, height);
+        await checkDrawn(width, height);
+        await page.screenshot({ path: path.join(dir, `${scene}-${theme}.png`) });
+        if (theme === "midnight" && MODELS_GEOMETRY_SCENES.includes(scene)) {
+          modelsGeometry[scene] = await modelsGeometryOf(page);
+        }
+        console.log(`today's Models and language, ${scene}, ${theme}: ${width} x ${height} at ${SCALE * 100}%`);
+      }
+    }
+    writeFileSync(path.join(dir, "geometry.json"), JSON.stringify(modelsGeometry, null, 2));
+  } finally {
+    // The window's own size again, for whatever runs after.
+    await cdp.send("Emulation.setDeviceMetricsOverride", METRICS);
+  }
 }
 
 // With --your-data (described at the top). Not passed at 125 percent

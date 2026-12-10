@@ -84,6 +84,7 @@ env:
     hotkeys
     developer
     home
+    models
     local_ai
 
   # Rust caches are saved from main only, one per system for all the native

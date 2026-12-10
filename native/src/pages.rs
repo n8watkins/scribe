@@ -15,6 +15,7 @@ pub mod home;
 pub mod hotkeys;
 pub mod local_ai;
 pub mod microphone;
+pub mod models;
 pub mod settings_sync;
 pub mod transcribe;
 pub mod words;
@@ -34,6 +35,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::TranscribeFile => PageKind::Transcribe,
         Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
+        Page::ModelsLanguage => PageKind::Models,
         Page::YourData => PageKind::YourData,
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
