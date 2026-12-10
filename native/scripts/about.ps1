@@ -397,11 +397,15 @@ function Run-Proofs {
     $m2 = Sample "About open, App details"
     Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
     $m3 = Sample "About open, Release notes (the bundled changelog)"
+    # Back on App details: what the list's rows and their elements gave
+    # back while the page is still open.
+    Click-El (Tab-Of $hm "App details"); Mouse-Away; Start-Sleep -Seconds 2
+    $m3b = Sample "About open, back on App details"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
     $m4 = Sample "after leaving About (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     $m5 = Sample "window closed, 5 s after"
-    foreach ($m in @($m0, $m1, $m2, $m3, $m4, $m5)) { [void]$report.memory.Add($m) }
+    foreach ($m in @($m0, $m1, $m2, $m3, $m3b, $m4, $m5)) { [void]$report.memory.Add($m) }
     # Release notes measured 26.8 MB with only the releases in view built
     # (runs 48208640016, 48218186076) and about 292 MB with every release
     # built: at most 60 MB open, and at most 40 MB over App details.
@@ -409,13 +413,17 @@ function Run-Proofs {
     # App details reads no release notes: it measured 5.1 MB over Home
     # while every release was parsed and built for it (run 48420789313),
     # 0.82 MB once built only for Release notes (run 48429686408). At most
-    # 2 MB. The closed figure after Release notes is reported, not judged:
-    # a page that peaked high leaves the heap higher (History closes at
-    # 9.51 MB after 5,000 entries, run 48420789313).
+    # 2 MB. After Release notes, with every release's rows built at once,
+    # Home kept 4.68 MB more than before About and the closed window held
+    # 8.24 MB (run 48436929232; 8.07 to 8.22 MB in earlier runs). The rows
+    # are now built only as they come into view and let go when the tab
+    # or the page goes: Home may keep at most 5 MB, and the closed window
+    # at most 8.5 MB, those measured ceilings (docs/PARITY.md).
     $detailsUp = if ($m2.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $kept = if ($m4.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m4.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); Home open after Release notes over Home open before it: $kept MB, closed $($m5.privateWorkingSetMb) MB (not judged)")
+    $tabBack = if ($m3.privateWorkingSetMb -ne $null -and $m3b.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m3b.privateWorkingSetMb, 2) } else { $null }
+    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2 -and $kept -ne $null -and $kept -le 5 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8.5
+    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 5); closed $($m5.privateWorkingSetMb) MB (at most 8.5)")
     Stop-Shell
   }
 

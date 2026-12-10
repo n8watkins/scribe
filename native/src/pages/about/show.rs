@@ -72,10 +72,62 @@ pub fn show(ui: &ScribeWindow, model: &AboutModel) {
     show_state(ui, model);
 }
 
+/// How many releases' rows [`ReleaseRows`] keeps built: more than a
+/// window shows at once at any size.
+const ROWS_KEPT: usize = 16;
+
+/// The release list for Slint, each release's notes (its lines, words and
+/// characters) built only when the list asks for its row, which the list
+/// does only for the rows in view. Building every release at once cost
+/// about 18 MB over App details on Windows (run 48436929232), much of it
+/// still held after the page closed. The rows built last are kept, so a
+/// row asked for again is the same row.
+struct ReleaseRows {
+    releases: Vec<Release>,
+    model: AboutModel,
+    built: std::cell::RefCell<std::collections::VecDeque<(usize, AboutRelease)>>,
+}
+
+/// Every release of `model`, its rows built as they come into view.
+fn release_rows(model: &AboutModel) -> ReleaseRows {
+    ReleaseRows {
+        releases: model.releases.clone(),
+        model: AboutModel {
+            releases: Vec::new(),
+            ..model.clone()
+        },
+        built: Default::default(),
+    }
+}
+
+impl slint::Model for ReleaseRows {
+    type Data = AboutRelease;
+
+    fn row_count(&self) -> usize {
+        self.releases.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<AboutRelease> {
+        let mut built = self.built.borrow_mut();
+        if let Some((_, found)) = built.iter().find(|(at, _)| *at == row) {
+            return Some(found.clone());
+        }
+        let made = release(&self.model, self.releases.get(row)?);
+        if built.len() == ROWS_KEPT {
+            built.pop_front();
+        }
+        built.push_back((row, made.clone()));
+        Some(made)
+    }
+
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &()
+    }
+}
+
 fn show_releases(ui: &ScribeWindow, model: &AboutModel) {
-    let releases: Vec<AboutRelease> = model.releases.iter().map(|r| release(model, r)).collect();
     ui.global::<AboutData>()
-        .set_releases(ModelRc::new(VecModel::from(releases)));
+        .set_releases(ModelRc::new(release_rows(model)));
 }
 
 /// Everything but the release list.
@@ -91,8 +143,9 @@ fn show_state(ui: &ScribeWindow, model: &AboutModel) {
     data.set_diagnostics_error(model.error.as_deref().unwrap_or_default().into());
 }
 
-/// The page closed: its release list (every release's lines, words and
-/// characters) is let go, not kept by the window until About opens again.
+/// The page closed, or Release notes was left for another tab: the release
+/// list (its rows' lines, words and characters) is let go, not kept by the
+/// window until it is shown again.
 pub fn unbind(ui: &ScribeWindow) {
     ui.global::<AboutData>()
         .set_releases(ModelRc::new(VecModel::<AboutRelease>::default()));
@@ -108,9 +161,12 @@ pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn
     // not for the other tabs, which never draw it.
     let shown = Arc::new(AtomicU64::new(u64::MAX));
     let draw = |ui: &ScribeWindow, model: &AboutModel, shown: &AtomicU64| {
-        if model.tab == Tab::Releases
-            && shown.swap(model.releases_round, Ordering::SeqCst) != model.releases_round
-        {
+        if model.tab != Tab::Releases {
+            // Another tab: the list's rows go with it.
+            if shown.swap(u64::MAX, Ordering::SeqCst) != u64::MAX {
+                unbind(ui);
+            }
+        } else if shown.swap(model.releases_round, Ordering::SeqCst) != model.releases_round {
             show_releases(ui, model);
         }
         show_state(ui, model);
@@ -162,4 +218,35 @@ pub fn bind(ui: &ScribeWindow, controller: &AboutController, navigate: Rc<dyn Fn
         }
     });
     data.on_open_page(move |target| navigate(page_of(target)));
+}
+
+#[cfg(test)]
+mod tests {
+    use slint::Model as _;
+
+    use super::{ROWS_KEPT, release_rows};
+    use crate::pages::about::engine::BUNDLED_CHANGELOG;
+    use crate::pages::about::model::AboutModel;
+
+    #[test]
+    fn release_rows_are_built_only_when_asked_and_a_few_are_kept() {
+        let mut model = AboutModel::default();
+        model.loaded("0.8.0".into(), BUNDLED_CHANGELOG);
+        let rows = release_rows(&model);
+        assert_eq!(rows.row_count(), model.releases.len());
+        assert!(rows.row_count() > ROWS_KEPT, "the test needs a long list");
+        assert!(rows.built.borrow().is_empty(), "nothing built before asked");
+
+        let first = rows.row_data(0).unwrap();
+        assert_eq!(first.version.as_str(), model.releases[0].version);
+        // Asked again, the same row (its notes are the same model).
+        assert!(rows.row_data(0).unwrap().notes == first.notes);
+        assert_eq!(rows.built.borrow().len(), 1);
+
+        for row in 0..rows.row_count() {
+            rows.row_data(row).unwrap();
+        }
+        assert_eq!(rows.built.borrow().len(), ROWS_KEPT);
+        assert!(rows.row_data(rows.row_count()).is_none());
+    }
 }

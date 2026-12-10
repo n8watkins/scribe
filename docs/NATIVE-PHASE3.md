@@ -132,6 +132,8 @@ Three lanes, then the owner's desktop check.
 - A keyboard and screen-reader test over every page, and High Contrast.
 - The Windows end-to-end job run against the native exe.
 - A list of every error message the web view writes itself.
+- About's Release notes on the owner's PC: Task Manager's Memory for Scribe with Home open, with Release notes open, after going back to Home, and 5 s after closing the window.
+  On a runner the closed window held up to 8.5 MB after Release notes, against 8 MB after a page without notes (`docs/PARITY.md`, "About, behavior by behavior").
 
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
 That ends Phase 3.

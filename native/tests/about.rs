@@ -382,10 +382,12 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     assert!(releases() > 0, "the release list was not drawn again");
     click(&tab(&ui, "Setup"));
     pump(&main);
+    assert_eq!(releases(), 0, "the release list outlived its tab");
     ui.global::<scribe_native::ui::FrameSlots>()
         .invoke_open_about();
     pump(&main);
     assert_eq!(open_tab(&main), Tab::Releases);
+    assert!(releases() > 0, "the release list was not drawn again");
     // The sidebar's About afterwards opens App details, as today's.
     fresh(&main);
     assert_eq!(open_tab(&main), Tab::Details);
