@@ -84,9 +84,9 @@ Without `--updates` that folder is neither read nor deleted.
 Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
 At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
 
-The installed Scribe's GitHub sign-in is never read, refreshed or deleted.
-The engine keeps the token in the system's credential store under `Host::credential_service`: the flavor's identifier for the Tauri app, and `<identifier>.native` for this shell, an entry of its own.
-Sharing one entry would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
+A test copy of this shell never reads, refreshes or deletes the installed Scribe's GitHub sign-in.
+The engine keeps the token in the system's credential store under `Host::credential_service`: the plain identifier (the Tauri app's entry) in the installed copy, which is meant to use the app's own entry, and `<identifier>.native`, an entry of its own, in every other copy (see "Switching over: the GitHub sign-in" below).
+Sharing one entry between two running apps would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
 
 Still shared with an installed Scribe: the microphone.
 A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
@@ -224,6 +224,12 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
   The Look job also draws the frame at today's size, at 100 and 150 percent, beside today's window (`frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
   It draws all seven themes on main and when a theme, kit or frame file changed, and Midnight and Daylight on other pull requests (`frame.ps1 -Themes`).
 
+- **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
+  It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
+  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
+  The artifact is `native-proofs-round-trips`.
+
 - **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
   The job writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-<page>` artifact, and fails when a check fails.
   It then draws the page in each pictured state beside today's at 100, 125 and 150 percent (`<page>.ps1 -Look`) as the `native-proofs-look-<page>` artifact, and fails when a look check fails.
@@ -244,7 +250,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 - When a page's own files change: that page's job (proof and look) and its comparison in Chromium.
   A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures), `scripts/<page>.ps1` and `gallery/web/<page>-*.mjs`.
 - A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/frame-capture.mjs`, `gallery/web/mock-ipc.js`, `gallery/web/icons.mjs`, `scripts/today-baseline.ps1`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
-  The window, frame, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
+  The window, frame, memory over round trips, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
   The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
 - When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
   A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
@@ -385,10 +391,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the notes box took a Tab stop whenever its notes scrolled; Chromium (checked in 148) makes a scrolling region a Tab stop only when it holds nothing focusable, so a box with a link in it is passed over and Tab goes to the link.
 - Fix: the General card's `NotesBox` sets `stop-with-links: false`, so it is a stop only while its notes scroll and hold no link; the full-window update screen keeps the box as a stop, as it walks its own stops round (`native/ui/update/notes.slint`, 7d61455). With the box no stop, the keys a focused link leaves (the arrows, Page Up and Page Down, Home, End) reach a focus scope around the scroll area and scroll it, as Chromium scrolls a focused link's scrolling region; without that, the lines between the links could not be reached by keyboard (`native/tests/update_screens.rs`). Expect the order Chromium gives rather than the one the shell happened to give.
 
-**15. Space, then Tab stays on the tab strip (About, not solved).**
-- Symptom: `Tab went TabItem 'Setup' > TabItem 'Setup' > ...` eight times (run 48197068257).
-- Cause: not found; after Space had opened a page, Tab on the next About visit stayed on the Setup tab, and it does not happen headless or with Enter.
-- Fix for now: activate with Enter there and prove Space on another button (`about.ps1:208`, 4ed12ed); the kit's `Pressable` owns the real fix, and a page that meets it should say so in its report.
+**15. After a key opened a page from About, keys do nothing on the next About (About, not solved).**
+- Symptom: `2 Tabs went TabItem 'Setup' > TabItem 'Setup' and Enter opened 'About'` after Space (run 48197068257) and after Enter (runs 48208640016 and 48218186076) had opened a page from a Setup button; the first visit works.
+- What is known: the app is the foreground window, Right on the open tab does not change it, and the picture shows About still open with no focus ring after the Tabs (48218186076), so the page did not change behind a stale UI Automation answer. A click still works. Not seen headless, where Slint's own focus is asserted on each button.
+- Cause: see lesson 29. Moving the page change out of the key handler (d972c2c) did not help.
 
 **16. Shift+Tab is never `Key.Backtab` on Windows (found in review of #241).**
 - Symptom: a key handler that steps back on `Key.Backtab` passes headless and does nothing on Windows.
@@ -468,6 +474,25 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: `input` and `choose-keys` failed on calls the shell's log shows the fixture heard (`Heard "microphones"`, `set selectedMicId=default`), and `choose-mouse` on its save (run 48273472925).
 - Cause: the page lists the devices on a thread of their own, so a device read and a save reach the fixture at the same moment; `writeln!` on a `File` writes the text and the line break separately, so the journal got `settingsmicrophones`.
 - Fix: write each line in one `write_all`, one call at a time (`microphone/fixtures.rs` `write_journal`, test `calls_heard_at_once_on_two_threads_keep_a_line_each`); a fixture whose engine is called from more than one thread needs the same.
+
+### Keys the runner holds back
+
+**29. After a key opened an empty placeholder page, the keys sent next never reached the app (About).**
+- Symptom: About's Setup check failed in nine runs (48197068257 to 48343051132), always at the same step.
+  The first visit's Tab and Enter worked, and Enter opened the empty "Models & language" placeholder.
+  From the next visit on, Tab moved nothing and Enter opened nothing, for the rest of the check (84 presses over 5 minutes in 48343051132).
+  The app was the foreground window with the keyboard focus the whole time, and clicks still worked.
+  The very next check's keys worked at once.
+- What is known: the evidence ruled out FilterKeys, StickyKeys and ToggleKeys, a held modifier, a menu loop, mouse capture, a new process and Slint's own focus.
+  A keyboard hook on the app's UI thread (`WH_KEYBOARD`, before winit) never counted one of those keys.
+  A 1.5 s press did no better than a short one.
+  The system key state read "up" in one run and "down" in two, so the logs cannot say where the key was lost.
+  This is not a runner that drops keys now and then: it never hit the checks before and after it, or any other page's proof.
+  No other proof presses Enter into an empty placeholder page and then goes on with keys; "Open General" by Enter, into a built page, does not cause it.
+- Cause: not named. The keyboard Enter into the empty placeholder is ruled out as the trigger on its own: in run 48403732761 a Tab sent after that Enter arrived at once. That run's Setup check walked the built pages by keyboard first, and every key arrived with none sent again. Only the old order was ever seen to fail. That order went keyboard into the placeholder, then mouse into the Microphone and Hotkeys placeholders, then keys again. Which step of it held the keys back is not known.
+- What the proof does now: the Setup check walks Hotkeys and Microphone (built pages) by keyboard before Models and language. It sends each key at most three times and counts it only when its effect shows (the focus moved, the page opened). The evidence says how many presses were sent again. A Tab after the placeholder visit is reported in a note, not judged. The three buttons are also pressed by mouse and by UI Automation's Invoke.
+  The hook and the counters the earlier attempts added are gone.
+  `focus-report` keeps the open page and Slint's focus, because UI Automation can lag behind a page change.
 
 ### Before asking for review
 

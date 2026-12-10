@@ -69,7 +69,7 @@ export component ColorField {
         width: root.boxed ? root.width : 28px;
         accessible-role: button;
         accessible-label: root.label + ": choose a color";
-        accessible-action-default => { root.show-palette(); }
+        accessible-action-default => { press.activate(true); }
         press := Pressable {
             width: 100%;
             height: 100%;
@@ -160,7 +160,7 @@ export component ColorField {
             background: c;
             accessible-role: button;
             accessible-label: i < root.swatch-names.length ? root.swatch-names[i] : "Color " + (i + 1);
-            accessible-action-default => { pick.clicked(); }
+            accessible-action-default => { pick.activate(true); }
             pick := Pressable {
                 width: 100%;
                 height: 100%;

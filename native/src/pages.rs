@@ -6,6 +6,7 @@
 //! The window (`window.rs`) builds a page's controller when the page opens
 //! and drops it when the page or the window closes.
 
+pub mod about;
 pub mod appearance;
 pub mod developer;
 pub mod dictation_page;
@@ -25,12 +26,13 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page: a built page, or the empty placeholder.
+/// What the frame draws for a page: every page is built now.
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,
         Page::History => PageKind::History,
         Page::General => PageKind::General,
+        Page::About => PageKind::About,
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
         Page::GitHubBackup => PageKind::GithubBackup,
@@ -42,6 +44,5 @@ pub fn kind(page: Page) -> PageKind {
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
         Page::LocalAi => PageKind::LocalAi,
-        _ => PageKind::None,
     }
 }

@@ -434,16 +434,28 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         .iter()
         .filter(|c| c.starts_with("restore "))
         .count();
+    // Each close gives Choose backup… the focus back (the dialog's `init`
+    // kept it; the page's overlays give it back): with the ring after
+    // Escape, with none after a click on Cancel.
+    let back = ui.global::<scribe_native::ui::FocusReturn>();
     click(&button(&ui, "Choose backup…"));
     pump(&main);
+    assert!(with_role(&ui, "Restore Scribe backup?", AccessibleRole::Groupbox).is_some());
+    let choose = back.get_opener_overlay();
+    assert!(choose >= 0, "the dialog kept its opener");
     press(&ui, Key::Escape);
     pump(&main);
     assert!(with_role(&ui, "Restore Scribe backup?", AccessibleRole::Groupbox).is_none());
+    assert_eq!(back.get_given(), choose, "Escape: back on Choose backup…");
+    assert!(back.get_returned_ring(), "closed with a key: the ring");
     click(&button(&ui, "Choose backup…"));
     pump(&main);
+    assert!(with_role(&ui, "Restore Scribe backup?", AccessibleRole::Groupbox).is_some());
     click(&button(&ui, "Cancel"));
     pump(&main);
     assert!(with_role(&ui, "Restore Scribe backup?", AccessibleRole::Groupbox).is_none());
+    assert_eq!(back.get_given(), choose, "Cancel: back on Choose backup…");
+    assert!(!back.get_returned_ring(), "closed with a click: no ring");
     assert_eq!(
         engine
             .calls()

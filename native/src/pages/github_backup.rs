@@ -571,8 +571,21 @@ impl GitHubBackupController {
                 }
                 Err(error) => Err(error),
             };
+            // Cancel, or a newer attempt, already answered. But if the token
+            // was stored all the same (GitHub gave it as the cancel came),
+            // the page must not go on saying "Not connected": it shows the
+            // connection the engine has.
+            let stale = |engine: &Arc<dyn GitHubBackupEngine>, net: &Arc<Network>| {
+                let connection = engine.connection();
+                net.to_page(|m| match connection {
+                    Ok(c) => m.connection = Some(c),
+                    Err(error) => m.error = Some(error_text(&error)),
+                });
+            };
             if !net.current(epoch) {
-                // Cancel, or a newer attempt, already answered.
+                if finished.is_ok() {
+                    stale(&engine, &net);
+                }
                 return;
             }
             let connection = match &finished {
@@ -580,6 +593,9 @@ impl GitHubBackupController {
                 Err(_) => None,
             };
             if !net.end(epoch) {
+                if finished.is_ok() {
+                    stale(&engine, &net);
+                }
                 return;
             }
             net.to_page(|m| {
@@ -697,8 +713,12 @@ impl GitHubBackupController {
                         m.error = Some(error_text(&error));
                     }
                 }
-                if let Some(Ok(c)) = connection {
-                    m.connection = Some(c);
+                // As today's `reloadStatus`: a connection that cannot be
+                // read is shown too.
+                match connection {
+                    Some(Ok(c)) => m.connection = Some(c),
+                    Some(Err(error)) => m.error = Some(error_text(&error)),
+                    None => {}
                 }
                 match activity {
                     Ok(a) => m.activity = a,

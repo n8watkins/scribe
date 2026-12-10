@@ -36,6 +36,7 @@ use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
     self,
+    about::{AboutController, engine::AboutEngine, fixtures::FixtureAbout, model::Tab as AboutTab},
     appearance::{
         AppearanceController, WeakAppearance,
         engine::{AppearanceEngine, CoreAppearance},
@@ -147,12 +148,13 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe <request>`
-/// (`pages::transcribe::show::proof_request` lists them); for the Developer
-/// page `developer-fail <message>`, `developer-unregistered <count>`,
-/// `developer-hotkeys on|off`, `developer-flavor dev|stable`,
-/// `developer-load` and `developer-idle`. Read and
-/// deleted by the shell. A dialog's answer, and `developer-idle`'s, is
-/// written to [`ANSWER_FILE`].
+/// (`pages::transcribe::show::proof_request` lists them); `focus-report`
+/// (the window's own focus and page, [`FOCUS_REPORT_FILE`]); for the
+/// Developer page `developer-fail <message>`, `developer-unregistered
+/// <count>`, `developer-hotkeys on|off`, `developer-flavor dev|stable`,
+/// `developer-load` and `developer-idle`. Read and deleted by the shell.
+/// A dialog's answer, and `developer-idle`'s, is written to
+/// [`ANSWER_FILE`].
 /// A proof run's update engine is [`FixtureEngine`], never the network, its
 /// History engine [`FixtureHistory`], never a real history, and its General
 /// engine [`FixtureGeneral`], never the real settings.
@@ -168,6 +170,46 @@ pub const HISTORY_CALLS_FILE: &str = "history-calls.txt";
 /// Where a proof run's General engine ([`FixtureGeneral`]) writes each
 /// command it hears.
 pub const GENERAL_CALLS_FILE: &str = "general-calls.txt";
+/// Where a proof run's About engine ([`FixtureAbout`]) writes each command
+/// it hears. Its requests: `about-tab <id>` (a tab of the open page) and
+/// `about-fail <message>` (its next command fails).
+pub const ABOUT_CALLS_FILE: &str = "about-calls.txt";
+/// Where a proof run's `focus-report` request writes what the window itself
+/// says (not UI Automation): the open page and the focused element.
+pub const FOCUS_REPORT_FILE: &str = "focus-report.txt";
+
+/// The open page and Slint's own keyboard focus, one `key: value` a line:
+/// `page`, and `focus` as the focused element's box in window coordinates
+/// (logical px), its index in its component and its component's address,
+/// or `none`. A proof compares it with what UI Automation reports, which
+/// can lag after a page goes (Slint issue #13670).
+fn focus_report(ui: &ScribeWindow, page: Page) -> String {
+    use slint::private_unstable_api::re_exports::{LogicalPoint, WindowInner, vtable};
+    let inner = WindowInner::from_pub(ui.window());
+    let focus = match inner.focus_item.borrow().upgrade() {
+        Some(item) => {
+            let rect = item.geometry();
+            let origin = item.map_to_window(LogicalPoint::new(0.0, 0.0));
+            format!(
+                "{:.1},{:.1},{:.1},{:.1} item {} of component {:p} visible {}",
+                origin.x,
+                origin.y,
+                rect.size.width,
+                rect.size.height,
+                item.index(),
+                vtable::VRef::as_ptr(vtable::VRc::borrow(item.item_tree())).as_ptr(),
+                item.is_visible(),
+            )
+        }
+        None => "none".to_string(),
+    };
+    format!(
+        "page: {}\nkind: {:?}\nfocus: {focus}\n",
+        page.label(),
+        ui.get_page_kind()
+    )
+}
+
 /// Where a proof run's Words engine ([`FixtureWords`]) writes each command
 /// it hears. Its requests are `words <…>` (`pages::words::proof_request`).
 pub const WORDS_CALLS_FILE: &str = "words-calls.txt";
@@ -500,6 +542,13 @@ struct Inner {
     /// An engine a test or a proof run gives the General page instead of
     /// the real one.
     general_source: RefCell<Option<Arc<dyn GeneralEngine>>>,
+    /// The About page's controller while the page is open (`pages::about`),
+    /// the engine a test or a proof run gives it, and the tab its next
+    /// opening shows (the "What's new" line asks for Release notes).
+    about: RefCell<Option<AboutController>>,
+    about_source: RefCell<Option<Arc<dyn AboutEngine>>>,
+    about_fixture: RefCell<Option<Arc<FixtureAbout>>>,
+    about_tab: Cell<Option<AboutTab>>,
     /// The same for the Dictation page (`pages::dictation_page`), and a
     /// proof run's fixture engine, which its requests drive.
     dictation_page: RefCell<Option<DictationController>>,
@@ -645,6 +694,10 @@ impl MainWindow {
             general: RefCell::new(None),
             general_events: Arc::default(),
             general_source: RefCell::new(None),
+            about: RefCell::new(None),
+            about_source: RefCell::new(None),
+            about_fixture: RefCell::new(None),
+            about_tab: Cell::new(None),
             dictation_page: RefCell::new(None),
             dictation_page_events: Arc::default(),
             dictation_page_source: RefCell::new(None),
@@ -1040,6 +1093,26 @@ impl MainWindow {
         self.inner.general.borrow().clone()
     }
 
+    /// The About page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_about(&self, engine: Arc<dyn AboutEngine>) {
+        *self.inner.about_source.borrow_mut() = Some(engine);
+    }
+
+    /// The About page's controller while the page is open.
+    pub fn about(&self) -> Option<AboutController> {
+        self.inner.about.borrow().clone()
+    }
+
+    /// What a proof run's `focus-report` request writes: the open page and
+    /// Slint's own focused element (see [`FOCUS_REPORT_FILE`]).
+    pub fn focus_report(&self) -> String {
+        match self.inner.window.borrow().as_ref() {
+            Some(ui) => focus_report(ui, self.inner.page.get()),
+            None => "window: none".to_string(),
+        }
+    }
+
     /// The Words page runs on `engine` from its next opening on (a test's),
     /// instead of the real engine.
     pub fn use_words(&self, engine: Arc<dyn WordsEngine>) {
@@ -1293,6 +1366,7 @@ impl Inner {
     /// mounts), dropped when another page opens or the window closes.
     fn sync_pages(&self, ui: &ScribeWindow) {
         self.sync_general(ui);
+        self.sync_about(ui);
         self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
@@ -1349,6 +1423,32 @@ impl Inner {
             controller.start();
         } else if !wanted && open {
             self.drop_general();
+        }
+    }
+
+    /// The same for About: built when it opens, on the tab asked for (App
+    /// details unless the "What's new" line asked for Release notes),
+    /// dropped when it closes.
+    fn sync_about(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::About;
+        let open = self.about.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.about_engine() else {
+                // A tab asked for is for this opening only.
+                self.about_tab.take();
+                log::warn!("The About page has no engine yet");
+                return;
+            };
+            let controller = AboutController::new(engine);
+            controller.set_tab(self.about_tab.take().unwrap_or_default());
+            let navigate: Rc<dyn Fn(Page)> =
+                Rc::new(|page| with_frame(|inner| inner.navigate(page)));
+            pages::about::show::bind(ui, &controller, navigate);
+            *self.about.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_about();
+            pages::about::show::unbind(ui);
         }
     }
 
@@ -1730,6 +1830,7 @@ impl Inner {
     fn drop_pages(&self) {
         self.drop_history();
         self.drop_general();
+        self.drop_about();
         self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
@@ -1872,6 +1973,27 @@ impl Inner {
                 })
                 .clone(),
         )
+    }
+
+    fn drop_about(&self) {
+        self.about.borrow_mut().take();
+    }
+
+    /// What the About page runs on: a test's engine, a proof run's fixture
+    /// (made once), or the real engine once it runs.
+    fn about_engine(&self) -> Option<Arc<dyn AboutEngine>> {
+        if let Some(engine) = self.about_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(requests) = &self.requests {
+            let fixture = Arc::new(FixtureAbout::new(Some(
+                requests.with_file_name(ABOUT_CALLS_FILE),
+            )));
+            *self.about_fixture.borrow_mut() = Some(fixture.clone());
+            *self.about_source.borrow_mut() = Some(fixture.clone());
+            return Some(fixture);
+        }
+        Some(Arc::new(pages::about::engine::CoreAbout(self.core()?)))
     }
 
     fn drop_appearance(&self) {
@@ -2465,6 +2587,14 @@ impl Inner {
         let get = me.clone();
         ui.global::<FrameSlots>().on_open_about(move || {
             if let Some(inner) = get() {
+                // "See what changed" lands on the release notes, as today's
+                // `requestAboutTab("release-notes")`; also when About is
+                // already open.
+                let open = inner.about.borrow().clone();
+                match open {
+                    Some(about) => about.set_tab(AboutTab::Releases),
+                    None => inner.about_tab.set(Some(AboutTab::Releases)),
+                }
                 inner.navigate(Page::About);
             }
         });
@@ -3008,6 +3138,37 @@ impl Inner {
                                 self.sync_pages(ui);
                             }
                         }
+                    }
+                }
+                // The About page's tab, and its fixture's next failure.
+                ("about-tab", [name]) => {
+                    let open = self.about.borrow().clone();
+                    match (open, AboutTab::from_name(name)) {
+                        (Some(about), Some(tab)) => about.set_tab(tab),
+                        _ => log::warn!("Proof run: no About page open or no tab {name}"),
+                    }
+                }
+                // What the window itself says has the keyboard focus and
+                // which page is open, beside what UI Automation reports.
+                ("focus-report", []) => {
+                    let report = self
+                        .window
+                        .borrow()
+                        .as_ref()
+                        .map(|ui| focus_report(ui, self.page.get()))
+                        .unwrap_or_else(|| "window: none".to_string());
+                    if let Err(error) =
+                        std::fs::write(path.with_file_name(FOCUS_REPORT_FILE), report)
+                    {
+                        log::warn!("Proof run: the focus report could not be written: {error}");
+                    }
+                }
+                ("about-fail", words) => {
+                    let message = words.join(" ");
+                    let _ = self.about_engine();
+                    match self.about_fixture.borrow().as_ref() {
+                        Some(fixture) => fixture.fail_next(&message),
+                        None => log::warn!("Proof run: the About engine is no fixture"),
                     }
                 }
                 // The Words page's fixture (`pages::words::proof_request`);

@@ -32,7 +32,7 @@ export component DropDown {
     accessible-value: root.options[root.current];
     accessible-enabled: root.enabled;
     accessible-expanded: root.popup-shown;
-    accessible-action-default => { root.show-list(); }
+    accessible-action-default => { press.activate(true); }
     forward-focus: press;
 
     public function show-list() {

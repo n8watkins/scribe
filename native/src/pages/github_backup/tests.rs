@@ -13,7 +13,7 @@ use chrono::Utc;
 use scribe_core::error::CommandError;
 use scribe_core::sync_history::{GitHubSyncActivity, SyncSource};
 
-use super::engine::{BackupSettings, Connection};
+use super::engine::{BackupSettings, Connection, GitHubBackupEngine, Patch, SignIn};
 use super::fixtures::{self, Account, FixtureGitHubBackup};
 use super::model::{
     GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid,
@@ -645,4 +645,91 @@ fn the_journal_has_one_whole_line_per_command_whatever_the_thread() {
     let text = std::fs::read_to_string(path).unwrap();
     assert_eq!(text.lines().count(), 200);
     assert!(text.lines().all(|line| line == "settings"), "{text}");
+}
+
+/// An engine whose sign-in stores its token after Cancel was pressed: GitHub
+/// had given the token as the cancel came, so nothing could stop it any more.
+struct LateToken {
+    inner: Arc<FixtureGitHubBackup>,
+    released: std::sync::Mutex<bool>,
+    release: std::sync::Condvar,
+}
+
+impl LateToken {
+    fn give_the_token(&self) {
+        *self
+            .released
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.release.notify_all();
+    }
+}
+
+impl GitHubBackupEngine for LateToken {
+    fn settings(&self) -> Result<BackupSettings, CommandError> {
+        self.inner.settings()
+    }
+    fn set(&self, patch: &Patch) -> Result<BackupSettings, CommandError> {
+        self.inner.set(patch)
+    }
+    fn connection(&self) -> Result<Connection, CommandError> {
+        self.inner.connection()
+    }
+    fn activity(&self) -> Result<Option<GitHubSyncActivity>, CommandError> {
+        self.inner.activity()
+    }
+    fn start_sign_in(&self) -> Result<SignIn, CommandError> {
+        self.inner.start_sign_in()
+    }
+    fn finish_sign_in(&self, _sign_in: &SignIn) -> Result<BackupSettings, CommandError> {
+        let mut released = self
+            .released
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*released {
+            released = self
+                .release
+                .wait(released)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(released);
+        self.inner.set_account(Account::Connected);
+        self.inner.settings()
+    }
+    fn cancel_sign_in(&self, sign_in: &SignIn) {
+        self.inner.cancel_sign_in(sign_in);
+    }
+    fn disconnect(&self) -> Result<BackupSettings, CommandError> {
+        self.inner.disconnect()
+    }
+    fn sync_now(&self) -> Result<scribe_core::github_backup::SyncReport, CommandError> {
+        self.inner.sync_now()
+    }
+}
+
+#[test]
+fn a_token_stored_as_cancel_was_pressed_shows_as_connected() {
+    let fixture = Arc::new(FixtureGitHubBackup::new(None));
+    fixture.set_account(Account::Disconnected);
+    let engine = Arc::new(LateToken {
+        inner: fixture.clone(),
+        released: std::sync::Mutex::new(false),
+        release: std::sync::Condvar::new(),
+    });
+    let page = GitHubBackupController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    assert!(!page.model().connected());
+    page.connect();
+    wait_for("the code", || page.model().sign_in.is_some());
+    page.cancel_sign_in();
+    assert!(!page.model().connected(), "the page says not connected");
+    // GitHub's answer was already on its way: the token is stored.
+    engine.give_the_token();
+    wait_for("the token", || fixture.account() == Account::Connected);
+    page.wait_idle();
+    let m = page.model();
+    assert!(m.connected(), "the page shows the account that is stored");
+    assert!(!m.busy && m.sign_in.is_none());
+    assert_eq!(m.error, None);
 }
