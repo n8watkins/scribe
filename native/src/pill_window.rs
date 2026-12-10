@@ -180,6 +180,25 @@ struct Press {
     anchor: (i32, i32),
     origin: (i32, i32),
     dragging: bool,
+    /// The moves the pill handled during the press (for the log: winit
+    /// drops a move whose spot inside the pill is the one it saw last).
+    moves: u32,
+}
+
+impl Press {
+    /// Where the pill goes for the pointer at `pointer`, once the press is
+    /// a drag: the press's origin moved as far as the pointer went. Becomes
+    /// a drag when the pointer is past the threshold (React compares CSS,
+    /// logical, pixels).
+    fn follow(&mut self, pointer: (i32, i32), scale: f32) -> Option<(i32, i32)> {
+        let (dx, dy) = (pointer.0 - self.anchor.0, pointer.1 - self.anchor.1);
+        if !self.dragging {
+            let (lx, ly) = (dx as f32 / scale, dy as f32 / scale);
+            self.dragging = lx * lx + ly * ly >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX;
+        }
+        self.dragging
+            .then_some((self.origin.0 + dx, self.origin.1 + dy))
+    }
 }
 
 /// The pill, on the UI thread.
@@ -498,6 +517,7 @@ impl Controller {
             anchor: self.pointer(),
             origin: (origin.x, origin.y),
             dragging: false,
+            moves: 0,
         });
     }
 
@@ -507,27 +527,32 @@ impl Controller {
         let Some(press) = self.press.as_mut() else {
             return;
         };
-        let (dx, dy) = (pointer.0 - press.anchor.0, pointer.1 - press.anchor.1);
-        if !press.dragging {
-            // React compares CSS (logical) pixels.
-            let (lx, ly) = (dx as f32 / scale, dy as f32 / scale);
-            if lx * lx + ly * ly >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX {
-                press.dragging = true;
-            }
-        }
-        if press.dragging {
-            let (x, y) = (press.origin.0 + dx, press.origin.1 + dy);
+        press.moves += 1;
+        if let Some((x, y)) = press.follow(pointer, scale) {
             self.move_to(x, y);
         }
     }
 
+    /// The pill ends where the button went up, not where the last move it
+    /// handled left it: winit drops a move whose spot inside the pill is the
+    /// one it saw last, which a pill that follows the pointer makes common,
+    /// and a lost last move would leave the pill short of the pointer.
     fn on_release(&mut self) {
-        let Some(press) = self.press.take() else {
+        let Some(mut press) = self.press.take() else {
             return;
         };
-        if press.dragging {
+        let released = self.pointer();
+        if let Some((x, y)) = press.follow(released, self.scale()) {
+            self.move_to(x, y);
             let bounds = self.bounds();
-            log::info!("The pill was dragged to {},{}", bounds.x, bounds.y);
+            log::info!(
+                "The pill was dragged to {},{} ({} moves seen; released at {},{})",
+                bounds.x,
+                bounds.y,
+                press.moves,
+                released.0,
+                released.1
+            );
             self.persist_timer
                 .start(TimerMode::SingleShot, MOVE_PERSIST_DEBOUNCE, move || {
                     with(|pill| pill.save_position(bounds.x, bounds.y));
@@ -776,7 +801,7 @@ impl Controller {
         }
     }
 
-    /// Where the press or move being handled took place.
+    /// Where the press, move or release being handled took place.
     fn pointer(&self) -> (i32, i32) {
         #[cfg(windows)]
         {
