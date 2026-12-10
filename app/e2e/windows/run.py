@@ -69,6 +69,38 @@ HOTKEYS = {
     "transformSelection": ("Ctrl+Alt+F11", 0x7A),
     "openDashboard": ("Ctrl+Alt+F12", 0x7B),
 }
+# The default hotkeys as stored in the settings, for the native shell, which
+# has no hotkey commands to load them (the Tauri app's
+# load_production_hotkey_defaults and reset_hotkeys_to_defaults): Windows'
+# shipped defaults (HotkeySettings::default) and this build's own, Scribe
+# Dev's (HotkeySettings::dev_defaults), from crates/scribe-core/src/settings.rs.
+# .github/scripts/native-ci.test.mjs checks each value is still there.
+SHIPPED_HOTKEYS = {
+    "holdToTalk": "Ctrl+Win",
+    "toggleDictation": "Backquote",
+    "toggleDictationTrigger": "release",
+    "pasteLastTranscript": "Ctrl+Alt+V",
+    "pasteLastTranscriptTrigger": "press",
+    "openDashboard": "Ctrl+Alt+F",
+    "openDashboardTrigger": "press",
+    "discardDictation": "Ctrl+Alt+X",
+    "discardDictationTrigger": "press",
+    "transformSelection": "Ctrl+Alt+R",
+    "transformSelectionTrigger": "press",
+}
+DEV_HOTKEYS = {
+    "holdToTalk": "Ctrl+Shift+Win",
+    "toggleDictation": "Ctrl+Shift+Backquote",
+    "toggleDictationTrigger": "release",
+    "pasteLastTranscript": "Ctrl+Alt+Shift+V",
+    "pasteLastTranscriptTrigger": "press",
+    "openDashboard": "Ctrl+Alt+Shift+F",
+    "openDashboardTrigger": "press",
+    "discardDictation": "Ctrl+Alt+Shift+X",
+    "discardDictationTrigger": "press",
+    "transformSelection": "Ctrl+Alt+Shift+R",
+    "transformSelectionTrigger": "press",
+}
 
 PARAKEET_ID = "parakeet-tdt-0.6b-v3"
 JFK_WORDS = ["fellow", "americans", "ask", "country", "can", "do", "for", "you"]
@@ -870,47 +902,50 @@ NATIVE_SKIPS = {
     "launch_at_startup_entry": "the native shell writes the sign-in entry only as the installed copy (native/README.md)",
     "plugin_sign_in_entry_is_migrated": "it migrates the entry Tauri's autostart plugin wrote, and the native shell writes its entry only as the installed copy; native coverage gap (docs/NATIVE-PHASE3.md)",
     "notify_and_link_commands": "it calls the web view's notify and open_link commands, which the native shell does not have (its notices are its own, tests/toasts.rs); a Windows notification from the native shell is a native coverage gap",
-    "open_logs_folder_shows_a_window": "it calls the web view's open_logs_folder command; the native button (Your data) needs UI Automation, which this runner does not have; native coverage gap",
-    "hotkeys_connect": "it reaches the web view's hotkey commands and state stream; the group's scenarios are each listed below",
+    "open_logs_folder_shows_a_window": "it calls the web view's open_logs_folder command; on the native shell the only way in is the Your data page's button, and this runner presses keys and reads windows but drives no UI Automation to reach a button; native coverage gap",
+    "hotkeys_connect": "it reaches the web view's hotkey commands and state stream; the default hotkeys below load into the native shell through its settings and a restart instead",
     "rebind_and_taken_key": "it rebinds through the web view's rebind_hotkey command; rebinding to a key another app holds is a native coverage gap (hotkeys.ps1 does not press one)",
-    "parakeet_engine": "the native jobs build no Parakeet sidecar and fetch no Parakeet model (e2e-windows.yml does, for the Tauri app); native coverage gap",
-    # The default hotkey group: each needs the shipped or this build's
-    # default bindings loaded, read back or rebound through the web view's
-    # hotkey commands (load_production_hotkey_defaults, get_hotkey_status,
-    # set_hotkey_trigger, rebind_hotkey); the native shell takes them only
-    # from its Hotkeys page. Open Dashboard runs on the test binding.
-    "dev_default_hotkeys": "it loads this build's default hotkeys through the web view's hotkey commands; owner's checklist (default hotkeys)",
-    "production_default_hotkeys": "it loads the shipped default hotkeys through the web view's load_production_hotkey_defaults; owner's checklist (default hotkeys)",
-    "bare_key_toggle": "it needs the shipped bare toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
-    "bare_toggle_keeps_the_game_in_front": "it needs the shipped bare toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
-    "note_chord": "it needs the shipped toggle key loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
-    "production_chord_hold": "it needs the shipped modifier-only hold loaded through the web view's hotkey commands; owner's checklist (default hotkeys)",
-    "press_trigger_toggle": "it switches the trigger through the web view's set_hotkey_trigger; owner's checklist (default hotkeys)",
-    "rebind_while_watching": "it rebinds through the web view's rebind_hotkey; owner's checklist (default hotkeys)",
-    "restore_test_hotkeys": "nothing to put back: no default hotkeys were loaded on the native shell",
-    "log_file_in_place": "the log line's format is the Tauri log plugin's",
+    "parakeet_engine": "the native jobs build no Parakeet sidecar and fetch no Parakeet model (e2e-windows.yml does both for the Tauri app; the native e2e job would need that build and download, not only runner changes); native coverage gap",
+    # The default hotkey group runs on the native shell: the bindings are
+    # written into its settings and the shell started again (set_bindings).
+    # Only a live rebind needs the hotkey commands.
+    "rebind_while_watching": "it rebinds while the toggle-key watcher runs, through the web view's rebind_hotkey; the native shell rebinds on its Hotkeys page (native/scripts/hotkeys.ps1), and through the settings a rebind needs a restart, which is not a rebind while watching; native coverage gap",
     "no_folder_mismatch": "it compares the Tauri app's folders",
     "installed_copy_sends_as_the_app": "the native shell sends notifications under its own name until the switch (native/README.md)",
-    "update_waits_for_the_dictation": "the native updater acts only with --updates (native/README.md)",
+    "update_waits_for_the_dictation": "it installs a signed test update of the Tauri app (built by e2e-windows.yml with its updater key), and the native shell acts on updates only when started with --updates (native/README.md); the native e2e job would need its own signed test update, not only runner changes; native coverage gap",
 }
 # Scenarios that fail on the native shell for a fault recorded elsewhere:
-# (why, the words its failure must contain). Reported as KNOWN only while
-# they fail with those words; any other failure is a FAIL, and a pass is a
-# FAIL until the entry is taken off.
-NATIVE_KNOWN: dict[str, tuple[str, str]] = {
+# (why, words its failure must all contain, words that refuse it). Reported
+# as KNOWN only while they fail with every required word and none of the
+# refused ones; any other failure is a FAIL (a worse shape of the same
+# fault included), and a pass is a FAIL until the entry is taken off.
+NATIVE_KNOWN: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     # The click stops the dictation and the game gets no click, but the pill
     # becomes the foreground window and takes the keyboard focus, although it
     # has WS_EX_NOACTIVATE (docs/NATIVE-PHASE3.md, "Stage 6 results"; pill lane).
+    # Only the pill may be named; the game losing activation or minimizing,
+    # or the dashboard coming forward, is worse, and fails.
     "pill_click_over_a_game_goes_to_the_game": (
         "a click on the native pill takes the foreground from the game (pill lane)",
-        "Scribe took the foreground during a click on the pill",
+        ("Scribe took the foreground during a click on the pill", "'Scribe Pill'"),
+        ("deactivated", "minimized", "'Scribe Dev'"),
     ),
     # The drag presses the mouse on the pill the same way.
     "pill_drag_over_a_game_goes_to_the_game": (
         "a mouse press on the native pill takes the foreground from the game (pill lane)",
-        "Scribe took the foreground during a drag of the pill",
+        ("Scribe took the foreground during a drag of the pill", "'Scribe Pill'"),
+        ("deactivated", "minimized", "'Scribe Dev'"),
     ),
 }
+
+
+def known_fault(known: tuple[str, tuple[str, ...], tuple[str, ...]] | None, error: BaseException) -> bool:
+    """Whether `error` is the known fault: a failed check whose words hold
+    every required word and none of the refused ones."""
+    if not known or not isinstance(error, CheckFailed):
+        return False
+    text = str(error)
+    return all(word in text for word in known[1]) and not any(word in text for word in known[2])
 
 
 def log_mark() -> int:
@@ -3290,6 +3325,46 @@ class Run:
         check(not missing, f"After {command} these hotkeys are not registered: {missing}")
         return status
 
+    def set_bindings(self, command: str, args: dict | None = None) -> None:
+        """A hotkey command (use_bindings) on the Tauri app. The native shell
+        has no hotkey commands; it reads its hotkeys from the settings at
+        startup, so there the same bindings are written into the settings
+        and the shell is started again, and every registration must succeed."""
+        if not NATIVE:
+            self.use_bindings(command, args)
+            return
+        hotkeys = dict(json.loads(setting_value("app_settings"))["hotkeys"])
+        if command == "reset_hotkeys_to_defaults":
+            hotkeys.update(DEV_HOTKEYS)
+        elif command == "load_production_hotkey_defaults":
+            hotkeys.update(SHIPPED_HOTKEYS)
+        elif command == "set_hotkey_trigger":
+            hotkeys[f"{args['action']}Trigger"] = args["trigger"]
+        elif command == "test_bindings":
+            hotkeys.update({action: chord for action, (chord, _) in HOTKEYS.items()})
+            hotkeys.update({f"{action}Trigger": "press" for action in HOTKEYS if action != "holdToTalk"})
+        else:
+            raise CheckFailed(f"{command} has no native form")
+        self.keys.release_all()
+        wait_idle()
+        failures_before = len(re.findall(r"Hotkey registration failed.*", log_text()))
+        self.app.stop()
+        patch_settings({"hotkeys": hotkeys})
+        self.app.launch()
+        self.dashboard = wait_until("the window after the restart", self.app.main_window, 30)
+        failures = re.findall(r"Hotkey registration failed.*", log_text())[failures_before:]
+        check(not failures, f"After {command} (written into the settings, the shell restarted) these hotkeys failed to register: {failures}")
+        stored = json.loads(setting_value("app_settings"))["hotkeys"]
+        self.bindings = {
+            action: {"action": action, "shortcut": stored[action], "trigger": stored.get(f"{action}Trigger")}
+            for action in HOTKEYS
+        }
+        self.hotkey_status = {}
+        print(
+            f"{command} (native: settings and a restart): "
+            + ", ".join(f"{a}={b['shortcut']}" + (f" on {b['trigger']}" if b["trigger"] else "") for a, b in self.bindings.items())
+        )
+
     def chord(self, action: str) -> Chord:
         if action not in self.bindings and NATIVE:
             # The native shell has no hotkey commands to read them back:
@@ -3305,7 +3380,12 @@ class Run:
         target.set_text(text)
         self.clipboard.write(sentinel)
         check(self.clipboard.read() == sentinel, "Could not set the clipboard")
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
+
+    def mark_states(self) -> int:
+        """A mark in the state stream; 0 on the native shell, which has no
+        state stream (the status file is read instead)."""
+        return self.states.mark() if self.states else 0
 
     def states_seen(self) -> list[str]:
         return self.states.since(self.state_mark) if self.states else []
@@ -3365,14 +3445,15 @@ class Run:
         `starts`, also checks that nothing starts while the key is still down:
         on Release the toggle must wait for the key to come up."""
         released = log_text().count("Toggle key released")
-        mark = self.states.mark()
+        mark = self.mark_states()
         self.keys.down(toggle.key)
         try:
             self.wait_q_grabbed()
             if starts:
                 stays(
                     "no recording while the toggle key is still down (Release trigger)",
-                    lambda: "Recording" not in self.states.since(mark) and status() != "Recording",
+                    lambda: "Recording" not in (self.states.since(mark) if self.states else [])
+                    and status() != "Recording",
                     RELEASE_HOLD_OBSERVATION,
                 )
         finally:
@@ -3409,7 +3490,10 @@ class Run:
         try:
             stays(
                 f"{describe} to start nothing",
-                lambda: "Recording" not in self.states_seen() and transcript_count() == count,
+                # The native shell has no state stream: its status file says.
+                lambda: "Recording" not in self.states_seen()
+                and (not NATIVE or status() != "Recording")
+                and transcript_count() == count,
                 seconds,
             )
         except CheckFailed as error:
@@ -3423,7 +3507,7 @@ class Run:
         for attempt in range(1, 4):
             # Read per attempt: a stretched tap may have dictated something.
             count = transcript_count()
-            self.state_mark = self.states.mark()
+            self.state_mark = self.mark_states()
             self.keys.send(chord.modifiers, False)
             pressed = time.monotonic()
             time.sleep(CHORD_ARMING_DELAY / 3)
@@ -3449,7 +3533,7 @@ class Run:
         self.short_chord_tap(hold)
         self.use_clip(clip)
         previous, played = last_transcript(), clips_finished()
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
         self.keys.hold(hold)
         try:
             wait_recording()
@@ -3469,7 +3553,7 @@ class Run:
         (Scribe Dev: a modifier-only hold to talk and a toggle with modifiers):
         hold to talk through the chord watcher, the toggle through the hotkey service
         on its trigger edge, discarded with the default discard hotkey."""
-        self.use_bindings("reset_hotkeys_to_defaults")
+        self.set_bindings("reset_hotkeys_to_defaults")
         self.chord_hold_dictation(self.chord("holdToTalk"), "dev_hold")
         toggle, discard = self.chord("toggleDictation"), self.chord("discardDictation")
         target = self.targets["A"]
@@ -3498,12 +3582,15 @@ class Run:
         "Load my production defaults"): a modifier-only hold to talk and a
         bare toggle key on Release, which starts the toggle-key watcher."""
         starts = self.watcher_starts()
-        self.use_bindings("load_production_hotkey_defaults")
+        self.set_bindings("load_production_hotkey_defaults")
         hold, toggle = self.chord("holdToTalk"), self.chord("toggleDictation")
         trigger = self.bindings["toggleDictation"]["trigger"]
         check(hold.modifier_only, f"The shipped hold to talk {hold} is not modifier-only")
         check(toggle.bare_key and trigger == "release", f"The shipped toggle is {toggle} on {trigger}, not a bare key on release")
-        check(self.hotkey_status.get("noteChordActive"), "The note chord is not active with the shipped defaults")
+        # The native shell reports no hotkey status; the note chord scenario
+        # proves the chord works by pressing it.
+        if not NATIVE:
+            check(self.hotkey_status.get("noteChordActive"), "The note chord is not active with the shipped defaults")
         self.wait_toggle_watcher(starts, toggle, "Release")
         check(hotkey_grabbed(toggle), f"Nothing holds {toggle} as a global hotkey, so it would type into apps")
         check(not hotkey_grabbed(Q_KEY), "Q is grabbed while the toggle key is up")
@@ -3563,7 +3650,7 @@ class Run:
         check(self.clipboard.read() == sentinel, "The note changed the clipboard")
         self.wait_q_free()
         count = transcript_count()
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
         self.keys.tap(VK_Q)
         wait_until("Q to type normally after the note chord", lambda: target.text == "q", 5)
         self.nothing_started("typing Q", count)
@@ -3579,11 +3666,14 @@ class Run:
         watcher's own "Toggle key pressed" line, so the toggle is proven to come
         from the watcher's press edge and not from some other path."""
         starts = self.watcher_starts()
-        self.use_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "press"})
+        self.set_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "press"})
         try:
             toggle = self.chord("toggleDictation")
             check(toggle.bare_key, f"The toggle is {toggle}, not a bare key")
-            check(not self.hotkey_status.get("noteChordActive"), "The note chord is still active on Press")
+            # On the native shell (no hotkey status) "Q never grabbed on
+            # Press" below is the proof.
+            if not NATIVE:
+                check(not self.hotkey_status.get("noteChordActive"), "The note chord is still active on Press")
             self.wait_toggle_watcher(starts, toggle, "Press")
             target = self.targets["A"]
             sentinel = "clipboard before the press trigger"
@@ -3624,7 +3714,7 @@ class Run:
             print(f"Press trigger: states {self.states_seen()}; {log_lines(TOGGLE_PRESSED_LOG)[-2:]}")
         finally:
             starts = self.watcher_starts()
-            self.use_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "release"})
+            self.set_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "release"})
         self.wait_toggle_watcher(starts, self.chord("toggleDictation"), "Release")
 
     def rebind_while_watching(self) -> None:
@@ -3754,6 +3844,15 @@ class Run:
     def restore_test_hotkeys(self) -> None:
         """Puts the test bindings back through the settings path, so the
         scenarios after this group drive the hotkey service as before."""
+        if NATIVE:
+            # The runner's own test bindings, through the settings and a
+            # restart; chord() then reads them from HOTKEYS again.
+            self.set_bindings("test_bindings")
+            for action, (chord, _) in HOTKEYS.items():
+                check(self.bindings[action]["shortcut"] == chord, f"{action} is {self.bindings[action]['shortcut']}, not {chord}")
+            self.bindings = {}
+            check(not hotkey_grabbed(Q_KEY), "Q is still grabbed")
+            return
         check(self.test_hotkeys is not None, "The test bindings were never read")
         self.keys.release_all()
         wait_idle()
@@ -3888,8 +3987,18 @@ class Run:
         check(path.is_file(), f"{path} does not exist (log folder holds {sorted(p.name for p in LOG_DIR.glob('*'))})")
         text = path.read_text(encoding="utf-8", errors="replace")
         check("\r\n" not in text, "the log has Windows line ends; the plugin wrote a bare \\n")
-        line = re.compile(r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[app_lib\] Scribe setup complete$", re.M)
-        check(line.search(text) is not None, f"no 'Scribe setup complete' line in the plugin's format in {path}")
+        if NATIVE:
+            # The same logger (scribe_desktop::logging), so the same file name
+            # and line format; the native shell's startup line is its own
+            # (native/src/main.rs).
+            line = re.compile(
+                r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[scribe_native\] Scribe Dev \S+ started \(native shell, ",
+                re.M,
+            )
+            check(line.search(text) is not None, f"no native startup line ('Scribe Dev <version> started (native shell, ...') in the log's format in {path}")
+        else:
+            line = re.compile(r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[app_lib\] Scribe setup complete$", re.M)
+            check(line.search(text) is not None, f"no 'Scribe setup complete' line in the plugin's format in {path}")
         print(f"{path.name}: {len(text.splitlines())} lines, startup line in place")
 
     def hotkey_evidence(self, held: list[int]) -> str:
@@ -3930,12 +4039,15 @@ class Run:
         except Exception as error:
             held = self.keys.release_all()
             detail = f"{type(error).__name__}: {error}"
-            if known and isinstance(error, CheckFailed) and known[1] in str(error):
+            if known_fault(known, error):
                 self.results.append((name, None, f"known native fault ({known[0]}): {detail}", time.monotonic() - started))
                 print(f"KNOWN {name}: {known[0]}: {detail}", flush=True)
                 return False
             if known:
-                detail = f"a known native fault was expected ({known[1]!r}) but it failed another way: {detail}"
+                detail = (
+                    f"a known native fault was expected (every one of {known[1]!r}, none of {known[2]!r}) "
+                    f"but it failed another way: {detail}"
+                )
             self.results.append((name, False, detail, time.monotonic() - started))
             print(f"FAIL {name}: {detail}", flush=True)
             traceback.print_exc()
@@ -3947,8 +4059,9 @@ class Run:
             self.keys.release_all()
 
     def default_hotkey_group(self) -> None:
-        # On the native shell the connection is skipped, and each scenario
-        # still appears: run (Open Dashboard) or SKIP with its own reason.
+        # On the native shell the connection is skipped (no hotkey commands);
+        # the bindings go in through the settings and a restart
+        # (set_bindings), and only the live rebind is a SKIP, with its reason.
         if not self.scenario("Default hotkeys: the app's hotkey commands and state stream", self.hotkeys_connect, True) and not NATIVE:
             return
         for name, body in [
