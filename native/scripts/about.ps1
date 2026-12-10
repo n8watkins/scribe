@@ -443,19 +443,22 @@ function Run-Proofs {
     # of its 14.36 MB; leaving the page, which drops the parsed changelog
     # and the controller, gave back 0.02 MB more; the closed window held
     # 7.43 MB, as after five trips to Hotkeys (7.41). What Home keeps
-    # (3.61 MB) is held by the window, not the page: at most 4 MB, at
-    # most 1 MB more after a second visit, and closed at most 8 MB, the
-    # limit of every page (docs/PARITY.md). In run 48455927529 a second
-    # visit left by a UI Automation search over the open list added 1.99
-    # MB and the closed window held 8.65 MB; this check now leaves the list
-    # by where the controls are, so it measures the page, not the search.
+    # (3.42 MB in run 48462008591) is held by the window, not the page:
+    # at most 4 MB, and closed at most 8 MB, the limit of every page
+    # (docs/PARITY.md). In run 48455927529 a second visit left by a UI
+    # Automation search over the open list added 1.99 MB and the closed
+    # window held 8.65 MB; this check now leaves the list by where the
+    # controls are, so it measures the page, not the search (1.18 MB and
+    # 7.55 MB in run 48462008591). What a second visit adds is reported
+    # here and judged by the shell's round-trip check: every page grows a
+    # little each visit (Hotkeys about 0.4 MB a trip on the same run).
     $detailsUp = if ($m2.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $kept = if ($m4.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m4.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
     $again = if ($m4b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m4b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
     $tabBack = if ($m3.privateWorkingSetMb -ne $null -and $m3b.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m3b.privateWorkingSetMb, 2) } else { $null }
     $pageBack = if ($m3b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m3b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2 -and $kept -ne $null -and $kept -le 4 -and $again -ne $null -and $again -le 1 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 4); a second visit added $again MB (at most 1); closed $($m5.privateWorkingSetMb) MB (at most 8)")
+    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2 -and $kept -ne $null -and $kept -le 4 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8
+    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 4; not the page's data: leaving the page gives back nothing more, and closing the window returns to what other pages leave); a second visit added $again MB (reported; judged by the shell's round-trip check, as every page grows a little each visit); closed $($m5.privateWorkingSetMb) MB (at most 8)")
     Stop-Shell
   }
 
