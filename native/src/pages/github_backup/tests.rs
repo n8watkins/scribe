@@ -372,7 +372,9 @@ fn a_denied_sign_in_says_why() {
 }
 
 #[test]
-fn a_sign_in_goes_on_while_the_page_is_closed() {
+fn a_waiting_sign_in_is_canceled_when_the_page_closes_or_the_app_quits() {
+    // The window detaches the network when it drops the page, on leaving the
+    // page and on quitting alike; `Core::shutdown` cancels no device flow.
     let engine = Arc::new(FixtureGitHubBackup::new(None));
     engine.set_account(Account::Disconnected);
     let network = Network::new();
@@ -380,25 +382,34 @@ fn a_sign_in_goes_on_while_the_page_is_closed() {
     page.start();
     page.connect();
     wait_for("the code", || network.signing_in());
+    let before = engine.calls().len();
     drop(page);
-    // Back on the page: the code is still there to enter.
-    let page = GitHubBackupController::with_network(engine.clone(), network.clone());
-    page.start();
-    page.wait_idle();
-    assert_eq!(
-        page.model().sign_in.map(|s| s.user_code).as_deref(),
-        Some(fixtures::USER_CODE)
-    );
-    // Closed again, the user authorizes: the token is stored all the same.
-    drop(page);
-    engine.authorize();
-    wait_for("the sign-in to end", || !network.busy());
+    network.detach();
     network.wait_settled();
-    assert_eq!(engine.account(), Account::Connected);
+    assert!(!network.signing_in() && !network.busy());
+    let heard: Vec<String> = engine.calls()[before..].to_vec();
+    assert_eq!(
+        heard.iter().filter(|c| *c == "cancel-sign-in").count(),
+        1,
+        "the engine is told once: {heard:?}"
+    );
+    // The user authorizes afterwards: nothing is stored.
+    engine.authorize();
+    assert_eq!(engine.account(), Account::Disconnected);
+    // Detaching again, or with nothing waiting, tells the engine nothing more.
+    network.detach();
+    assert_eq!(
+        engine.calls()[before..]
+            .iter()
+            .filter(|c| *c == "cancel-sign-in")
+            .count(),
+        1
+    );
+    // A page opened afterwards starts clean, not waiting.
     let page = GitHubBackupController::with_network(engine.clone(), network);
     page.start();
     page.wait_idle();
-    assert!(page.model().connected() && page.model().sign_in.is_none());
+    assert!(page.model().sign_in.is_none() && !page.model().connected());
 }
 
 #[test]

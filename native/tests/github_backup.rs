@@ -215,12 +215,18 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "Connect GitHub", AccessibleRole::Button).is_some());
     assert_eq!(engine.account(), Account::Disconnected, "nothing stored");
 
-    // ---- a sign-in goes on while the page is closed ----
+    // ---- a sign-in is canceled when the page closes ----
     click(&button(&ui, "Connect GitHub"));
     pump_until(&main, "the code", || says(&ui, fixtures::USER_CODE));
+    let cancels = count(&engine, "cancel-sign-in");
     main.navigate(Page::Home);
     pump(&main);
     assert!(main.github_backup().is_none());
+    assert_eq!(
+        count(&engine, "cancel-sign-in"),
+        cancels + 1,
+        "leaving the page canceled the waiting sign-in, once"
+    );
     // The page's global outlives the page: it is emptied.
     let data = ui.global::<GitHubBackupData>();
     assert_eq!(
@@ -228,11 +234,17 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
         ("", ""),
         "the code and the account leave the window with the page"
     );
+    // An authorization that comes afterwards stores nothing, and the page
+    // opens again not waiting.
+    engine.authorize();
     main.navigate(Page::GitHubBackup);
     pump(&main);
-    assert!(says(&ui, fixtures::USER_CODE), "back, still waiting");
-    main.navigate(Page::Home);
-    pump(&main);
+    assert_eq!(engine.account(), Account::Disconnected, "nothing stored");
+    assert!(!says(&ui, fixtures::USER_CODE), "back, not waiting");
+    assert!(with_role(&ui, "Connect GitHub", AccessibleRole::Button).is_some());
+    // The sign-in that finishes with the page open connects it.
+    click(&button(&ui, "Connect GitHub"));
+    pump_until(&main, "the code", || says(&ui, fixtures::USER_CODE));
     engine.authorize();
     let network = main.github_backup_network();
     pump_until(&main, "the sign-in", || !network.busy());
@@ -241,6 +253,8 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     // The account's repository and last backup, as if set before.
     engine.set_settings(fixtures::settings_of(Account::Connected));
     engine.set_activity(Some(fixtures::last_backup()));
+    main.navigate(Page::Home);
+    pump(&main);
     main.navigate(Page::GitHubBackup);
     pump(&main);
     assert!(says(&ui, "Connected"));

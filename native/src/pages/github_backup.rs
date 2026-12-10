@@ -56,6 +56,9 @@ struct NetState {
     busy: bool,
     /// The sign-in waiting for the user.
     sign_in: Option<SignIn>,
+    /// The engine that issued it, to cancel it when the page closes or the
+    /// app quits (`Network::detach`).
+    sign_in_engine: Option<Arc<dyn GitHubBackupEngine>>,
     /// Bumped by every new action and by Cancel: an answer for an older
     /// one is ignored (today's `connectEpoch`).
     epoch: u64,
@@ -80,9 +83,32 @@ impl Network {
         Arc::default()
     }
 
-    /// The page closed: no page is told of answers until one opens again.
+    /// The page closed, or the app is quitting (the window drops its pages
+    /// on both): no page is told of answers until one opens again, and a
+    /// sign-in still waiting for the user is canceled, so the engine stops
+    /// polling GitHub and stores nothing. `Core::shutdown` does not cancel
+    /// device flows, so nothing else would.
     pub fn detach(&self) {
         *lock(&self.page) = Weak::new();
+        self.cancel_waiting_sign_in();
+    }
+
+    /// Cancels the sign-in waiting for the user, if there is one.
+    fn cancel_waiting_sign_in(&self) {
+        let waiting = {
+            let mut state = lock(&self.state);
+            match (state.sign_in.take(), state.sign_in_engine.take()) {
+                (Some(sign_in), Some(engine)) => {
+                    state.epoch += 1;
+                    state.busy = false;
+                    Some((sign_in, engine))
+                }
+                _ => None,
+            }
+        };
+        if let Some((sign_in, engine)) = waiting {
+            engine.cancel_sign_in(&sign_in);
+        }
     }
 
     /// A sign-in is waiting for the user.
@@ -139,6 +165,7 @@ impl Network {
         }
         state.busy = false;
         state.sign_in = None;
+        state.sign_in_engine = None;
         true
     }
 
@@ -530,6 +557,13 @@ impl GitHubBackupController {
                             return;
                         }
                         state.sign_in = Some(sign_in.clone());
+                        state.sign_in_engine = Some(engine.clone());
+                    }
+                    // The page closed while the code was asked for: nobody
+                    // is there to enter it.
+                    if lock(&net.page).upgrade().is_none() {
+                        net.cancel_waiting_sign_in();
+                        return;
                     }
                     net.redraw();
                     let _waiting = Waiting::new(&net);
@@ -577,6 +611,7 @@ impl GitHubBackupController {
             let Some(sign_in) = state.sign_in.take() else {
                 return;
             };
+            state.sign_in_engine = None;
             state.epoch += 1;
             state.busy = false;
             sign_in
