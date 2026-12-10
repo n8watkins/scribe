@@ -322,31 +322,69 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(ui.get_page_title(), "Transcribe a file");
     press(&ui, Key::Escape);
     let back = ui.global::<scribe_native::ui::FocusReturn>();
+    // An information dialog's button says "Got it", not "Close": the title
+    // bar has a Close button.
     let info = || Dialog {
         title: "About this".into(),
-        confirm: "Close".into(),
+        confirm: "Got it".into(),
+        ..Dialog::default()
+    };
+    let replace = || Dialog {
+        title: "Replace it?".into(),
+        confirm: "Replace".into(),
+        cancel: "Cancel".into(),
         ..Dialog::default()
     };
     let close_by_escape = || {
         press(&ui, Key::Escape);
         slint::platform::update_timers_and_animations();
     };
-    // A click opened it: the focus comes back with no ring, as today's
-    // window shows none after a mouse close.
-    find(&ui, "Dictation")
-        .expect("the Dictation entry")
-        .mock_single_click(slint::platform::PointerEventButton::Left);
+    let click = |label: &str| {
+        settle();
+        // A sidebar entry first, so a page's own words never match.
+        entry(label)
+            .or_else(|| find(&ui, label))
+            .unwrap_or_else(|| panic!("no {label}"))
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        slint::platform::update_timers_and_animations();
+    };
+    // A click on the scrim, in the window's bottom left corner.
+    let click_scrim = || {
+        let corner = slint::LogicalPosition::new(4.0, 740.0);
+        let left = slint::platform::PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: corner });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: corner,
+            button: left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: corner,
+            button: left,
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    // The ring follows how the dialog closed, not how it opened: a click
+    // on its button gives none, Escape gives it (Chromium's
+    // `:focus-visible` after a programmatic focus).
+    click("Dictation");
     assert_eq!(ui.get_page_title(), "Dictation");
     let dictation = back.get_focused();
     assert!(dictation >= 0, "a click focuses the entry");
     ask(info());
     assert!(says(&ui, "About this"), "the dialog is shown");
     assert_ne!(back.get_focused(), dictation, "the dialog took the focus");
+    click("Got it");
+    assert!(!says(&ui, "About this"), "its button closed it");
+    assert_eq!(back.get_given(), dictation, "back on the clicked entry");
+    assert!(!back.get_returned_ring(), "closed with a click: no ring");
+    ask(info());
+    assert!(says(&ui, "About this"));
     close_by_escape();
-    assert_eq!(back.get_focused(), dictation, "back on the clicked entry");
-    assert!(!back.get_returned_ring(), "with no ring after a click");
-    // A screen reader's default action opened it: the entry has the focus
-    // (as Enter would), and gets it back with the ring.
+    assert_eq!(back.get_given(), dictation, "opened after a click");
+    assert!(back.get_returned_ring(), "closed with Escape: the ring");
+    // A screen reader's default action focuses the entry first, as Enter
+    // would, so it is the opener.
     find(&ui, "Your data")
         .expect("the Your data entry")
         .invoke_accessible_default_action();
@@ -356,52 +394,76 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         your_data >= 0 && your_data != dictation,
         "the action focused the entry"
     );
-    ask(info());
-    close_by_escape();
+    // Opened with a key, closed with a click on the scrim, then on Cancel:
+    // no ring either time.
+    ask(replace());
+    assert!(says(&ui, "Replace it?"));
+    click_scrim();
+    assert!(!says(&ui, "Replace it?"), "the scrim closed it");
     assert_eq!(
-        back.get_focused(),
+        back.get_given(),
         your_data,
         "back on the entry the reader pressed"
     );
-    assert!(back.get_returned_ring(), "with the ring, as after a key");
+    assert!(!back.get_returned_ring(), "a click on the scrim: no ring");
+    press(&ui, Key::Return);
+    ask(replace());
+    assert!(says(&ui, "Replace it?"));
+    click("Cancel");
+    assert!(!says(&ui, "Replace it?"), "Cancel closed it");
+    assert_eq!(back.get_given(), your_data, "opened with Enter");
+    assert!(
+        !back.get_returned_ring(),
+        "closed with a click on Cancel: no ring"
+    );
     // A dialog replaced while open (another kind, so its buttons are built
-    // again) keeps the first opener; one asked right after it closed takes
-    // the entry it gave the focus back to, not the gone dialog's button.
+    // again) keeps the first opener, not the first dialog's button.
     ask(info());
-    ask(Dialog {
-        title: "Replace it?".into(),
-        confirm: "Replace".into(),
-        cancel: "Cancel".into(),
-        ..Dialog::default()
-    });
+    assert!(says(&ui, "About this"));
+    let got_it = back.get_focused();
+    assert!(
+        got_it >= 0 && got_it != your_data,
+        "the first dialog's button has the focus"
+    );
+    ask(replace());
+    assert!(says(&ui, "Replace it?"));
+    assert_ne!(
+        back.get_focused(),
+        got_it,
+        "the second dialog's button has it"
+    );
     close_by_escape();
     assert_eq!(
-        back.get_focused(),
+        back.get_given(),
         your_data,
         "a replaced dialog keeps its opener"
     );
+    // One asked right after another closed takes the entry the first gave
+    // the focus back to.
     ask(info());
+    assert!(says(&ui, "About this"));
     close_by_escape();
-    assert_eq!(
-        back.get_focused(),
-        your_data,
-        "a dialog right after another"
-    );
-    // The window going inactive (a file picker in front: Your data's
-    // "Choose backup") leaves the entry as the opener.
+    assert_eq!(back.get_given(), your_data, "a dialog right after another");
+    // The window inactive as the dialog opens (a file picker in front: Your
+    // data's "Choose backup"): the entry lost the focus to the window's
+    // deactivation, so it is still the opener.
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    ask(info());
+    assert!(says(&ui, "About this"));
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
-    ask(info());
     close_by_escape();
     assert_eq!(
-        back.get_focused(),
+        back.get_given(),
         your_data,
-        "after the window was inactive"
+        "opened while the window was inactive"
     );
-    // A frame dialog asked from inside a page's overlay keeps the overlay's
-    // opener: the overlay (its level) opens with the focus on Your data, the
+    // The two levels: a frame dialog asked from inside a page's overlay
+    // keeps the overlay's opener. The level calls are made here by hand, as
+    // the overlays' `init` and the page's close make them (those are proved
+    // with the real overlays in tests/words.rs, history.rs and
+    // your_data.rs): the overlay opens with the focus on Your data, the
     // focus moves inside it (here: Tab to the next entry), a dialog opens
     // and closes, then the overlay closes.
     back.invoke_remember(back.get_overlay());
@@ -426,6 +488,44 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(ui.get_page_title(), "Appearance");
+    // With no control focused, the one activated last is the opener: a
+    // click on Dictation, then Ctrl+K moves the focus to the search from
+    // code (the field is no `Pressable`).
+    click("Dictation");
+    let dictation = back.get_focused();
+    assert!(dictation >= 0);
+    ctrl_k(&ui);
+    assert_eq!(back.get_focused(), -1, "the search has the focus");
+    ask(info());
+    assert!(says(&ui, "About this"));
+    close_by_escape();
+    assert_eq!(back.get_given(), dictation, "the entry activated last");
+    // A click into the search ends the entry's turn: the dialog has no
+    // opener and the focus stays on the window.
+    click("Dictation");
+    click("Search settings");
+    assert_eq!(back.get_focused(), -1, "the search has the focus");
+    ask(info());
+    assert!(says(&ui, "About this"));
+    close_by_escape();
+    assert_eq!(back.get_target(), -1, "no opener after a click elsewhere");
+    assert_eq!(back.get_given(), -1, "nothing took the focus back");
+    // The opener gone as the dialog closes (the Developer entry, removed
+    // with developer settings): it is aimed at, nothing takes the focus.
+    settings.developer_settings_enabled = true;
+    main.apply_settings(&settings);
+    click("Developer");
+    assert_eq!(ui.get_page_title(), "Developer");
+    let developer = back.get_focused();
+    assert!(developer >= 0);
+    ask(info());
+    assert!(says(&ui, "About this"));
+    settings.developer_settings_enabled = false;
+    main.apply_settings(&settings);
+    assert!(entry("Developer").is_none());
+    close_by_escape();
+    assert_eq!(back.get_target(), developer, "aimed at the gone entry");
+    assert_eq!(back.get_given(), -1, "a gone opener takes no focus");
 
     // ---- the update screens in the frame's slots ----
     let engine = Arc::new(FixtureEngine::new(None));

@@ -142,7 +142,7 @@ component StatusTile {
         accessible-role: button;
         accessible-label: root.card.label + ": " + root.card.value;
         accessible-description: root.card.action + (root.card.detail != "" ? ". " + root.card.detail : "");
-        accessible-action-default => { HomeData.open(root.card.target); }
+        accessible-action-default => { press.activate(true); }
         clicked => {
             HomeData.open(root.card.target);
         }
@@ -234,7 +234,7 @@ component SetupCell inherits Rectangle {
         accessible-role: button;
         accessible-label: root.cell.label + ": " + root.cell.value;
         accessible-description: root.cell.title;
-        accessible-action-default => { HomeData.open(root.cell.target); }
+        accessible-action-default => { open.activate(true); }
         clicked => {
             HomeData.open(root.cell.target);
         }

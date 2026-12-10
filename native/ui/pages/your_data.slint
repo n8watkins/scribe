@@ -654,6 +654,7 @@ export component RestoreDialog {
         height: 100%;
         clicked => {
             if !root.busy {
+                FocusReturn.by-key = false;
                 YourDataData.cancel-restore();
             }
         }
@@ -687,6 +688,7 @@ export component RestoreDialog {
                 capture-key-pressed(event) => {
                     if event.text == Key.Escape {
                         if !root.busy {
+                            FocusReturn.by-key = true;
                             YourDataData.cancel-restore();
                         }
                         return accept;

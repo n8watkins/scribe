@@ -385,19 +385,51 @@ fn the_words_page_works_on_the_fixture_engine() {
     assert!(heard(&engine, "open-file"));
 
     // ---- the format guide ----
+    let back = ui.global::<scribe_native::ui::FocusReturn>();
     click(&button(&ui, "Format"));
     pump(&main);
     assert!(with_role(&ui, "How to write replacements", AccessibleRole::Groupbox).is_some());
+    // Its `init` kept the clicked Format button as the overlay's opener.
+    let format = back.get_opener_overlay();
+    assert!(format >= 0, "the guide kept its opener");
     click(&button(&ui, "Full guide"));
     pump(&main);
     assert!(heard(
         &engine,
         &format!("open {}", scribe_native::pages::words::engine::GUIDE_URL)
     ));
-    // Close has the focus first; Escape closes.
+    // Close has the focus first; Escape closes, and the page's overlays
+    // give Format the focus back, with the ring (closed with a key).
     press(&ui, Key::Escape);
     pump(&main);
     assert!(with_role(&ui, "How to write replacements", AccessibleRole::Groupbox).is_none());
+    assert_eq!(back.get_given(), format, "Format has the focus back");
+    assert!(back.get_returned_ring(), "closed with Escape: the ring");
+    // It is the real focus: Enter opens the guide again. A click on the
+    // scrim closes it, and Format gets the focus back with no ring.
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(with_role(&ui, "How to write replacements", AccessibleRole::Groupbox).is_some());
+    let corner = slint::LogicalPosition::new(4.0, 700.0);
+    let button_left = PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: corner });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: corner,
+        button: button_left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: corner,
+        button: button_left,
+    });
+    pump(&main);
+    assert!(with_role(&ui, "How to write replacements", AccessibleRole::Groupbox).is_none());
+    assert_eq!(
+        back.get_given(),
+        format,
+        "a click on the scrim: back on Format"
+    );
+    assert!(!back.get_returned_ring(), "closed with a click: no ring");
 
     // ---- paste a list ----
     click(&button(&ui, "Paste a list"));

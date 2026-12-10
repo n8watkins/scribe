@@ -581,6 +581,7 @@ export component CombinePreview {
         width: 100%;
         height: 100%;
         clicked => {
+            FocusReturn.by-key = false;
             HistoryData.close-combine();
         }
     }

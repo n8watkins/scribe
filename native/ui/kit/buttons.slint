@@ -11,7 +11,10 @@ import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
 // and loses the focus. Each dialog and overlay calls `remember(level)` in
 // its `init`, before it takes the focus; the frame calls `give-back(level)`
 // as it closes, and that control takes the focus back, if it is still
-// there, with the ring only if its last press was a key's.
+// there and enabled (if not, the focus stays on the window), with the ring
+// only if the dialog was closed with a key (Escape, or Enter or Space on
+// its button), not with a click on its button or on the scrim: Chromium's
+// `:focus-visible` follows the last input the same way.
 //
 // Two levels, so a frame dialog asked from a page's overlay keeps the
 // overlay's opener: `overlay` (a page's overlay) and `dialog` (the frame's
@@ -19,7 +22,8 @@ import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
 // A control that loses the focus while the window is inactive keeps it
 // (Your data's "Choose backup" goes through the Windows file picker
 // before its restore overlay opens); with no control focused, the one
-// activated last is the opener (a button disabled while it works).
+// activated last is the opener (a button disabled while it works). A
+// click or Tab elsewhere forgets that one; a programmatic loss does not.
 export global FocusReturn {
     out property <int> overlay: 0;
     out property <int> dialog: 1;
@@ -31,7 +35,12 @@ export global FocusReturn {
     in-out property <bool> dialog-open;
     in-out property <int> target: -1;
     in-out property <int> returns;
-    // Whether the control given the focus back shows the ring (for tests).
+    // Whether the last press was a key's: set by every control's press,
+    // and by the dialogs' Escape (a key) and scrims (a click).
+    in-out property <bool> by-key: true;
+    // The control that took the focus back at the last close, -1 for none
+    // (gone or disabled), and whether it shows the ring (for tests).
+    in-out property <int> given: -1;
     in-out property <bool> returned-ring;
     public function remember(level: int) {
         if level == self.dialog {
@@ -53,6 +62,8 @@ export global FocusReturn {
             self.target = self.opener-overlay;
             self.opener-overlay = -1;
         }
+        self.given = -1;
+        self.returned-ring = false;
         if self.target >= 0 {
             self.returns += 1;
         }
@@ -83,7 +94,7 @@ export component Pressable {
     property <bool> clicking;
 
     // Its number for `FocusReturn`, and the focus taken back when asked,
-    // with the ring as its last press had it (a key's: yes; a click: no).
+    // with the ring as the dialog was closed (with a key: yes; a click: no).
     property <int> number: -1;
     property <bool> by-key: true;
     property <bool> returning;
@@ -94,19 +105,25 @@ export component Pressable {
     // A click, Enter or Space, or a screen reader's default action (which
     // gives it the focus first, as a key would have).
     public function activate(key: bool) {
+        if !root.enabled {
+            return;
+        }
         if key && !focus.has-focus {
             focus.focus();
         }
         root.by-key = key;
+        FocusReturn.by-key = key;
         FocusReturn.activated = root.number;
         root.clicked();
     }
     property <int> returns: FocusReturn.returns;
     changed returns => {
         if FocusReturn.target == root.number && root.enabled {
+            root.by-key = FocusReturn.by-key;
             root.returning = true;
             focus.focus();
             root.returning = false;
+            FocusReturn.given = root.number;
             FocusReturn.returned-ring = root.focus-visible;
         }
     }
@@ -140,6 +157,11 @@ export component Pressable {
         focus-lost(reason) => {
             if reason != FocusReason.window-activation && FocusReturn.focused == root.number {
                 FocusReturn.focused = -1;
+            }
+            // A click or Tab elsewhere (into a field, which is no
+            // `Pressable`) ends this one's turn as the activated control.
+            if (reason == FocusReason.pointer-click || reason == FocusReason.tab-navigation) && FocusReturn.activated == root.number {
+                FocusReturn.activated = -1;
             }
         }
         key-pressed(event) => {

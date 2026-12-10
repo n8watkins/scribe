@@ -711,7 +711,7 @@ No test reaches a real server: the fixture engine answers as a server with model
 
 ## Known gaps
 
-These are the rows where Windows, macOS and Linux differ or are unchecked in today's app.
+These are the rows where Windows, macOS and Linux differ or are unchecked in today's app, and, last, where the native Windows shell knowingly differs from today's window.
 No gap is fixed by the pull request that adds this file.
 
 Differs between systems:
@@ -733,12 +733,16 @@ Differs between systems:
   The Windows end-to-end scenarios "Over a full-screen game" and "Over a normal window" check it.
 - The selection transform's capture depends on per-OS permissions.
 
-Differs between today's window and the native Windows shell (Stage 6, `docs/NATIVE-PHASE3.md` "Stage 6 results"):
+Differs between today's window and the native Windows shell (Stage 6 of `docs/NATIVE-PHASE3.md`):
 
-- A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`): with the ring if that control was last pressed by a key or a screen reader, with none after a click; today's dialogs (`components/modal.tsx`) unmount and leave the focus on the page's body.
-  A screen reader's default action on a native control gives it the focus first, as a key press would.
 - Headings: today's window has each page's title as a level-1 heading and each card's title as a level-2 one (`App.tsx`, `components/layout.tsx`); the native shell has none, as Slint 1.19's accessible roles have no heading, so a screen reader cannot jump between them (NVDA's H). It waits on Slint; `native/scripts/stage6.ps1` lists it as a known fault and the owner's checklist (step 2) hears it.
 - A click on the native pill over a full-screen app makes the pill the foreground window, though it has `WS_EX_NOACTIVATE`; the end-to-end scenarios list the click and the drag as known faults until the pill lane fixes it.
+- A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`), if that control is still there and enabled; if not, the focus stays on the window.
+  The ring follows how it was closed: with Escape, or Enter or Space on its button, the control shows the ring; with a click on a button or the scrim, none.
+  Today's dialogs (`components/modal.tsx`) move the focus to their button and unmount on close, which leaves the focus on the page's body.
+  Today's combine preview (`.combine-overlay` in `app/src/views/History.tsx`) moves no focus at all, so it stays on Combine.
+- A screen reader's default action on a native control gives it the focus first, as a key press would, then presses it.
+  The toasts' buttons are the exception: the toast goes away with the press, and none of their actions opens a dialog.
 
 Unverified (cannot tell from the code):
 

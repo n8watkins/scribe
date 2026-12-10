@@ -171,6 +171,10 @@ fn the_history_page_works_on_the_fixture_engine() {
     combine.invoke_accessible_default_action();
     pump(&main);
     assert!(find(&ui, "Combined transcript preview").is_some());
+    // Its `init` kept the Combine button as the overlay's opener.
+    let back = ui.global::<scribe_native::ui::FocusReturn>();
+    let opener = back.get_opener_overlay();
+    assert!(opener >= 0, "the preview kept its opener");
     assert!(find(&ui, "2 selected, oldest first").is_some());
     with_role(&ui, "Copy", AccessibleRole::Button)
         .unwrap()
@@ -185,6 +189,10 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(find(&ui, "Combined transcript preview").is_none());
     // The copy used the selection up.
     assert!(with_role(&ui, "Combine (0)", AccessibleRole::Button).is_some());
+    // So Combine is disabled as the preview closes: the page's overlays
+    // aim the focus at it, and it does not take it (it stays on the window).
+    assert_eq!(back.get_target(), opener, "the close aimed at Combine");
+    assert_eq!(back.get_given(), -1, "a disabled opener takes no focus");
 
     // ---- Select all ----
     with_role(&ui, "Select all", AccessibleRole::Button)
