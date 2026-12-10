@@ -167,6 +167,15 @@ jobs:
         shell: pwsh
         run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle" -AllowMissing whisper-vad-speech-segments.exe
 
+      # The exe the setup and MSI carry (the bridge recognizes the installed
+      # one by this file's hash): the stable flavor's version information
+      # (product name and publisher from tauri.conf.json), the test
+      # version, the icon, the manifest and the C runtime (native/build.rs).
+      # Reads the file, runs nothing.
+      - name: The staged exe carries the stable flavor's version information, icon and manifest
+        shell: pwsh
+        run: ./native/scripts/exe-resources.ps1 -Exe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe" -Flavor stable -Version $env:TEST_VERSION
+
       # Route A: the CLI's packaging-only command. Unsigned, as the spike:
       # Authenticode is not part of today's release either, and the updater
       # signature is its own step (release.yml, "Sign with the updater key").

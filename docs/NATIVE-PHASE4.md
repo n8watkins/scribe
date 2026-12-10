@@ -2,19 +2,19 @@
 
 Phase 4 puts the native Slint shell (`native/`) in front of every Windows install in place of the Tauri app.
 It starts only when the owner has said both "gate ok" (Track R) and "desktop ok" (Stage 6), as `docs/NATIVE-PHASE3.md`, "The gates for Phase 4 and Phase 5", says.
-This file is the plan for that switch and the list of what is already prepared as unmerged drafts.
+This file is the plan for that switch and the list of what is already prepared.
 It gives order and scope only, with no time or effort estimates, by the owner's rule.
 Nothing in it has changed what today's release produces.
 
-## What is prepared, unmerged
+## What is prepared
 
-| Draft | What it holds | Proved on a runner |
+The owner said "gate ok" on 2026-12-09; "desktop ok" is still to come.
+Nothing below changes what today's release produces.
+
+| Pull request | What it holds | Proved on a runner |
 | --- | --- | --- |
-| `build/native-exe-resources` | The native exe gets today's version information, icon, an application manifest and the Visual C++ runtime linked in (`native/build.rs`, `native/windows/scribe.exe.manifest`), checked in the Windows build job (`native/scripts/exe-resources.ps1`). | The build job reads the built exe. |
-| `build/native-installer` | The native hooks (`native/installer/hooks.nsh`), the staging of the exe for `tauri bundle` (`native/installer/stage.ps1`), the `installed-data` switch (`native/src/data_folder.rs`, off by default), the job `.github/workflows/native-installer.yml` with its scenarios (`native/installer/bridge.ps1`), and this plan. | Install over the newest release, NSIS and MSI; see the pull request. |
-
-Merge order: the exe resources first, then the installer.
-The installer job identifies the installed native exe by its hash, so it does not need the first draft; with it merged, the installed exe also carries today's version information.
+| #267 (merged) | The native exe gets today's version information, icon, an application manifest and the Visual C++ runtime linked in (`native/build.rs`, `native/windows/scribe.exe.manifest`; the names read from the Tauri configs), checked in the Windows build job (`native/scripts/exe-resources.ps1`). | The build job reads the built Dev exe; the installer job reads the stable exe it installs. |
+| #269 `build/native-installer` | The native hooks (`native/installer/hooks.nsh`), the staging of the exe for `tauri bundle` (`native/installer/stage.ps1`), the `installed-data` switch (`native/src/data_folder.rs`, off by default), the job `.github/workflows/native-installer.yml` with its scenarios (`native/installer/bridge.ps1`), and this plan. | Install over the newest release, NSIS and MSI, and in a folder shared with another tool; see the pull request. |
 
 ## The installer
 
@@ -87,14 +87,16 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 
 ## The order
 
-1. The prepared drafts are reviewed and merged after "gate ok" and "desktop ok"; merging them releases nothing.
+1. The prepared pull requests merge after "gate ok" (given 2026-12-09); merging them releases nothing.
 2. The lanes that end the native shell's "before the switch" list merge: launch at startup (#265), start-up and updates (the native updater installs, safe mode, the start counter), toasts under the real name, hotkeys on by default, the pre-rebrand migration.
 3. The data folder rule above replaces the `installed-data` feature.
 4. `release.yml` changes as above, in one pull request, with a manual run of Release (throwaway key, publishes nothing) attached.
 5. A beta (`0.X.0-rc.1`) built by `beta.yml`, which the owner installs over his own copy through "Get beta versions" (`docs/BETA.md`); he checks Task Manager (no WebView2 process), the memory, dictation, and that his Run value, shortcuts, history and settings are kept.
 6. The stable release, behind his approval of the run in GitHub (`docs/BETA.md`, "The owner's approval").
 
-## Open decisions for the owner
+## Decisions
+
+These stand at their defaults unless the owner says otherwise (2026-12-09).
 
 | Decision | Default | Why |
 | --- | --- | --- |
@@ -114,5 +116,4 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 - Install folders beyond the job's: the default folder, Program Files for the MSI, and one shared folder (`C:\SharedApps`, with another tool's files and program under `bin`). Not run: a drive root or an empty `$INSTDIR` (the hooks skip every step there, checked by reading the script only), a folder on another drive, a network folder, or an NSIS folder with spaces in its path.
 - Whether `RMDir /r` follows junctions: the only recursive delete left is the WebView2 folder's (`%LOCALAPPDATA%\com.natkins.scribe\EBWebView`), and no scenario puts a junction in it.
 - The voice detector tool: the newest release (v0.20.0) predates `whisper-vad-speech-segments.exe`, so the tested setup lacks it (`stage.ps1 -AllowMissing`) until a release ships it; its model is in the tested setup.
-- The stable flavor's version information and the installed exe's: the exe resources draft checks the Dev flavor's on the built exe; once both drafts are merged, this job runs `native/scripts/exe-resources.ps1 -Flavor stable -Version 0.99.0` on the exe it installs.
 - The uninstaller's own exit code: it hands over to its copy in `%TEMP%`, as from Installed apps, so the job checks what it leaves, not its code.
