@@ -538,11 +538,12 @@ impl Controller {
     /// one it saw last, which a pill that follows the pointer makes common,
     /// and a lost last move would leave the pill short of the pointer.
     fn on_release(&mut self) {
-        let Some(press) = self.press.take() else {
+        let Some(mut press) = self.press.take() else {
             return;
         };
         let released = self.pointer();
-        if press.dragging {
+        if let Some((x, y)) = press.follow(released, self.scale()) {
+            self.move_to(x, y);
             let bounds = self.bounds();
             log::info!(
                 "The pill was dragged to {},{} ({} moves seen; released at {},{})",
