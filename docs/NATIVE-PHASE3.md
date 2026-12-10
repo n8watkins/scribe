@@ -994,6 +994,9 @@ What it found, and what this branch changed after it:
 - End to end on the native exe: 30 scenarios passed, 15 skipped with why (they need the web view or the Tauri app), and the two pill scenarios above failed.
   The DPI scenario read the Tauri single-copy plugin's window; on the native shell it now reads every top-level window of the process.
 
+Run 48445434937 (this branch with main at c30b8f0): the Stage 6 job passes, 130 checks, 123 passed, 0 failed, 7 known (the three dialogs with and without High Contrast, and headings); 1174 keys sent, 0 lost, 0 resent.
+The end-to-end job passes: 31 scenarios passed, the two pill scenarios known, 15 skipped with why.
+
 ### Not checked
 
 - Narrator and NVDA by ear, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.
