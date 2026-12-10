@@ -273,6 +273,50 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(search_value(&ui), "w");
     press(&ui, Key::Escape);
 
+    // ---- a closed dialog gives the focus back to the control that opened
+    // it (Stage 6): Enter on the Home entry, a dialog, Escape; then Tab and
+    // Enter open History, the entry after Home. Were the focus left on the
+    // window, that Tab would reach the title bar's Minimize instead ----
+    for _ in 0..5 {
+        press(&ui, Key::Tab);
+    }
+    press(&ui, Key::Return);
+    assert_eq!(
+        ui.get_page_title(),
+        "Home",
+        "five Tabs reach the Home entry"
+    );
+    ask(Dialog {
+        title: "About this".into(),
+        confirm: "Close".into(),
+        ..Dialog::default()
+    });
+    press(&ui, Key::Escape);
+    assert_eq!(answers.borrow().len(), 6);
+    slint::platform::update_timers_and_animations();
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    assert_eq!(
+        ui.get_page_title(),
+        "History",
+        "the focus went back to the Home entry, so Tab reached History"
+    );
+    // Closed with its button the same: Enter on History, a dialog, Enter on
+    // its Close, then Tab and Enter open Transcribe a file.
+    press(&ui, Key::Return);
+    ask(Dialog {
+        title: "About this".into(),
+        confirm: "Close".into(),
+        ..Dialog::default()
+    });
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow().len(), 7);
+    slint::platform::update_timers_and_animations();
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    assert_eq!(ui.get_page_title(), "Transcribe a file");
+    press(&ui, Key::Escape);
+
     // ---- the update screens in the frame's slots ----
     let engine = Arc::new(FixtureEngine::new(None));
     let screens = UpdateScreens::new(engine.clone());

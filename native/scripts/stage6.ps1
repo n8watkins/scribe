@@ -84,22 +84,14 @@ $STAGE6_PAGES = @(
   @{ page = "Appearance"; stops = 13; dialog = ""; before = "" }
   @{ page = "General"; stops = 10; dialog = ""; before = "" }
   @{ page = "Developer"; stops = 3; dialog = ""; before = "developer on" }
+  # Local AI (#258): the 8 stops of its own proof's Tab order (local_ai.ps1).
+  @{ page = "Local AI"; stops = 8; dialog = ""; before = "" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
 # Checks that fail on a fault another lane owns, by check id, with the
 # fault: reported as "known" while they fail, and failed once they pass.
 $STAGE6_KNOWN = [ordered]@{}
-# A dialog that closes gives the focus to the window, not to the control
-# that opened it (native/ui/frame/frame.slint, `keys.focus()` as a dialog
-# closes; Words' Format is the page's own InfoDialog). Today's dialogs
-# (app/src/components/modal.tsx) do the same: they unmount, and the focus
-# falls to the page's body. Slint 1.19 cannot name or restore the focused
-# element, so the fix is a design (each dialog request carries its opener),
-# not a line in the kit.
-foreach ($STAGE6_ID in @("dialog-history", "dialog-your-data", "dialog-words")) {
-  $STAGE6_KNOWN[$STAGE6_ID] = $STAGE6_KNOWN["$STAGE6_ID-hc"] = "Escape gives the focus to the window, not to the opener (frame.slint keys.focus() when a dialog closes; today's modal.tsx drops it to the page's body the same way); needs each dialog request to carry its opener, docs/NATIVE-PHASE3.md Stage 6 results"
-}
 # Slint 1.19 has no heading role (AccessibleRole), so no page has headings
 # where today's has its title at level 1 and its cards' titles at level 2.
 $STAGE6_KNOWN["headings"] = "Slint 1.19 has no heading role; needs Slint (upstream) before any page can say it"
@@ -306,29 +298,24 @@ function S6-Path($s6Round, [int]$s6Max = 400) {
   $s6Said
 }
 
-# A check whose id is in $STAGE6_KNOWN: "known" while it fails, failed once
-# it passes (the list must be kept true).
-function S6-Settle([string]$s6Id) {
-  if (-not $STAGE6_KNOWN.Contains($s6Id)) { return }
-  if ($report.checks.Count -eq 0) { return }
-  $s6Last = $report.checks[$report.checks.Count - 1]
-  if ($s6Last.id -ne $s6Id -or $s6Last.Contains("settled")) { return }
-  $s6Last.settled = $true
-  if ($s6Last.result -eq "fail") {
-    $s6Last.result = "known"; $s6Last.evidence = "known fault (not counted): $($STAGE6_KNOWN[$s6Id]); " + $s6Last.evidence
-    Log "KNOWN   $s6Id is a known fault, not counted: $($STAGE6_KNOWN[$s6Id])"
-  } elseif ($s6Last.result -eq "pass") {
-    $s6Last.result = "fail"; $s6Last.evidence = "listed as a known fault ($($STAGE6_KNOWN[$s6Id])) but it passed: take it off `$STAGE6_KNOWN; " + $s6Last.evidence
-    Log "FAIL    $s6Id passed while listed as a known fault: take it off the list"
-  }
-}
+# A check whose id is in $STAGE6_KNOWN is recorded and logged "known"
+# while its facts fail, and "fail" once they pass (the list must be kept
+# true): Check-All's own `Check` is wrapped for that one call (a function
+# defined here is the one Check-All finds), so no FAIL line is written for
+# a known fault. A known check that stops (an exception) stays "fail".
 function S6-Check([string]$s6Id, [string]$s6Title, [System.Collections.Specialized.OrderedDictionary]$s6Facts, [string]$s6Context, [string]$s6Proof) {
+  if ($STAGE6_KNOWN.Contains($s6Id)) {
+    $s6RealCheck = ${function:Check}
+    function Check($s6P, $s6I, $s6T, $s6R, $s6E) {
+      if ($s6R -eq "fail") { $s6R = "known"; $s6E = "known fault (not counted): $($STAGE6_KNOWN[$s6I]); $s6E" }
+      elseif ($s6R -eq "pass") { $s6R = "fail"; $s6E = "listed as a known fault ($($STAGE6_KNOWN[$s6I])) but it passed: take it off `$STAGE6_KNOWN; $s6E" }
+      & $s6RealCheck $s6P $s6I $s6T $s6R $s6E
+    }
+  }
   Check-All $s6Id $s6Title $s6Facts $s6Context $s6Proof
-  S6-Settle $s6Id
 }
 function S6-Try([string]$s6Proof, [string]$s6Id, [string]$s6Title, [scriptblock]$s6Body) {
   Try-Check $s6Proof $s6Id $s6Title $s6Body
-  S6-Settle $s6Id
 }
 
 # Nothing focused, nothing open: Escape twice (a dialog, a pop-up), then

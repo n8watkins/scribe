@@ -8,7 +8,7 @@
 // The window has no frame of its own (`decorations: false` today): the
 // title bar is drawn here, Windows drags it, and the window is resized from
 // its edges.
-import { Theme, Label, Button, ButtonKind, IconName, TooltipLayer } from "../kit/kit.slint";
+import { Theme, Label, Button, ButtonKind, IconName, TooltipLayer, FocusReturn } from "../kit/kit.slint";
 import { TitleBar } from "titlebar.slint";
 import { Sidebar, NavGroup, NavEntry } from "sidebar.slint";
 import { SearchResults, SearchHit } from "search.slint";
@@ -82,6 +82,16 @@ export component ScribeWindow inherits Window {
     }
     changed height => {
         root.resized(root.width, root.height);
+    }
+
+    // A dialog's opener: kept as the dialog opens, and given the focus
+    // back as it closes (`FocusReturn`), after the window took it.
+    changed dialog-open => {
+        if root.dialog-open {
+            FocusReturn.remember();
+        } else {
+            FocusReturn.give-back();
+        }
     }
 
     // The update screen took the focus when it appeared

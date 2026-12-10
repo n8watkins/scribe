@@ -682,6 +682,12 @@ Differs between systems:
   The Windows end-to-end scenarios "Over a full-screen game" and "Over a normal window" check it.
 - The selection transform's capture depends on per-OS permissions.
 
+Differs between today's window and the native Windows shell (Stage 6, `docs/NATIVE-PHASE3.md` "Stage 6 results"):
+
+- Headings: today's window has each page's title as a level-1 heading and each card's title as a level-2 one (`App.tsx`, `components/layout.tsx`); the native shell has none, as Slint 1.19's accessible roles have no heading, so a screen reader cannot jump between them (NVDA's H). It waits on Slint; `native/scripts/stage6.ps1` lists it as a known fault and the owner's checklist (step 2) hears it.
+- A closed dialog or page overlay gives the focus back to the control that opened it in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`); today's dialogs (`components/modal.tsx`) leave it on the page's body.
+- A click on the native pill over a full-screen app makes the pill the foreground window, though it has `WS_EX_NOACTIVATE`; the end-to-end scenario lists it as a known fault until the pill lane fixes it.
+
 Unverified (cannot tell from the code):
 
 - Start-failure guard and session end on macOS and Linux.

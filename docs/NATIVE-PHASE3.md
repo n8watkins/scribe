@@ -887,7 +887,7 @@ An independent review of pull request #228 found six problems, and a review of t
 
 Pull request #281.
 Every Stage 6 item a runner can check is a check in "Native proofs (Windows)", and every item only a person can check is in the owner's checklist below.
-The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); About, Models and language, Local AI and GitHub backup are one line each when they land.
+The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGES`); Local AI is in it; About, Models and language and GitHub backup are one line each when they land.
 
 ### What runs on the runner
 
@@ -966,8 +966,13 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
 - **Escape gives the focus to the window, not to the control that opened the dialog**, on History (Clear all), Your data (All history) and Words (Format), with and without High Contrast: after Escape the focus is on Window 'Scribe Dev'.
   The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`), and Words' Format is the page's own `InfoDialog`, which does the same.
   Today's window does the same: its `ConfirmDialog` and `InfoDialog` (`app/src/components/modal.tsx`) focus their own button as they open and simply unmount as they close, so the focus falls to the page's body; it is a gap of both windows, not a regression.
-  Slint 1.19 has no way to read or restore which element had the focus, so the fix is a design, not a line in the kit: a dialog request carries a callback to its opener (each page's `open-dialog` call names the control), the frame calls it as the dialog closes, and the page focuses that control; Words' `InfoDialog` takes the same callback.
-  It touches every page that opens a dialog, so it is reported rather than half-done here; the check stays strict and listed in `$STAGE6_KNOWN`, and it fails once the focus does come back, so the list is kept true.
+  **Fixed here, in the kit, for every page.**
+  Slint 1.19 has no way to read or restore which element had the focus, so the kit's controls keep the count themselves: every `Pressable` (the base of every kit button, sidebar entry and title-bar button) has a number, and activating one (a click, Enter or Space) records it in a new global, `FocusReturn` (`native/ui/kit/buttons.slint`).
+  As a frame dialog opens (`dialog-open`, `native/ui/frame/frame.slint`) or a page's overlay opens (`PageOverlays` in `native/ui/pages/host.slint`: History's combine preview, Words' format guide, Your data's restore), the frame keeps the control activated within the second before as the opener; as it closes, after the window took the focus, it asks that control to take it back, which it does if it is still there and enabled.
+  A dialog nobody's press opened has no opener and leaves the focus on the window, as before.
+  A new overlay joins the one line in `PageOverlays`.
+  The frame's headless test (`native/tests/window.rs`) failed first (the focus stayed on the window, so Tab reached the title bar) and passes with the change: a dialog closed by Escape and one closed by its own button both give the focus back to the sidebar entry that was pressed before it opened.
+  The three dialog checks are off `$STAGE6_KNOWN`, so the runner proves it on History, Your data and Words, with and without High Contrast.
 - **No headings.** None of the 11 pages has a heading through UI Automation, where today's window has the page's title at level 1 and each card's title at level 2.
   Slint 1.19's `AccessibleRole` has no heading, so it waits on Slint; listed in `$STAGE6_KNOWN`.
 - **Dictation's "After dictation" choice had no name**: its tab list (the kit's `Segmented`) was read as a nameless tab.
@@ -996,11 +1001,14 @@ What it found, and what this branch changed after it:
 
 Run 48445434937 (this branch with main at c30b8f0): the Stage 6 job passes, 130 checks, 123 passed, 0 failed, 7 known (the three dialogs with and without High Contrast, and headings); 1174 keys sent, 0 lost, 0 resent.
 The end-to-end job passes: 31 scenarios passed, the two pill scenarios known, 15 skipped with why.
+That run's log printed 7 lines starting "FAIL" although it passed: each known fault was first written as a failure and only then relabeled known.
+`S6-Check` now writes a known fault as "KNOWN" from the start (and a listed check that passes as "FAIL", with "take it off"), so a passing run prints no FAIL line.
+After it the dialog fix took three of the known faults off, and Local AI (#258, on main at 89ebd08) joined `$STAGE6_PAGES` with the 8 stops of its own proof's Tab order.
 
 ### Not checked
 
 - Narrator and NVDA by ear, a real full-screen game, memory on the owner's PC, two monitors with different scales, the tray on his taskbar and a real microphone: the checklist above.
-- The pages not on main yet: About (#236), Models and language (#259), Local AI (#258) and GitHub backup (#260) are placeholders here, so none of their controls, dialogs or live regions were checked; each is one line in `$STAGE6_PAGES` when it lands (its stops from its first run).
+- The pages not on main yet: About (#236), Models and language (#259) and GitHub backup (#260) are placeholders here, so none of their controls, dialogs or live regions were checked; each is one line in `$STAGE6_PAGES` when it lands (its stops from its first run).
 - Each page on its fixture's first scene only: other states (an error showing, a download running, an empty history) were not walked by Tab.
 - The light theme (Daylight) and the update screens: the rounds ran on the default theme, and in High Contrast.
 - Every dialog: the three with a button on a page's first scene (History's Clear all, Your data's All history, Words' Format); not dialogs that open from other states (a row's delete, a failed save).

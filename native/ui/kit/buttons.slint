@@ -4,6 +4,34 @@
 import { Theme } from "theme.slint";
 import { Label, Icon, IconName, FocusRing, Tip } from "base.slint";
 
+// Where the focus goes when a dialog or a page's overlay closes: back to
+// the control that opened it (WAI-ARIA's dialog pattern), not to the
+// window. Every `Pressable` has a number; activating one (a click, Enter
+// or Space) says so here. The frame calls `remember()` as a dialog or an
+// overlay opens, which keeps the control activated just before (within a
+// second: a dialog nobody's press opened has no opener), and
+// `give-back()` as it closes, which that control answers by taking the
+// focus, if it is still there. Slint has no way to name the focused
+// element, so the controls keep the count themselves.
+export global FocusReturn {
+    in-out property <int> made;
+    in-out property <int> activated: -1;
+    in-out property <duration> activated-at;
+    in-out property <int> opener: -1;
+    in-out property <int> target: -1;
+    in-out property <int> returns;
+    public function remember() {
+        self.opener = animation-tick() - self.activated-at <= 1s ? self.activated : -1;
+    }
+    public function give-back() {
+        if self.opener >= 0 {
+            self.target = self.opener;
+            self.returns += 1;
+        }
+        self.opener = -1;
+    }
+}
+
 // What every control does with the pointer and the keyboard: hover, press,
 // Tab focus with Chromium's `:focus-visible` rule (a ring for the keyboard,
 // none for a click), Enter and Space to activate.
@@ -26,6 +54,24 @@ export component Pressable {
     }
 
     property <bool> clicking;
+
+    // Its number for `FocusReturn`, and the focus taken back when asked.
+    property <int> number: -1;
+    init => {
+        FocusReturn.made += 1;
+        root.number = FocusReturn.made;
+    }
+    function activate() {
+        FocusReturn.activated = root.number;
+        FocusReturn.activated-at = animation-tick();
+        root.clicked();
+    }
+    property <int> returns: FocusReturn.returns;
+    changed returns => {
+        if FocusReturn.target == root.number && root.enabled {
+            focus.focus();
+        }
+    }
 
     @children
     // The focus scope sits under the touch area: on top it took the press
@@ -52,7 +98,7 @@ export component Pressable {
             // opened (a danger dialog's focused confirm button).
             if event.text == " " || event.text == Key.Return {
                 if !event.repeat {
-                    root.clicked();
+                    root.activate();
                 }
                 return accept;
             }
@@ -69,7 +115,7 @@ export component Pressable {
             }
         }
         clicked => {
-            root.clicked();
+            root.activate();
         }
     }
 }
