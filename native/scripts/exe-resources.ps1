@@ -106,6 +106,7 @@ $manifest = if ($manifestBytes) { [System.Text.Encoding]::UTF8.GetString($manife
 Check 'an application manifest is embedded (resource 1)' ([bool]$manifestBytes) "$($manifest.Length) characters"
 Check 'the manifest keeps Common Controls v6' ($manifest -match 'name="Microsoft\.Windows\.Common-Controls"\s+version="6\.0\.0\.0"') 'Microsoft.Windows.Common-Controls 6.0.0.0'
 Check 'the manifest declares per-monitor DPI awareness v2' ($manifest -match '<dpiAwareness[^>]*>\s*PerMonitorV2') ([regex]::Match($manifest, '<dpiAwareness[^>]*>[^<]*').Value)
+Check 'the manifest asks for the segment heap' ($manifest -match '<heapType[^>]*>\s*SegmentHeap\s*</heapType>') ([regex]::Match($manifest, '<heapType[^>]*>[^<]*').Value)
 Check 'the manifest runs as the invoker' ($manifest -match 'requestedExecutionLevel level="asInvoker" uiAccess="false"') ([regex]::Match($manifest, '<requestedExecutionLevel[^>]*>').Value)
 $manifests = ([regex]::Matches($manifest, '<assembly ')).Count
 Check 'one manifest, not two merged' ($manifests -eq 1) "$manifests assembly element(s)"
