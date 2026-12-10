@@ -1,0 +1,225 @@
+# Whether the native shell's memory levels off as the user moves between
+# the main window's pages, or keeps growing: many round trips across every
+# page on main, on the release exe's real window with its fixture engines
+# (`--frame-proof`), on a hosted Windows runner.
+#
+# A round trip opens every page once, in the sidebar's order, and ends on
+# Home: History, Hotkeys, Words, Dictation, General, Local AI, Transcribe a
+# file, Microphone, Developer, Appearance, Your data, Home. Pages are opened
+# by proof request (`page <label>`, native/src/window.rs read_requests), not
+# by a click found through UI Automation, so no accessibility client is
+# attached to the window during the trips.
+#
+# Every few trips it samples the private working set and the commit
+# (proof-kit.ps1, Sample) and the bytes the shell's own Rust allocations
+# hold (the `heap` request, native/src/heap.rs), on Home with the pointer
+# away; after the last trip it closes the window (WM_CLOSE, as Alt+F4 and
+# the title bar's Close ask; to the tray in a proof run) and samples again.
+#
+#   M  plain: the trips with no UI Automation at all; judged: from trip 10 to
+#      the last trip the private working set grows by at most
+#      $RT_GROWTH_MB, and closed it is at most $RT_CLOSED_MB.
+#   M  reader: the same trips on a shell of its own with one UI Automation
+#      walk of the window each trip (a different page each time), the way a
+#      screen reader keeps the window's accessibility tree built; report
+#      only, beside the plain series.
+#
+# For a throwaway CI runner only: it takes the screen.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 `
+#     -Exe native\target\release\scribe-native.exe -Out round-trips-out
+#
+# Writes to -Out: report.json (every check with its evidence, and both
+# series), round_trips.log and the shells' logs. Exits 1 when a check
+# failed, unless -ReportOnly.
+param(
+  [Parameter(Mandatory)] [string]$Exe,
+  [string]$Out = "round-trips-out",
+  [int]$Trips = 40,
+  [int]$Every = 5,
+  [switch]$ReportOnly,
+  [int]$LimitSeconds = 3000
+)
+$ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true") { throw "round_trips.ps1 takes the screen: it runs on a GitHub-hosted runner only" }
+
+$exePath = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force $Out | Out-Null
+$out = (Resolve-Path $Out).Path
+$work = Join-Path $env:RUNNER_TEMP ("scribe-native-round-trips-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+New-Item -ItemType Directory -Force $work | Out-Null
+$started = Get-Date
+$WINDOW_TITLE = "Scribe Dev"
+$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+$LOG_NAME = "round_trips.log"
+$report = [ordered]@{
+  machine = [ordered]@{}
+  checks = New-Object System.Collections.ArrayList
+  plain = New-Object System.Collections.ArrayList
+  reader = New-Object System.Collections.ArrayList
+  notes = New-Object System.Collections.ArrayList
+}
+. (Join-Path $PSScriptRoot "proof-kit.ps1")
+
+# One trip: every page on main, ending on Home (the page labels of
+# native/src/nav.rs). Developer is in the sidebar once `developer on`.
+$RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", "Transcribe a file",
+  "Microphone", "Developer", "Appearance", "Your data", "Home")
+
+# The judged limits, in MB of private working set. The growth from trip 10
+# to the last trip is set from the measured plateau with small headroom (the
+# pull request that added this script has the series); closed is the
+# window-closed limit every page proof shares.
+$RT_GROWTH_MB = 1.0
+$RT_CLOSED_MB = 8
+
+# A memory sample with the Rust heap beside Windows' figures (as models.ps1
+# on its branch does), and the trip it was taken after.
+function Heap-Sample([string]$rtPoint, [int]$rtTrip) {
+  $rtM = Sample $rtPoint
+  Request "heap"
+  $rtBytes = Answer
+  $rtM.heapMb = if ($rtBytes -match '^\d+$') { [math]::Round([double]$rtBytes / 1MB, 2) } else { $null }
+  $rtM.trip = $rtTrip
+  $rtM.seconds = [int]((Get-Date) - $started).TotalSeconds
+  Log "memory, ${rtPoint}: $($rtM.heapMb) MB Rust heap, $($rtM.threads) threads, $($rtM.handles) handles"
+  $rtM
+}
+function Series-Said($rtSeries) {
+  ($rtSeries | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB, Rust heap $($_.heapMb) MB, $($_.handles) handles)" }) -join "; "
+}
+# The sample taken after a trip, from a series.
+function At-Trip($rtSeries, [int]$rtTrip) { @($rtSeries | Where-Object { $_.trip -eq $rtTrip -and $_.windowExists }) | Select-Object -First 1 }
+
+# What the shell's log says of the page requests: how many it took, and how
+# many pages it refused to open.
+function Page-Log {
+  $rtFiles = @(Get-ChildItem (Join-Path $script:dataDir "logs") -Filter *.log -ErrorAction SilentlyContinue)
+  $rtLines = @(foreach ($rtF in $rtFiles) { Get-Content $rtF.FullName })
+  [ordered]@{
+    taken = @($rtLines | Where-Object { $_ -match "Proof run: page " }).Count
+    refused = @($rtLines | Where-Object { $_ -match "is not in the sidebar; staying put" }).Count
+  }
+}
+
+# One UI Automation walk of the whole window (the reader pass), then every
+# element the walk got let go, so the client holds none when memory is
+# sampled.
+function Reader-Walk($rtWindow) {
+  $rtAll = @(All-Els $rtWindow)
+  $rtCount = $rtAll.Count
+  foreach ($rtE in $rtAll) { try { [void]$rtE.Current.Name } catch {} }
+  $rtAll = $null
+  Release-Client
+  $rtCount
+}
+function Release-Client {
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+}
+
+# A shell of its own, the trips and the series. With -rtReader, one UI
+# Automation walk each trip, on the trip's page in turn.
+function Run-Trips([string]$rtName, $rtSeries, [switch]$rtReader) {
+  Start-Shell $rtName
+  $rtH = Wait-Window; Start-Sleep -Seconds 3
+  [void](Bring-Front $rtH); Mouse-Away
+  Request "developer on"
+  Request "page Home"
+  Start-Sleep -Seconds 2
+  [void]$rtSeries.Add((Heap-Sample "$($rtName): window open on Home, before the trips" 0))
+  $rtWalked = New-Object System.Collections.ArrayList
+  for ($rtTrip = 1; $rtTrip -le $Trips; $rtTrip++) {
+    if (((Get-Date) - $started).TotalSeconds -gt $LimitSeconds) { throw "over the time limit at trip $rtTrip of the $rtName pass" }
+    $rtWalkAt = if ($rtReader) { $RT_TRIP[($rtTrip - 1) % $RT_TRIP.Count] } else { "" }
+    foreach ($rtPage in $RT_TRIP) {
+      Request "page $rtPage"
+      if ($rtPage -eq $rtWalkAt) { [void]$rtWalked.Add("$rtPage $(Reader-Walk $rtH)") }
+    }
+    if ($rtTrip -eq 1 -or $rtTrip % $Every -eq 0) {
+      Mouse-Away; Start-Sleep -Seconds 2
+      [void]$rtSeries.Add((Heap-Sample "$($rtName): after trip $rtTrip (Home open)" $rtTrip))
+    }
+  }
+  [void][W]::PostMessage($rtH, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+  [void](Wait-Shown $rtH { param($w) [bool](-not (Window-Shown)) } "the window to close" 15)
+  Start-Sleep -Seconds 5
+  [void]$rtSeries.Add((Heap-Sample "$($rtName): window closed, 5 s after trip $Trips" ($Trips + 1)))
+  if ($rtReader) { Note "reader pass walks (page, elements read): $($rtWalked -join '; ')" }
+  # Its log is read once it has ended, so every line is written.
+  Stop-Shell
+  $rtPages = Page-Log
+  [ordered]@{ pages = $rtPages; walks = $rtWalked.Count }
+}
+
+function Growth($rtSeries, [int]$rtFrom, [int]$rtTo, [string]$rtField) {
+  $rtA = At-Trip $rtSeries $rtFrom; $rtB = At-Trip $rtSeries $rtTo
+  if (-not $rtA -or -not $rtB -or $null -eq $rtA.$rtField -or $null -eq $rtB.$rtField) { return $null }
+  [math]::Round($rtB.$rtField - $rtA.$rtField, 2)
+}
+
+function Run-Proofs {
+  $rtWant = $Trips * $RT_TRIP.Count + 1
+  $title = "Memory over $Trips round trips across every page with no UI Automation: levels off, and closed after"
+  Try-Check "M" "round-trips" $title {
+    $got = Run-Trips "plain" $report.plain
+    $series = $report.plain
+    $closed = $series[$series.Count - 1]
+    $growth = Growth $series 10 $Trips "privateWorkingSetMb"
+    $heapGrowth = Growth $series 10 $Trips "heapMb"
+    $commitGrowth = Growth $series 10 $Trips "privateBytesMb"
+    Check-All "round-trips" $title ([ordered]@{
+      "every page request was taken" = @([bool]($got.pages.taken -ge $rtWant), "$($got.pages.taken) taken of $rtWant")
+      "no page was refused" = @([bool]($got.pages.refused -eq 0), "$($got.pages.refused) refused")
+      "from trip 10 to trip $Trips the private working set grew at most $RT_GROWTH_MB MB" = @([bool]($null -ne $growth -and $growth -le $RT_GROWTH_MB), "$growth MB (commit $commitGrowth MB, Rust heap $heapGrowth MB)")
+      "closed after the trips: at most $RT_CLOSED_MB MB" = @([bool]($null -ne $closed.privateWorkingSetMb -and $closed.privateWorkingSetMb -le $RT_CLOSED_MB), "$($closed.privateWorkingSetMb) MB")
+      "the window gone after closing" = [bool](-not $closed.windowExists)
+    }) (Series-Said $series) "M"
+  }
+
+  $title = "Memory over $Trips round trips with a UI Automation walk each trip (report only)"
+  Try-Check "M" "round-trips-reader" $title {
+    $got = Run-Trips "reader" $report.reader -rtReader
+    $series = $report.reader
+    $closed = $series[$series.Count - 1]
+    Check-All "round-trips-reader" $title ([ordered]@{
+      "every page request was taken" = @([bool]($got.pages.taken -ge $rtWant), "$($got.pages.taken) taken of $rtWant")
+      "one walk each trip" = @([bool]($got.walks -eq $Trips), "$($got.walks) walks")
+      "the window gone after closing" = [bool](-not $closed.windowExists)
+    }) ("from trip 10 to trip ${Trips}: $(Growth $series 10 $Trips 'privateWorkingSetMb') MB private working set, $(Growth $series 10 $Trips 'heapMb') MB Rust heap; " + (Series-Said $series)) "M"
+  }
+
+  # Both series side by side in the log, for the pull request's table.
+  Log "trip | plain working set | plain commit | plain Rust heap | reader working set | reader commit | reader Rust heap"
+  foreach ($p in $report.plain) {
+    $r = @($report.reader | Where-Object { $_.trip -eq $p.trip }) | Select-Object -First 1
+    Log ("{0} | {1} | {2} | {3} | {4} | {5} | {6}" -f $(if ($p.trip -gt $Trips) { "closed" } else { $p.trip }), $p.privateWorkingSetMb, $p.privateBytesMb, $p.heapMb, $r.privateWorkingSetMb, $r.privateBytesMb, $r.heapMb)
+  }
+}
+
+# ---- the run ---------------------------------------------------------------------
+try {
+  $os = Get-CimInstance Win32_OperatingSystem
+  $report.machine.os = "$($os.Caption) $($os.Version)"
+  try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Start-Sleep -Seconds 2 } catch { Note "the display resolution could not be set: $($_.Exception.Message)" }
+  $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $report.machine.screen = "$($screen.Width)x$($screen.Height)"
+  Log "machine: $($report.machine.os), screen $($report.machine.screen)"
+  Run-Proofs
+}
+catch {
+  Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
+  $report.stopped = "$($_.Exception.Message)"
+}
+finally {
+  try { if ($script:proc) { Stop-Shell } } catch {}
+  Save-Report
+}
+
+$failed = @($report.checks | Where-Object { $_.result -eq "fail" })
+$notRun = @($report.checks | Where-Object { $_.result -eq "not-run" })
+Log "$($report.checks.Count) checks: $(@($report.checks | Where-Object { $_.result -eq 'pass' }).Count) passed, $($failed.Count) failed, $($notRun.Count) not run"
+foreach ($f in $failed) { Log "FAILED $($f.proof) $($f.id): $($f.evidence)" }
+if ($report.stopped) { Log "the run stopped early: $($report.stopped)"; if (-not $ReportOnly) { exit 1 } }
+if ($failed.Count -and -not $ReportOnly) { exit 1 }
+exit 0
