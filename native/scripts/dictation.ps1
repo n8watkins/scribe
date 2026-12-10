@@ -349,10 +349,12 @@ function Tray-Rect {
 # Shell_NotifyIconGetRect reports the place of that arrow (seen on Server
 # 2025, build 26100), so the icon is looked for where a person looks: on
 # the taskbar, then in the flyout the arrow opens with a real click.
+# The open window's taskbar button has the same prefix ("Scribe Dev - 1
+# running window", from the exe's FileDescription), so it is skipped.
 function Named-Button($root) {
   foreach ($e in (All-Els $root)) {
     try {
-      if ($e.Current.Name.StartsWith("$($script:appName) - ")) {
+      if ($e.Current.Name.StartsWith("$($script:appName) - ") -and $e.Current.Name -notmatch ' running windows?$') {
         $b = $e.Current.BoundingRectangle
         if ($b.Width -gt 0 -and -not $e.Current.IsOffscreen) { return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height; name = $e.Current.Name; type = $e.Current.ControlType.ProgrammaticName } }
       }
