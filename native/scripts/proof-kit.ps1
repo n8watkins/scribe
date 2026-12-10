@@ -431,6 +431,168 @@ function Page-Help($h) { foreach ($e in (Find-All $h "Text")) { try { if ($e.Cur
 function Entry($h, $label) { Find-El $h $label "TabItem" }
 function Search-Value($h) { $d = Describe (Find-El $h "Search settings" "Edit"); "$($d.value)" }
 
+# ---- UI Automation through its COM client ------------------------------------
+# What a screen reader reads that the managed client (System.Windows.Automation,
+# above) answers "Unsupported Property" for, or cannot hear: an element's
+# LiveSetting (30135: 0 off, 1 polite, 2 assertive), its HeadingLevel (30173:
+# 80050 none, 80051 for level 1 and on), its FullDescription (30159, where
+# Slint's accessible-description lands, lesson 3), and the LiveRegionChanged
+# event (20024) a screen reader announces a live region's change on. Read
+# through UIAutomationCore's CUIAutomation, as a screen reader reads them.
+# Only the methods used are declared; the others hold their places in the
+# tables. (Moved here from home.ps1, which read LiveSetting first.)
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IPkAutomation {
+  void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+  IPkElement ElementFromHandle(IntPtr hwnd);
+  void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache();
+  void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
+  void CreateTreeWalker(); void ControlViewWalker(); void ContentViewWalker(); void RawViewWalker();
+  void RawViewCondition(); void ControlViewCondition(); void ContentViewCondition(); void CreateCacheRequest();
+  [return: MarshalAs(UnmanagedType.IUnknown)] object CreateTrueCondition();
+  void CreateFalseCondition(); void CreatePropertyCondition(); void CreatePropertyConditionEx();
+  void CreateAndCondition(); void CreateAndConditionFromArray(); void CreateAndConditionFromNativeArray();
+  void CreateOrCondition(); void CreateOrConditionFromArray(); void CreateOrConditionFromNativeArray();
+  void CreateNotCondition();
+  void AddAutomationEventHandler(int eventId, IPkElement element, int scope, IntPtr cacheRequest, IPkEventHandler handler);
+  void RemoveAutomationEventHandler(); void AddPropertyChangedEventHandlerNativeArray(); void AddPropertyChangedEventHandler();
+  void RemovePropertyChangedEventHandler(); void AddStructureChangedEventHandler(); void RemoveStructureChangedEventHandler();
+  void AddFocusChangedEventHandler(); void RemoveFocusChangedEventHandler();
+  void RemoveAllEventHandlers();
+}
+
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IPkElement {
+  void SetFocus(); void GetRuntimeId(); void FindFirst();
+  IPkElementArray FindAll(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
+  void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+  [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int property);
+}
+
+[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IPkElementArray {
+  int Length { get; }
+  IPkElement GetElement(int index);
+}
+
+[ComImport, Guid("146c3c17-f12e-4e22-8c27-f894b9b79c69"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IPkEventHandler {
+  void HandleAutomationEvent([MarshalAs(UnmanagedType.Interface)] IPkElement sender, int eventId);
+}
+
+// Each LiveRegionChanged event heard, as "<ms since Start>|<live setting>|<name>".
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public class PkLiveHeard : IPkEventHandler {
+  readonly object gate = new object();
+  readonly List<string> heard = new List<string>();
+  readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+  public void HandleAutomationEvent(IPkElement sender, int eventId) {
+    string name = "", live = "";
+    try { name = Convert.ToString(sender.GetCurrentPropertyValue(PkUia.Name)); } catch (Exception e) { name = "(unreadable: " + e.Message + ")"; }
+    try { live = Convert.ToString(sender.GetCurrentPropertyValue(PkUia.Live)); } catch { live = "?"; }
+    lock (gate) { heard.Add(clock.ElapsedMilliseconds + "|" + live + "|" + name); }
+  }
+  public string[] Heard() { lock (gate) { return heard.ToArray(); } }
+}
+
+public static class PkUia {
+  public const int Name = 30005, ControlType = 30003, Live = 30135, Heading = 30173, FullDescription = 30159,
+    IsControl = 30017, Focusable = 30009, Offscreen = 30022, Descendants = 4, Subtree = 7, LiveRegionChanged = 20024;
+  static IPkAutomation Make() {
+    return (IPkAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
+  }
+  static string Prop(IPkElement e, int id) { try { return Convert.ToString(e.GetCurrentPropertyValue(id)); } catch { return ""; } }
+  // The LiveSetting of every element under the window named `name`.
+  public static int[] LiveNamed(IntPtr hwnd, string name) {
+    var uia = Make();
+    var all = uia.ElementFromHandle(hwnd).FindAll(Descendants, uia.CreateTrueCondition());
+    var found = new List<int>();
+    for (int i = 0; i < all.Length; i++) {
+      var e = all.GetElement(i);
+      if (Prop(e, Name) == name) found.Add(Convert.ToInt32(e.GetCurrentPropertyValue(Live)));
+    }
+    return found.ToArray();
+  }
+  // Every element under the window as "name|controlType|live|heading|focusable|control|offscreen|fullDescription".
+  public static string[] Elements(IntPtr hwnd) {
+    var uia = Make();
+    var all = uia.ElementFromHandle(hwnd).FindAll(Descendants, uia.CreateTrueCondition());
+    var lines = new List<string>();
+    for (int i = 0; i < all.Length; i++) {
+      var e = all.GetElement(i);
+      lines.Add(string.Join("|", new[] { Prop(e, Name).Replace("|", "/"), Prop(e, ControlType), Prop(e, Live), Prop(e, Heading),
+        Prop(e, Focusable), Prop(e, IsControl), Prop(e, Offscreen), Prop(e, FullDescription).Replace("|", "/") }));
+    }
+    return lines.ToArray();
+  }
+  // Listening for LiveRegionChanged under a window, on a thread of the
+  // multithreaded apartment (UI Automation's events are not delivered to a
+  // single-threaded one that does not pump, as PowerShell's does not).
+  static IPkAutomation listening;
+  static PkLiveHeard heardBy;
+  public static void Listen(IntPtr hwnd) {
+    Exception failed = null;
+    var t = new Thread(() => {
+      try {
+        listening = Make(); heardBy = new PkLiveHeard();
+        listening.AddAutomationEventHandler(LiveRegionChanged, listening.ElementFromHandle(hwnd), Subtree, IntPtr.Zero, heardBy);
+      } catch (Exception e) { failed = e; }
+    });
+    t.SetApartmentState(ApartmentState.MTA); t.Start(); t.Join();
+    if (failed != null) throw failed;
+  }
+  public static string[] StopListening() {
+    var was = heardBy; var uia = listening;
+    if (uia != null) {
+      var t = new Thread(() => { try { uia.RemoveAllEventHandlers(); } catch { } });
+      t.SetApartmentState(ApartmentState.MTA); t.Start(); t.Join();
+    }
+    listening = null; heardBy = null;
+    return was == null ? new string[0] : was.Heard();
+  }
+}
+'@
+# The live setting, as a word, of the element named the name given in the
+# window (handle) that has one, else of the first so named (a label and its
+# region can share a name); "missing" when none is so named.
+function Live-Named($pkWindow, [string]$pkName) {
+  try { $pkValues = @([PkUia]::LiveNamed([IntPtr]$pkWindow, $pkName)) } catch { return "unreadable ($($_.Exception.Message))" }
+  if ($pkValues.Count -eq 0) { return "missing" }
+  $pkSaid = @($pkValues | ForEach-Object { Live-Word $_ })
+  $pkSet = @($pkSaid | Where-Object { $_ -in @("polite", "assertive") })
+  if ($pkSet.Count) { $pkSet[0] } else { $pkSaid[0] }
+}
+function Live-Word($pkValue) { switch ([string]$pkValue) { "0" { "off" } "1" { "polite" } "2" { "assertive" } default { "unknown ($pkValue)" } } }
+# Every element under the window as the COM client reads it: ordered
+# dictionaries with name, type (UI Automation's control type id), live (a
+# word), heading (0 for none, else the level), focusable, control (in the
+# control view), offscreen and description (FullDescription).
+function Uia-Elements($pkWindow) {
+  @(foreach ($pkLine in [PkUia]::Elements([IntPtr]$pkWindow)) {
+    $pkF = $pkLine.Split("|")
+    $pkHeading = 0; $pkLevel = 0
+    if ([int]::TryParse($pkF[3], [ref]$pkLevel) -and $pkLevel -gt 80050) { $pkHeading = $pkLevel - 80050 }
+    [ordered]@{ name = $pkF[0]; type = $pkF[1]; live = (Live-Word $(if ($pkF[2]) { $pkF[2] } else { "0" })); heading = $pkHeading
+      focusable = ($pkF[4] -eq "True"); control = ($pkF[5] -eq "True"); offscreen = ($pkF[6] -eq "True"); description = $pkF[7] }
+  })
+}
+# The LiveRegionChanged events heard under the window while the block ran
+# (given the window): each "<ms>|<live setting>|<name>", as a screen reader
+# hears them. Listening starts before the block and stops after it, also
+# when it throws.
+function Live-Heard($pkWindow, [scriptblock]$pkAction, [int]$pkSettleMs = 1500) {
+  [PkUia]::Listen([IntPtr]$pkWindow)
+  try { & $pkAction $pkWindow | Out-Null; Start-Sleep -Milliseconds $pkSettleMs }
+  finally { $pkHeard = @([PkUia]::StopListening()) }
+  ,([string[]]$pkHeard)
+}
+
 # ---- memory ------------------------------------------------------------------
 function Private-WorkingSet([int]$id) {
   $name = (Get-Process -Id $id).ProcessName

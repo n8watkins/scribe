@@ -53,6 +53,9 @@ CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / IDENTIFIER
 DB_PATH = DATA_DIR / "scribe.sqlite3"
 STATUS_PATH = CACHE_DIR / "status.json"
 LOG_DIR = CACHE_DIR / "logs"
+# With --native: the native Windows shell (native/, docs/NATIVE-PHASE3.md,
+# Stage 6) in a data folder of its own, which holds data/, cache/ and logs/.
+NATIVE: Path | None = None
 CLIP_FINISHED_LOG = "E2E test audio: clip finished"
 TEST_AUDIO_ON_LOG = "E2E test audio is on"
 
@@ -65,6 +68,38 @@ HOTKEYS = {
     "discardDictation": ("Ctrl+Alt+F10", 0x79),
     "transformSelection": ("Ctrl+Alt+F11", 0x7A),
     "openDashboard": ("Ctrl+Alt+F12", 0x7B),
+}
+# The default hotkeys as stored in the settings, for the native shell, which
+# has no hotkey commands to load them (the Tauri app's
+# load_production_hotkey_defaults and reset_hotkeys_to_defaults): Windows'
+# shipped defaults (HotkeySettings::default) and this build's own, Scribe
+# Dev's (HotkeySettings::dev_defaults), from crates/scribe-core/src/settings.rs.
+# .github/scripts/native-ci.test.mjs checks each value is still there.
+SHIPPED_HOTKEYS = {
+    "holdToTalk": "Ctrl+Win",
+    "toggleDictation": "Backquote",
+    "toggleDictationTrigger": "release",
+    "pasteLastTranscript": "Ctrl+Alt+V",
+    "pasteLastTranscriptTrigger": "press",
+    "openDashboard": "Ctrl+Alt+F",
+    "openDashboardTrigger": "press",
+    "discardDictation": "Ctrl+Alt+X",
+    "discardDictationTrigger": "press",
+    "transformSelection": "Ctrl+Alt+R",
+    "transformSelectionTrigger": "press",
+}
+DEV_HOTKEYS = {
+    "holdToTalk": "Ctrl+Shift+Win",
+    "toggleDictation": "Ctrl+Shift+Backquote",
+    "toggleDictationTrigger": "release",
+    "pasteLastTranscript": "Ctrl+Alt+Shift+V",
+    "pasteLastTranscriptTrigger": "press",
+    "openDashboard": "Ctrl+Alt+Shift+F",
+    "openDashboardTrigger": "press",
+    "discardDictation": "Ctrl+Alt+Shift+X",
+    "discardDictationTrigger": "press",
+    "transformSelection": "Ctrl+Alt+Shift+R",
+    "transformSelectionTrigger": "press",
 }
 
 PARAKEET_ID = "parakeet-tdt-0.6b-v3"
@@ -843,6 +878,76 @@ def nothing_heard_count() -> int:
 CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
 
 
+def use_native_folder(root: Path) -> None:
+    """Points every path above at the native shell's data folder (its
+    `--data-dir`, native/src/data_folder.rs: data/, cache/ and logs/)."""
+    global NATIVE, DATA_DIR, CACHE_DIR, DB_PATH, STATUS_PATH, LOG_DIR, NOTHING_HEARD_AUDIO, CURRENT_LOG
+    NATIVE = root
+    DATA_DIR = root / "data"
+    CACHE_DIR = root / "cache"
+    DB_PATH = DATA_DIR / "scribe.sqlite3"
+    STATUS_PATH = CACHE_DIR / "status.json"
+    LOG_DIR = root / "logs"
+    NOTHING_HEARD_AUDIO = DATA_DIR / "nothing-heard" / "last.wav"
+    CURRENT_LOG = LOG_DIR / "Scribe Dev.log"
+
+
+# The scenarios a native run leaves out, and why: each is listed as SKIP in
+# the results. The rest run against the native exe as they run against the
+# Tauri app (the pill over a full-screen game with the native expectation,
+# see mouse_on_the_pill_over_a_game).
+NATIVE_SKIPS = {
+    "close_to_tray": "the native window is destroyed on close by design (docs/PARITY.md, close to tray); native/scripts/frame.ps1 proves it",
+    "second_launch_brings_the_window_forward": "it closes the window to the tray, which the native shell destroys by design; frame.ps1 proves a second launch",
+    "launch_at_startup_entry": "the native shell writes the sign-in entry only as the installed copy (native/README.md)",
+    "plugin_sign_in_entry_is_migrated": "it migrates the entry Tauri's autostart plugin wrote, and the native shell writes its entry only as the installed copy; native coverage gap (docs/NATIVE-PHASE3.md)",
+    "notify_and_link_commands": "it calls the web view's notify and open_link commands, which the native shell does not have (its notices are its own, tests/toasts.rs); a Windows notification from the native shell is a native coverage gap",
+    "open_logs_folder_shows_a_window": "it calls the web view's open_logs_folder command; on the native shell the only way in is the Your data page's button, and this runner presses keys and reads windows but drives no UI Automation to reach a button; native coverage gap",
+    "hotkeys_connect": "it reaches the web view's hotkey commands and state stream; the default hotkeys below load into the native shell through its settings and a restart instead",
+    "rebind_and_taken_key": "it rebinds through the web view's rebind_hotkey command; rebinding to a key another app holds is a native coverage gap (hotkeys.ps1 does not press one)",
+    "parakeet_engine": "the native jobs build no Parakeet sidecar and fetch no Parakeet model (e2e-windows.yml does both for the Tauri app; the native e2e job would need that build and download, not only runner changes); native coverage gap",
+    # The default hotkey group runs on the native shell: the bindings are
+    # written into its settings and the shell started again (set_bindings).
+    # Only a live rebind needs the hotkey commands.
+    "rebind_while_watching": "it rebinds while the toggle-key watcher runs, through the web view's rebind_hotkey; the native shell rebinds on its Hotkeys page (native/scripts/hotkeys.ps1), and through the settings a rebind needs a restart, which is not a rebind while watching; native coverage gap",
+    "no_folder_mismatch": "it compares the Tauri app's folders",
+    "installed_copy_sends_as_the_app": "the native shell sends notifications under its own name until the switch (native/README.md)",
+    "update_waits_for_the_dictation": "it installs a signed test update of the Tauri app (built by e2e-windows.yml with its updater key), and the native shell acts on updates only when started with --updates (native/README.md); the native e2e job would need its own signed test update, not only runner changes; native coverage gap",
+}
+# Scenarios that fail on the native shell for a fault recorded elsewhere:
+# (why, words its failure must all contain, words that refuse it). Reported
+# as KNOWN only while they fail with every required word and none of the
+# refused ones; any other failure is a FAIL (a worse shape of the same
+# fault included), and a pass is a FAIL until the entry is taken off.
+NATIVE_KNOWN: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
+    # The click stops the dictation and the game gets no click, but the pill
+    # becomes the foreground window and takes the keyboard focus, although it
+    # has WS_EX_NOACTIVATE (docs/NATIVE-PHASE3.md, "Stage 6 results"; pill lane).
+    # Only the pill may be named; the game losing activation or minimizing,
+    # or the dashboard coming forward, is worse, and fails.
+    "pill_click_over_a_game_goes_to_the_game": (
+        "a click on the native pill takes the foreground from the game (pill lane)",
+        ("Scribe took the foreground during a click on the pill", "'Scribe Pill'"),
+        ("deactivated", "minimized", "'Scribe Dev'"),
+    ),
+    # The drag presses the mouse on the pill the same way.
+    "pill_drag_over_a_game_goes_to_the_game": (
+        "a mouse press on the native pill takes the foreground from the game (pill lane)",
+        ("Scribe took the foreground during a drag of the pill", "'Scribe Pill'"),
+        ("deactivated", "minimized", "'Scribe Dev'"),
+    ),
+}
+
+
+def known_fault(known: tuple[str, tuple[str, ...], tuple[str, ...]] | None, error: BaseException) -> bool:
+    """Whether `error` is the known fault: a failed check whose words hold
+    every required word and none of the refused ones."""
+    if not known or not isinstance(error, CheckFailed):
+        return False
+    text = str(error)
+    return all(word in text for word in known[1]) and not any(word in text for word in known[2])
+
+
 def log_mark() -> int:
     """Where the current log file (`Scribe Dev.log`) ends now, for log_since.
     Only that file is measured: log_text joins every file in name order, and
@@ -1600,9 +1705,15 @@ class Scribe:
         check_words(result["text"], JFK_WORDS, "The self-test transcript")
         return result
 
+    def own_folder(self) -> list[str]:
+        """The native shell's arguments for its data folder (it refuses to
+        start without one); none for the Tauri app."""
+        return ["--no-dialog", "--data-dir", str(NATIVE)] if NATIVE else []
+
     def launch(self) -> None:
         env = dict(os.environ, SCRIBE_E2E_AUDIO_WAV=str(self.clip_path))
-        self.process = subprocess.Popen([str(self.exe)], env=env)
+        # The native shell registers global hotkeys only when asked.
+        self.process = subprocess.Popen([str(self.exe), *self.own_folder(), *(["--hotkeys"] if NATIVE else [])], env=env)
         pid = self.process.pid
         if self.monitor is not None:
             self.monitor.parent = pid
@@ -1623,7 +1734,7 @@ class Scribe:
         shortcut does: the running copy gets the command line and this one
         exits. Returns its exit code and how long it ran."""
         started = time.monotonic()
-        result = subprocess.run([str(self.exe), *args], timeout=60)
+        result = subprocess.run([str(self.exe), *self.own_folder(), *args], timeout=60)
         return result.returncode, time.monotonic() - started
 
     def stop(self) -> None:
@@ -1811,7 +1922,14 @@ class Run:
     def setup(self) -> None:
         self.make_clips()
         self.use_clip("jfk")
-        self.app.self_test(self.clips["jfk"])
+        if NATIVE:
+            # No self-test mode in the native shell: the speech model comes
+            # from SCRIBE_MODEL_DIR (as the native dictation proof's), and a
+            # first start writes the settings the patch below changes.
+            self.app.launch()
+            self.app.stop()
+        else:
+            self.app.self_test(self.clips["jfk"])
         patch_settings(
             {
                 "hotkeys": {action: chord for action, (chord, _) in HOTKEYS.items()},
@@ -2089,6 +2207,20 @@ class Run:
         user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
         user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         user32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+        if NATIVE:
+            # The native shell has no single-copy plugin window: every
+            # top-level window of its process is read (the dashboard, the
+            # pill, the tray's and winit's own hidden windows).
+            windows = top_windows(window_pid(self.dashboard))
+            check(len(windows) >= 2, f"the native shell has {len(windows)} top-level window(s), not the dashboard and its helpers")
+            for hwnd in windows:
+                awareness = user32.GetWindowDpiAwarenessContext(hwnd)
+                check(
+                    bool(user32.AreDpiAwarenessContextsEqual(awareness, per_monitor_v2)),
+                    f"window {hwnd} ('{window_title(hwnd)}') is not per-monitor DPI aware (V2): its awareness context is {awareness}",
+                )
+            print(f"all {len(windows)} top-level windows: per-monitor DPI aware (V2)")
+            return
         user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
         user32.FindWindowW.restype = wintypes.HWND
         guard = user32.FindWindowW("com.natkins.scribe.dev-sic", "com.natkins.scribe.dev-siw")
@@ -2713,6 +2845,20 @@ class Run:
     def dashboard_open_keeps_the_game_in_front(self) -> None:
         """The same with the dashboard open behind the game rather than closed
         to the tray: the dashboard must not come forward either."""
+        if NATIVE:
+            # The native window is destroyed on close, not hidden: a second
+            # launch opens it (frame.ps1 proves that), and it stays open.
+            self.app.second_copy()
+            self.dashboard = wait_until(
+                "the window to open",
+                lambda: (h := self.app.main_window()) and user32.IsWindowVisible(h) and h,
+                10,
+            )
+            self.in_front_of_a_game(
+                "an empty toggle with the window open",
+                self.empty_dictation(lambda: press("toggleDictation"), lambda: press("toggleDictation")),
+            )
+            return
         window = self.dashboard
         self.app.second_copy()
         wait_until("the dashboard to open", lambda: user32.IsWindowVisible(window), 10)
@@ -2795,6 +2941,33 @@ class Run:
             active = thread_active_window(self.scribe_thread())
             check(active != pill, "Precondition: the pill was already Scribe's active window, which would hide an activation")
             style = ex_style(pill)
+            if NATIVE:
+                # The native pill is a window that is never activated, so it
+                # keeps its mouse over a full-screen app (docs/PARITY.md): a
+                # click stops the dictation, a drag moves it, and the game
+                # keeps the foreground (in_front_of_a_game).
+                check(
+                    style & WS_EX_NOACTIVATE and not style & WS_EX_TRANSPARENT,
+                    f"The native pill can be activated or lets clicks through (its styles: {ex_style_names(style)})",
+                )
+                check(self.pill_draws_over(pill, GAME_BACKGROUND), "The pill is not drawn over the game")
+                where = self.pill_rect(pill)
+                clicks = game.activation_events().count("mouse down")
+                x, y = self.pill_center(pill)
+                self.mark(f"the runner: {describe}")
+                use_mouse(x, y)
+                self.mark("the runner's mouse is done")
+                check(
+                    game.activation_events().count("mouse down") == clicks,
+                    "The game got the mouse that was meant for the pill",
+                )
+                if use_mouse is click:
+                    wait_until("the click on the pill to stop the dictation", lambda: status() != "Recording", 10)
+                else:
+                    wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
+                    stays("the dictation to keep recording", lambda: status() == "Recording", 1.0)
+                    press("toggleDictation")
+                return
             check(
                 style & WS_EX_TRANSPARENT and style & WS_EX_LAYERED,
                 f"The pill takes clicks over a full-screen app (its styles: {ex_style_names(style)})",
@@ -2824,6 +2997,16 @@ class Run:
         self.mouse_on_the_pill_over_a_game("a click on the pill", click)
 
     def pill_drag_over_a_game_goes_to_the_game(self) -> None:
+        if NATIVE:
+            # The click before left the pill as Scribe's active window (the
+            # known fault): a second launch brings the window forward, so it
+            # is Scribe's active window again and the drag is judged on its own.
+            self.app.second_copy()
+            wait_until(
+                "the window in front",
+                lambda: (h := self.app.main_window()) and user32.GetForegroundWindow() == h,
+                10,
+            )
         self.mouse_on_the_pill_over_a_game("a drag of the pill", self.drag)
 
     def pill_click_over_a_window_stops(self) -> None:
@@ -3142,7 +3325,51 @@ class Run:
         check(not missing, f"After {command} these hotkeys are not registered: {missing}")
         return status
 
+    def set_bindings(self, command: str, args: dict | None = None) -> None:
+        """A hotkey command (use_bindings) on the Tauri app. The native shell
+        has no hotkey commands; it reads its hotkeys from the settings at
+        startup, so there the same bindings are written into the settings
+        and the shell is started again, and every registration must succeed."""
+        if not NATIVE:
+            self.use_bindings(command, args)
+            return
+        hotkeys = dict(json.loads(setting_value("app_settings"))["hotkeys"])
+        if command == "reset_hotkeys_to_defaults":
+            hotkeys.update(DEV_HOTKEYS)
+        elif command == "load_production_hotkey_defaults":
+            hotkeys.update(SHIPPED_HOTKEYS)
+        elif command == "set_hotkey_trigger":
+            hotkeys[f"{args['action']}Trigger"] = args["trigger"]
+        elif command == "test_bindings":
+            hotkeys.update({action: chord for action, (chord, _) in HOTKEYS.items()})
+            hotkeys.update({f"{action}Trigger": "press" for action in HOTKEYS if action != "holdToTalk"})
+        else:
+            raise CheckFailed(f"{command} has no native form")
+        self.keys.release_all()
+        wait_idle()
+        failures_before = len(re.findall(r"Hotkey registration failed.*", log_text()))
+        self.app.stop()
+        patch_settings({"hotkeys": hotkeys})
+        self.app.launch()
+        self.dashboard = wait_until("the window after the restart", self.app.main_window, 30)
+        failures = re.findall(r"Hotkey registration failed.*", log_text())[failures_before:]
+        check(not failures, f"After {command} (written into the settings, the shell restarted) these hotkeys failed to register: {failures}")
+        stored = json.loads(setting_value("app_settings"))["hotkeys"]
+        self.bindings = {
+            action: {"action": action, "shortcut": stored[action], "trigger": stored.get(f"{action}Trigger")}
+            for action in HOTKEYS
+        }
+        self.hotkey_status = {}
+        print(
+            f"{command} (native: settings and a restart): "
+            + ", ".join(f"{a}={b['shortcut']}" + (f" on {b['trigger']}" if b["trigger"] else "") for a, b in self.bindings.items())
+        )
+
     def chord(self, action: str) -> Chord:
+        if action not in self.bindings and NATIVE:
+            # The native shell has no hotkey commands to read them back:
+            # the runner's own test bindings, which it wrote into the settings.
+            return Chord(HOTKEYS[action][0])
         return Chord(self.bindings[action]["shortcut"])
 
     def ready(self, target: Target, sentinel: str, text: str = "") -> None:
@@ -3153,7 +3380,12 @@ class Run:
         target.set_text(text)
         self.clipboard.write(sentinel)
         check(self.clipboard.read() == sentinel, "Could not set the clipboard")
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
+
+    def mark_states(self) -> int:
+        """A mark in the state stream; 0 on the native shell, which has no
+        state stream (the status file is read instead)."""
+        return self.states.mark() if self.states else 0
 
     def states_seen(self) -> list[str]:
         return self.states.since(self.state_mark) if self.states else []
@@ -3213,14 +3445,15 @@ class Run:
         `starts`, also checks that nothing starts while the key is still down:
         on Release the toggle must wait for the key to come up."""
         released = log_text().count("Toggle key released")
-        mark = self.states.mark()
+        mark = self.mark_states()
         self.keys.down(toggle.key)
         try:
             self.wait_q_grabbed()
             if starts:
                 stays(
                     "no recording while the toggle key is still down (Release trigger)",
-                    lambda: "Recording" not in self.states.since(mark) and status() != "Recording",
+                    lambda: "Recording" not in (self.states.since(mark) if self.states else [])
+                    and status() != "Recording",
                     RELEASE_HOLD_OBSERVATION,
                 )
         finally:
@@ -3257,7 +3490,10 @@ class Run:
         try:
             stays(
                 f"{describe} to start nothing",
-                lambda: "Recording" not in self.states_seen() and transcript_count() == count,
+                # The native shell has no state stream: its status file says.
+                lambda: "Recording" not in self.states_seen()
+                and (not NATIVE or status() != "Recording")
+                and transcript_count() == count,
                 seconds,
             )
         except CheckFailed as error:
@@ -3271,7 +3507,7 @@ class Run:
         for attempt in range(1, 4):
             # Read per attempt: a stretched tap may have dictated something.
             count = transcript_count()
-            self.state_mark = self.states.mark()
+            self.state_mark = self.mark_states()
             self.keys.send(chord.modifiers, False)
             pressed = time.monotonic()
             time.sleep(CHORD_ARMING_DELAY / 3)
@@ -3297,7 +3533,7 @@ class Run:
         self.short_chord_tap(hold)
         self.use_clip(clip)
         previous, played = last_transcript(), clips_finished()
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
         self.keys.hold(hold)
         try:
             wait_recording()
@@ -3317,7 +3553,7 @@ class Run:
         (Scribe Dev: a modifier-only hold to talk and a toggle with modifiers):
         hold to talk through the chord watcher, the toggle through the hotkey service
         on its trigger edge, discarded with the default discard hotkey."""
-        self.use_bindings("reset_hotkeys_to_defaults")
+        self.set_bindings("reset_hotkeys_to_defaults")
         self.chord_hold_dictation(self.chord("holdToTalk"), "dev_hold")
         toggle, discard = self.chord("toggleDictation"), self.chord("discardDictation")
         target = self.targets["A"]
@@ -3346,12 +3582,15 @@ class Run:
         "Load my production defaults"): a modifier-only hold to talk and a
         bare toggle key on Release, which starts the toggle-key watcher."""
         starts = self.watcher_starts()
-        self.use_bindings("load_production_hotkey_defaults")
+        self.set_bindings("load_production_hotkey_defaults")
         hold, toggle = self.chord("holdToTalk"), self.chord("toggleDictation")
         trigger = self.bindings["toggleDictation"]["trigger"]
         check(hold.modifier_only, f"The shipped hold to talk {hold} is not modifier-only")
         check(toggle.bare_key and trigger == "release", f"The shipped toggle is {toggle} on {trigger}, not a bare key on release")
-        check(self.hotkey_status.get("noteChordActive"), "The note chord is not active with the shipped defaults")
+        # The native shell reports no hotkey status; the note chord scenario
+        # proves the chord works by pressing it.
+        if not NATIVE:
+            check(self.hotkey_status.get("noteChordActive"), "The note chord is not active with the shipped defaults")
         self.wait_toggle_watcher(starts, toggle, "Release")
         check(hotkey_grabbed(toggle), f"Nothing holds {toggle} as a global hotkey, so it would type into apps")
         check(not hotkey_grabbed(Q_KEY), "Q is grabbed while the toggle key is up")
@@ -3411,7 +3650,7 @@ class Run:
         check(self.clipboard.read() == sentinel, "The note changed the clipboard")
         self.wait_q_free()
         count = transcript_count()
-        self.state_mark = self.states.mark()
+        self.state_mark = self.mark_states()
         self.keys.tap(VK_Q)
         wait_until("Q to type normally after the note chord", lambda: target.text == "q", 5)
         self.nothing_started("typing Q", count)
@@ -3427,11 +3666,14 @@ class Run:
         watcher's own "Toggle key pressed" line, so the toggle is proven to come
         from the watcher's press edge and not from some other path."""
         starts = self.watcher_starts()
-        self.use_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "press"})
+        self.set_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "press"})
         try:
             toggle = self.chord("toggleDictation")
             check(toggle.bare_key, f"The toggle is {toggle}, not a bare key")
-            check(not self.hotkey_status.get("noteChordActive"), "The note chord is still active on Press")
+            # On the native shell (no hotkey status) "Q never grabbed on
+            # Press" below is the proof.
+            if not NATIVE:
+                check(not self.hotkey_status.get("noteChordActive"), "The note chord is still active on Press")
             self.wait_toggle_watcher(starts, toggle, "Press")
             target = self.targets["A"]
             sentinel = "clipboard before the press trigger"
@@ -3472,7 +3714,7 @@ class Run:
             print(f"Press trigger: states {self.states_seen()}; {log_lines(TOGGLE_PRESSED_LOG)[-2:]}")
         finally:
             starts = self.watcher_starts()
-            self.use_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "release"})
+            self.set_bindings("set_hotkey_trigger", {"action": "toggleDictation", "trigger": "release"})
         self.wait_toggle_watcher(starts, self.chord("toggleDictation"), "Release")
 
     def rebind_while_watching(self) -> None:
@@ -3548,6 +3790,9 @@ class Run:
         """The Open Dashboard hotkey opens the dashboard hidden in the tray and
         focuses it; pressed again it hides it (dashboardHotkeyToggles)."""
         chord = self.chord("openDashboard")
+        if NATIVE:
+            self.open_dashboard_hotkey_native(chord)
+            return
         hwnd = self.dashboard
         if user32.IsWindowVisible(hwnd):
             self.close_to_tray()
@@ -3566,9 +3811,48 @@ class Run:
             stays("the dashboard to stay open", lambda: user32.IsWindowVisible(hwnd))
             self.close_to_tray()
 
+    def open_dashboard_hotkey_native(self, chord: Chord) -> None:
+        """The native window is destroyed on close (docs/PARITY.md, close to
+        tray): the hotkey builds a new one, in front and focused, and pressed
+        again closes it. The window is opened once more at the end, for the
+        scenarios after this one."""
+
+        def shown() -> int | None:
+            hwnd = self.app.main_window()
+            return hwnd if hwnd and user32.IsWindowVisible(hwnd) else None
+
+        hwnd = shown()
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            wait_until("the window to close", lambda: shown() is None, 10)
+        self.keys.press(chord)
+        hwnd = wait_until(
+            f"{chord} to open and focus the window",
+            lambda: (h := shown()) and user32.GetForegroundWindow() == h and h,
+            10,
+        )
+        self.shot("dashboard-hotkey-open")
+        toggles = json.loads(setting_value("app_settings")).get("dashboardHotkeyToggles", True)
+        self.keys.press(chord)
+        if toggles:
+            wait_until(f"{chord} to close the focused window again", lambda: shown() is None, 10)
+            self.keys.press(chord)
+        else:
+            stays("the window to stay open", lambda: shown() == hwnd)
+        self.dashboard = wait_until("the window open again", shown, 10)
+
     def restore_test_hotkeys(self) -> None:
         """Puts the test bindings back through the settings path, so the
         scenarios after this group drive the hotkey service as before."""
+        if NATIVE:
+            # The runner's own test bindings, through the settings and a
+            # restart; chord() then reads them from HOTKEYS again.
+            self.set_bindings("test_bindings")
+            for action, (chord, _) in HOTKEYS.items():
+                check(self.bindings[action]["shortcut"] == chord, f"{action} is {self.bindings[action]['shortcut']}, not {chord}")
+            self.bindings = {}
+            check(not hotkey_grabbed(Q_KEY), "Q is still grabbed")
+            return
         check(self.test_hotkeys is not None, "The test bindings were never read")
         self.keys.release_all()
         wait_idle()
@@ -3703,8 +3987,18 @@ class Run:
         check(path.is_file(), f"{path} does not exist (log folder holds {sorted(p.name for p in LOG_DIR.glob('*'))})")
         text = path.read_text(encoding="utf-8", errors="replace")
         check("\r\n" not in text, "the log has Windows line ends; the plugin wrote a bare \\n")
-        line = re.compile(r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[app_lib\] Scribe setup complete$", re.M)
-        check(line.search(text) is not None, f"no 'Scribe setup complete' line in the plugin's format in {path}")
+        if NATIVE:
+            # The same logger (scribe_desktop::logging), so the same file name
+            # and line format; the native shell's startup line is its own
+            # (native/src/main.rs).
+            line = re.compile(
+                r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[scribe_native\] Scribe Dev \S+ started \(native shell, ",
+                re.M,
+            )
+            check(line.search(text) is not None, f"no native startup line ('Scribe Dev <version> started (native shell, ...') in the log's format in {path}")
+        else:
+            line = re.compile(r"^\[\d{4}-\d{2}-\d{2}\]\[\d{2}:\d{2}:\d{2}\]\[INFO\]\[app_lib\] Scribe setup complete$", re.M)
+            check(line.search(text) is not None, f"no 'Scribe setup complete' line in the plugin's format in {path}")
         print(f"{path.name}: {len(text.splitlines())} lines, startup line in place")
 
     def hotkey_evidence(self, held: list[int]) -> str:
@@ -3725,14 +4019,35 @@ class Run:
 
     def scenario(self, name: str, body, evidence: bool = False) -> bool:
         started = time.monotonic()
+        method = getattr(body, "__name__", "")
+        if NATIVE and method in NATIVE_SKIPS:
+            # Not run, and not counted as passed: the table says SKIP and why.
+            self.results.append((name, None, f"skipped on the native shell: {NATIVE_SKIPS[method]}", 0.0))
+            print(f"SKIP {name}: {NATIVE_SKIPS[method]}", flush=True)
+            return False
+        known = NATIVE_KNOWN.get(method) if NATIVE else None
         try:
             body()
+            if known:
+                detail = f"listed as a known native fault ({known[0]}) but it passed: take it off NATIVE_KNOWN"
+                self.results.append((name, False, detail, time.monotonic() - started))
+                print(f"FAIL {name}: {detail}", flush=True)
+                return False
             self.results.append((name, True, "", time.monotonic() - started))
             print(f"PASS {name} ({time.monotonic() - started:.1f} s)", flush=True)
             return True
         except Exception as error:
             held = self.keys.release_all()
             detail = f"{type(error).__name__}: {error}"
+            if known_fault(known, error):
+                self.results.append((name, None, f"known native fault ({known[0]}): {detail}", time.monotonic() - started))
+                print(f"KNOWN {name}: {known[0]}: {detail}", flush=True)
+                return False
+            if known:
+                detail = (
+                    f"a known native fault was expected (every one of {known[1]!r}, none of {known[2]!r}) "
+                    f"but it failed another way: {detail}"
+                )
             self.results.append((name, False, detail, time.monotonic() - started))
             print(f"FAIL {name}: {detail}", flush=True)
             traceback.print_exc()
@@ -3744,7 +4059,10 @@ class Run:
             self.keys.release_all()
 
     def default_hotkey_group(self) -> None:
-        if not self.scenario("Default hotkeys: the app's hotkey commands and state stream", self.hotkeys_connect, True):
+        # On the native shell the connection is skipped (no hotkey commands);
+        # the bindings go in through the settings and a restart
+        # (set_bindings), and only the live rebind is a SKIP, with its reason.
+        if not self.scenario("Default hotkeys: the app's hotkey commands and state stream", self.hotkeys_connect, True) and not NATIVE:
             return
         for name, body in [
             ("Default hotkeys (this build's own): modifier-only hold to talk, toggle and discard", self.dev_default_hotkeys),
@@ -3847,8 +4165,9 @@ class Run:
 
         lines = ["## Windows end-to-end", "", "| Scenario | Result | Time | Details |", "|---|---|---|---|"]
         for name, ok, detail, seconds in self.results:
-            lines.append(f"| {name} | {'PASS' if ok else 'FAIL'} | {seconds:.1f} s | {detail.replace('|', '/')} |")
-        failed = sum(1 for result in self.results if not result[1])
+            said = "PASS" if ok else "FAIL" if ok is False else "KNOWN" if detail.startswith("known") else "SKIP"
+            lines.append(f"| {name} | {said} | {seconds:.1f} s | {detail.replace('|', '/')} |")
+        failed = sum(1 for result in self.results if result[1] is False)
         lines += ["", f"{failed} of {len(self.results)} failed."]
         report = "\n".join(lines)
         print(report)
@@ -3880,7 +4199,14 @@ def main() -> int:
         action="store_true",
         help="run outside GitHub Actions, accepting that this machine's Scribe Dev settings, history and hotkeys are overwritten",
     )
+    parser.add_argument(
+        "--native-data-dir",
+        help="run against the native Windows shell (native/, built with --features e2e-audio) in this data folder "
+        "of its own; the scenarios that need the web view or the Tauri app are listed as skipped",
+    )
     args = parser.parse_args()
+    if args.native_data_dir:
+        use_native_folder(Path(args.native_data_dir))
     if not os.environ.get("GITHUB_ACTIONS") and not args.overwrite_scribe_dev_profile:
         print(
             "Refusing to run: this test uses the real Scribe Dev profile on this machine "

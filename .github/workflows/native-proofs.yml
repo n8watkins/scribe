@@ -37,6 +37,10 @@ name: Native proofs (Windows)
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1). It builds
 #           its own exe: the test audio input is compiled in.
+#   stage6  Stage 6: every page by keyboard, what a screen reader reads, and
+#           High Contrast (native/scripts/stage6.ps1).
+#   e2e-native  Stage 6: the Windows end-to-end test (app/e2e/windows/run.py
+#           --native-data-dir) on the dictation job's exe.
 #   look    every kit control in every state, from today's app in WebView2
 #           and from the kit drawn by Slint's software renderer in Segoe UI
 #           Variable, at 100 and 150 percent, with the pixel and position
@@ -117,7 +121,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          # The rules' tests read the end-to-end runner's native tables and
+          # the hotkey defaults it copies (scribe-core's settings.rs).
+          sparse-checkout: |
+            .github/scripts
+            app/e2e/windows
+            crates/scribe-core/src
 
       - name: Test the rules
         run: node --test .github/scripts/native-ci.test.mjs
@@ -770,6 +779,111 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+      # The exe with the test audio input and the speech engine beside it,
+      # for the end-to-end job (e2e-native), which runs after this one.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-e2e-audio
+          path: |
+            native/target/release/scribe-native.exe
+            native/target/release/bin/
+            native/target/release/models/
+          retention-days: 3
+          if-no-files-found: error
+
+  # Stage 6 (docs/NATIVE-PHASE3.md): every page by keyboard (the whole Tab
+  # round and back, the focus drawn, Escape and dialogs), what a screen
+  # reader reads (names, live regions and their announcements, headings),
+  # High Contrast Black, and the About lane's lost keys
+  # (native/scripts/stage6.ps1). A pull request that changes one page's
+  # files runs it for those pages (-Pages); a shared change and main run
+  # every page.
+  stage6:
+    name: Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)
+    needs: [changes, build]
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.pages != '[]' }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-release
+          path: native/target/release
+
+      - name: Every page by keyboard, screen reader and High Contrast
+        shell: powershell
+        env:
+          SHARED: ${{ needs.changes.outputs.shared }}
+          PAGES_JSON: ${{ needs.changes.outputs.pages }}
+        run: |
+          # Every page on a shared change; else the pages the change touched.
+          $pages = if ($env:SHARED -eq "true") { "" } else { @(ConvertFrom-Json $env:PAGES_JSON) -join "," }
+          Write-Host "Stage 6 pages: $(if ($pages) { $pages } else { 'every page' })"
+          # -Pages only with pages: powershell.exe -File drops an empty "" and
+          # then refuses -Pages for a missing argument.
+          $only = if ($pages) { @("-Pages", $pages) } else { @() }
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6 @only
+          exit $LASTEXITCODE
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-stage6
+          path: proofs-stage6/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Stage 6: the Windows end-to-end test (app/e2e/windows/run.py) run against
+  # the native exe with the test audio input, in a data folder of its own:
+  # hotkeys, dictation into stand-in apps, the clipboard, the microphone's
+  # failures, the pill over a full-screen game. The scenarios that need the
+  # web view or the Tauri app are listed as skipped, with why.
+  e2e-native:
+    name: Native proofs, end to end (Windows)
+    needs: [changes, dictation]
+    if: ${{ needs.changes.outputs.shared == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-e2e-audio
+          path: native/target/release
+
+      # The dictation job keeps the default speech model in this cache.
+      - name: Restore the default speech model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\speech-model
+          key: whisper-small.en-q5_1-bfdff4894dcb
+          fail-on-cache-miss: true
+
+      - name: The end-to-end scenarios on the native exe
+        shell: pwsh
+        env:
+          SCRIBE_MODEL_DIR: ${{ runner.temp }}\speech-model
+        run: |
+          python --version
+          python app/e2e/windows/run.py --exe native/target/release/scribe-native.exe --fixtures app/src-tauri/tests/fixtures --out e2e-native-out --native-data-dir "$env:RUNNER_TEMP\scribe-native-e2e"
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs-e2e
+          path: |
+            e2e-native-out/
+            ${{ runner.temp }}/scribe-native-e2e/logs/
+          retention-days: 30
+          if-no-files-found: ignore
+
   # Today's app's pictures, the baseline every look compares with
   # (native/scripts/today-baseline.ps1): they depend only on today's app, the
   # capture scripts, the fixtures the build job wrote and the runner image, so
@@ -1159,7 +1273,7 @@ jobs:
   # is the single native check to look at.
   result:
     name: Native checks
-    needs: [changes, shell, build, gallery, window, frame, memory, page, dictation, baseline, look, compare]
+    needs: [changes, shell, build, gallery, window, frame, memory, page, dictation, stage6, e2e-native, baseline, look, compare]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
