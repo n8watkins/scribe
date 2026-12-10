@@ -702,14 +702,16 @@ try {
     $status = Status
     $saved = Wait-Until "the position saved" { if ((Shell-Log).Contains("Saved the pill's position $($r1.x),$($r1.y)")) { $true } } 10
     $fgNow = [W]::GetForegroundWindow()
-    $moved = ($r1.x -eq $r0.x - 120) -and ($r1.y -eq $r0.y - 60)
+    # The bottom edge: live text arriving during a drag grows the pill
+    # upward (once its top moved 96 for a drag of 60, its bottom exactly 60).
+    $moved = ($r1.x -eq $r0.x - 120) -and ($r1.y + $r1.h -eq $r0.y + $r0.h - 60)
     # How many moves the pill handled for the 12 sent: winit drops a move
     # whose spot inside the pill is the one it saw last (and Windows adds
     # one when the pill moves under the cursor), and the pill ends where the
     # button went up whatever the count.
     $dragLines = [regex]::Matches((Shell-Log), "The pill was dragged to [-\d]+,[-\d]+ \((\d+) moves seen")
     $moves = if ($dragLines.Count) { $dragLines[$dragLines.Count - 1].Groups[1].Value } else { "?" }
-    Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved; the pill handled $moves moves for the 12 sent); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
+    Check "P" "drag" "A drag moves the pill without stopping the dictation, and the spot is saved" (Verdict ($moved -and $status -eq "Recording" -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) ($($r0.w)x$($r0.h)) to $($r1.x),$($r1.y) ($($r1.w)x$($r1.h)) (moved by 120,60, bottom edge: $moved; the pill handled $moves moves for the 12 sent); status $status; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
     $script:draggedTo = $r1
   }
   # TEMPORARY (flake count, removed before merge): 30 more drags, alternating
