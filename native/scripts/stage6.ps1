@@ -534,13 +534,14 @@ function S6-Escape-Dialog($h, [string]$s6Page, [string]$s6Opener, [string]$s6Id,
   if ($s6Back) { S6-Mouse-Dialog $h $s6Page $s6Opener $s6O "$s6Id-mouse" $s6Proof }
   Press Escape
 }
-# The same dialog opened by a click: the focus comes back to the opener with
-# no ring (today's window shows none after a mouse close). Pictures of the
-# opener's box: with the focus given back after the keyboard close (the
-# ring), unfocused (Tab away), and with the focus given back after the
+# The same dialog opened and closed by clicks (closed with a click on its
+# scrim, in the window's bottom left corner): the focus comes back to the
+# opener with no ring, as the ring follows how the dialog closed. Pictures
+# of the opener's box: with the focus given back after the keyboard close
+# (the ring), unfocused (Tab away), and with the focus given back after the
 # click; the first differs from the unfocused one, the last does not.
 function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$s6Id, [string]$s6Proof) {
-  $s6Title = "$s6Page`: a dialog opened by a click gives the focus back to '$s6Opener' with no ring"
+  $s6Title = "$s6Page`: a dialog opened and closed by clicks gives the focus back to '$s6Opener' with no ring"
   $s6Client = Client $h
   Mouse-Away
   $s6R = Rect-Of $s6O.el; $s6Box = @($s6R.x, $s6R.y, $s6R.w, $s6R.h)
@@ -553,8 +554,9 @@ function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$
   Log "mark: a click on $(S6-Short $s6O)"
   Click-At $s6C[0] $s6C[1]
   $s6Took = Wait-Shown $h { param($w) $s6N = S6-Focus; [bool]($s6N.rid -and $s6N.rid -ne $s6O.rid -and -not (S6-InPage $s6N.el $s6Page)) } "a dialog to take the focus" 6
+  Log "mark: a click on the scrim"
+  Click-At ($s6Client.x + 6) ($s6Client.y + $s6Client.h - 6)
   Mouse-Away
-  Press Escape
   $s6Back = Wait-Shown $h { param($w) [bool]((S6-Focus).rid -eq $s6O.rid) } "the focus back on '$s6Opener'" 4
   Start-Sleep -Milliseconds 300
   $s6After = S6-Grab $s6Box $s6Client
@@ -567,7 +569,7 @@ function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$
   S6-Check $s6Id $s6Title ([ordered]@{
     "the opener stayed in place while it was pictured" = $s6Still
     "a click opened a dialog that took the focus" = $s6Took
-    "Escape gave the focus back to '$s6Opener'" = @($s6Back, "it is on $(S6-Short (S6-Focus))")
+    "a click on the scrim gave the focus back to '$s6Opener'" = @($s6Back, "it is on $(S6-Short (S6-Focus))")
     "after the keyboard close its ring was drawn ($STAGE6_RING_PIXELS pixels or more changed from unfocused)" = @(($s6KeyDiff -ge $STAGE6_RING_PIXELS), "$s6KeyDiff px")
     "after the click no ring is drawn (fewer than $STAGE6_RING_PIXELS pixels changed from unfocused)" = @(($s6MouseDiff -lt $STAGE6_RING_PIXELS), "$s6MouseDiff px")
   }) "" $s6Proof
