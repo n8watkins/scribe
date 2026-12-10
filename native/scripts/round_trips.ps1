@@ -17,8 +17,9 @@
 # the title bar's Close ask; to the tray in a proof run) and samples again.
 #
 #   M  plain: the trips with no UI Automation at all; judged: from trip 10 to
-#      the last trip the private working set grows by at most
-#      $RT_GROWTH_MB, and closed it is at most $RT_CLOSED_MB.
+#      the last trip the private working set, the commit and the Rust heap
+#      grow by at most their limits below, and closed it is at most
+#      $RT_CLOSED_MB.
 #   M  reader: $ReaderTrips of the same trips on a shell of its own with one
 #      UI Automation walk of the window each trip (a different page each
 #      time), the way a screen reader keeps the window's accessibility tree
@@ -39,7 +40,9 @@ param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "round-trips-out",
   [int]$Trips = 40,
-  [int]$ReaderTrips = 100,
+  # #285 measured 100; 40 keeps the shared job short, and its growth from
+  # trip 10 to 40 is in the report.
+  [int]$ReaderTrips = 40,
   [int]$Every = 5,
   [switch]$ReportOnly,
   [int]$LimitSeconds = 3000
@@ -71,14 +74,24 @@ $report = [ordered]@{
 $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", "Transcribe a file",
   "Microphone", "Models & language", "Developer", "Appearance", "Your data", "Home")
 
-# The judged limits, in MB of private working set. The growth from trip 10
-# to the last trip is set from the measured plateau with small headroom: on
-# the first run (#285, run 48468912159) it was -0.56 MB, with the samples
-# from trip 10 on between 10.32 and 11.48 MB (Windows trims the working set
-# between samples, so one sample can sit 1.2 MB from the next while the
-# Rust heap moves by 0.03 MB). Closed is the window-closed limit every page
-# proof shares.
+# The judged limits, in MB, for the growth from trip 10 to the last trip,
+# set from the measured plateau with small headroom (#285 has the series;
+# run 48473770786 on the segment heap, 48468912159 on the classic heap):
+#
+#   private working set  measured -0.81 and -0.56; Windows trims it between
+#                        samples, so one sample sits up to 1.2 MB from the
+#                        next on a flat series: 1.0.
+#   commit               measured +0.05 and +0.33, samples within 0.31 of
+#                        each other: 0.6. The working set alone misses a slow
+#                        leak (the reader pass grew 1.59 MB of commit from
+#                        trip 10 to 40 while its working set moved 0.14).
+#   Rust heap            measured +0.04 and +0.03, exact (src/heap.rs):
+#                        0.15; the reader pass grew 0.21.
+#
+# Closed is the window-closed limit every page proof shares.
 $RT_GROWTH_MB = 1.0
+$RT_COMMIT_GROWTH_MB = 0.6
+$RT_HEAP_GROWTH_MB = 0.15
 $RT_CLOSED_MB = 8
 
 # The font files mapped into a process, one view per mapping: fontique
@@ -218,14 +231,16 @@ function Run-Proofs {
     Check-All "round-trips" $title ([ordered]@{
       "every page request was taken" = @([bool]($got.pages.taken -ge $rtWant), "$($got.pages.taken) taken of $rtWant")
       "no page was refused" = @([bool]($got.pages.refused -eq 0), "$($got.pages.refused) refused")
-      "from trip 10 to trip $Trips the private working set grew at most $RT_GROWTH_MB MB" = @([bool]($null -ne $growth -and $growth -le $RT_GROWTH_MB), "$growth MB (commit $commitGrowth MB, Rust heap $heapGrowth MB)")
+      "from trip 10 to trip $Trips the private working set grew at most $RT_GROWTH_MB MB" = @([bool]($null -ne $growth -and $growth -le $RT_GROWTH_MB), "$growth MB")
+      "from trip 10 to trip $Trips the commit grew at most $RT_COMMIT_GROWTH_MB MB" = @([bool]($null -ne $commitGrowth -and $commitGrowth -le $RT_COMMIT_GROWTH_MB), "$commitGrowth MB")
+      "from trip 10 to trip $Trips the Rust heap grew at most $RT_HEAP_GROWTH_MB MB" = @([bool]($null -ne $heapGrowth -and $heapGrowth -le $RT_HEAP_GROWTH_MB), "$heapGrowth MB")
       "closed after the trips: at most $RT_CLOSED_MB MB" = @([bool]($null -ne $closed.privateWorkingSetMb -and $closed.privateWorkingSetMb -le $RT_CLOSED_MB), "$($closed.privateWorkingSetMb) MB")
       "the window gone after closing" = [bool](-not $closed.windowExists)
     }) (Series-Said $series) "M"
   }
 
-  # Longer than the plain pass: its first runs grew slowly to trip 40, and
-  # only a longer series tells a slow climb from a plateau.
+  # Report only: with a client walking the tree it climbs steadily (#285:
+  # about 47 KB of commit and 5 KB of Rust heap a trip, to trip 100).
   $title = "Memory over $ReaderTrips round trips with a UI Automation walk each trip (report only)"
   Try-Check "M" "round-trips-reader" $title {
     $got = Run-Trips "reader" $report.reader $ReaderTrips -rtReader

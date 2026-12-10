@@ -225,8 +225,8 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
   It draws all seven themes on main and when a theme, kit or frame file changed, and Midnight and Daylight on other pull requests (`frame.ps1 -Themes`).
 
 - **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
-  It fails when the private working set grows more than the measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
-  A second shell makes 100 of the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
+  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
   Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
   The artifact is `native-proofs-round-trips`.
 
