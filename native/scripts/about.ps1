@@ -86,6 +86,16 @@ function Btn($h, [string]$name) { Find-El $h $name "Button" }
 # Lets go of the UI Automation elements this script still holds, so a
 # memory sample does not count, in the app, the providers kept alive for
 # them.
+# A memory sample with the bytes the shell's own Rust allocations hold
+# (the `heap` request, `native/src/heap.rs`): what Windows still counts
+# beyond them is the allocator's, not the page's.
+function Heap-Sample([string]$point) {
+  $m = Sample $point
+  Request "heap"
+  $bytes = Answer
+  $m.heapMb = if ($bytes -match '^\d+$') { [math]::Round([double]$bytes / 1MB, 2) } else { $null }
+  $m
+}
 function Let-Go-Of-Elements {
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
   Start-Sleep -Milliseconds 500
@@ -256,7 +266,8 @@ function Run-Proofs {
   # language); then a Tab is tried once more, reported and not judged, to
   # say whether keys still reach the app after that Enter (they did in run
   # 48403732761, so the Enter alone is not the trigger); the mouse and UI
-  # Automation's Invoke, which need no keys, come last.
+  # Automation's Invoke, which need no keys, come last. Since #259 the
+  # Models and language page is built, no longer a placeholder.
   Try-Check "A" "setup" "Setup's three buttons open their pages by keyboard (Tab and Enter), by mouse and by UI Automation" {
     $said = @(); $ok = $true
     $buttons = @("Open Models and language", "Open Microphone", "Open Hotkeys")
@@ -287,10 +298,10 @@ function Run-Proofs {
     $resent = $script:resent - $resentBefore
 
     # Report only: does a Tab still reach the app after Enter opened the
-    # empty Models and language page?
+    # Models and language page?
     Fresh-About $h "Setup"
     $probe = Press-Seen "Tab" { (Focused).name -eq "Open Models and language" } "the focus on 'Open Models and language'"
-    Note "keys after Enter opened the empty Models and language page (not judged): $($probe.said)"
+    Note "keys after Enter opened the Models and language page (not judged): $($probe.said)"
 
     foreach ($button in $buttons) {
       $target = $targets[$button]
@@ -399,23 +410,23 @@ function Run-Proofs {
     $m0 = Sample "window never opened (12 s after a sign-in start)"
     Second-Launch
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
-    $m1 = Sample "window open on Home"
+    $m1 = Heap-Sample "window open on Home"
     Open-Page $hm "About"; Mouse-Away; Start-Sleep -Seconds 2
-    $m2 = Sample "About open, App details"
+    $m2 = Heap-Sample "About open, App details"
     # Every search walks the whole window (`All-Els`): with the list open
     # it would walk every word, and the app keeps a provider for each
     # element walked. So App details' tab is found before the list opens.
     $detailsAt = Center (Tab-Of $hm "App details")
     Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
-    $m3 = Sample "About open, Release notes (the bundled changelog)"
+    $m3 = Heap-Sample "About open, Release notes (the bundled changelog)"
     # Back on App details: what the list's rows and their elements gave
     # back while the page is still open.
     Click-At $detailsAt[0] $detailsAt[1]; Mouse-Away; Start-Sleep -Seconds 2
     Let-Go-Of-Elements
-    $m3b = Sample "About open, back on App details"
+    $m3b = Heap-Sample "About open, back on App details"
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
     Let-Go-Of-Elements
-    $m4 = Sample "after leaving About (Home open)"
+    $m4 = Heap-Sample "after leaving About (Home open)"
     # Release notes a second time, left straight for Home: a cache that is
     # full stays the same size, what is lost on each visit would add
     # again. Home's entry is found before the list opens and clicked where
@@ -426,10 +437,10 @@ function Run-Proofs {
     Click-At $homeAt[0] $homeAt[1]; [void](Wait-Until "the Home page" { (Page-Title $hm) -eq "Home" } 10)
     Mouse-Away; Start-Sleep -Seconds 3
     Let-Go-Of-Elements
-    $m4b = Sample "after Release notes a second time (Home open)"
+    $m4b = Heap-Sample "after Release notes a second time (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     Let-Go-Of-Elements
-    $m5 = Sample "window closed, 5 s after"
+    $m5 = Heap-Sample "window closed, 5 s after"
     foreach ($m in @($m0, $m1, $m2, $m3, $m3b, $m4, $m4b, $m5)) { [void]$report.memory.Add($m) }
     # Release notes measured 26.8 MB with only the releases in view built
     # (runs 48208640016, 48218186076) and about 292 MB with every release
@@ -458,7 +469,7 @@ function Run-Proofs {
     $tabBack = if ($m3.privateWorkingSetMb -ne $null -and $m3b.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m3b.privateWorkingSetMb, 2) } else { $null }
     $pageBack = if ($m3b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m3b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
     $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2 -and $kept -ne $null -and $kept -le 4 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB)" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 4; not the page's data: leaving the page gives back nothing more, and closing the window returns to what other pages leave); a second visit added $again MB (reported; judged by the shell's round-trip check, as every page grows a little each visit); closed $($m5.privateWorkingSetMb) MB (at most 8)")
+    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB$(if ($null -ne $_.heapMb) { ", Rust heap $($_.heapMb) MB" }))" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 4; not the page's data: leaving the page gives back nothing more, and closing the window returns to what other pages leave); a second visit added $again MB (reported; judged by the shell's round-trip check, as every page grows a little each visit); closed $($m5.privateWorkingSetMb) MB (at most 8)")
     Stop-Shell
   }
 

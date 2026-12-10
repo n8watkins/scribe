@@ -26,6 +26,8 @@ import { HotkeysPage, HotkeysData, HotkeyRow } from "hotkeys.slint";
 export { HotkeysData, HotkeyRow }
 import { YourDataPage, RestoreDialog, YourDataData } from "your_data.slint";
 export { YourDataData }
+import { ModelsPage, ModelsData, ModelsRow, ModelsSupport, ModelsMore, ModelsPill } from "models.slint";
+export { ModelsData, ModelsRow, ModelsSupport, ModelsMore, ModelsPill }
 import { TranscribePage, TranscribeData } from "transcribe.slint";
 export { TranscribeData }
 import { DictationPage, DictationPageData } from "dictation_page.slint";
@@ -40,7 +42,7 @@ import { LocalAiPage, LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, Local
 export { LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, about, hotkeys, your-data, words, transcribe, dictation, developer, microphone, home, local-ai }
+export enum PageKind { none, history, general, appearance, about, hotkeys, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -89,6 +91,12 @@ export component PageHost {
         compact: root.compact;
     }
     if root.kind == PageKind.your-data: YourDataPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+    }
+    if root.kind == PageKind.models: ModelsPage {
         width: 100%;
         height: 100%;
         compact: root.compact;

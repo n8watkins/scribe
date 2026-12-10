@@ -103,16 +103,16 @@ $wordsFixtures = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
 
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
-Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--local-ai")
+Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--models", "--local-ai")
 Capture-Web $exe "100" "1"
 
 # 150%, at Compact's 960 x 660 so that 1.5 times it fits the runner's display.
 $exe = Build-App "1.5"
 Capture-Web $exe "150" "1.5"
-Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--local-ai")
+Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--models", "--local-ai")
 
 # 125%, the History, General, Transcribe a file, Dictation, Hotkeys, Words,
-# Developer, Microphone, Home and Local AI pages and About's tabs only, at
-# Standard's 1120 x 760.
+# Developer, Microphone, Home, Models and language and Local AI pages and
+# About's tabs only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
-Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--about", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--local-ai")
+Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--about", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--models", "--local-ai")

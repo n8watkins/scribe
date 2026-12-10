@@ -55,7 +55,7 @@
     segmentMaxMs: 25000,
     // The Microphone page's scenes: a saved device, which may be gone.
     selectedMicId: S.selectedMicId ?? null,
-    selectedModelId: "small.en-q5_1",
+    selectedModelId: S.selectedModelId || "small.en-q5_1",
     language: "en",
     translateToEnglish: false,
     gpuAcceleration: "auto",
@@ -291,6 +291,8 @@
       S.llmReachable
         ? { reachable: true, endpoint: settings.notesAnalysisEndpoint, models: ["gemma-3-4b-it", "qwen2.5-7b-instruct"], error: null }
         : { reachable: false, endpoint: settings.notesAnalysisEndpoint, models: [], error: "Connection refused (os error 10061)" },
+    // The speech engine's status (`EngineStatus`), when the scenario gives one.
+    ...(S.engineStatus ? { get_engine_status: () => S.engineStatus } : {}),
     probe_gpu_devices: () => ({ available: true, devices: [{ index: 0, name: "AMD Radeon RX 7800 XT", integrated: false }, { index: 1, name: "AMD Radeon(TM) Graphics", integrated: true }], probed: true, recommendedIndex: 0 }),
     github_status: () => ({
       configured: S.github !== "unconfigured",

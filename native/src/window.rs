@@ -83,6 +83,11 @@ use crate::pages::{
     microphone::{
         MicrophoneController, WeakMicrophone, engine::MicrophoneEngine, fixtures::FixtureMicrophone,
     },
+    models::{
+        ModelsController, WeakModels,
+        engine::{CoreModels, ModelsEngine},
+        fixtures::FixtureModels,
+    },
     transcribe::{
         TranscribeController,
         engine::{CoreTranscribe, TranscribeEngine},
@@ -211,6 +216,9 @@ pub const DICTATION_PAGE_CALLS_FILE: &str = "dictation-page-calls.txt";
 /// Where a proof run's Appearance engine ([`FixtureAppearance`]) writes each
 /// command it hears.
 pub const APPEARANCE_CALLS_FILE: &str = "appearance-calls.txt";
+/// Where a proof run's Models and language engine ([`FixtureModels`])
+/// writes each command it hears.
+pub const MODELS_CALLS_FILE: &str = "models-calls.txt";
 /// Where a proof run's Home engine ([`FixtureHome`]) writes each command it
 /// hears (never a transcript's text).
 pub const HOME_CALLS_FILE: &str = "home-calls.txt";
@@ -558,6 +566,11 @@ struct Inner {
     appearance_events: Arc<Mutex<Option<WeakAppearance>>>,
     appearance_source: RefCell<Option<Arc<dyn AppearanceEngine>>>,
     appearance_fixture: RefCell<Option<Arc<FixtureAppearance>>>,
+    /// The same four for the Models and language page (`pages::models`).
+    models: RefCell<Option<ModelsController>>,
+    models_events: Arc<Mutex<Option<WeakModels>>>,
+    models_source: RefCell<Option<Arc<dyn ModelsEngine>>>,
+    models_fixture: RefCell<Option<Arc<FixtureModels>>>,
     /// The same for the Home page (`pages::home`), and the time zone it
     /// shows dates in.
     home: RefCell<Option<HomeController>>,
@@ -680,6 +693,10 @@ impl MainWindow {
             appearance_events: Arc::default(),
             appearance_source: RefCell::new(None),
             appearance_fixture: RefCell::new(None),
+            models: RefCell::new(None),
+            models_events: Arc::default(),
+            models_source: RefCell::new(None),
+            models_fixture: RefCell::new(None),
             home: RefCell::new(None),
             home_events: Arc::default(),
             home_source: RefCell::new(None),
@@ -758,6 +775,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAppearance::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Models and language (a download's progress among them).
+        let models = inner.models_events.clone();
+        state.on_event(move |event| {
+            let open = models
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakModels::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1069,6 +1098,17 @@ impl MainWindow {
         self.inner.appearance.borrow().clone()
     }
 
+    /// The Models and language page runs on `engine` from its next opening
+    /// on (a test's), instead of the real engine.
+    pub fn use_models(&self, engine: Arc<dyn ModelsEngine>) {
+        *self.inner.models_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Models and language page's controller while the page is open.
+    pub fn models(&self) -> Option<ModelsController> {
+        self.inner.models.borrow().clone()
+    }
+
     /// The Transcribe a file page runs on `engine` from its first opening
     /// on (a test's), instead of the real engine.
     pub fn use_transcribe(&self, engine: Arc<dyn TranscribeEngine>) {
@@ -1270,6 +1310,7 @@ impl Inner {
         self.sync_words(ui);
         self.sync_dictation_page(ui);
         self.sync_appearance(ui);
+        self.sync_models(ui);
         self.sync_home(ui);
         self.sync_transcribe(ui);
         self.sync_hotkeys(ui);
@@ -1370,6 +1411,39 @@ impl Inner {
         } else if !wanted && open {
             self.drop_appearance();
         }
+    }
+
+    /// The same for Models and language. A download it started goes on
+    /// when it closes (`pages::models`).
+    fn sync_models(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::ModelsLanguage;
+        let open = self.models.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.models_engine() else {
+                log::warn!("The Models and language page has no engine yet");
+                return;
+            };
+            let dictating = pages::models::is_dictating(&self.state.view().status);
+            let controller = ModelsController::new(engine, dictating);
+            pages::models::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .models_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.models.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            pages::models::show::unbind(ui);
+            self.drop_models();
+        }
+    }
+
+    fn drop_models(&self) {
+        self.models.borrow_mut().take();
+        *self
+            .models_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// The same for Home. Its cards open pages through the window's
@@ -1513,6 +1587,38 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// What Models and language runs on: a test's engine, a proof run's
+    /// fixture (made once, kept while the page is closed; it announces
+    /// what the real engine does through the shell's state), or the real
+    /// engine once it runs.
+    fn models_engine(&self) -> Option<Arc<dyn ModelsEngine>> {
+        if let Some(engine) = self.models_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.models_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreModels(self.core()?)))
+    }
+
+    /// A proof run's Models and language fixture, made once (by the page's
+    /// first opening or the first `models-*` request) and kept.
+    fn models_fixture(&self) -> Option<Arc<FixtureModels>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.models_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let state = self.state.clone();
+                    Arc::new(
+                        FixtureModels::new(Some(requests.with_file_name(MODELS_CALLS_FILE)))
+                            .with_emit(move |event| state.apply(event)),
+                    )
+                })
+                .clone(),
+        )
+    }
+
     /// What the Home page runs on: a test's engine, a proof run's fixture
     /// (made once, kept while the page is closed), or the real engine once
     /// it runs.
@@ -1642,6 +1748,7 @@ impl Inner {
         self.drop_words();
         self.drop_dictation_page();
         self.drop_appearance();
+        self.drop_models();
         self.drop_home();
         self.drop_hotkeys();
         self.drop_your_data();
@@ -3079,6 +3186,49 @@ impl Inner {
                         }),
                     );
                 }
+                // The memory proofs: the bytes the shell's own allocations
+                // hold now (`heap`), beside the working set Windows reports.
+                ("heap", []) => {
+                    let _ = std::fs::write(
+                        path.with_file_name(ANSWER_FILE),
+                        crate::heap::live_bytes().to_string(),
+                    );
+                }
+                // The Models and language page's fixture
+                // (`pages::models::fixtures`): a scene and the model in use
+                // (`none` for none), read when the page next opens; the next
+                // call of a command refused with a message; a call held or
+                // let go (`models-hold download tiny.en`); `models-idle`
+                // answers "idle" once the open page's own thread has run
+                // every job asked of it before.
+                ("models-scene", [scene, selected]) => match self.models_fixture() {
+                    Some(fixture) => {
+                        fixture.set_scene(scene, Some(*selected).filter(|s| *s != "none"))
+                    }
+                    None => log::warn!("Proof run: no Models and language fixture"),
+                },
+                ("models-fail", [command, message @ ..]) if !message.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.fail_next(command, &message.join(" "));
+                    }
+                }
+                ("models-hold", name) if !name.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.hold(&name.join(" "));
+                    }
+                }
+                ("models-release", name) if !name.is_empty() => {
+                    if let Some(fixture) = self.models_fixture() {
+                        fixture.release(&name.join(" "));
+                    }
+                }
+                ("models-idle", []) => match self.models.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
+                    None => log::warn!("Proof run: the Models and language page is not open"),
+                },
                 // The Microphone page's fixtures.
                 (verb, words) if verb.starts_with("microphone") => {
                     if self.microphone_fixture.borrow().is_none() {
