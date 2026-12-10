@@ -913,7 +913,7 @@ The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGE
 | High Contrast Black | `H mouse-`, `reach-`, `tab-`, `ring-`, `drawn-`, `dialog-<page>-hc` | the same rounds with High Contrast Black on, and the window drawn |
 | Keys after a page that leaves Slint's focus at none (pull request #236) | `K lost-keys` | #236's sequence: keyboard Enter into Models & language, then Slint's focus put at none on purpose (the `focus-none` proof request, read back as `focus: none` from `focus-report`), clicks into GitHub backup and About, twelve Tabs, Enter into About again, the focus at none again and one more Tab; each click and Enter judged by the page it opened, each Tab by the focus moving (only Tab keys are counted as lost or resent) |
 | Every page with controls is checked | `K every-page-listed` | the sidebar's entries with developer settings on: each is a page the script knows, each page of `$STAGE6_PAGES` has one, and each page not on the list, opened by a click, has nothing to focus (a placeholder); a page that landed without its line fails |
-| The pill over a full-screen app | the end-to-end "Over a full-screen game" scenarios | the pill's window styles (never activated, not click-through), the game keeping the foreground and getting no click, a click on the pill stopping the dictation and a drag moving it; the drag starts with the window, not the pill, as Scribe's active window |
+| The pill over a full-screen app | the end-to-end "Over a full-screen game" scenarios | the pill's window styles (never activated, not click-through), the game keeping the foreground and getting no click, a click on the pill stopping the dictation and a drag moving it, neither making the pill Scribe's active window or keyboard focus at any moment; the drag runs straight after the click |
 | End to end | the end-to-end scenarios | as for the Tauri app; each scenario a native run leaves out is listed as SKIP with its own reason (`NATIVE_SKIPS` in `run.py`), and the gaps that leaves are under "Not checked" |
 
 Every check must run: a check over the time limit or stopped is "not run", and the script fails on any.
@@ -922,7 +922,8 @@ Every Tab and Shift+Tab of a round, and every Tab of the lost-keys check, is sen
 A counted key that moved nothing is counted as lost, with what Windows said at that moment (the foreground, the thread's active and focus windows, capture, menu loop, modifiers, and whether a low-level keyboard hook saw the key enter the system's input stream), sent once more and counted as resent.
 The counts are in each check's evidence and in `report.json` (`keys`), and any lost key fails its check.
 
-A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`, with the words its failure must contain and the words it must not: the pill's two require "Scribe took the foreground during a click (or drag) on the pill" and "'Scribe Pill'", and refuse "deactivated", "minimized" and "'Scribe Dev'", so a worse shape of the fault fails) with the fault: it is reported as "known" rather than failed only while it fails that way, and it fails once it passes, so the list stays true.
+A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`, with the words its failure must contain and the words it must not, so a worse shape of the fault fails) with the fault: it is reported as "known" rather than failed only while it fails that way, and it fails once it passes, so the list stays true.
+`NATIVE_KNOWN` is empty since the pill's click and drag over a full-screen game were fixed ("Found").
 A unit test (`.github/scripts/native-ci.test.mjs`) checks that every name in `NATIVE_SKIPS` and `NATIVE_KNOWN` is a scenario of the runner, and that the runner's copies of the default hotkeys (`SHIPPED_HOTKEYS`, `DEV_HOTKEYS`) are still scribe-core's; a change to the runner or its fixtures runs every native check.
 The default hotkey scenarios run on the native shell: the runner writes the shipped or this build's defaults into its settings and starts it again (`set_bindings`), and fails on any "Hotkey registration failed" line; only the live rebind needs the hotkey commands.
 
@@ -963,7 +964,8 @@ Each step takes a few minutes and says what passes; a step that does not pass is
 5. **A full-screen game** (or a video in full screen, F11 in a browser), with those hotkeys still loaded and the Scribe window open behind it.
    Tap ~, say a sentence, tap ~ again; then the same with Ctrl + Windows key held.
    Pass: the pill shows over the game, the game stays full screen and in front, the game does not react to ~, and the Scribe window does not come forward.
-   Do not click the pill over a game: that is a known fault today (the click takes the foreground, and a real game can drop out of full screen); the pill lane is fixing it.
+   Then tap ~, click the pill while it records, and tap ~ again and drag the pill a little way.
+   Pass: the click stops the dictation and the drag moves the pill, the game gets neither, and it stays full screen and in front (the runner checks this on a stand-in game, not on a real one on a real graphics card).
    Afterwards set the hotkeys back on the Hotkeys page (Reset to defaults).
 6. **A real dictation** with your microphone into Notepad, three times.
    Pass: the pill appears without taking the focus from Notepad, looks like today's over your wallpaper, and the words land in Notepad.
@@ -990,8 +992,13 @@ Run 48429165818 (the branch, the shell's exe from main 6a80109 with this branch'
 - **A click on the pill over a full-screen app takes the foreground.**
   The native pill has `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and is drawn over the stand-in game; a click on it stops the dictation and the game gets no click, but 16 ms after the click the pill is the foreground window, Scribe's active window and the keyboard focus ("Over a full-screen game: a click on the pill goes to the game", its focus timeline).
   Over a real full-screen game that can drop the game out of full screen.
-  The pill lane owns it (`native/src/pill_window.rs`, `native/src/win.rs`); listed in `run.py`'s `NATIVE_KNOWN` with the words of that failure.
-  The drag scenario after it first stopped at its precondition (the click had left the pill as Scribe's active window), so the native drag never ran; it now brings the window forward first, and the drag is judged on its own.
+  The drag scenario after it first stopped at its precondition (the click had left the pill as Scribe's active window), so the native drag never ran.
+  **Fixed by the pill lane (branch `fix/native-pill-click`).**
+  The cause: `WS_EX_NOACTIVATE` only keeps a clicked window from becoming the foreground window.
+  Windows still asks the window `WM_MOUSEACTIVATE` on each press, winit does not answer it, and `DefWindowProc` says `MA_ACTIVATE`, so the pill was made its thread's active window and keyboard focus, with a foreground event, on every click and at the start of every drag.
+  `GetForegroundWindow` never named the pill (the 2 ms sampling saw no change and the stand-in game was not deactivated), which is likely why Stage 2's check, which reads only the foreground window, passed.
+  The pill's window procedure (`pill_proc` in `native/src/win.rs`, the subclass that already kept its style) now answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`, and `WM_POINTERACTIVATE` with `PA_NOACTIVATE` for a pen or a touch: no activation at all, and the press still reaches the pill, so the click stops the dictation and the drag moves it (pull request #282's drag and saved place unchanged).
+  Both scenarios are off `NATIVE_KNOWN` and pass on the native exe, and the drag now runs straight after the click, so its precondition also proves the click left no activation behind.
 - **Escape gives the focus to the window, not to the control that opened the dialog**, on History (Clear all), Your data (All history) and Words (Format), with and without High Contrast: after Escape the focus is on Window 'Scribe Dev'.
   The frame calls `keys.focus()` as a dialog closes (`native/ui/frame/frame.slint`), and Words' Format is the page's own `InfoDialog`, which does the same.
   Today's window does the same: its `ConfirmDialog` and `InfoDialog` (`app/src/components/modal.tsx`) focus their own button as they open and simply unmount as they close, so the focus falls to the page's body; it is a gap of both windows, not a regression.

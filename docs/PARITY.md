@@ -813,14 +813,16 @@ Differs between systems:
 - The pill never takes the foreground. On Windows it is a no-activate topmost tool window (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, no `WS_EX_APPWINDOW`), shown and hidden with `SetWindowPos` and `SWP_NOACTIVATE` (`app/src-tauri/src/pill_window.rs`). A plain show activates it, and a game in full screen minimizes when it loses activation.
   A mouse-down in the pill's web view still activates it, so over a full-screen app (a Direct3D app in exclusive full screen, or a window with no title bar covering its monitor) the pill is display only on Windows: clicks and drags go through to the app, and the hotkey stops the dictation. Over any other window it keeps its click to stop, drag and Copy.
   macOS and Linux keep Tauri's show and hide and the pill's mouse actions everywhere; whether those can take the focus there has no recorded check.
-  The Slint shell's pill must not be activated when shown and must stay out of the taskbar and Alt+Tab; if it can take clicks without activating (a native no-activate window), it can keep them over full-screen apps too.
+  The Slint shell's pill must not be activated when shown and must stay out of the taskbar and Alt+Tab; it takes clicks without activating (a native no-activate window that answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`), so it keeps them over full-screen apps too.
   The Windows end-to-end scenarios "Over a full-screen game" and "Over a normal window" check it.
 - The selection transform's capture depends on per-OS permissions.
 
 Differs between today's window and the native Windows shell (Stage 6 of `docs/NATIVE-PHASE3.md`):
 
 - Headings: today's window has each page's title as a level-1 heading and each card's title as a level-2 one (`App.tsx`, `components/layout.tsx`); the native shell has none, as Slint 1.19's accessible roles have no heading, so a screen reader cannot jump between them (NVDA's H). It waits on Slint; `native/scripts/stage6.ps1` lists it as a known fault, with no positive control (no element can have a heading role, so a broken reader would look the same).
-- A click on the native pill over a full-screen app makes the pill the foreground window, though it has `WS_EX_NOACTIVATE`; the end-to-end scenarios list the click and the drag as known faults until the pill lane fixes it.
+- Over a full-screen app the native pill keeps its mouse: a click stops the dictation and a drag moves it, and neither activates it, where today's pill lets clicks and drags through to the app there.
+  Fixed (it was a known gap): `WS_EX_NOACTIVATE` alone kept the pill from becoming the foreground window, but a click still made it Scribe's active window and keyboard focus, with a foreground event; the pill's window procedure now answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE` (and `WM_POINTERACTIVATE` with `PA_NOACTIVATE`) (`native/src/win.rs`, `pill_proc`).
+  The end-to-end scenarios "Over a full-screen game: a click on the pill goes to the game" and "a drag on the pill goes to the game" check it on the native exe.
 - A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`), if that control is still there and enabled; if not, the focus stays on the window.
   The ring follows how it was closed: with Escape, or Enter or Space on its button, the control shows the ring; with a click on a button or the scrim, none.
   Today's dialogs (`components/modal.tsx`) move the focus to their button and unmount on close, which leaves the focus on the page's body.

@@ -19,11 +19,11 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessagePos, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
-    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, STYLESTRUCT, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOWPLACEMENT, WM_DPICHANGED, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    MA_NOACTIVATE, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, PA_NOACTIVATE,
+    STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::place::Rect;
@@ -165,12 +165,24 @@ fn pill_ex_style(style: u32) -> u32 {
 /// The id of the pill's subclass (`SetWindowSubclass`).
 const PILL_SUBCLASS: usize = 0x5343_5250;
 
-/// Keeps the pill's extended style whatever else sets one: winit writes
+/// The pill's window procedure, ahead of winit's.
+///
+/// It keeps the pill's extended style whatever else sets one: winit writes
 /// the whole extended style again from its own flags whenever one of them
 /// changes (`WindowFlags::apply_diff`), which dropped the tool window and
 /// no-activate bits and put the pill in the taskbar. Every change of the
 /// extended style passes through `WM_STYLECHANGING`, where it is corrected.
-unsafe extern "system" fn keep_pill_style(
+///
+/// And it answers a press with "do not activate". `WS_EX_NOACTIVATE` only
+/// keeps a clicked window from becoming the foreground window: Windows still
+/// asks it `WM_MOUSEACTIVATE`, winit leaves that to `DefWindowProc`, which
+/// says `MA_ACTIVATE`, and the pill was then made its thread's active window
+/// and keyboard focus (with a foreground event) on every click and at the
+/// start of every drag, over a full-screen game too. `MA_NOACTIVATE` (and
+/// `PA_NOACTIVATE` for a pen or a touch) leaves the activation alone and
+/// still delivers the press, so the click stops the dictation and the drag
+/// moves the pill as before.
+unsafe extern "system" fn pill_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -178,6 +190,12 @@ unsafe extern "system" fn keep_pill_style(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as LRESULT;
+    }
+    if message == WM_POINTERACTIVATE {
+        return PA_NOACTIVATE as LRESULT;
+    }
     if message == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
         // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
         // Windows will apply once this returns.
@@ -193,7 +211,7 @@ unsafe extern "system" fn keep_pill_style(
     }
     if message == WM_NCDESTROY {
         // SAFETY: the subclass was set on this window with this procedure and id.
-        unsafe { RemoveWindowSubclass(hwnd, Some(keep_pill_style), PILL_SUBCLASS) };
+        unsafe { RemoveWindowSubclass(hwnd, Some(pill_proc), PILL_SUBCLASS) };
     }
     // SAFETY: passes the message on to the window's own procedure.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
@@ -201,17 +219,20 @@ unsafe extern "system" fn keep_pill_style(
 
 /// The pill's window style (`spikes/slint-trial`, RESULTS.md, "The pill"):
 /// never in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`, no
-/// `WS_EX_APPWINDOW`), never activated by a click (`WS_EX_NOACTIVATE`),
-/// always on top, and no Windows 11 rounding on top of the pill's own. The
-/// style is kept from then on (`keep_pill_style`).
+/// `WS_EX_APPWINDOW`), never the foreground window (`WS_EX_NOACTIVATE`)
+/// and never activated by a press (`MA_NOACTIVATE`), always on top, and no
+/// Windows 11 rounding on top of the pill's own. The style is kept from then
+/// on (`pill_proc`).
 pub fn style_pill(window: Hwnd) {
     let corners: i32 = DWMWCP_DONOTROUND;
     // SAFETY: the handle is a live window of this process's UI thread, on
     // which this runs; `corners` outlives the call that reads it, whose size
     // is given; the subclass procedure lives as long as the program.
     unsafe {
-        if SetWindowSubclass(window.raw(), Some(keep_pill_style), PILL_SUBCLASS, 0) == 0 {
-            log::warn!("The pill's style cannot be kept: it was not subclassed");
+        if SetWindowSubclass(window.raw(), Some(pill_proc), PILL_SUBCLASS, 0) == 0 {
+            log::warn!(
+                "The pill's style cannot be kept, nor a press kept from activating it: it was not subclassed"
+            );
         }
         let style = GetWindowLongPtrW(window.raw(), GWL_EXSTYLE);
         let wanted = pill_ex_style(style as u32) as isize;
