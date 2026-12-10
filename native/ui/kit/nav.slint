@@ -89,6 +89,8 @@ export struct TabItem {
 // Tab reaches the open tab; the arrow keys move between tabs.
 export component Tabs {
     in property <[TabItem]> tabs;
+    // The tabs' icons (Lucide's `size`: 15 on History's, 16 on About's).
+    in property <length> icon-size: 15px;
     // The open tab's index; `tabs[current].id` is its id.
     in-out property <int> current;
     callback changed-to(int);
@@ -176,7 +178,7 @@ export component Tabs {
                         Icon {
                             y: (parent.height - self.height) / 2;
                             name: tab.icon;
-                            size: 15px;
+                            size: root.icon-size;
                             colorize: label.color;
                         }
                         label := Label {

@@ -11,6 +11,7 @@ export enum IconName {
     gauge, history, file-audio, book-open, radio, database, keyboard, cloud, shield-check,
     palette, sliders, monitor-cog, circle-alert, circle-check, repeat, notebook-pen, eraser, download,
     archive, layers, list-checks, square-check-big, settings, save,
+    clock, sticky-note, replace, scroll-text,
     filter, type, scissors, clipboard-copy, file-up,
     panel-top,
     arrow-up-right,
@@ -81,6 +82,10 @@ export component Icon {
         : root.name == IconName.square-check-big ? @image-url("icons/square-check-big.svg")
         : root.name == IconName.settings ? @image-url("icons/settings.svg")
         : root.name == IconName.save ? @image-url("icons/save.svg")
+        : root.name == IconName.clock ? @image-url("icons/clock.svg")
+        : root.name == IconName.sticky-note ? @image-url("icons/sticky-note.svg")
+        : root.name == IconName.replace ? @image-url("icons/replace.svg")
+        : root.name == IconName.scroll-text ? @image-url("icons/scroll-text.svg")
         : root.name == IconName.filter ? @image-url("icons/filter.svg")
         : root.name == IconName.type ? @image-url("icons/type.svg")
         : root.name == IconName.scissors ? @image-url("icons/scissors.svg")

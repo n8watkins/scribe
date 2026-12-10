@@ -75,6 +75,7 @@ env:
   NATIVE_PAGES: |
     history
     general
+    about
     words
     appearance
     dictation_page

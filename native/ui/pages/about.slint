@@ -1,0 +1,843 @@
+// The About page (Stage 4 of docs/NATIVE-PHASE3.md): today's `AboutView`
+// (app/src/views/About.tsx, about.css), a full-width tab bar
+// (`.settings-tabs`) over one card per tab: App details (the version, where
+// updates are, privacy and Copy diagnostics, `CopyDiagnostics.tsx`), Release
+// notes (`ReleaseHistory` in `ReleaseNotes.tsx`: every release bundled with
+// the app, newest first, the running one marked), What Scribe does (six
+// feature cards) and Setup (three steps, each with a button to its page).
+//
+// The page draws what `AboutData` holds and says what the user did through
+// its callbacks; the shell's Rust code (`src/pages/about/show.rs`) fills it.
+// The release notes are the update screens' (`ui/update/`), drawn as the
+// "What's new" card draws them.
+//
+// Release notes fill the page down to the window's bottom (at least 360 px
+// with the tabs, `.view-about:has(.about-releases-card)`) and their list
+// scrolls inside the card; the other tabs are as tall as their content.
+// When the page does not fit, it scrolls with today's bar in the frame's
+// 10 px gutter, as General's does.
+import {
+    Theme, IconName, Card, Tabs, Button, ButtonKind, Badge, BadgeKind, Label, WrapLabel, Icon,
+    ScrollArea, Pressable, FocusRing,
+} from "../kit/kit.slint";
+import { NoteLine, ReleaseNotes } from "../update/mod.slint";
+
+// One release of the bundled changelog.
+export struct AboutRelease {
+    version: string,
+    // "Dec 8, 2026", or empty when the changelog gives no date.
+    date: string,
+    // The running version (`release.version === version`).
+    installed: bool,
+    notes: [NoteLine],
+    // The notes as plain text, for a screen reader.
+    text: string,
+}
+
+// Copy diagnostics' button (`CopyDiagnostics`): idle, copying (off,
+// "Copying..."), copied ("Copied" with a check, 2.5 s).
+export enum DiagnosticsState { idle, copying, copied }
+
+// The pages the page's buttons open.
+export enum AboutTarget { general, models, microphone, hotkeys }
+
+export global AboutData {
+    // The open tab: 0 App details, 1 Release notes, 2 What Scribe does,
+    // 3 Setup.
+    in-out property <int> tab;
+    callback tab-changed(int);
+    // "0.20.0" (shown as "v0.20.0"); "..." until it is read.
+    in property <string> version: "...";
+    in property <[AboutRelease]> releases;
+    in property <DiagnosticsState> diagnostics;
+    // Why the last copy failed (today's `error`, role alert), or empty.
+    in property <string> diagnostics-error;
+    callback copy-diagnostics();
+    callback open-page(AboutTarget);
+    // "Releases on GitHub".
+    callback open-releases();
+    // The Slint attribution's link (https://slint.dev).
+    callback open-slint();
+}
+
+// `.about-lead`: the line at the top of a tab, 12 px on 1.5 lines.
+component Lead inherits WrapLabel {
+    font-size: 12px;
+    line-height: 1.5;
+    color: Theme.p.text-secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// `.about-block small` and `.about-step-body small`: 11 px on 1.4 lines,
+// muted.
+component Small inherits WrapLabel {
+    font-size: 11px;
+    line-height: 1.4;
+    color: Theme.p.text-muted;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// `.about-block-head strong`: 12 px bold.
+component Strong inherits Label {
+    font-size: 12px;
+    font-weight: Theme.weight-strong;
+    color: Theme.p.text;
+}
+
+// `.about-block`: a full-width bordered block (6 px corners, the inset
+// surface), 9 x 10 px of padding, its title line and what follows 6 px
+// apart.
+component Block {
+    in property <string> title;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    preferred-height: layout.preferred-height;
+    min-height: layout.min-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 6px;
+        border-color: Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+    layout := VerticalLayout {
+        padding-top: 9px + Theme.hairline;
+        padding-bottom: 9px + Theme.hairline;
+        padding-left: 10px + Theme.hairline;
+        padding-right: 10px + Theme.hairline;
+        spacing: 6px;
+        @children
+    }
+}
+
+// Where a line's baseline sits in its line box, as Chromium places it when
+// two texts share a baseline (`align-items: baseline`): `Theme.css-baseline`,
+// with the font's ascent and descent rounded in device pixels, as Chromium
+// rounds them at the window's scale. At 100% it is `css-baseline` itself;
+// at 125% the rounding moved a release's date 1.2 px (measured on Windows).
+global Baseline {
+    public pure function of(size: length, line: length) -> length {
+        return Theme.css-baseline(size * Theme.device-scale, line * Theme.device-scale) / Theme.device-scale;
+    }
+}
+
+// A block's title line with a badge beside it (Privacy's "Local-first"),
+// the two on one baseline (`align-items: baseline`), 8 px apart.
+component TitleWithBadge {
+    in property <string> title;
+    in property <string> badge;
+    // The title's baseline and the badge's (its text centered in 18 px).
+    property <length> title-base: Baseline.of(12px, 12px * Theme.line-height);
+    property <length> badge-base: (18px - Theme.text-pill * Theme.line-height) / 2 + Baseline.of(Theme.text-pill, Theme.text-pill * Theme.line-height);
+    property <length> title-y: max(0px, root.badge-base - root.title-base);
+    property <length> badge-y: max(0px, root.title-base - root.badge-base);
+    height: max(root.title-y + 12px * Theme.line-height, root.badge-y + 18px);
+    title := Strong {
+        x: 0;
+        y: root.title-y;
+        width: self.preferred-width;
+        text: root.title;
+    }
+    Badge {
+        x: title.width + 8px;
+        y: root.badge-y;
+        width: self.preferred-width;
+        text: root.badge;
+        kind: BadgeKind.preserve;
+    }
+}
+
+// The "App details" tab.
+component DetailsCard inherits Card {
+    accessible-label: "App details";
+    Lead {
+        text: "Scribe is a Windows tray utility for private speech-to-text.";
+    }
+    Block {
+        title: "Version";
+        // The title and the version on one baseline: the same size.
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Strong {
+                text: "Version";
+            }
+            // `.about-version`: 12 px at 800 in the bright accent.
+            Label {
+                text: "v" + AboutData.version;
+                font-size: 12px;
+                font-weight: Theme.weight-heavy;
+                color: Theme.p.accent-bright;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+    }
+    Block {
+        title: "Updates";
+        Strong {
+            text: "Updates";
+        }
+        Small {
+            text: "Checking and installing updates is on General.";
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Open General";
+                icon: IconName.arrow-up-right;
+                icon-size: 15px;
+                icon-after: true;
+                min-width: 140px;
+                clicked => {
+                    AboutData.open-page(AboutTarget.general);
+                }
+            }
+        }
+    }
+    Block {
+        title: "Privacy";
+        TitleWithBadge {
+            title: "Privacy";
+            badge: "Local-first";
+        }
+        Small {
+            text: "Your audio is recorded and transcribed on this device and never uploaded. Your files are listed under Your data.";
+        }
+    }
+    Block {
+        title: "Diagnostics";
+        Strong {
+            text: "Diagnostics";
+        }
+        Small {
+            text: "Copies a report to paste into a bug report: version, Windows version, a summary of your settings, recent errors and the end of the log. It never includes your transcripts, sign-in tokens or your user name.";
+        }
+        HorizontalLayout {
+            alignment: start;
+            // The same width for all three words (`min-width: 170px`).
+            Button {
+                text: AboutData.diagnostics == DiagnosticsState.copied ? "Copied"
+                    : AboutData.diagnostics == DiagnosticsState.copying ? "Copying..."
+                    : "Copy diagnostics";
+                icon: AboutData.diagnostics == DiagnosticsState.copied ? IconName.check : IconName.clipboard-copy;
+                icon-size: 15px;
+                min-width: 170px;
+                enabled: AboutData.diagnostics != DiagnosticsState.copying;
+                clicked => {
+                    AboutData.copy-diagnostics();
+                }
+            }
+        }
+        if AboutData.diagnostics-error != "": Small {
+            text: AboutData.diagnostics-error;
+            color: Theme.p.danger;
+        }
+    }
+}
+
+// The Slint attribution, under the App details card: Slint's #MadeWithSlint
+// badge, which its Royalty-free license accepts in place of the
+// `AboutSlint` widget in an About screen, from the repository's copy of
+// Slint's own files (`docs/media/slint`, #229; built in, nothing is
+// fetched). The light-on-dark badge in a dark theme, the dark one in a
+// light theme, as Slint's widget picks them. `AboutSlint` itself drew its
+// badge cut straight on the left at every scale. One Tab stop, opening
+// https://slint.dev through the shell. Only the native page has it: the
+// Tauri app is not built with Slint.
+component SlintAttribution {
+    // The badge at its own 212 x 97 proportions, 48.5 px tall as in
+    // `AboutSlint`, with room for the focus ring around it.
+    width: 106px + 2 * 6px;
+    height: 48.5px + 2 * 6px;
+    accessible-role: button;
+    accessible-label: "Made with Slint";
+    accessible-description: "Opens slint.dev";
+    accessible-action-default => { AboutData.open-slint(); }
+    forward-focus: press;
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            AboutData.open-slint();
+        }
+        Image {
+            x: 6px;
+            y: 6px;
+            width: 106px;
+            height: 48.5px;
+            source: Theme.p.light ? @image-url("../../../docs/media/slint/MadeWithSlint-logo-light.svg") : @image-url("../../../docs/media/slint/MadeWithSlint-logo-dark.svg");
+        }
+    }
+    FocusRing {
+        width: 100%;
+        height: 100%;
+        shown: press.focus-visible;
+        radius: 30px;
+    }
+}
+
+// One release in the list (`.release-history-item`): its version (14 px
+// bold), its date (12 px, muted, on the version's baseline) and
+// "Installed" for the running one, then its notes; 10 px above (2 px for
+// the first), 12 px under, a faint line at the bottom.
+component ReleaseItem {
+    in property <AboutRelease> release;
+    in property <bool> first;
+    // A link in the notes took the focus: where it is on the window.
+    callback reveal(y: length, height: length);
+    property <length> version-line: 14px * Theme.line-height;
+    property <length> date-line: 12px * Theme.line-height;
+    // The date on the version's baseline.
+    property <length> date-y: Baseline.of(14px, root.version-line) - Baseline.of(12px, root.date-line);
+    accessible-role: list-item;
+    accessible-label: root.release.version + (root.release.date != "" ? ", " + root.release.date : "") + (root.release.installed ? ", Installed" : "");
+    accessible-description: root.release.text;
+    preferred-height: layout.preferred-height;
+    min-height: layout.min-height;
+    max-height: layout.preferred-height;
+    layout := VerticalLayout {
+        padding-top: root.first ? 2px : 10px;
+        padding-bottom: 12px + Theme.hairline;
+        padding-left: 2px;
+        padding-right: 2px;
+        // `.release-history-head { margin-bottom: 4px }`.
+        spacing: 4px;
+        // As tall as the version's line, or the date's when its baseline
+        // puts it lower (at 125% in Segoe UI).
+        head := Rectangle {
+            height: max(root.version-line, root.release.date != "" ? root.date-y + root.date-line : 0px);
+            version := Label {
+                x: 0;
+                y: 0;
+                width: self.preferred-width;
+                text: root.release.version;
+                font-size: 14px;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.text;
+            }
+            date := Label {
+                x: version.width + 8px;
+                y: root.date-y;
+                width: root.release.date != "" ? self.preferred-width : 0px;
+                visible: root.release.date != "";
+                text: root.release.date;
+                font-size: 12px;
+                color: Theme.p.text-muted;
+            }
+            if root.release.installed: Badge {
+                x: root.release.date != "" ? date.x + date.width + 8px : version.width + 8px;
+                y: (head.height - self.height) / 2;
+                width: self.preferred-width;
+                text: "Installed";
+                kind: BadgeKind.selected;
+            }
+        }
+        ReleaseNotes {
+            lines: root.release.notes;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: root.height - Theme.hairline;
+        width: root.width;
+        height: Theme.hairline;
+        background: Theme.line(0.12);
+    }
+}
+
+// A list that builds only the rows in view: Slint makes a `for` placed
+// directly in a component named `ListView` (whose children go in a
+// `Flickable` and which has these five lengths) a virtual list, its rows
+// made as they scroll into view and dropped as they leave. With the rich
+// release notes (one element per word) every release at once cost about
+// 280 MB on Windows. Today's scroll bar (`ScrollArea`'s, drawn the same
+// way) in the 10 px gutter, which Chromium rounds to whole device pixels
+// (12 at 125%, not 12.5).
+component ListView {
+    in-out property <length> content-y <=> flick.content-y;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-width <=> flick.content-width;
+    out property <length> visible-height: flick.height;
+    out property <length> visible-width: flick.width;
+    property <length> gutter: floor(Theme.scrollbar * Theme.device-scale / 1px) * 1px / Theme.device-scale;
+    property <bool> scrolls: root.content-height > flick.height + 0.5px;
+    property <length> thumb-height: max(20px, flick.height * flick.height / max(1px, root.content-height));
+    property <length> travel: flick.height - root.thumb-height;
+    property <float> share: root.scrolls ? -flick.content-y / (root.content-height - flick.height) : 0;
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: root.width - root.gutter;
+        height: root.height;
+        @children
+    }
+    if root.scrolls: Rectangle {
+        x: root.width - Theme.scrollbar;
+        width: Theme.scrollbar;
+        height: root.height;
+        Rectangle {
+            x: 0;
+            y: root.travel * root.share;
+            width: parent.width;
+            height: root.thumb-height;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.inset(0.9);
+            background: touch.pressed || (touch.has-hover && touch.mouse-y >= self.y && touch.mouse-y < self.y + self.height) ? Theme.p.scrollbar-thumb-hover : Theme.p.scrollbar-thumb;
+        }
+        touch := TouchArea {
+            property <length> grab;
+            property <length> start;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.grab = self.mouse-y;
+                    self.start = -flick.content-y;
+                }
+            }
+            moved => {
+                if self.pressed && root.travel > 0 {
+                    flick.content-y = -clamp(self.start + (self.mouse-y - self.grab) * (root.content-height - flick.height) / root.travel, 0px, root.content-height - flick.height);
+                }
+            }
+        }
+    }
+}
+
+// `.release-history-list`: every release, newest first, scrolling inside
+// the card (4 px of padding at the right, then the scroll bar's gutter).
+// While it scrolls it is one Tab stop, and the arrow keys, Page Up, Page
+// Down, Home and End scroll it, as the update notes' box does.
+component ReleaseList {
+    property <length> step: 40px;
+    property <bool> scrolls: area.content-height > area.visible-height + 0.5px;
+    property <length> bottom: -(area.content-height - area.visible-height);
+    accessible-role: list;
+    accessible-label: "Release notes";
+    forward-focus: stop;
+    stop := Pressable {
+        enabled: root.scrolls;
+        tab-stop: root.scrolls;
+        width: 100%;
+        height: 100%;
+        key(event) => {
+            if !root.scrolls {
+                return reject;
+            }
+            if event.text == Key.DownArrow {
+                area.content-y = max(area.content-y - root.step, root.bottom);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                area.content-y = min(area.content-y + root.step, 0px);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                area.content-y = max(area.content-y - area.visible-height, root.bottom);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                area.content-y = min(area.content-y + area.visible-height, 0px);
+                return accept;
+            }
+            if event.text == Key.Home {
+                area.content-y = 0px;
+                return accept;
+            }
+            if event.text == Key.End {
+                area.content-y = root.bottom;
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := ListView {
+        width: 100%;
+        height: 100%;
+        // Only the releases in view exist; each is as tall as its notes.
+        for release[i] in AboutData.releases: ReleaseItem {
+            width: area.visible-width - 4px;
+            release: release;
+            first: i == 0;
+            // A link Tab reached is scrolled into view, with the room its
+            // focus ring needs, as the update notes' box does.
+            reveal(y, height) => {
+                let top = area.absolute-position.y + 2px;
+                let bottom = area.absolute-position.y + area.visible-height - 2px;
+                if y < top {
+                    area.content-y = min(area.content-y + (top - y), 0px);
+                } else if y + height > bottom {
+                    area.content-y = max(area.content-y - (y + height - bottom), root.bottom);
+                }
+            }
+        }
+    }
+    FocusRing {
+        width: 100%;
+        height: 100%;
+        shown: stop.focus-visible;
+        radius: 6px;
+    }
+}
+
+// The "Release notes" tab: the list, then "Releases on GitHub" across the
+// card, 8 px under it.
+component ReleasesCard inherits Card {
+    // The card's height, which the page gives it (it fills the page).
+    in property <length> fill;
+    accessible-label: "Release notes";
+    VerticalLayout {
+        height: root.fill - 2 * ((root.compact ? root.inset - 2px : root.inset) + Theme.hairline);
+        spacing: 8px;
+        ReleaseList {
+            vertical-stretch: 1;
+        }
+        Button {
+            text: "Releases on GitHub";
+            kind: ButtonKind.ghost;
+            stretch: true;
+            clicked => {
+                AboutData.open-releases();
+            }
+        }
+    }
+}
+
+// `.feature-card`: a bordered card (9 px corners) lit from its top left
+// corner, an icon badge and a title on one row, the sentence under them.
+// A grid row's two cards are as tall as the taller; the extra height goes
+// half to each of the card's two rows, each centered in its own.
+component FeatureCard {
+    in property <IconName> icon;
+    in property <string> title;
+    in property <string> text;
+    property <length> pad-x: 12px + Theme.hairline;
+    property <length> pad-y: 11px + Theme.hairline;
+    property <length> natural: 2 * root.pad-y + 32px + 3px + 5px + sentence.preferred-height;
+    property <length> extra: max(0px, root.height - root.natural);
+    property <bool> lifted: touch.has-hover;
+    // Equal columns whatever the words: the grid shares the width.
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    min-height: root.natural;
+    preferred-height: root.natural;
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-description: root.text;
+
+    touch := TouchArea { }
+    face := Rectangle {
+        y: root.lifted ? -1px : 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: 9px;
+        // `box-shadow: 0 10px 26px rgba(2, 6, 14, 0.4)` under the mouse.
+        drop-shadow-offset-y: root.lifted ? 10px : 0px;
+        drop-shadow-blur: root.lifted ? 26px : 0px;
+        drop-shadow-color: root.lifted ? rgba(2, 6, 14, 0.4) : transparent;
+        background: Theme.card-gradient;
+        animate y, drop-shadow-blur, drop-shadow-offset-y { duration: 150ms; easing: ease; }
+        // `radial-gradient(120% 100% at 0% 0%, accent-glow, transparent
+        // 60%)`: a circle as tall as the card, stretched to 1.2 times its
+        // width, from the top left corner.
+        Rectangle {
+            clip: true;
+            border-radius: 9px;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: root.width;
+                height: root.height;
+                transform-origin: { x: 0px, y: 0px };
+                transform-scale-x: root.height > 0 ? 1.2 * root.width / root.height : 1;
+                transform-scale-y: 1;
+                background: @radial-gradient(circle root.height at 0px 0px, Theme.p.accent-glow 0%, Theme.p.accent-glow.with-alpha(0) 60%);
+            }
+        }
+        Rectangle {
+            border-width: Theme.hairline;
+            border-radius: 9px;
+            border-color: root.lifted ? Theme.p.accent-soft : Theme.line(0.16);
+            animate border-color { duration: 150ms; easing: ease; }
+        }
+        // The icon badge: 32 px, 8 px corners, a diagonal accent-to-violet
+        // tint and an accent border.
+        badge := Rectangle {
+            x: root.pad-x;
+            y: root.pad-y + root.extra / 4;
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
+            background: @linear-gradient(150deg, Theme.p.accent-soft 0%, rgba(139, 92, 246, 0.16) 100%);
+            Rectangle {
+                border-width: Theme.hairline;
+                border-radius: 8px;
+                border-color: Theme.p.accent-soft;
+            }
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: root.icon;
+                size: 18px;
+                colorize: Theme.p.accent-bright;
+            }
+        }
+        // `.feature-card-title`: 12.5 px at 800, 1.2 lines.
+        Label {
+            x: badge.x + 32px + 10px;
+            y: badge.y + (32px - self.height) / 2;
+            width: root.width - self.x - root.pad-x;
+            text: root.title;
+            font-size: 12.5px;
+            font-weight: Theme.weight-heavy;
+            line-height: 1.2;
+            color: Theme.p.text;
+        }
+        // `.feature-card-text`: 11.5 px on 1.45 lines, 5 px under the row.
+        sentence := WrapLabel {
+            x: root.pad-x;
+            y: root.pad-y + 32px + 3px + root.extra / 2 + 5px + root.extra / 4;
+            width: root.width - 2 * root.pad-x;
+            height: self.preferred-height;
+            text: root.text;
+            font-size: 11.5px;
+            line-height: 1.45;
+            color: Theme.p.text-secondary;
+        }
+    }
+}
+
+// The "What Scribe does" tab: the line, then the six feature cards two to
+// a row, 8 px apart (`.about-features-card`: 10 px between the line and
+// the grid in every window size).
+component FeaturesCard inherits Card {
+    accessible-label: "What Scribe does";
+    spacing: root.compact ? 12px : 10px;
+    Lead {
+        text: "Private speech-to-text that works in every app and never sends your voice anywhere.";
+    }
+    GridLayout {
+        spacing: 8px;
+        accessible-role: list;
+        Row {
+            FeatureCard {
+                icon: IconName.keyboard;
+                title: "Dictate anywhere";
+                text: "Hold the hotkey, talk, let go. The text lands at your cursor, in any app.";
+            }
+            FeatureCard {
+                icon: IconName.mic;
+                title: "Runs on your computer";
+                text: "Whisper or Parakeet transcribes on this machine. Your audio never leaves it, and dictation works offline.";
+            }
+        }
+        Row {
+            FeatureCard {
+                icon: IconName.clock;
+                title: "Paste it again";
+                text: "Your last dictation stays one hotkey away. Scribe puts your clipboard back after every paste.";
+            }
+            FeatureCard {
+                icon: IconName.sticky-note;
+                title: "Quick notes";
+                text: "Hold the toggle key and tap Q to save a spoken note instead of pasting it. Local AI can sum it up and pull out the to-dos.";
+            }
+        }
+        Row {
+            FeatureCard {
+                icon: IconName.history;
+                title: "Searchable history";
+                text: "Every dictation is kept on this device, searchable by text and date, for as long as you choose.";
+            }
+            FeatureCard {
+                icon: IconName.replace;
+                title: "Your words";
+                text: "A context hint teaches Scribe your names and jargon; replacements fix the mistakes it keeps making.";
+            }
+        }
+    }
+}
+
+// One setup step (`.about-steps li`): its number in an accent circle, then
+// its title, its sentence and the button to its page.
+component Step {
+    in property <int> number;
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    callback clicked;
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-description: root.text;
+    preferred-height: layout.preferred-height;
+    min-height: layout.min-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: 6px;
+        border-color: Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+    layout := HorizontalLayout {
+        padding-top: 8px + Theme.hairline;
+        padding-bottom: 8px + Theme.hairline;
+        padding-left: 9px + Theme.hairline;
+        padding-right: 9px + Theme.hairline;
+        spacing: 9px;
+        alignment: start;
+        // The number (`li::before`): 20 px, 11 px at 800.
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.p.accent;
+                Label {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width;
+                    text: root.number;
+                    font-size: 11px;
+                    font-weight: Theme.weight-heavy;
+                    color: Theme.p.accent-on;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Strong {
+                text: root.title;
+            }
+            Small {
+                text: root.text;
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: 6px;
+                Button {
+                    text: root.action;
+                    icon: IconName.arrow-up-right;
+                    icon-size: 15px;
+                    icon-after: true;
+                    clicked => {
+                        root.clicked();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The "Setup" tab: the line, then the three steps 7 px apart.
+component SetupCard inherits Card {
+    accessible-label: "Setup";
+    Lead {
+        text: "Three steps and you're dictating.";
+    }
+    VerticalLayout {
+        spacing: 7px;
+        accessible-role: list;
+        Step {
+            number: 1;
+            title: "Download a speech model";
+            text: "Pick one on Models and language. Base English is small and quick; Small English and Parakeet v3 get more of your words right.";
+            action: "Open Models and language";
+            clicked => {
+                AboutData.open-page(AboutTarget.models);
+            }
+        }
+        Step {
+            number: 2;
+            title: "Pick your microphone";
+            text: "Choose it on Microphone and record a short test to hear yourself back.";
+            action: "Open Microphone";
+            clicked => {
+                AboutData.open-page(AboutTarget.microphone);
+            }
+        }
+        Step {
+            number: 3;
+            title: "Try your hotkeys";
+            text: "Check hold to talk and paste last on Hotkeys, then click into any text box, hold the key and talk.";
+            action: "Open Hotkeys";
+            clicked => {
+                AboutData.open-page(AboutTarget.hotkeys);
+            }
+        }
+    }
+}
+
+export component AboutPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // The tab bar and the card, 8 px apart (6 px in Compact).
+    property <length> gap: root.compact ? 6px : 8px;
+    // Release notes fill the page, at least 360 px with the tabs.
+    property <length> releases-height: max(root.height, 360px) - tabs.preferred-height - root.gap;
+
+    // Today's page scrolls in `.dashboard`, whose box reaches the window's
+    // edges past the frame's padding: the scroll area does too, as
+    // General's (16 px left and right, the bar in the right padding's 10 px
+    // gutter, to the window's bottom and up to the top bar).
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + column.preferred-height + root.below;
+        // Only the open tab's card exists, as today's renders only it: a
+        // tab opens fresh (its list scrolled to the top).
+        column := VerticalLayout {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            height: self.preferred-height;
+            spacing: root.gap;
+            tabs := Tabs {
+                accessible-label: "About sections";
+                icon-size: 16px;
+                // In `model::Tab`'s order (its ids are the Rust side's).
+                tabs: [
+                    { title: "App details", icon: IconName.info },
+                    { title: "Release notes", icon: IconName.scroll-text },
+                    { title: "What Scribe does", icon: IconName.list-checks },
+                    { title: "Setup", icon: IconName.check },
+                ];
+                current <=> AboutData.tab;
+                changed-to(i) => {
+                    AboutData.tab-changed(i);
+                }
+            }
+            if AboutData.tab == 0: DetailsCard {
+                compact: root.compact;
+            }
+            // Under the card, where today's page has nothing: no box of
+            // today's moves for it.
+            if AboutData.tab == 0: HorizontalLayout {
+                alignment: center;
+                SlintAttribution { }
+            }
+            if AboutData.tab == 1: ReleasesCard {
+                height: root.releases-height;
+                fill: root.releases-height;
+                compact: root.compact;
+            }
+            if AboutData.tab == 2: FeaturesCard {
+                compact: root.compact;
+            }
+            if AboutData.tab == 3: SetupCard {
+                compact: root.compact;
+            }
+        }
+    }
+}

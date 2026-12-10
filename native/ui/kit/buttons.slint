@@ -80,12 +80,15 @@ export component Pressable {
 // ghost's clear face with the faint red text and border.
 export enum ButtonKind { primary, secondary, ghost, compact, danger, danger-fill, stop, update, ghost-danger }
 
-// A text button with an optional leading icon (14 px, 6 px before the text).
+// A text button with an optional leading icon (14 px, 6 px before the text),
+// or a trailing one (`icon-after`: About's "Open General" and its arrow).
 export component Button {
     in property <string> text;
     in property <IconName> icon: IconName.none;
     // The icon's size (Lucide's `size`: 14 on most buttons, 15 on some).
     in property <length> icon-size: 14px;
+    // The icon goes after the text, 6 px from it.
+    in property <bool> icon-after;
     in property <ButtonKind> kind: ButtonKind.secondary;
     in property <bool> enabled <=> press.enabled;
     in property <bool> tab-stop <=> press.tab-stop;
@@ -162,7 +165,7 @@ export component Button {
                 padding-right: root.pad + Theme.hairline;
                 spacing: 6px;
                 alignment: center;
-                if root.icon != IconName.none: Icon {
+                if root.icon != IconName.none && !root.icon-after: Icon {
                     y: (parent.height - self.height) / 2;
                     name: root.icon;
                     size: root.icon-size;
@@ -174,6 +177,12 @@ export component Button {
                     font-size: root.size;
                     font-weight: Theme.weight-button;
                     color: Theme.dim-on(root.ink, root.fill, root.enabled);
+                }
+                if root.icon != IconName.none && root.icon-after: Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    size: root.icon-size;
+                    colorize: label.color;
                 }
             }
             FocusRing {

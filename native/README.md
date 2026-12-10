@@ -391,10 +391,10 @@ Do not define a function with one of these names in a page script: it replaces t
 - Cause: the notes box took a Tab stop whenever its notes scrolled; Chromium (checked in 148) makes a scrolling region a Tab stop only when it holds nothing focusable, so a box with a link in it is passed over and Tab goes to the link.
 - Fix: the General card's `NotesBox` sets `stop-with-links: false`, so it is a stop only while its notes scroll and hold no link; the full-window update screen keeps the box as a stop, as it walks its own stops round (`native/ui/update/notes.slint`, 7d61455). With the box no stop, the keys a focused link leaves (the arrows, Page Up and Page Down, Home, End) reach a focus scope around the scroll area and scroll it, as Chromium scrolls a focused link's scrolling region; without that, the lines between the links could not be reached by keyboard (`native/tests/update_screens.rs`). Expect the order Chromium gives rather than the one the shell happened to give.
 
-**15. Space, then Tab stays on the tab strip (About, not solved).**
-- Symptom: `Tab went TabItem 'Setup' > TabItem 'Setup' > ...` eight times (run 48197068257).
-- Cause: not found; after Space had opened a page, Tab on the next About visit stayed on the Setup tab, and it does not happen headless or with Enter.
-- Fix for now: activate with Enter there and prove Space on another button (`about.ps1:208`, 4ed12ed); the kit's `Pressable` owns the real fix, and a page that meets it should say so in its report.
+**15. After a key opened a page from About, keys do nothing on the next About (About, not solved).**
+- Symptom: `2 Tabs went TabItem 'Setup' > TabItem 'Setup' and Enter opened 'About'` after Space (run 48197068257) and after Enter (runs 48208640016 and 48218186076) had opened a page from a Setup button; the first visit works.
+- What is known: the app is the foreground window, Right on the open tab does not change it, and the picture shows About still open with no focus ring after the Tabs (48218186076), so the page did not change behind a stale UI Automation answer. A click still works. Not seen headless, where Slint's own focus is asserted on each button.
+- Cause: see lesson 29. Moving the page change out of the key handler (d972c2c) did not help.
 
 **16. Shift+Tab is never `Key.Backtab` on Windows (found in review of #241).**
 - Symptom: a key handler that steps back on `Key.Backtab` passes headless and does nothing on Windows.
@@ -474,6 +474,25 @@ Do not define a function with one of these names in a page script: it replaces t
 - Symptom: `input` and `choose-keys` failed on calls the shell's log shows the fixture heard (`Heard "microphones"`, `set selectedMicId=default`), and `choose-mouse` on its save (run 48273472925).
 - Cause: the page lists the devices on a thread of their own, so a device read and a save reach the fixture at the same moment; `writeln!` on a `File` writes the text and the line break separately, so the journal got `settingsmicrophones`.
 - Fix: write each line in one `write_all`, one call at a time (`microphone/fixtures.rs` `write_journal`, test `calls_heard_at_once_on_two_threads_keep_a_line_each`); a fixture whose engine is called from more than one thread needs the same.
+
+### Keys the runner holds back
+
+**29. After a key opened an empty placeholder page, the keys sent next never reached the app (About).**
+- Symptom: About's Setup check failed in nine runs (48197068257 to 48343051132), always at the same step.
+  The first visit's Tab and Enter worked, and Enter opened the empty "Models & language" placeholder.
+  From the next visit on, Tab moved nothing and Enter opened nothing, for the rest of the check (84 presses over 5 minutes in 48343051132).
+  The app was the foreground window with the keyboard focus the whole time, and clicks still worked.
+  The very next check's keys worked at once.
+- What is known: the evidence ruled out FilterKeys, StickyKeys and ToggleKeys, a held modifier, a menu loop, mouse capture, a new process and Slint's own focus.
+  A keyboard hook on the app's UI thread (`WH_KEYBOARD`, before winit) never counted one of those keys.
+  A 1.5 s press did no better than a short one.
+  The system key state read "up" in one run and "down" in two, so the logs cannot say where the key was lost.
+  This is not a runner that drops keys now and then: it never hit the checks before and after it, or any other page's proof.
+  No other proof presses Enter into an empty placeholder page and then goes on with keys; "Open General" by Enter, into a built page, does not cause it.
+- Cause: not named. The keyboard Enter into the empty placeholder is ruled out as the trigger on its own: in run 48403732761 a Tab sent after that Enter arrived at once. That run's Setup check walked the built pages by keyboard first, and every key arrived with none sent again. Only the old order was ever seen to fail. That order went keyboard into the placeholder, then mouse into the Microphone and Hotkeys placeholders, then keys again. Which step of it held the keys back is not known.
+- What the proof does now: the Setup check walks Hotkeys and Microphone (built pages) by keyboard before Models and language. It sends each key at most three times and counts it only when its effect shows (the focus moved, the page opened). The evidence says how many presses were sent again. A Tab after the placeholder visit is reported in a note, not judged. The three buttons are also pressed by mouse and by UI Automation's Invoke.
+  The hook and the counters the earlier attempts added are gone.
+  `focus-report` keeps the open page and Slint's focus, because UI Automation can lag behind a page change.
 
 ### Before asking for review
 
