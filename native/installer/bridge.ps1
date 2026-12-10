@@ -402,6 +402,14 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
 Nsis-Scenario "app closed" $false "/S /UPDATE" $true
 Nsis-Scenario "app and WebView2 running" $true "/S /UPDATE /R /ARGS" $false
 
+# TEMPORARY, reverted before review: the relaunch block 25 more times, then stop.
+for ($loop = 1; $loop -le 25; $loop++) { Nsis-Scenario "app and WebView2 running, loop $loop" $true "/S /UPDATE /R /ARGS" $false }
+Clean-All
+Write-Results $ResultsPath "Loop of the relaunch block"
+$logFails = @($script:failures | Where-Object { "$_" -like "*] its log in*says it runs in*" }).Count
+Write-Host "LOOP RESULT: 'its log ... says it runs in' failed in $logFails of 26 runs of the relaunch block; failed checks of any kind: $($script:failures.Count) ($(@($script:failures | Select-Object -Unique) -join '; '))"
+exit 0
+
 # ---- a folder shared with another tool --------------------------------------
 # The setup must stop and delete only what a Scribe build shipped, by name,
 # and remove a folder only once it is empty (native/installer/hooks.nsh).
