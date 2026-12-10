@@ -468,9 +468,14 @@ fn the_github_backup_page_works_on_the_fixture_engine() {
     assert_eq!(engine.account(), Account::Disconnected);
 
     // ---- the page's state goes with the page and the window ----
+    let weak = main.github_backup().expect("the page is open").downgrade();
     main.navigate(Page::Home);
     pump(&main);
     assert!(main.github_backup().is_none());
+    // Nothing keeps the closed page (and its job thread) alive.
+    pump_until(&main, "the closed page is freed", || {
+        weak.upgrade().is_none()
+    });
     assert!(with_role(&ui, "Connect GitHub", AccessibleRole::Button).is_none());
     main.close();
     pump(&main);
