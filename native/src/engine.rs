@@ -100,10 +100,29 @@ pub fn start(host: Arc<NativeHost>) -> Result<Core, StartError> {
     start_with(host, StartOptions::default())
 }
 
+/// How long [`stop`] waits for running model downloads to end.
+pub const DOWNLOADS_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The native shell's exit: a model download still running is cancelled
+/// and waited for (up to [`DOWNLOADS_STOP_WAIT`]) so it removes its `.part`
+/// file and its "downloading" record, and none starts after; then
+/// `Core::shutdown`. Today's app leaves both behind (docs/PARITY.md,
+/// "Model downloads at quit"). Safe to call more than once.
+pub fn stop(core: &Core) {
+    let left = core
+        .backend()
+        .model_downloads()
+        .cancel_all(DOWNLOADS_STOP_WAIT);
+    if left > 0 {
+        log::warn!("{left} model download(s) did not stop before quitting");
+    }
+    core.shutdown();
+}
+
 /// Builds the engine on `host` and returns it running: the database open,
 /// the workers started, the dictation-state server up when it can be, the
 /// status file saying Idle. The caller owns the exit: it must call
-/// `Core::shutdown` once on its way out.
+/// [`stop`] once on its way out.
 pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, StartError> {
     let dyn_host: Arc<dyn Host> = host.clone();
     keep_com_loaded();
