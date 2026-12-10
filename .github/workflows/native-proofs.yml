@@ -25,7 +25,7 @@ name: Native proofs (Windows)
 #           (native/scripts/frame.ps1).
 #   memory  memory over 40 round trips across every page, opened by proof
 #           request with no UI Automation: it must level off, and closing
-#           the window must give it back; then the same trips with a UI
+#           the window must give it back; then 100 such trips with a UI
 #           Automation walk each trip, report only
 #           (native/scripts/round_trips.ps1).
 #   page    one job per page of the main window (NATIVE_PAGES below), each

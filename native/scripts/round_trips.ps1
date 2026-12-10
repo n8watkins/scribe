@@ -72,9 +72,12 @@ $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", 
   "Microphone", "Models & language", "Developer", "Appearance", "Your data", "Home")
 
 # The judged limits, in MB of private working set. The growth from trip 10
-# to the last trip is set from the measured plateau with small headroom (the
-# pull request that added this script has the series); closed is the
-# window-closed limit every page proof shares.
+# to the last trip is set from the measured plateau with small headroom: on
+# the first run (#285, run 48468912159) it was -0.56 MB, with the samples
+# from trip 10 on between 10.32 and 11.48 MB (Windows trims the working set
+# between samples, so one sample can sit 1.2 MB from the next while the
+# Rust heap moves by 0.03 MB). Closed is the window-closed limit every page
+# proof shares.
 $RT_GROWTH_MB = 1.0
 $RT_CLOSED_MB = 8
 

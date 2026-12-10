@@ -226,7 +226,8 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
 
 - **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
   It fails when the private working set grows more than the measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
-  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  A second shell makes 100 of the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
   The artifact is `native-proofs-round-trips`.
 
 - **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
