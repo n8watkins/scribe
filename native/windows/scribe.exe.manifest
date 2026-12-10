@@ -7,7 +7,12 @@
   - per-monitor DPI awareness v2 (winit asks for it when its event loop
     starts; with the manifest that call is a no-op), with per-monitor as the
     fallback on Windows 10 before 1703;
-  - asInvoker, which is what an x64 exe with no requested level runs as.
+  - asInvoker, which is what an x64 exe with no requested level runs as;
+  - the segment heap (Windows 10 2004 and later; older Windows ignores the
+    element): the classic process heap keeps freed memory committed, so a
+    page opened and closed again left megabytes the shell no longer held
+    (measured on #259 with native/src/heap.rs); the segment heap gives it
+    back to the system.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <dependency>
@@ -26,6 +31,7 @@
     <asmv3:windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
     </asmv3:windowsSettings>
   </asmv3:application>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

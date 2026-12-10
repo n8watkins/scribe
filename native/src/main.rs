@@ -31,6 +31,11 @@ use scribe_native::{
     window::{self, MainWindow},
 };
 
+/// The system allocator, counting the bytes it holds for the memory proofs
+/// (`scribe_native::heap`).
+#[global_allocator]
+static ALLOCATOR: scribe_native::heap::Counting = scribe_native::heap::Counting;
+
 /// The exit code after a panic on the UI thread.
 const EXIT_PANIC: i32 = 101;
 
