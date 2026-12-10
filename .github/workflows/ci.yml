@@ -37,7 +37,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          # The rules' tests read the end-to-end runner's native tables and
+          # the hotkey defaults it copies (scribe-core's settings.rs).
+          sparse-checkout: |
+            .github/scripts
+            app/e2e/windows
+            crates/scribe-core/src
 
       - name: Test the rules
         run: node --test .github/scripts/native-ci.test.mjs

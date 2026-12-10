@@ -1,10 +1,60 @@
 // node --test .github/scripts/native-ci.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { classify, pagePatterns, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
+
+test("the end-to-end runner and its fixtures run every native check, and the app's", () => {
+  for (const f of ["app/e2e/windows/run.py", "app/src-tauri/tests/fixtures/jfk.wav"]) {
+    const r = run([f]);
+    assert.equal(r.shared, true, f);
+    assert.equal(r.app, true, f);
+    assert.deepEqual(r.sharedBy, [f]);
+    assert.equal(touchesNative(f), true, f);
+  }
+});
+
+test("every scenario the native end-to-end run skips or knows is a method of the runner", () => {
+  const source = readFileSync(new URL("../../app/e2e/windows/run.py", import.meta.url), "utf8");
+  const methods = new Set([...source.matchAll(/^    def ([a-z_0-9]+)\(/gm)].map((m) => m[1]));
+  for (const table of ["NATIVE_SKIPS", "NATIVE_KNOWN"]) {
+    const block = source.match(new RegExp(`^${table}\\b[^\\n]*\\{\\n([\\s\\S]*?)^\\}`, "m"));
+    assert.ok(block, `${table} is in run.py`);
+    const keys = [...block[1].matchAll(/^    "([a-z_0-9]+)":/gm)].map((m) => m[1]);
+    assert.ok(keys.length > 0, `${table} lists scenarios`);
+    for (const key of keys) assert.ok(methods.has(key), `${table} names ${key}, which is no method of the runner`);
+  }
+});
+
+test("the native end-to-end run's default hotkeys are still the ones scribe-core ships on Windows", () => {
+  const source = readFileSync(new URL("../../app/e2e/windows/run.py", import.meta.url), "utf8");
+  const settings = readFileSync(new URL("../../crates/scribe-core/src/settings.rs", import.meta.url), "utf8");
+  const table = (name) => {
+    const block = source.match(new RegExp(`^${name} = \\{\\n([\\s\\S]*?)^\\}`, "m"));
+    assert.ok(block, `${name} is in run.py`);
+    return Object.fromEntries([...block[1].matchAll(/^    "([A-Za-z]+)": "([^"]+)",$/gm)].map((m) => [m[1], m[2]]));
+  };
+  // The dictation binds per system: Windows' are the ones under
+  // `not(any(linux, macos))`.
+  const binds = (name) => {
+    const m = settings.match(new RegExp(`#\\[cfg\\(not\\(any\\(target_os = "linux", target_os = "macos"\\)\\)\\)\\]\\nconst ${name}: \\(&str, &str, TriggerEdge\\) =\\s*\\(\\s*"([^"]+)",\\s*"([^"]+)",\\s*TriggerEdge::(\\w+),?\\s*\\);`));
+    assert.ok(m, `${name} for Windows is in settings.rs`);
+    return { holdToTalk: m[1], toggleDictation: m[2], toggleDictationTrigger: m[3].toLowerCase() };
+  };
+  for (const [name, dictation] of [["SHIPPED_HOTKEYS", "DEFAULT_DICTATION_BINDS"], ["DEV_HOTKEYS", "DEV_DICTATION_BINDS"]]) {
+    const t = table(name);
+    const own = binds(dictation);
+    for (const [key, value] of Object.entries(own)) assert.equal(t[key], value, `${name}.${key}`);
+    assert.ok(Object.keys(t).length >= 11, `${name} lists every binding and trigger`);
+    for (const [key, value] of Object.entries(t)) {
+      if (key.endsWith("Trigger") || key in own) continue;
+      assert.ok(settings.includes(`"${value}"`), `${name}.${key} is ${value}, which settings.rs no longer has`);
+    }
+  }
+});
 
 test("a page's own files run that page only, and skip the app's jobs", () => {
   for (const f of [

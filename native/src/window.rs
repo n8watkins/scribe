@@ -210,6 +210,18 @@ fn focus_report(ui: &ScribeWindow, page: Page) -> String {
     )
 }
 
+/// Leaves Slint's keyboard focus at none with the window still active: the
+/// state a page that took the focused control away left behind in #236
+/// ("Takeover diagnosis"), on demand, for Stage 6's lost-keys check.
+fn clear_focus(ui: &ScribeWindow) {
+    use slint::private_unstable_api::re_exports::{FocusReason, WindowInner};
+    let inner = WindowInner::from_pub(ui.window());
+    let focused = inner.focus_item.borrow().upgrade();
+    if let Some(item) = focused {
+        inner.set_focus_item(&item, false, FocusReason::Programmatic);
+    }
+}
+
 /// Where a proof run's Words engine ([`FixtureWords`]) writes each command
 /// it hears. Its requests are `words <…>` (`pages::words::proof_request`).
 pub const WORDS_CALLS_FILE: &str = "words-calls.txt";
@@ -3168,6 +3180,12 @@ impl Inner {
                         std::fs::write(path.with_file_name(FOCUS_REPORT_FILE), report)
                     {
                         log::warn!("Proof run: the focus report could not be written: {error}");
+                    }
+                }
+                // Slint's keyboard focus at none (`clear_focus`).
+                ("focus-none", []) => {
+                    if let Some(ui) = self.window.borrow().as_ref() {
+                        clear_focus(ui);
                     }
                 }
                 ("about-fail", words) => {

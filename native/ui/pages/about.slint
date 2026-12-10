@@ -267,6 +267,9 @@ component SlintAttribution {
             y: 6px;
             width: 106px;
             height: 48.5px;
+            // The button above is "Made with Slint"; the badge is its look,
+            // not a nameless image of its own in the accessibility tree.
+            accessible-role: none;
             source: Theme.p.light ? @image-url("../../../docs/media/slint/MadeWithSlint-logo-light.svg") : @image-url("../../../docs/media/slint/MadeWithSlint-logo-dark.svg");
         }
     }

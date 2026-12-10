@@ -23,11 +23,15 @@
 //   files beside them, anything else under native/ (kit, frame, src outside
 //   a page's folder and the list, Cargo files, shared scripts) and any other
 //   change to the workflow run every native check. Markdown under native/
-//   changes no check.
+//   changes no check. A change to NATIVE_READS (the end-to-end runner and
+//   its fixtures, outside native/) runs every native check too.
 // - the shared checks (`shared`: the window, frame, memory over round trips,
-//   dictation and look jobs) run only when everything runs, never for one
-//   page's files: native/scripts/round_trips.ps1 and native/src/heap.rs are
-//   not a page's, so a change to them runs everything.
+//   dictation, look and native end-to-end jobs) run only when everything
+//   runs, never for one page's files: native/scripts/round_trips.ps1 and
+//   native/src/heap.rs are not a page's, so a change to them runs everything.
+// - Stage 6 runs on every pull request with a native page in `pages`: for
+//   those pages alone (stage6.ps1 -Pages) when nothing shared changed, for
+//   every page when it did.
 // - on main and on a manual run, everything runs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -60,6 +64,11 @@ export const REGISTRATION_FILES = [
 // Native-only besides native/ itself: the native workflow and the native
 // documents, which nothing outside native/ reads.
 const NATIVE_ONLY_EXTRA = [/^\.github\/workflows\/native-proofs\.yml$/, /^docs\/NATIVE-[^/]*\.md$/, /^docs\/PARITY\.md$/];
+
+// Files outside native/ that native checks read: the end-to-end runner and
+// its fixtures (the `e2e-native` job). A change to them runs every native
+// check, and the app's too (they are not native-only).
+export const NATIVE_READS = [/^app\/e2e\/windows\//, /^app\/src-tauri\/tests\/fixtures\//];
 
 // The lock files the Rust audit reads.
 const AUDITED_LOCKS = ["Cargo.lock", "cli/Cargo.lock", "native/Cargo.lock"];
@@ -140,6 +149,10 @@ export function classify(files, { full = false, pages, pageList = null }) {
   const touched = new Set(listOnly && files.includes(WORKFLOW) ? pageList.added.filter((p) => pages.includes(p)) : []);
   const registration = [];
   for (const f of files) {
+    if (NATIVE_READS.some((re) => re.test(f))) {
+      sharedBy.push(f);
+      continue;
+    }
     if (!f.startsWith("native/")) continue;
     if (f.endsWith(".md")) continue;
     const owner = pages.find((p) => patterns[p].some((re) => re.test(f)));
@@ -164,7 +177,7 @@ export function classify(files, { full = false, pages, pageList = null }) {
 
 /** On main, a change to any of these runs every native check. */
 export function touchesNative(file) {
-  return file.startsWith("native/") || file.startsWith("crates/") || WORKFLOW_FILES.includes(file);
+  return file.startsWith("native/") || file.startsWith("crates/") || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
 }
 
 function gh(args) {
