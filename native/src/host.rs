@@ -105,7 +105,13 @@ pub struct NativeHost {
     cell: CoreCell,
     exit_code: AtomicI32,
     exit_asked: AtomicBool,
+    /// Set once the shell's exit path runs ([`NativeHost::quitting`]); never
+    /// cleared.
+    quitting: AtomicBool,
 }
+
+/// Why a link was not opened while the shell quits.
+const QUITTING: &str = "Scribe is quitting";
 
 impl NativeHost {
     /// The host over `paths`, showing the engine in `state` and reaching the
@@ -146,7 +152,15 @@ impl NativeHost {
             cell,
             exit_code: AtomicI32::new(0),
             exit_asked: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
         })
+    }
+
+    /// The shell's exit path has begun (the event loop ended for good):
+    /// from now on no link opens ([`Host::open_url`]), so a GitHub sign-in
+    /// whose code arrives after Quit never opens the browser.
+    pub fn quitting(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
     }
 
     /// The cell the engine is found through once it runs.
@@ -350,7 +364,14 @@ impl Host for NativeHost {
         scribe_desktop::open::path(path)
     }
 
+    /// Refused once the shell is quitting ([`NativeHost::quitting`]): a
+    /// GitHub sign-in whose code arrives after Quit must not open the
+    /// browser for an app that is gone.
     fn open_url(&self, url: &str) -> Result<(), String> {
+        if self.quitting.load(Ordering::SeqCst) {
+            log::info!("Did not open a link: the shell is quitting");
+            return Err(QUITTING.into());
+        }
         scribe_desktop::open::link(url)
     }
 
@@ -437,6 +458,17 @@ mod tests {
         );
         // This shell's own package version is a placeholder, never reported.
         assert_ne!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn no_link_opens_once_the_shell_is_quitting() {
+        let host = host();
+        host.quitting();
+        // Refused before the opener is reached: nothing opens in a test.
+        assert_eq!(
+            host.open_url("https://github.com/login/device"),
+            Err(QUITTING.to_string())
+        );
     }
 
     #[test]

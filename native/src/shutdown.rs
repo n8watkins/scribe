@@ -17,6 +17,39 @@ use scribe_desktop::start::StartRecord;
 /// file, closes a loopback server and stops the speech engine processes.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a quit waits for the work the pages started (a GitHub backup,
+/// a disconnect, a settings save) to end before the engine stops. As long
+/// as the engine's own shutdown may take, so a quit never takes more than
+/// twice that, with nothing on screen meanwhile. Today's app waits for none
+/// of it: its tasks are cut off when the process ends, after
+/// `Core::shutdown`.
+pub const QUIT_WAIT: Duration = Duration::from_secs(5);
+
+/// How long this quit waits for the pages' work: [`QUIT_WAIT`], or none at
+/// all when the Windows session is ending (a sign-out, a shutdown, an
+/// installer's Restart Manager close). Windows or the installer ends the
+/// process soon after asking, and the engine must have stopped by then, as
+/// it did before the quit waited for anything; a sign-in waiting for the
+/// user is still canceled ([`QuitWait::wait_until`] with a deadline already
+/// passed).
+pub fn quit_wait(session_ending: bool) -> Duration {
+    if session_ending {
+        Duration::ZERO
+    } else {
+        QUIT_WAIT
+    }
+}
+
+/// Work a page started on a thread of its own that holds the engine and may
+/// be using it (its database, the credential store) when the shell quits.
+/// Only the quit waits for it: closing a page or the window never does.
+pub trait QuitWait {
+    /// Lets the work end, or waits for it, until `deadline`; what still
+    /// runs then, by kind ("a GitHub backup"), never by a path, a token or
+    /// a repository.
+    fn wait_until(&self, deadline: Instant) -> Vec<&'static str>;
+}
+
 type Work = Box<dyn FnOnce() + Send>;
 
 /// The engine's shutdown. Clones share it.
@@ -53,6 +86,33 @@ impl EngineShutdown {
             work: Mutex::new(Some(Box::new(work))),
             timeout,
         }))
+    }
+
+    /// The quit's shutdown: first the pages' `work` is waited for, all of it
+    /// together at most `wait` (the shell passes [`QUIT_WAIT`]), with one
+    /// log line naming what still ran by kind; then [`Self::run`].
+    pub fn run_after(&self, work: &[&dyn QuitWait], wait: Duration, reason: &str) -> Outcome {
+        let pending = self
+            .0
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if pending {
+            let deadline = Instant::now() + wait;
+            let left: Vec<&str> = work
+                .iter()
+                .flat_map(|work| work.wait_until(deadline))
+                .collect();
+            if !left.is_empty() {
+                log::warn!(
+                    "Quitting without waiting longer for {}: still running after {} ms",
+                    left.join(", "),
+                    wait.as_millis()
+                );
+            }
+        }
+        self.run(reason)
     }
 
     /// Runs the shutdown on its own thread unless it already ran, and waits
@@ -286,6 +346,12 @@ mod tests {
         // Taken back: the restart is a start of its own.
         assert!(!start.counting());
         assert_eq!(count(dir.path()), "1");
+    }
+
+    #[test]
+    fn the_end_of_the_session_waits_for_no_page_work() {
+        assert_eq!(quit_wait(false), QUIT_WAIT);
+        assert_eq!(quit_wait(true), Duration::ZERO);
     }
 
     #[test]

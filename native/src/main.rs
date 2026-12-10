@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use scribe_native::{
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
     instance_identifier, pill_window,
     proof::ProofScreen,
-    shutdown::{AfterStop, EngineShutdown, RunEnd, after_engine_stopped},
+    shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     state::ShellState,
     window::{self, MainWindow},
 };
@@ -48,6 +49,11 @@ static HOST: OnceLock<Arc<NativeHost>> = OnceLock::new();
 /// in the Tauri shell (`scribe_desktop::instance::LaunchGate`): the guard
 /// answers long before either exists.
 static SECOND_LAUNCHES: LaunchGate<SecondLaunch> = LaunchGate::new();
+
+/// Set when the end of the Windows session (a sign-out, a shutdown, a
+/// Restart Manager close) asked the shell to exit: the quit then waits for
+/// no page's work (`shutdown::quit_wait`).
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let mut args = args::parse(std::env::args_os());
@@ -137,7 +143,12 @@ fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
     // A Restart Manager close ends the shell through the usual exit, which
     // stops the engine; before the host exists nothing runs to stop.
     if !START.watch_session_end(|| match HOST.get() {
-        Some(host) => host.exit(0),
+        Some(host) => {
+            // Windows (or an installer, through the Restart Manager) ends
+            // the process soon: the quit goes straight to the engine.
+            SESSION_ENDING.store(true, Ordering::SeqCst);
+            host.exit(0)
+        }
         None => {
             log::logger().flush();
             std::process::exit(0);
@@ -387,6 +398,8 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         }
         break RunEnd::Asked(asked.unwrap_or(0));
     };
+    // From here on no link opens (a GitHub sign-in's page after Quit).
+    host.quitting();
     drop(first_turn);
     drop(exit_timer);
     drop(surfaces);
@@ -394,11 +407,30 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     // The setup is taken before the engine stops and started only after
     // (the Tauri shell's `RunEvent::Exit` and `hand_off_to_setup`).
     let pending = core.updates().take_pending_install();
-    shutdown.run(if pending.is_some() {
-        "an update asked the shell to exit"
-    } else {
-        "the shell is quitting"
-    });
+    // The window goes first (the pill and the tray icon went with
+    // `surfaces`), so a quit looks instant and nothing on screen stops
+    // answering while the engine stops. Then the pages' own work that holds
+    // the engine (a GitHub backup, a disconnect, a settings save) ends, for
+    // `quit_wait` at most: none at the end of the Windows session, where
+    // the engine must stop before Windows or an installer ends the process.
+    // Only here: closing the window to the tray waits for nothing.
+    let quit_work = match &screen {
+        Screen::Main(window) => Some(window.close_for_quit()),
+        Screen::Proofs(proofs) => {
+            proofs.close_for_quit();
+            None
+        }
+    };
+    let quit_work: Vec<&dyn QuitWait> = quit_work.iter().map(|work| work.as_ref()).collect();
+    shutdown.run_after(
+        &quit_work,
+        quit_wait(SESSION_ENDING.load(Ordering::SeqCst)),
+        if pending.is_some() {
+            "an update asked the shell to exit"
+        } else {
+            "the shell is quitting"
+        },
+    );
     // The setup is logged by file name only (no path, no parameters).
     after_engine_stopped(end, pending, args.updates, &START, launch_setup)
 }

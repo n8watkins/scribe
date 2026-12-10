@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 use scribe_core::error::CommandError;
 use scribe_core::events::CoreEvent;
 
+use crate::shutdown::QuitWait;
+
 use engine::{BackupSettings, GitHubBackupEngine, SignIn};
 use model::{CANCELED, GitHubBackupModel, Save, ShownSignIn, error_text, synced_text};
 
@@ -62,11 +64,95 @@ struct NetState {
     /// Bumped by every new action and by Cancel: an answer for an older
     /// one is ignored (today's `connectEpoch`).
     epoch: u64,
-    /// GitHub threads still running.
-    running: usize,
-    /// How many of them wait for the user to authorize (a canceled poll
+    /// GitHub threads still running, and settings saves queued and not yet
+    /// run, by [`Work`].
+    running: [usize; Work::ALL.len()],
+    /// How many sign-ins wait for the user to authorize (a canceled poll
     /// can still be ending while a new sign-in waits).
     waiting_user: usize,
+}
+
+impl NetState {
+    /// The work still busy, for tests and proofs ([`Network::wait_settled`]):
+    /// a sign-in waiting for the user is not.
+    fn working(&self) -> Vec<Work> {
+        Work::ALL
+            .into_iter()
+            .filter(|work| {
+                let running = self.running[*work as usize];
+                match work {
+                    Work::SignIn => running > self.waiting_user,
+                    Work::Disconnect | Work::Sync | Work::Save => running > 0,
+                }
+            })
+            .collect()
+    }
+
+    /// The work a quit waits for: what writes the database or the
+    /// credential store (a disconnect, a backup, a queued settings save).
+    /// Never a sign-in: before the user authorizes it only asks GitHub for
+    /// a code and opens the browser, and after it only reads; the quit
+    /// cancels it instead ([`Network::detach`]).
+    fn holding_quit(&self) -> Vec<Work> {
+        [Work::Disconnect, Work::Sync, Work::Save]
+            .into_iter()
+            .filter(|work| self.running[*work as usize] > 0)
+            .collect()
+    }
+}
+
+/// What the page's GitHub work does: a thread of its own each, but a
+/// settings save, which queues on the page's job thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    SignIn,
+    Disconnect,
+    Sync,
+    Save,
+}
+
+impl Work {
+    const ALL: [Work; 4] = [Work::SignIn, Work::Disconnect, Work::Sync, Work::Save];
+
+    /// Its thread's name.
+    fn thread(self) -> &'static str {
+        match self {
+            Work::SignIn => "github-sign-in",
+            Work::Disconnect => "github-disconnect",
+            Work::Sync => "github-sync",
+            Work::Save => "github-backup",
+        }
+    }
+
+    /// What the log calls it: the kind only, never an account, a
+    /// repository or a code.
+    fn words(self) -> &'static str {
+        match self {
+            Work::SignIn => "a GitHub sign-in",
+            Work::Disconnect => "a GitHub disconnect",
+            Work::Sync => "a GitHub backup",
+            Work::Save => "a GitHub backup setting being saved",
+        }
+    }
+}
+
+/// A settings save queued on the page's job thread, counted until it has
+/// run, or was dropped without running (no job thread), so the quit waits
+/// for a switch flipped just before it.
+struct Saving(Arc<Network>);
+
+impl Saving {
+    fn new(network: &Arc<Network>) -> Self {
+        lock(&network.state).running[Work::Save as usize] += 1;
+        Self(network.clone())
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        lock(&self.0.state).running[Work::Save as usize] -= 1;
+        self.0.settled.notify_all();
+    }
 }
 
 /// The page's GitHub work, kept by the window while the page is closed.
@@ -172,10 +258,11 @@ impl Network {
     /// Runs `work`, the action of `epoch`, on a thread of its own. However
     /// it ends (an answer, a panic, or no thread at all), the action ends
     /// with it: "busy" never stays on.
-    fn spawn(self: &Arc<Self>, name: &str, epoch: u64, work: impl FnOnce() + Send + 'static) {
+    fn spawn(self: &Arc<Self>, kind: Work, epoch: u64, work: impl FnOnce() + Send + 'static) {
         struct Done {
             network: Arc<Network>,
             epoch: u64,
+            kind: Work,
         }
         impl Drop for Done {
             fn drop(&mut self) {
@@ -183,16 +270,17 @@ impl Network {
                 if self.network.end(self.epoch) {
                     self.network.redraw();
                 }
-                lock(&self.network.state).running -= 1;
+                lock(&self.network.state).running[self.kind as usize] -= 1;
                 self.network.settled.notify_all();
             }
         }
-        lock(&self.state).running += 1;
+        lock(&self.state).running[kind as usize] += 1;
         let done = Done {
             network: self.clone(),
             epoch,
+            kind,
         };
-        let label = name.to_string();
+        let name = kind.thread();
         let network = self.clone();
         let spawned = std::thread::Builder::new()
             .name(name.into())
@@ -202,7 +290,7 @@ impl Network {
                 // says there is nothing to show. The panic's own words are
                 // not logged: they can quote what the work held.
                 if catch_unwind(AssertUnwindSafe(work)).is_err() {
-                    log::error!("The GitHub backup page's {label} work stopped unexpectedly");
+                    log::error!("The GitHub backup page's {name} work stopped unexpectedly");
                     if network.end(epoch) {
                         network.to_page(|m| {
                             m.error = Some(crate::friendly_error::NOTHING_TO_SHOW.into())
@@ -232,13 +320,23 @@ impl Network {
     /// to authorize count as settled), for 20 seconds at most (tests,
     /// proofs).
     pub fn wait_settled(&self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        if !self
+            .settle_by(Instant::now() + Duration::from_secs(20), NetState::working)
+            .is_empty()
+        {
+            log::warn!("The GitHub backup page's work did not settle");
+        }
+    }
+
+    /// Waits until `busy` names no work, or until `deadline`: the work
+    /// still running then, by kind.
+    fn settle_by(&self, deadline: Instant, busy: fn(&NetState) -> Vec<Work>) -> Vec<Work> {
         let mut state = lock(&self.state);
-        while state.running > state.waiting_user {
+        loop {
+            let working = busy(&state);
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                log::warn!("The GitHub backup page's work did not settle");
-                return;
+            if working.is_empty() || left.is_zero() {
+                return working;
             }
             state = self
                 .settled
@@ -246,6 +344,26 @@ impl Network {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+    }
+}
+
+/// The shell is quitting: a sign-in waiting for the user is canceled
+/// (`Network::detach`; `Core::shutdown` does not cancel device flows; the
+/// canceled poll stores nothing) and never waited for, at any step: before
+/// the user authorizes it writes nothing (it asks GitHub for a code and
+/// opens the browser, which the host refuses once the shell is quitting,
+/// `NativeHost::open_url`), and after it only reads. A disconnect, a backup
+/// or a queued settings save is waited for, until `deadline`: each holds
+/// the engine and writes its database or the credential store. Only the
+/// quit waits: closing the page or the window to the tray never does, and
+/// a backup goes on there.
+impl QuitWait for Network {
+    fn wait_until(&self, deadline: Instant) -> Vec<&'static str> {
+        self.detach();
+        self.settle_by(deadline, NetState::holding_quit)
+            .into_iter()
+            .map(Work::words)
+            .collect()
     }
 }
 
@@ -496,7 +614,11 @@ impl GitHubBackupController {
             self.change(|_| ());
             return;
         };
+        // Counted until it has run, also after the page closed: the quit
+        // waits for it (`QuitWait for Network`).
+        let saving = Saving::new(&self.inner.network);
         self.run(move |task| {
+            let _saving = saving;
             let answer = task.engine.set(&save.patch);
             if let Err(error) = &answer {
                 let keys: Vec<&str> = save.patch.0.iter().map(|(key, _)| *key).collect();
@@ -545,7 +667,7 @@ impl GitHubBackupController {
         });
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-sign-in", epoch, move || {
+        network.spawn(Work::SignIn, epoch, move || {
             let finished = match engine.start_sign_in() {
                 Ok(sign_in) => {
                     {
@@ -657,7 +779,7 @@ impl GitHubBackupController {
         });
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-disconnect", epoch, move || {
+        network.spawn(Work::Disconnect, epoch, move || {
             let result = engine.disconnect();
             let connection = result.is_ok().then(|| engine.connection());
             if !net.end(epoch) {
@@ -696,7 +818,7 @@ impl GitHubBackupController {
         self.change(|m| m.action_started());
         let engine = self.inner.engine.clone();
         let net = network.clone();
-        network.spawn("github-sync", epoch, move || {
+        network.spawn(Work::Sync, epoch, move || {
             let result = engine.sync_now();
             let connection = result.is_err().then(|| engine.connection());
             let activity = engine.activity();

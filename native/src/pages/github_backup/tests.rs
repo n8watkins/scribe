@@ -350,7 +350,7 @@ fn only_the_page_the_window_shows_is_current() {
 fn a_panicking_action_does_not_leave_the_page_busy() {
     let network = Network::new();
     let epoch = network.begin().expect("nothing runs");
-    network.spawn("github-test", epoch, || panic!("an invented failure"));
+    network.spawn(super::Work::Sync, epoch, || panic!("an invented failure"));
     network.wait_settled();
     assert!(!network.busy(), "the guard ended the action");
     assert!(network.begin().is_some(), "a new action can start");
