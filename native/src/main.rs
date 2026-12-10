@@ -251,7 +251,7 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     };
     let shutdown = EngineShutdown::new({
         let core = core.clone();
-        move || core.shutdown()
+        move || engine::stop(&core)
     });
 
     // Stage 2: the floating pill and the tray, on the real engine.

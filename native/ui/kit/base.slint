@@ -17,6 +17,8 @@ export enum IconName {
     maximize,
     hard-drive, upload, file-json,
     rotate-ccw,
+    languages, cpu,
+    wand,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -90,6 +92,9 @@ export component Icon {
         : root.name == IconName.upload ? @image-url("icons/upload.svg")
         : root.name == IconName.file-json ? @image-url("icons/file-json.svg")
         : root.name == IconName.rotate-ccw ? @image-url("icons/rotate-ccw.svg")
+        : root.name == IconName.languages ? @image-url("icons/languages.svg")
+        : root.name == IconName.cpu ? @image-url("icons/cpu.svg")
+        : root.name == IconName.wand ? @image-url("icons/wand-2.svg")
         : @image-url("icons/circle-check.svg");
     }
 }
