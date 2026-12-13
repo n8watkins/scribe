@@ -272,10 +272,10 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         window.attach(host.cell().clone());
     }
 
-    // The pre-rebrand migration's clean-up deletes a folder: `--updates` only.
-    let options = engine::StartOptions {
-        pre_rebrand_migration: args.updates,
-    };
+    // The pre-rebrand migration, once, as the Tauri setup runs it: always in
+    // the installed copy; in a test copy, whose clean-up would delete a
+    // folder beside its own, only with `--updates`.
+    let options = copy.start_options(args);
     let core = match engine::start_with(host.clone(), options) {
         Ok(core) => core,
         Err(error) => {

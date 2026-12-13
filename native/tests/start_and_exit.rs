@@ -105,7 +105,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "NativeHost::new(paths, flavor, state, port, copy.hotkeys(args))",
             "sign_in_for_this_copy(flavor, copy)",
             "let _ = HOST.set(",
-            "pre_rebrand_migration: args.updates,",
+            "let options = copy.start_options(args);",
             "engine::start_with(host.clone(), options)",
             "EngineShutdown::new(",
             "pill_window::start_on(",
