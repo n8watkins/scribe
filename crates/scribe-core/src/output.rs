@@ -111,7 +111,29 @@ fn paste_block(pinned: Option<PasteTarget>) -> Option<PasteBlock> {
     let elevated = current
         .map(|target| platform::runs_elevated_above_us(target.process_id))
         .unwrap_or(false);
-    paste_block_reason(pinned, current, elevated)
+    let block = paste_block_reason(pinned, current, elevated);
+    if block == Some(PasteBlock::FocusChanged) {
+        log::info!("{}", describe_focus_change(pinned, current));
+    }
+    block
+}
+
+/// The two windows the focus rule compared, for the log when it holds a
+/// paste back, so a report of a skipped paste shows which windows they were
+/// (window handles and process ids only, never titles).
+fn describe_focus_change(pinned: Option<PasteTarget>, current: Option<PasteTarget>) -> String {
+    let window = |target: Option<PasteTarget>| match target {
+        Some(target) => format!(
+            "window {:#x} (process {})",
+            target.window, target.process_id
+        ),
+        None => "no window Scribe could read".to_string(),
+    };
+    format!(
+        "Focus rule: the dictation started in {}, and {} is in front at the paste",
+        window(pinned),
+        window(current)
+    )
 }
 
 /// What the output paths do to the system: the focus guard, the paste
@@ -1038,6 +1060,19 @@ mod tests {
             paste_block_reason(Some(unknown(10)), Some(unknown(10)), false),
             None
         );
+    }
+
+    #[test]
+    fn a_held_back_paste_logs_both_windows() {
+        assert_eq!(
+            describe_focus_change(Some(EDITOR), Some(CHAT)),
+            format!(
+                "Focus rule: the dictation started in window {:#x} (process {}), and window {:#x} (process {}) is in front at the paste",
+                EDITOR.window, EDITOR.process_id, CHAT.window, CHAT.process_id
+            )
+        );
+        assert!(describe_focus_change(Some(EDITOR), None)
+            .ends_with("and no window Scribe could read is in front at the paste"));
     }
 
     #[test]
