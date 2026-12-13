@@ -2897,29 +2897,36 @@ class Run:
         print(f"{differ} of {len(pixels) // 4} pixels of the pill differ from the app below it")
         return differ > len(pixels) // 4 // 50
 
-    def check_corners_show(self, pill: int, background: tuple[int, int, int]) -> None:
+    def check_corners_show(self, pill: int) -> None:
         """The pill's rounded shape is see-through around it: a pixel just
-        inside each corner of its window shows the plain `background` under
-        it, not black (a layered window that lost its per-pixel alpha)."""
+        inside each corner of its window shows the same as the screen just
+        outside that corner (the app under it: the game's background, or its
+        text box near the bottom), not black or another solid color (a
+        layered window that lost its per-pixel alpha)."""
         left, top, right, bottom = self.pill_rect(pill)
-        width, height = right - left, bottom - top
-        pixels = screen_region(left, top, width, height)
-        corners = {}
-        for name, (x, y) in {
-            "top left": (1, 1),
-            "top right": (width - 2, 1),
-            "bottom left": (1, height - 2),
-            "bottom right": (width - 2, height - 2),
-        }.items():
+        pad = 3
+        width, height = right - left + 2 * pad, bottom - top + 2 * pad
+        pixels = screen_region(left - pad, top - pad, width, height)
+
+        def rgb(x: int, y: int) -> tuple[int, int, int]:
             offset = (y * width + x) * 4
-            corners[name] = (pixels[offset + 2], pixels[offset + 1], pixels[offset])
-        print(f"The pill's corners over {background}: {corners}")
-        wrong = {
-            name: rgb
-            for name, rgb in corners.items()
-            if max(abs(rgb[i] - background[i]) for i in range(3)) > 12
+            return pixels[offset + 2], pixels[offset + 1], pixels[offset]
+
+        inner_right, inner_bottom = width - pad - 2, height - pad - 2
+        corners = {
+            # (inside the pill's window, just outside it, diagonally)
+            "top left": (rgb(pad + 1, pad + 1), rgb(0, 0)),
+            "top right": (rgb(inner_right, pad + 1), rgb(width - 1, 0)),
+            "bottom left": (rgb(pad + 1, inner_bottom), rgb(0, height - 1)),
+            "bottom right": (rgb(inner_right, inner_bottom), rgb(width - 1, height - 1)),
         }
-        check(not wrong, f"The pill's corners do not show the app below it: {wrong}")
+        print(f"The pill's corners (inside, outside): {corners}")
+        wrong = {
+            name: pair
+            for name, pair in corners.items()
+            if max(abs(pair[0][i] - pair[1][i]) for i in range(3)) > 12
+        }
+        check(not wrong, f"The pill's corners do not show the app below it (inside, outside): {wrong}")
 
     def drag(self, x: int, y: int) -> None:
         """Presses the left button at (x, y), moves 120 px left and 60 px up
@@ -2965,7 +2972,7 @@ class Run:
                     lambda: log_lines(PILL_MODE_LOG[0]),
                     5,
                 )
-                self.check_corners_show(pill, GAME_BACKGROUND)
+                self.check_corners_show(pill)
                 pill_mouse = len(log_lines("The pill was clicked", "The pill was dragged"))
             check(self.pill_draws_over(pill, GAME_BACKGROUND), "The click-through pill is not drawn over the game")
             where = self.pill_rect(pill)
