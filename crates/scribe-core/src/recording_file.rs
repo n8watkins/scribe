@@ -152,18 +152,21 @@ pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
 /// just before the stop: at the 60-minute ceiling and 192 kHz, 2.8 GB read
 /// back from the spool file (about 28 s at 100 MB/s) and converted (about
 /// 5 s), plus at most [`LAG_LIMIT`] of audio a slow disk left queued. Past
-/// [`FINISH_LIMIT`] the stop measures the writer's pace and stops waiting
-/// at once when what is left would not be done by the cap, so a disk too
-/// slow for it fails the stop then, not at the cap; the recording is kept
-/// with the failed ones either way. The audio service is not held during
-/// the wait (`AudioService::stop` takes the session out first).
+/// [`FINISH_LIMIT`] (and only then) the stop estimates what is left from
+/// the writer's pace over the last [`FINISH_MOVING`], a sliding window, at
+/// each look; when two estimates in a row say it would not be done by the
+/// cap, the stop stops waiting then, not at the cap. A slow first second
+/// that the writer then makes up for is not held against it. The
+/// recording is kept with the failed ones either way. The audio service is
+/// not held during the wait (`audio::stop_audio` takes the session out
+/// first).
 pub(crate) const FINISH_CAP: Duration = Duration::from_secs(60);
 /// Past [`FINISH_LIMIT`], the stop keeps waiting only while the writer made
 /// progress within this long; a writer that stops moving fails the stop
 /// then. Each step of the writer (a buffer, or a slice of released audio,
-/// at most 256 KB read from the spool file) takes far less. It is also how
-/// long the writer's pace is measured before the stop judges whether the
-/// rest fits under [`FINISH_CAP`].
+/// at most 256 KB read from the spool file) takes far less. It is also the
+/// sliding window over which the writer's pace is measured to judge
+/// whether the rest fits under [`FINISH_CAP`].
 pub(crate) const FINISH_MOVING: Duration = Duration::from_secs(1);
 /// How often a wait on the writer looks at its progress.
 const POLL: Duration = Duration::from_millis(50);
@@ -1776,13 +1779,30 @@ impl RecordingWriter {
         ))
     }
 
-    /// How long the writer needs for what is left, at the pace it kept since
-    /// `from` (once measured for [`FINISH_MOVING`]): the queued buffers and
-    /// the held audio still due. `None` until then, or while it made no
-    /// progress (the moving and stall rules judge that).
-    fn time_left(&self, from: Instant, done_then: u64, done: u64) -> Option<Duration> {
-        let spent = from.elapsed();
-        if spent < self.timing.pace_window || done <= done_then {
+    /// How long the writer needs for what is left (the queued buffers and
+    /// the held audio still due) at the pace it kept over the last
+    /// [`FINISH_MOVING`]: `pace` is the writer's work at each look, oldest
+    /// first, and this adds `(now, done)` and drops what fell out of the
+    /// window. `None` until a whole window was seen, or when it made no
+    /// progress in it (the moving and stall rules judge that).
+    fn time_left(
+        &self,
+        pace: &mut VecDeque<(Instant, u64)>,
+        now: Instant,
+        done: u64,
+    ) -> Option<Duration> {
+        pace.push_back((now, done));
+        let window = self.timing.pace_window;
+        // Keep one look at or before the window's start, the newest such.
+        while pace
+            .get(1)
+            .is_some_and(|&(at, _)| now.saturating_duration_since(at) >= window)
+        {
+            pace.pop_front();
+        }
+        let &(from, done_then) = pace.front()?;
+        let spent = now.saturating_duration_since(from);
+        if spent < window || done <= done_then {
             return None;
         }
         let left = self.shared.backlog().samples as u64 + self.shared.due.load(Ordering::SeqCst);
@@ -1827,9 +1847,10 @@ impl RecordingWriter {
         }
         let cap = started + self.timing.finish_cap;
         let mut progress = Progress::new(&self.shared, self.timing.stall);
-        // The writer's pace, measured from its first step after the stop.
-        let done_at_stop = self.shared.done.load(Ordering::SeqCst);
-        let mut pace_from: Option<(Instant, u64)> = None;
+        // The writer's work at each look over the last pace window, and how
+        // many estimates in a row said the rest would not make the cap.
+        let mut pace = VecDeque::new();
+        let mut over_cap = 0;
         loop {
             match self.replies.recv_timeout(POLL) {
                 Ok(reply) => return reply,
@@ -1848,18 +1869,22 @@ impl RecordingWriter {
                         return self.give_up(error);
                     }
                     let done = self.shared.done.load(Ordering::SeqCst);
-                    if pace_from.is_none() && done != done_at_stop {
-                        pace_from = Some((now, done));
-                    }
-                    // What is left would not be done by the cap: no point in
-                    // holding the stop up for it.
-                    if let Some(needed) = pace_from
-                        .and_then(|(from, done_then)| self.time_left(from, done_then, done))
-                    {
-                        if now + needed > cap {
-                            let error = self.would_take(needed);
-                            return self.give_up(error);
+                    let needed = self.time_left(&mut pace, now, done);
+                    // Past the limit, what is left would not be done by the
+                    // cap at the pace of the last window, twice in a row: no
+                    // point in holding the stop up for it. Before the limit
+                    // nothing is judged, so a slow start (a scan of the
+                    // spool file as it opens, a disk waking) is not held
+                    // against a writer that then speeds up.
+                    match needed {
+                        Some(needed) if now >= deadline && now + needed > cap => {
+                            over_cap += 1;
+                            if over_cap >= 2 {
+                                let error = self.would_take(needed);
+                                return self.give_up(error);
+                            }
                         }
+                        _ => over_cap = 0,
                     }
                     // Past the limit, only a writer that keeps moving (one
                     // releasing a long pause from a slow disk) is waited for.

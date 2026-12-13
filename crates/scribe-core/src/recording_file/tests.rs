@@ -589,13 +589,29 @@ pub(crate) struct Hooks {
     /// step of the writer (a message, or a slice of released audio at the
     /// finish).
     pub(crate) step_pace: Option<Arc<AtomicU64>>,
+    /// With `step_pace`: only this many steps are slow, then the disk is
+    /// fast again (a scan of the file as it opens, a disk waking).
+    pub(crate) slow_steps: Option<Arc<AtomicU64>>,
 }
 
 impl Hooks {
     fn slow_step(&self) {
-        if let Some(pace) = &self.step_pace {
-            thread::sleep(Duration::from_millis(pace.load(Ordering::SeqCst)));
+        let Some(pace) = &self.step_pace else {
+            return;
+        };
+        let pace = pace.load(Ordering::SeqCst);
+        if pace == 0 {
+            return;
         }
+        if let Some(left) = &self.slow_steps {
+            let had = left
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .unwrap_or(0);
+            if had == 0 {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(pace));
     }
 
     pub(crate) fn before_slice(&self) {
@@ -934,6 +950,7 @@ fn finish_a_long_release(
     name: &str,
     timing: Timing,
     slice_pace: Duration,
+    slow_steps: Option<u64>,
 ) -> (Reply, Vec<u8>) {
     let rate = 48_000;
     let before = joined(vec![tone(rate, 1_000, 0.3), room(rate, 20_000, 130)]);
@@ -945,6 +962,7 @@ fn finish_a_long_release(
     let slow = Hooks {
         gate: Some(gate.clone()),
         step_pace: Some(step_pace.clone()),
+        slow_steps: slow_steps.map(|steps| Arc::new(AtomicU64::new(steps))),
         ..Hooks::default()
     };
     let mut writer = bench.writer(name, rate, true, timing, slow);
@@ -977,9 +995,10 @@ fn finish_a_long_release(
 /// finish (59 slices of 20 ms here, at least 1.2 s) runs far past the
 /// stop's limit (here 0.3 s). The writer keeps moving, so the stop waits
 /// for it, and the recording is saved, byte for byte the same, instead of
-/// going to the failed ones. The moving rule and the pace estimate are
-/// out of reach (60 s), so how long the writer is held first, or how fast
-/// the runner is, does not matter.
+/// going to the failed ones. The pace estimate runs (over 0.3 s) but
+/// says about 1.2 s against a 60 s cap, and the moving rule is out of
+/// reach (60 s), so how long the writer is held first, or how fast the
+/// runner is, does not matter.
 #[test]
 fn a_finish_that_keeps_moving_outlasts_the_limit() {
     let bench = Bench::new("recordings");
@@ -988,10 +1007,16 @@ fn a_finish_that_keeps_moving_outlasts_the_limit() {
         finish: Duration::from_millis(300),
         finish_cap: Duration::from_secs(60),
         moving: Duration::from_secs(60),
+        pace_window: Duration::from_millis(300),
         ..quick()
     };
-    let (reply, expected) =
-        finish_a_long_release(&bench, "slow-finish", timing, Duration::from_millis(20));
+    let (reply, expected) = finish_a_long_release(
+        &bench,
+        "slow-finish",
+        timing,
+        Duration::from_millis(20),
+        None,
+    );
     let saved = reply.unwrap();
     assert!(
         fs::read(&saved.path).unwrap() == expected,
@@ -999,11 +1024,42 @@ fn a_finish_that_keeps_moving_outlasts_the_limit() {
     );
 }
 
+/// A disk slow for the first steps of the finish (a scan of the spool file
+/// as it opens, a disk waking), then fast: the first steps alone would say
+/// the rest takes far past the cap (3 steps of 200 ms, and about 60 to
+/// go), but nothing is judged before the stop's limit (2 s, well after
+/// the 0.6 s of slow steps), and from then the pace of the last window is
+/// the fast one. The recording is saved, byte for byte the same.
+#[test]
+fn a_slow_first_second_then_a_fast_disk_saves() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        finish: Duration::from_secs(2),
+        finish_cap: Duration::from_secs(4),
+        moving: Duration::from_secs(60),
+        pace_window: Duration::from_millis(300),
+        ..quick()
+    };
+    let (reply, expected) = finish_a_long_release(
+        &bench,
+        "slow-start",
+        timing,
+        Duration::from_millis(200),
+        Some(3),
+    );
+    let saved = reply.unwrap();
+    assert!(
+        fs::read(&saved.path).unwrap() == expected,
+        "the finish saved a different file"
+    );
+}
+
 /// A finish whose pace says it would not be done by the cap (59 slices of
-/// 100 ms, at least 5.9 s, against a 2 s cap) ends once the pace was
-/// measured (0.3 s), not at the cap, and the writer keeps the whole
-/// recording with the failed ones. A slower runner only makes the
-/// estimate longer.
+/// 100 ms, at least 5.9 s, against a 2 s cap) ends once past the stop's
+/// limit (0.3 s) two estimates in a row say so, not at the cap, and the
+/// writer keeps the whole recording with the failed ones. A slower runner
+/// only makes the estimate longer.
 #[test]
 fn a_finish_that_cannot_make_the_cap_ends_at_once() {
     let bench = Bench::new("recordings");
@@ -1016,7 +1072,7 @@ fn a_finish_that_cannot_make_the_cap_ends_at_once() {
         ..quick()
     };
     let (reply, expected) =
-        finish_a_long_release(&bench, "hopeless", timing, Duration::from_millis(100));
+        finish_a_long_release(&bench, "hopeless", timing, Duration::from_millis(100), None);
     let error = reply.unwrap_err();
     assert!(error.message.contains("would take"), "{}", error.message);
     wait_until("the recording kept", Duration::from_secs(30), || {
