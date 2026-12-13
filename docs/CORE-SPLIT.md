@@ -202,7 +202,7 @@ These apply to every remaining step; each step's section adds its own.
 
 - **The `Core` and its threads keep each other alive.**
   Since #165 the dictation worker no longer keeps the `Core` it found (the note-sync worker never did): both get it once per job or sync and drop it after.
-  Other long-lived owners remain: the sound player thread holds a `BackendState` clone for the life of the process (its handle sits in a process-wide static, `sounds.rs:315`-`:346`); the Windows toggle-key and chord watcher threads own a `Core` clone until their stop flag is set (`hotkeys.rs:614`, `:1011`), and their handles sit in the hotkey runtime the `Core` holds; the recording timeout thread and the audio stream's error callback hold `DictationWorker` clones; the replacements watcher thread never ends (`replacements_file.rs:316`-`:326`).
+  Other long-lived owners remain: the sound player thread holds a `BackendState` clone for the life of the process (its handle sits in a process-wide static, `sounds.rs:315`-`:346`); the Windows toggle-key and chord watcher threads own a `Core` clone until their stop flag is set (`hotkeys.rs:614`, `:1011`), and their handles sit in the hotkey runtime the `Core` holds; the audio stream's error callback holds a `DictationWorker` clone; the replacements watcher thread never ends (`replacements_file.rs:316`-`:326`).
   Tauri never drops its state, so none of this matters in the Tauri shell.
   A native shell that expects dropping the `Core` to stop these threads needs `Core::shutdown` to set the watchers' stop flags, and it must still call `Core::shutdown()`.
 - **Windows-only code.**

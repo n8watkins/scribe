@@ -148,6 +148,10 @@ uuid = { version = "1", features = ["v5"] }
 # the plugin fallback's downloads with them), as n8-update's own tests do.
 minisign = "0.7"
 
+[target.'cfg(windows)'.dev-dependencies]
+# Counts the process's threads (src/audio.rs, quick_dictations_leave_no_threads_behind).
+windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A stand-in desktop portal on a private session bus, for the portal client
 # tests (src/platform/linux/portal_dbus_tests.rs). Same zbus 5 as the tree.

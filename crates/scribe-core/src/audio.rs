@@ -240,7 +240,6 @@ struct RecordingSession {
     stream: CaptureStream,
     control_tx: Sender<WorkerControl>,
     worker: thread::JoinHandle<Result<RecordingResult, CommandError>>,
-    timeout_active: Arc<AtomicBool>,
     /// Set once the start cue has played (at once, or at a watched
     /// microphone's first sound).
     start_cue_played: Arc<AtomicBool>,
@@ -447,20 +446,11 @@ impl AudioService {
             session_id.clone(),
         )?;
 
-        let timeout_active = Arc::new(AtomicBool::new(true));
-        spawn_timeout_thread(
-            core.dictation_worker().clone(),
-            session_id.clone(),
-            max_duration_ms,
-            timeout_active.clone(),
-        );
-
         let session = RecordingSession {
             info: info.clone(),
             stream,
             control_tx,
             worker,
-            timeout_active,
             start_cue_played,
             stop_clock,
         };
@@ -491,7 +481,6 @@ impl AudioService {
             return Ok(self.last_result.clone());
         };
 
-        session.timeout_active.store(false, Ordering::SeqCst);
         // Completed means the user chose to stop (toggle press / hold
         // release): keep capturing briefly so the tail of the final word is
         // not cut off at the keypress. Cancel and timeout tear down at once,
@@ -965,7 +954,7 @@ fn stop_recording_with_reason(
 
     if should_transition {
         // Three callers can stop a session — a manual/auto stop, the
-        // max-duration timeout thread, and the mic-disconnect handler — and the
+        // recording ceiling, and the mic-disconnect handler — and the
         // state lock is released between the snapshot read above and here. If a
         // racing stopper already advanced the FSM past Recording, StopRecording
         // is no longer a legal edge; treat that as a benign no-op instead of
@@ -1057,27 +1046,6 @@ fn stop_recording_with_reason(
     Ok(result)
 }
 
-/// Wall-clock backstop for the safety ceiling. [`StopPolicy`] stops at the
-/// ceiling by counting captured audio; this timer still fires if the stream
-/// stops delivering audio without reporting an error.
-fn spawn_timeout_thread(
-    worker: DictationWorker,
-    session_id: String,
-    max_duration_ms: u64,
-    timeout_active: Arc<AtomicBool>,
-) {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(max_duration_ms));
-        if !timeout_active.load(Ordering::SeqCst) {
-            return;
-        }
-
-        // The worker re-checks that this session is still the active one
-        // when the stop runs.
-        worker.send(DictationCommand::FinishTimedOut { session_id });
-    });
-}
-
 #[allow(clippy::too_many_arguments)]
 fn recording_worker(
     core: Core,
@@ -1111,7 +1079,15 @@ fn recording_worker(
     let mut stall_reported = false;
     let mut last_audio = Instant::now();
     let mut got_audio = false;
+    // The ceiling by the clock, for a stream that stops delivering (or
+    // delivers less than it should) without reporting an error;
+    // [`StopPolicy`] stops at it by counting captured audio. Kept by this
+    // thread's own timed wait: no thread of its own per recording.
+    let ceiling_at = Instant::now().checked_add(Duration::from_millis(limits.ceiling_ms));
     let stop_reason = loop {
+        if ceiling_at.is_some_and(|at| Instant::now() >= at) && stop_policy.fire() {
+            act_on_stop_signal(&core, &info.session_id, StopSignal::Ceiling, limits);
+        }
         // The no-audio limit: short once the stream has delivered, longer
         // before its first buffer (`mic_check::NEVER_STARTED_AFTER`).
         let limit = if got_audio {
@@ -1119,12 +1095,18 @@ fn recording_worker(
         } else {
             mic_check::NEVER_STARTED_AFTER
         };
-        // Once reported, only the stop is waited for.
+        // Once reported, only the stop (and the ceiling) is waited for.
+        let now = Instant::now();
         let stalled_in = if stall_reported {
             Duration::from_secs(3_600)
         } else {
-            (last_audio + limit).saturating_duration_since(Instant::now())
+            (last_audio + limit).saturating_duration_since(now)
         };
+        let ceiling_in = match ceiling_at {
+            Some(at) if !stop_policy.fired => at.saturating_duration_since(now),
+            _ => Duration::from_secs(3_600),
+        };
+        let wait = stalled_in.min(ceiling_in);
         crossbeam_channel::select! {
             recv(control_rx) -> message => {
                 match message {
@@ -1164,7 +1146,7 @@ fn recording_worker(
             // No audio and no error from the stream for this long: the
             // microphone is gone (a driver that hung, a Bluetooth link that
             // dropped without telling WASAPI). Ends like a disconnect.
-            default(stalled_in) => {
+            default(wait) => {
                 if !stall_reported && last_audio.elapsed() >= limit {
                     stall_reported = true;
                     log::error!(
@@ -1413,6 +1395,12 @@ impl StopPolicy {
         let signal = self.decide();
         self.fired = signal.is_some();
         signal
+    }
+
+    /// The ceiling reached by the clock. True if no stop had fired yet
+    /// (one stop per session, whichever comes first).
+    fn fire(&mut self) -> bool {
+        !std::mem::replace(&mut self.fired, true)
     }
 
     fn decide(&self) -> Option<StopSignal> {
@@ -3421,6 +3409,158 @@ mod recording_memory {
     }
 }
 
+/// The safety ceiling by the clock, kept by the recording worker's own
+/// timed wait (no sleeping thread per recording).
+#[cfg(test)]
+mod ceiling_by_clock {
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    const RATE: u32 = 16_000;
+
+    struct Run {
+        test: TestCore,
+        chunk_tx: Sender<AudioChunk>,
+        control_tx: Sender<WorkerControl>,
+        worker: thread::JoinHandle<Result<RecordingResult, CommandError>>,
+    }
+
+    /// A recording worker with a `ceiling_ms` ceiling, fed by the test.
+    fn start(ceiling_ms: u64) -> Run {
+        let test = TestCore::new();
+        let temp_dir = test.dir.path().join("cache").join("recordings");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let info = RecordingSessionInfo {
+            session_id: format!("ceiling-{}", Uuid::new_v4()),
+            microphone_id: "ceiling".into(),
+            microphone_name: "Ceiling".into(),
+            sample_rate: RATE,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: ceiling_ms,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        };
+        let limits = StopLimits {
+            silence_ms: None,
+            silence_from_start: false,
+            long_recording_ms: ceiling_ms,
+            ceiling_ms,
+        };
+        let live = LiveSetup {
+            watched: false,
+            memory: None,
+            device_id: "ceiling".into(),
+            start_cue_played: Arc::new(AtomicBool::new(true)),
+        };
+        let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
+        let (control_tx, control_rx) = unbounded::<WorkerControl>();
+        let core = test.core.clone();
+        let worker = thread::spawn(move || {
+            recording_worker(
+                core,
+                info,
+                chunk_rx,
+                control_rx,
+                temp_dir,
+                RATE,
+                0,
+                false,
+                limits,
+                None,
+                live,
+                StopClock::default(),
+            )
+        });
+        Run {
+            test,
+            chunk_tx,
+            control_tx,
+            worker,
+        }
+    }
+
+    impl Run {
+        fn send_ms(&self, ms: usize) {
+            for _ in 0..ms / 10 {
+                self.chunk_tx
+                    .send(AudioChunk::new(vec![0.01; RATE as usize / 100]))
+                    .unwrap();
+            }
+        }
+
+        /// Waits until the worker took everything sent.
+        fn taken(&self) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !self.chunk_tx.is_empty() {
+                assert!(Instant::now() < deadline, "the worker took nothing");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn ceiling_stops(&self) -> usize {
+            self.test
+                .ran
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|command| command.starts_with("FinishTimedOut"))
+                .count()
+        }
+
+        fn stop(self) -> usize {
+            self.control_tx
+                .send(WorkerControl::Stop(StopReason::Cancelled))
+                .unwrap();
+            let Run { test, worker, .. } = self;
+            let _ = worker.join().unwrap();
+            let ran = test.ran.lock().unwrap();
+            ran.iter()
+                .filter(|command| command.starts_with("FinishTimedOut"))
+                .count()
+        }
+    }
+
+    /// The microphone sends a little, then nothing and no error: the ceiling
+    /// (here 300 ms) still ends the recording, through the timed-out path.
+    #[test]
+    fn fires_when_the_microphone_stops_delivering() {
+        let run = start(300);
+        run.send_ms(100);
+        run.taken();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while run.ceiling_stops() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "no ceiling stop: {:?}",
+                run.test.ran.lock().unwrap()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(run.stop(), 1);
+    }
+
+    /// The ceiling reached by counting audio and then by the clock asks for
+    /// one stop, not two.
+    #[test]
+    fn fires_once() {
+        let run = start(300);
+        // Past the ceiling by the audio's count, at once.
+        run.send_ms(400);
+        run.taken();
+        // And past it by the clock; each buffer after is a turn of the
+        // worker's loop, which looks at the clock first.
+        thread::sleep(Duration::from_millis(400));
+        run.send_ms(10);
+        run.taken();
+        run.send_ms(10);
+        run.taken();
+        assert_eq!(run.stop(), 1);
+    }
+}
+
 /// The hotkey, the dictation worker, the recording pipeline and the
 /// announcement, run for real on the engine (`TestCore::with_real_dictation`)
 /// with a clip standing in for the microphone, the way the user meets them:
@@ -4344,5 +4484,141 @@ mod live_check_end_to_end {
                 .unwrap()
                 .is_none());
         }
+    }
+
+    const THREAD_PROBE: &str = "SCRIBE_THREAD_PROBE";
+
+    /// The threads of this process, where the platform can count them.
+    fn thread_count() -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            Some(std::fs::read_dir("/proc/self/task").ok()?.count())
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::{
+                Foundation::CloseHandle,
+                System::{
+                    Diagnostics::ToolHelp::{
+                        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                        THREADENTRY32,
+                    },
+                    Threading::GetCurrentProcessId,
+                },
+            };
+            // SAFETY: a snapshot handle of our own, walked with an entry
+            // sized as the API asks, then closed.
+            unsafe {
+                let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()?;
+                let process = GetCurrentProcessId();
+                let mut entry = THREADENTRY32 {
+                    dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+                    ..Default::default()
+                };
+                let mut count = 0;
+                let mut more = Thread32First(snapshot, &mut entry).is_ok();
+                while more {
+                    if entry.th32OwnerProcessID == process {
+                        count += 1;
+                    }
+                    more = Thread32Next(snapshot, &mut entry).is_ok();
+                }
+                let _ = CloseHandle(snapshot);
+                Some(count)
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            None
+        }
+    }
+
+    /// Run alone in a process of its own by
+    /// [`quick_dictations_leave_no_threads_behind`]: one dictation to start
+    /// what lives on, then five more, and the threads once they are done.
+    #[test]
+    #[ignore = "run by quick_dictations_leave_no_threads_behind"]
+    fn thread_probe() {
+        if std::env::var_os(THREAD_PROBE).is_none() {
+            return;
+        }
+        let bench = Bench::new();
+        bench.microphone(&room_noise(2_000), Some(DEVICE));
+        let dictation = || {
+            bench.press(Intent::Toggle);
+            bench.wait_recording();
+            std::thread::sleep(Duration::from_millis(150));
+            bench.press(Intent::Cancel);
+            bench.wait_idle(5_000);
+        };
+        // Past the dictations that teach Scribe the microphone, so all five
+        // after are alike.
+        for _ in 0..=crate::mic_check::LEARNED_AFTER {
+            dictation();
+        }
+        let settled = || {
+            // Threads end a little after the dictation is done (the
+            // stream's, the recording's writer): the count that holds.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut count = thread_count().unwrap();
+            let mut since = Instant::now();
+            while Instant::now() < deadline && since.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(20));
+                let now = thread_count().unwrap();
+                if now != count {
+                    count = now;
+                    since = Instant::now();
+                }
+            }
+            count
+        };
+        let before = settled();
+        for _ in 0..5 {
+            dictation();
+        }
+        let after = settled();
+        println!("THREADS before={before} after={after}");
+    }
+
+    /// Quick dictations leave no thread behind: after five, the process has
+    /// as many threads as after the first (a sleeping ceiling timer per
+    /// recording used to stay for the whole ceiling, an hour).
+    #[test]
+    fn quick_dictations_leave_no_threads_behind() {
+        if thread_count().is_none() {
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "audio::live_check_end_to_end::thread_probe",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(THREAD_PROBE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the thread probe failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = stdout
+            .lines()
+            .find_map(|line| line.split_once("THREADS ").map(|(_, counts)| counts))
+            .unwrap_or_else(|| panic!("no thread count in:\n{stdout}"));
+        let count = |name: &str| -> usize {
+            line.split_whitespace()
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert!(
+            count("after") <= count("before"),
+            "five dictations left threads behind: {line}"
+        );
     }
 }
