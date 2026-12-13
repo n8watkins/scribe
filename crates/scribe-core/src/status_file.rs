@@ -9,13 +9,27 @@
 //! Writes are atomic (stage to a temp file, then rename over the target), the
 //! same discipline the reader (T-Hub) uses, so a reader never observes a
 //! half-written or truncated payload.
+//!
+//! The file is written on every state change ([`publish`]) and, only while a
+//! dictation cycle is under way, re-written on a heartbeat ([`refresh`], from
+//! `state_server`) so `updatedAt` stays fresh during a long recording. At
+//! idle nothing writes it: an `Idle` file with an old `updatedAt` means the
+//! same as a fresh one (not dictating), and its `pid` tells whether Scribe is
+//! still running (contract section 7.2).
 
 use crate::app_state::{AppStateSnapshot, AppStatus};
 use crate::dictation_state::{self, SCHEMA_VERSION};
 use crate::host::Host;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The state each status file last showed (its status and when that status
+/// began), by file. Every write happens under this lock, so a heartbeat
+/// re-write can never land after a newer state's write and bring the old
+/// state back.
+static LAST_STATE: Mutex<Vec<(PathBuf, (AppStatus, DateTime<Utc>))>> = Mutex::new(Vec::new());
 
 /// The on-disk payload. `rename_all = "camelCase"` keeps the JSON keys aligned
 /// with the rest of Scribe's IPC surface (e.g. `updatedAt`).
@@ -103,7 +117,27 @@ fn write_atomic(dir: &Path, payload: &StatusFile) -> std::io::Result<()> {
 /// publishing can never disrupt dictation. Called next to every
 /// `emit_state_snapshot`.
 pub fn publish(host: &dyn Host, snapshot: &AppStateSnapshot) {
+    write(host, snapshot, false);
+}
+
+/// Re-write the file with `snapshot` to refresh its `updatedAt` (the
+/// heartbeat during a dictation cycle), but only while the file still shows
+/// that same state: a newer state written meanwhile is never overwritten.
+/// Best-effort, like [`publish`].
+pub fn refresh(host: &dyn Host, snapshot: &AppStateSnapshot) {
+    write(host, snapshot, true);
+}
+
+fn write(host: &dyn Host, snapshot: &AppStateSnapshot, only_if_current: bool) {
     let dir = host.paths().cache_dir();
+    let state = (snapshot.status.clone(), snapshot.updated_at);
+    let mut last = LAST_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let index = last.iter().position(|(file, _)| file == dir);
+    if only_if_current && index.is_none_or(|index| last[index].1 != state) {
+        return;
+    }
     // The cache dir is created during setup(), but a first write on a fresh
     // profile (or after a manual wipe) should still succeed.
     if let Err(error) = std::fs::create_dir_all(dir) {
@@ -113,6 +147,10 @@ pub fn publish(host: &dyn Host, snapshot: &AppStateSnapshot) {
     let payload = build(snapshot, Utc::now(), std::process::id(), host.app_version());
     if let Err(error) = write_atomic(dir, &payload) {
         log::warn!("Could not write status file: {}", error);
+    }
+    match index {
+        Some(index) => last[index].1 = state,
+        None => last.push((dir.to_path_buf(), state)),
     }
 }
 
@@ -260,6 +298,53 @@ mod tests {
         assert!(host.events().is_empty());
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The heartbeat's re-write refreshes `updatedAt` only while the file
+    /// still shows the same state: one that lost the race with a newer state
+    /// never brings the old state back.
+    #[test]
+    fn a_refresh_never_overwrites_a_newer_state() {
+        use crate::host::{Flavor, RecordingHost};
+        use crate::paths::Paths;
+
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let host = RecordingHost::new(
+            Paths::from_parts(
+                root.path().join("data"),
+                cache.clone(),
+                root.path().join("logs"),
+                None,
+                None,
+            ),
+            Flavor::Stable,
+        );
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(cache.join("status.json")).unwrap())
+                .unwrap()
+        };
+
+        // Nothing written yet: a refresh has nothing to refresh.
+        let recording = snapshot(AppStatus::Recording);
+        refresh(&host, &recording);
+        assert!(!cache.join("status.json").exists());
+
+        publish(&host, &recording);
+        let first = read();
+        refresh(&host, &recording);
+        let refreshed = read();
+        assert_eq!(refreshed["status"], "Recording");
+        assert_eq!(refreshed["since"], first["since"]);
+        assert_ne!(refreshed["updatedAt"], first["updatedAt"]);
+
+        // Idle came in; the heartbeat still holding Recording writes nothing.
+        let idle = snapshot(AppStatus::Idle);
+        publish(&host, &idle);
+        let at_idle = read();
+        refresh(&host, &recording);
+        assert_eq!(read(), at_idle);
+        assert_eq!(at_idle["status"], "Idle");
     }
 
     /// `appVersion` is the host's answer: the running app's own version,
