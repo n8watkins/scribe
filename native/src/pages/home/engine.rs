@@ -57,6 +57,10 @@ pub struct HotkeyHealth {
     pub managed_by_desktop: bool,
     /// The keys the desktop assigned, by action, when it owns them.
     pub system_triggers: Vec<(HotkeyAction, String)>,
+    /// This copy takes no global hotkeys (the native shell started without
+    /// `--hotkeys`, `Host::hotkeys_enabled`): every binding reads as not
+    /// registered, and none of them failed. Today's app always takes them.
+    pub off: bool,
 }
 
 /// What Home takes from `get_replacements`.
@@ -171,6 +175,7 @@ pub fn health_of(status: &scribe_core::hotkeys::HotkeyStatus) -> HotkeyHealth {
             .iter()
             .filter_map(|b| b.system_trigger.clone().map(|keys| (b.action, keys)))
             .collect(),
+        off: false,
     }
 }
 
@@ -254,7 +259,9 @@ impl HomeEngine for CoreHome {
     }
 
     fn hotkeys(&self) -> Result<HotkeyHealth, CommandError> {
-        Ok(health_of(&scribe_core::hotkeys::saved_status(&self.0)?))
+        let mut health = health_of(&scribe_core::hotkeys::saved_status(&self.0)?);
+        health.off = !self.0.host().hotkeys_enabled();
+        Ok(health)
     }
 
     fn replacements(&self) -> Result<Replacements, CommandError> {

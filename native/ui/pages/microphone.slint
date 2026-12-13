@@ -97,7 +97,6 @@ component SwitchSetting inherits SettingRow {
     in property <MicSwitch> switch;
     in property <bool> blocked-off;
     in-out property <bool> on;
-    wrap-label: true;
     Toggle {
         label: root.label;
         checked <=> root.on;
@@ -159,7 +158,6 @@ component MoreSetting inherits SettingRow {
     description-words: root.opened ? [] : root.split;
     more: root.opened ? "" : "More";
     more-label: "More about " + root.label;
-    wrap-label: true;
     more-clicked => {
         root.opened = true;
     }
@@ -337,7 +335,6 @@ component RecordingCard inherits Card {
             spacing: root.compact ? 4px : 6px;
             SettingRow {
                 compact: root.compact;
-                wrap-label: true;
                 label: "Auto-stop pause (ms)";
                 description: "How long a pause ends the recording.";
                 blocked: MicrophoneData.blocked[0];
@@ -388,7 +385,6 @@ component RecordingCard inherits Card {
             }
             SettingRow {
                 compact: root.compact;
-                wrap-label: true;
                 label: "Shortest recording (ms)";
                 description: "Recordings shorter than this are ignored.";
                 blocked: MicrophoneData.blocked[3];

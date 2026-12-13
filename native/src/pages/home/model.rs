@@ -766,9 +766,9 @@ impl HomeModel {
         HOTKEY_ORDER
             .into_iter()
             .filter(|a| *a != HotkeyAction::TransformSelection || s.notes_analysis_enabled)
-            .filter(|a| HOME_HOTKEYS.contains(a) || self.hotkeys.failed.contains(a))
+            .filter(|a| HOME_HOTKEYS.contains(a) || self.hotkey_failed(*a))
             .map(|action| {
-                let failed = self.hotkeys.failed.contains(&action);
+                let failed = self.hotkey_failed(action);
                 let keys = if desktop {
                     self.hotkeys
                         .system_triggers
@@ -795,8 +795,25 @@ impl HomeModel {
             .collect()
     }
 
-    /// `failedHotkeysNote`, or empty.
+    /// Whether `action`'s shortcut failed to register. In a copy that takes
+    /// no global hotkeys none did: nothing else holds them.
+    fn hotkey_failed(&self, action: HotkeyAction) -> bool {
+        !self.hotkeys.off && self.hotkeys.failed.contains(&action)
+    }
+
+    /// Whether the note under the hotkeys is a warning (a shortcut that
+    /// failed); the line of a copy without global hotkeys is not.
+    pub fn hotkey_note_warns(&self) -> bool {
+        !self.hotkeys.off && !self.hotkeys.failed.is_empty()
+    }
+
+    /// `failedHotkeysNote`, or empty; in a copy that takes no global
+    /// hotkeys, the Hotkeys page's line for it instead (today's app always
+    /// takes them, so it has no such line).
     pub fn hotkey_note(&self) -> String {
+        if self.hotkeys.off {
+            return crate::pages::hotkeys::model::HOTKEYS_OFF.into();
+        }
         let count = self.hotkeys.failed.len();
         match (count, self.hotkeys.managed_by_desktop) {
             (0, _) => String::new(),
