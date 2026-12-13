@@ -2898,6 +2898,173 @@ mod tests {
     }
 }
 
+/// The owner's report: memory grew about 10 MB a minute while he talked (a
+/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
+/// synthetic 48 kHz audio faster than real time, with no microphone, and
+/// the test binary's counting allocator (`test_heap`) says how much more the
+/// process held at its peak, start to stop included. Each length runs in a
+/// test process of its own, so no other test's allocations are counted.
+#[cfg(test)]
+mod recording_memory {
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    const PROBE_SECONDS: &str = "SCRIBE_RECORDING_MEMORY_PROBE_SECONDS";
+    const RATE: u32 = 48_000;
+    /// 10 ms, a typical WASAPI buffer.
+    const CHUNK: usize = 480;
+
+    /// The synthetic talker: a minute of 4 s phrases with 1 s pauses, then an
+    /// 8 s pause, again and again. Quiet stretches are a quiet room (about
+    /// -60 dBFS), never exact zeros.
+    fn sample(index: usize) -> f32 {
+        let second = (index / RATE as usize) % 60;
+        let talking = second < 52 && (index / RATE as usize) % 5 != 4;
+        let noise = ((index.wrapping_mul(2_654_435_761) >> 7) % 2_001) as f32 / 1_000.0 - 1.0;
+        if talking {
+            let t = index as f32 / RATE as f32;
+            0.3 * (2.0 * std::f32::consts::PI * 180.0 * t).sin() + 1e-3 * noise
+        } else {
+            1e-3 * noise
+        }
+    }
+
+    /// Records `seconds` of the synthetic talker and returns the most the
+    /// process held above what it held before the start, the recording's
+    /// length and the samples its WAV holds.
+    fn record(seconds: usize) -> (usize, u64, u32) {
+        let test = TestCore::new();
+        let temp_dir = test.dir.path().join("cache").join("recordings");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let info = RecordingSessionInfo {
+            session_id: format!("memory-{}", Uuid::new_v4()),
+            microphone_id: "probe".into(),
+            microphone_name: "Probe".into(),
+            sample_rate: RATE,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: 3_600_000,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        };
+        let limits = StopLimits {
+            silence_ms: None,
+            silence_from_start: false,
+            long_recording_ms: 3_600_000,
+            ceiling_ms: 3_600_000,
+        };
+        let live = LiveSetup {
+            watched: false,
+            memory: None,
+            device_id: "probe".into(),
+            start_cue_played: Arc::new(AtomicBool::new(true)),
+        };
+        let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
+        let (control_tx, control_rx) = unbounded::<WorkerControl>();
+
+        let before = crate::test_heap::live_bytes();
+        crate::test_heap::reset_peak();
+        let core = test.core.clone();
+        let worker = thread::spawn(move || {
+            recording_worker(
+                core, info, chunk_rx, control_rx, temp_dir, RATE, 300, true, limits, None, live,
+            )
+        });
+        let total = seconds * RATE as usize;
+        let mut index = 0;
+        while index < total {
+            // As fast as the worker takes it, never queued up ahead.
+            while chunk_tx.len() > 16 {
+                thread::yield_now();
+            }
+            let samples = (index..(index + CHUNK).min(total)).map(sample).collect();
+            index += CHUNK;
+            chunk_tx.send(AudioChunk { samples }).unwrap();
+        }
+        // As `AudioService::stop` does: the stream goes, then the reason.
+        drop(chunk_tx);
+        control_tx
+            .send(WorkerControl::Stop(StopReason::Completed))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        let peak = crate::test_heap::peak_bytes().saturating_sub(before);
+        let wav = result.wav_path.as_deref().expect("a saved recording");
+        let saved = hound::WavReader::open(wav).unwrap().duration();
+        test.core.shutdown();
+        (peak, result.duration_ms, saved)
+    }
+
+    /// Run only by [`a_long_recording_keeps_memory_flat`], in a process of
+    /// its own.
+    #[test]
+    #[ignore = "a child process of a_long_recording_keeps_memory_flat"]
+    fn probe() {
+        let Ok(seconds) = std::env::var(PROBE_SECONDS) else {
+            return;
+        };
+        let (peak, duration_ms, saved) = record(seconds.parse().unwrap());
+        println!("PROBE peak={peak} duration_ms={duration_ms} saved_samples={saved}");
+    }
+
+    fn run_probe(seconds: usize) -> (usize, u64, u32) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "audio::recording_memory::probe",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE_SECONDS, seconds.to_string())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the {seconds} s probe failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = stdout
+            .lines()
+            .find_map(|line| line.split_once("PROBE ").map(|(_, probe)| probe))
+            .unwrap_or_else(|| panic!("no probe line in:\n{stdout}"));
+        let field = |name: &str| -> u64 {
+            line.split_whitespace()
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        (
+            field("peak") as usize,
+            field("duration_ms"),
+            field("saved_samples") as u32,
+        )
+    }
+
+    #[test]
+    fn a_long_recording_keeps_memory_flat() {
+        let (short_peak, short_ms, _) = run_probe(30);
+        let (long_peak, long_ms, long_saved) = run_probe(600);
+        println!(
+            "recording memory: 30 s peaked {} KB over the start, 10 min peaked {} KB",
+            short_peak / 1_024,
+            long_peak / 1_024
+        );
+        assert_eq!((short_ms, long_ms), (30_000, 600_000));
+        // The whole 10 minutes were saved: at 16 kHz, less the silence
+        // trimmed from the end (the talker ends on a pause).
+        assert!(long_saved > 590 * TARGET_SAMPLE_RATE, "{long_saved}");
+        assert!(
+            long_peak < short_peak + 3 * 1_024 * 1_024,
+            "10 minutes held {} KB more than 30 seconds",
+            (long_peak.saturating_sub(short_peak)) / 1_024
+        );
+    }
+}
+
 /// The hotkey, the dictation worker, the recording pipeline and the
 /// announcement, run for real on the engine (`TestCore::with_real_dictation`)
 /// with a clip standing in for the microphone, the way the user meets them:
