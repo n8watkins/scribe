@@ -1,6 +1,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -408,7 +412,7 @@ fn transcribe_recording_inner(
     // usual words for silence ("Thank you."): not typed, not saved. The audio
     // is kept for "Transcribe anyway", in case those words were said. Only
     // such text waits for a voice detector still running.
-    if verdict.holds_back(&whisper_result.text, &recording.session_id) {
+    if verdict.holds_back(&whisper_result.text, &recording.session_id, cleanup) {
         log::info!(
             "Session {}: unsure of a voice and the model wrote only its words for silence ({} chars); not typing it",
             recording.session_id,
@@ -512,13 +516,15 @@ fn transcribe_recording_inner(
 /// Logs how long the user waited for the text: from the stop key press (the
 /// stop grace, the end of the recording, transcription, the speech check when
 /// it was waited for, and the paste with its clipboard settle) to the text
-/// being pasted or copied. A dictation that stopped on its own is measured
-/// from when its recording ended. Never logs the text.
+/// being pasted or copied. Silence auto-stop is queued like a key press, so
+/// it is measured from its stop too (the worker cannot tell them apart); the
+/// time limit and a lost microphone are measured from when the recording
+/// ended. Never logs the text.
 fn log_stop_to_paste(session_id: &str, stops: Stops) {
     let ms = |since: Instant| since.elapsed().as_millis();
     match stops.requested {
         Some(requested) => log::info!(
-            "Session {session_id}: {} ms stop-to-paste (from the stop request; {} ms after the recording ended)",
+            "Session {session_id}: {} ms stop-to-paste (from the stop: a key press, the tray or silence auto-stop; {} ms after the recording ended)",
             ms(requested),
             ms(stops.recording_ended)
         ),
@@ -865,31 +871,48 @@ fn nothing_heard(parts: Parts, recoverable: bool) {
 enum PendingVerdict {
     Known(Verdict),
     /// The loudness gate passed; the detector runs on its own thread.
-    Running(thread::JoinHandle<Verdict>),
+    Running(RunningCheck),
+}
+
+/// A speech check running on its own thread.
+struct RunningCheck {
+    handle: thread::JoinHandle<Verdict>,
+    /// Stops its voice detector at once.
+    cancel: Arc<AtomicBool>,
+    /// Set when nobody waits for its answer any more: it then logs quietly.
+    unused: Arc<AtomicBool>,
+    /// Where it goes when nobody waits for it (the dictation worker's).
+    late: Arc<crate::voice::LateChecks>,
 }
 
 impl PendingVerdict {
     /// Whether the model's `text` is held back ([`Verdict::holds_back`]).
     /// Waits for a detector that still runs only when its answer could hold
     /// `text` back (`text` is one of the model's words for silence); any
-    /// other text goes on at once. The detector then finishes on its own
-    /// thread within its time limit (`voice::DETECTOR_TIMEOUT`, its process
-    /// killed and reaped at the limit), and its answer is only logged: it can
-    /// no longer change what is typed or saved.
-    fn holds_back(self, text: &str, session_id: &str) -> bool {
+    /// other text goes on at once. The check is then handed to `cleanup`,
+    /// which, once the dictation is done with the recording, leaves it to a
+    /// reaper (`LateCheck::reap`): it finishes within its time limit
+    /// (`voice::DETECTOR_TIMEOUT`), its answer is only logged, and it can no
+    /// longer change what is typed or saved.
+    fn holds_back(self, text: &str, session_id: &str, cleanup: &WavCleanup) -> bool {
         match self {
             PendingVerdict::Known(verdict) => verdict.holds_back(text),
             // `Running` only starts once the loudness gate passed.
-            PendingVerdict::Running(handle) if !Verdict::may_hold_back(true, text) => {
-                if !handle.is_finished() {
+            PendingVerdict::Running(check) if !Verdict::may_hold_back(true, text) => {
+                if !check.handle.is_finished() {
                     log::info!(
                         "Session {session_id}: the text cannot be words for silence; not waiting for the speech check"
                     );
                 }
-                drop(handle);
+                check.unused.store(true, Ordering::SeqCst);
+                cleanup.after_late_check(LateCheck {
+                    check,
+                    session_id: session_id.to_string(),
+                });
                 false
             }
-            PendingVerdict::Running(handle) => handle
+            PendingVerdict::Running(check) => check
+                .handle
                 .join()
                 .unwrap_or_else(|_| {
                     log::warn!(
@@ -917,25 +940,60 @@ fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
         .lock()
         .ok()
         .and_then(|mut hold| hold.take());
-    let vad = crate::voice::SileroVad::bundled(core.host().as_ref()).map_err(|error| error.message);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let unused = Arc::new(AtomicBool::new(false));
+    let vad = crate::voice::SileroVad::bundled(core.host().as_ref())
+        .map(|vad| vad.stopped_by(cancel.clone()))
+        .map_err(|error| error.message);
     let wav = wav.to_path_buf();
+    let (stopped, quiet) = (cancel.clone(), unused.clone());
     let check = move || {
         #[cfg(test)]
-        if let Some(hold) = &hold {
-            let _ = hold.release.recv();
-        }
+        let answer = match &hold {
+            // Held until released, or stopped like the real tool.
+            Some(hold) => loop {
+                if hold.release.recv_timeout(Duration::from_millis(5)).is_ok() {
+                    break answer;
+                }
+                if stopped.load(Ordering::SeqCst) {
+                    break Some(Err(crate::voice::STOPPED.to_string()));
+                }
+            },
+            None => answer,
+        };
         let detector = answer.unwrap_or_else(|| vad.and_then(|vad| vad.speech(&wav)));
+        // Nobody waits for the answer any more, or the recording was already
+        // moved on: a detector that could not run is routine then.
+        let routine =
+            || quiet.load(Ordering::SeqCst) || stopped.load(Ordering::SeqCst) || !wav.exists();
         let detector = match detector {
             Ok(speech) => Some(!speech.is_zero()),
+            Err(error) if routine() => {
+                log::debug!(
+                    "The voice detector stopped after its answer was no longer needed: {error}"
+                );
+                None
+            }
             Err(error) => {
                 log::warn!("The voice detector could not run; deciding without it: {error}");
                 None
             }
         };
         let verdict = Verdict::from_signals(detector, gate);
-        log::info!(
-            "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?})",
-            started.elapsed()
+        let level = if quiet.load(Ordering::SeqCst) {
+            log::Level::Debug
+        } else {
+            log::Level::Info
+        };
+        log::log!(
+            level,
+            "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?}){}",
+            started.elapsed(),
+            if level == log::Level::Debug {
+                ", after the text went out; not used"
+            } else {
+                ""
+            }
         );
         #[cfg(test)]
         if let Some(hold) = &hold {
@@ -950,7 +1008,12 @@ fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
         .name("scribe-speech-check".to_string())
         .spawn(check)
     {
-        Ok(handle) => PendingVerdict::Running(handle),
+        Ok(handle) => PendingVerdict::Running(RunningCheck {
+            handle,
+            cancel,
+            unused,
+            late: core.dictation_worker().late_checks().clone(),
+        }),
         Err(error) => {
             log::warn!("Could not start the speech check: {error}; deciding without the detector");
             PendingVerdict::Known(Verdict::from_signals(None, true))
@@ -1204,6 +1267,8 @@ struct WavCleanup {
     /// Set when the WAV must stay where it is: a "Nothing heard" recording
     /// that could be neither kept nor quarantined.
     spared: std::cell::Cell<bool>,
+    /// A speech check the text went out without, still reading the WAV.
+    late: std::cell::RefCell<Option<LateCheck>>,
 }
 
 impl WavCleanup {
@@ -1211,6 +1276,7 @@ impl WavCleanup {
         Self {
             path,
             spared: std::cell::Cell::new(false),
+            late: Default::default(),
         }
     }
 
@@ -1222,6 +1288,81 @@ impl WavCleanup {
     fn remove(&self) {
         if !self.spared.get() {
             let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    /// `check` may still have the WAV open when the dictation is done with
+    /// it, so a move or delete can fail meanwhile (Windows): it is reaped
+    /// when this cleanup ends.
+    fn after_late_check(&self, check: LateCheck) {
+        *self.late.borrow_mut() = Some(check);
+    }
+}
+
+impl Drop for WavCleanup {
+    /// The dictation is done with the recording: a speech check it went out
+    /// without is left to finish, then removes the WAV the dictation could
+    /// not, unless it is spared.
+    fn drop(&mut self) {
+        if let Some(check) = self.late.get_mut().take() {
+            check.reap(self.path.clone(), !self.spared.get());
+        }
+    }
+}
+
+/// A speech check nobody waits for any more, with its dictation.
+struct LateCheck {
+    check: RunningCheck,
+    session_id: String,
+}
+
+impl LateCheck {
+    /// Waits for the check, on a reaper thread kept in the dictation
+    /// worker's [`crate::voice::LateChecks`] (or here, when it has already
+    /// ended), then removes `wav` when `remove` and it is still there: the
+    /// dictation's own move or delete failed while the detector held it
+    /// open. Bounded by the detector's time limit; `LateChecks::stop_all`
+    /// stops the detector and waits for the reaper (update, shutdown).
+    fn reap(self, wav: PathBuf, remove: bool) {
+        let LateCheck {
+            check:
+                RunningCheck {
+                    handle,
+                    cancel,
+                    late,
+                    ..
+                },
+            session_id,
+        } = self;
+        let ended = handle.is_finished();
+        let finish = move || {
+            let _ = handle.join();
+            if remove && wav.exists() {
+                match fs::remove_file(&wav) {
+                    Ok(()) => log::info!(
+                        "Session {session_id}: removed the recording's temp copy once the voice detector let it go"
+                    ),
+                    Err(error) => log::warn!(
+                        "Session {session_id}: could not remove the recording's temp copy ({error}); the startup sweep will"
+                    ),
+                }
+            }
+        };
+        if ended {
+            finish();
+            return;
+        }
+        match thread::Builder::new()
+            .name("scribe-speech-check-reaper".to_string())
+            .spawn(finish)
+        {
+            Ok(reaper) => late.add(cancel, reaper),
+            Err(error) => {
+                // The check still ends within its time limit; only the temp
+                // copy may wait for the startup sweep.
+                cancel.store(true, Ordering::SeqCst);
+                log::warn!("Could not wait for the speech check: {error}");
+            }
         }
     }
 }
@@ -1824,11 +1965,69 @@ mod voice_wait_tests {
         answered: Receiver<Verdict>,
         result: Receiver<Result<Option<DictationResult>, CommandError>>,
         wav: PathBuf,
+        /// The WAV held open the way the real tool holds it on Windows.
+        open: Option<HeldOpen>,
+    }
+
+    /// The recording WAV held open as whisper-vad-speech-segments holds it
+    /// on Windows: read access, read sharing only, so Scribe's move or delete
+    /// of it fails until it lets go. On Unix, where an open file never stops
+    /// a delete, its folder is made read-only instead, which fails them the
+    /// same way.
+    struct HeldOpen {
+        #[cfg(windows)]
+        _file: fs::File,
+        #[cfg(unix)]
+        dir: PathBuf,
+    }
+
+    impl HeldOpen {
+        /// `None` when the hold cannot work here (tests run as root).
+        fn hold(wav: &Path) -> Option<Self> {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_SHARE_READ: u32 = 1;
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(wav)
+                    .unwrap();
+                Some(Self { _file: file })
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir = wav.parent().unwrap().to_path_buf();
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+                let held = Self { dir };
+                let probe = held.dir.join("probe");
+                if fs::write(&probe, b"").is_ok() {
+                    let _ = fs::remove_file(probe);
+                    return None;
+                }
+                Some(held)
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for HeldOpen {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
+        }
     }
 
     /// Starts a dictation whose model wrote `text` and whose voice detector
     /// (answering `detector` once released) is held.
     fn dictate_with_held_detector(text: &str, detector: Duration) -> Held {
+        dictate(text, detector, true, false)
+    }
+
+    /// [`dictate_with_held_detector`] with "Save audio clips" at `clips`,
+    /// and the WAV held open by the detector when `held_open`.
+    fn dictate(text: &str, detector: Duration, clips: bool, held_open: bool) -> Held {
         let test = TestCore::new();
         let core = test.core.clone();
         {
@@ -1837,7 +2036,7 @@ mod voice_wait_tests {
             // Saved, never pasted: no clipboard or window in tests.
             settings.output_mode = OutputMode::SaveOnly;
             settings.history_enabled = true;
-            settings.save_audio_clips = true;
+            settings.save_audio_clips = clips;
             db.save_settings(&settings).unwrap();
         }
         // The selected model's file must exist; it is never run.
@@ -1847,7 +2046,9 @@ mod voice_wait_tests {
         fs::write(models.join(model.filename), b"not a model").unwrap();
 
         // A second of loud tone: the loudness gate passes.
-        let wav = test.dir.path().join("recording.wav");
+        let recordings = test.dir.path().join("recordings");
+        fs::create_dir_all(&recordings).unwrap();
+        let wav = recordings.join("recording.wav");
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: 16_000,
@@ -1894,6 +2095,11 @@ mod voice_wait_tests {
             forced: false,
             start_cue_played: true,
         };
+        let open = if held_open {
+            HeldOpen::hold(&wav)
+        } else {
+            None
+        };
         let (done, result) = channel();
         let worker = core.clone();
         thread::spawn(move || {
@@ -1909,6 +2115,18 @@ mod voice_wait_tests {
             answered,
             result,
             wav,
+            open,
+        }
+    }
+
+    /// Waits for a dictation that must not wait for its detector.
+    fn output_at_once(held: &Held) -> DictationResult {
+        match held.result.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result.unwrap().expect("the dictation was saved"),
+            Err(_) => {
+                let _ = held.release.send(());
+                panic!("the text waited for the voice detector");
+            }
         }
     }
 
@@ -1968,6 +2186,7 @@ mod voice_wait_tests {
         assert_eq!(events_named(&held.test, "scribe:dictation-empty"), 0);
         assert!(crate::nothing_heard::last(backend.dirs()).is_none());
         assert!(clip.is_file(), "the late verdict deleted nothing");
+        held.test.core.shutdown();
     }
 
     /// The model's words for silence still wait for the detector, and its
@@ -2010,6 +2229,7 @@ mod voice_wait_tests {
         let (kept, _) = crate::nothing_heard::last(backend.dirs()).expect("the audio is kept");
         assert!(kept.is_file());
         assert!(!held.wav.exists() || held.wav == kept);
+        held.test.core.shutdown();
     }
 
     /// A noise word ("Okay.") waits too; when the detector hears a voice, it
@@ -2037,5 +2257,98 @@ mod voice_wait_tests {
             .transcript
             .audio_path
             .is_some_and(|clip| Path::new(&clip).is_file()));
+        held.test.core.shutdown();
+    }
+
+    /// The detector holds the WAV open while the dictation moves it into
+    /// `clips/` (it falls back to a copy) or deletes it ("Save audio clips"
+    /// off): both fail. Once the detector lets go, the temp copy is removed,
+    /// never left for the next day's sweep, and with clips off no copy of a
+    /// recording the user chose not to keep stays on disk.
+    #[test]
+    fn a_temp_wav_the_detector_held_open_is_removed_once_it_lets_go() {
+        for clips in [false, true] {
+            let mut held = dictate("Turn left at the light.", Duration::ZERO, clips, true);
+            if held.open.is_none() {
+                eprintln!("skipped: a read-only folder does not stop root");
+                let _ = held.release.send(());
+                held.test.core.shutdown();
+                return;
+            }
+            let result = output_at_once(&held);
+            assert!(
+                held.wav.exists(),
+                "the dictation could not remove it meanwhile"
+            );
+            if clips {
+                let clip = result.transcript.audio_path.clone().expect("a clip");
+                assert!(Path::new(&clip).is_file(), "the clip was saved by a copy");
+            } else {
+                assert!(result.transcript.audio_path.is_none());
+            }
+
+            // The detector lets go of the file and answers.
+            drop(held.open.take());
+            held.release.send(()).unwrap();
+            held.answered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the speech check finishes");
+            let late = held.test.core.dictation_worker().late_checks().clone();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while held.wav.exists() || !late.is_empty() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the temp WAV stayed after the detector let it go (clips {clips})"
+                );
+                late.stop_all();
+                thread::sleep(Duration::from_millis(5));
+            }
+            held.test.core.shutdown();
+        }
+    }
+
+    /// Shutdown stops a detector still running after its dictation went
+    /// out (its tool killed, so it never outlives Scribe) and removes the
+    /// temp WAV it held, instead of leaving both behind.
+    #[test]
+    fn shutdown_stops_a_late_check_and_removes_its_temp_wav() {
+        let mut held = dictate("Turn left at the light.", Duration::ZERO, false, true);
+        output_at_once(&held);
+        let late = held.test.core.dictation_worker().late_checks().clone();
+        assert_eq!(late.len(), 1, "the check is still running");
+        // Never released: shutdown must stop it.
+        drop(held.open.take());
+        let started = Instant::now();
+        held.test.core.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown stopped it"
+        );
+        assert!(late.is_empty());
+        assert_eq!(
+            held.answered.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Verdict::Unchecked,
+            "a stopped detector counts as not run"
+        );
+        assert!(!held.wav.exists(), "its temp WAV was removed");
+    }
+
+    /// Closing for an update's setup stops a detector still running after
+    /// its dictation went out, so none runs from Scribe's folder while the
+    /// setup replaces it.
+    #[test]
+    fn closing_for_an_update_stops_a_late_check() {
+        let held = dictate("Turn left at the light.", Duration::ZERO, false, false);
+        output_at_once(&held);
+        let worker = held.test.core.dictation_worker();
+        assert_eq!(worker.late_checks().len(), 1, "the check is still running");
+        assert!(worker.close_for_update());
+        assert!(worker.late_checks().is_empty());
+        assert_eq!(
+            held.answered.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Verdict::Unchecked
+        );
+        worker.reopen();
+        held.test.core.shutdown();
     }
 }

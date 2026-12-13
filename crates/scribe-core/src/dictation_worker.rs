@@ -338,6 +338,9 @@ pub struct DictationWorker {
     /// Set while Scribe closes for an update's setup: new dictations and
     /// pastes are refused (see [`DictationWorker::close_for_update`]).
     closing: Arc<AtomicBool>,
+    /// Voice checks still finishing after their dictation went out without
+    /// them (`voice::LateChecks`): stopped before an update's setup.
+    late_checks: Arc<crate::voice::LateChecks>,
 }
 
 fn is_start(command: &DictationCommand) -> bool {
@@ -403,6 +406,7 @@ impl DictationWorker {
             pending_starts,
             jobs,
             closing: Arc::new(AtomicBool::new(false)),
+            late_checks: Arc::default(),
         })
     }
 
@@ -420,13 +424,22 @@ impl DictationWorker {
     /// it reopens and returns `false` (the caller waits and tries again).
     /// Race-free with [`Self::enqueue`]: a command counts as work before it
     /// looks at the latch, and the latch is set before the work is counted.
+    /// Once closed, voice checks still finishing after their dictation went
+    /// out are stopped and tidied up, so no voice detector runs from Scribe's
+    /// folder while the setup replaces it.
     pub fn close_for_update(&self) -> bool {
         self.closing.store(true, Ordering::SeqCst);
         if self.has_work() {
             self.reopen();
             return false;
         }
+        self.late_checks.stop_all();
         true
+    }
+
+    /// The voice checks still finishing after their dictation went out.
+    pub fn late_checks(&self) -> &Arc<crate::voice::LateChecks> {
+        &self.late_checks
     }
 
     /// Takes back [`Self::close_for_update`] (the exit was refused).
@@ -1508,6 +1521,7 @@ mod tests {
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
             closing: Arc::new(AtomicBool::new(false)),
+            late_checks: Arc::default(),
         };
         let error = block_on(gone.call_async(DictationCommand::Stop)).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");
@@ -1670,6 +1684,7 @@ mod tests {
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
             closing: Arc::new(AtomicBool::new(false)),
+            late_checks: Arc::default(),
         };
         let error = worker.call(DictationCommand::Stop).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");

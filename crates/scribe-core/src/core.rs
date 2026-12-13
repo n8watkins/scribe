@@ -140,6 +140,9 @@ impl Core {
     /// A "Nothing heard" recording kept for this run only (History or audio
     /// saving is off) is removed too. Safe to call more than once.
     pub fn shutdown(&self) {
+        // A voice check still finishing after its dictation went out: its
+        // tool is stopped and the recording's temp copy removed.
+        self.dictation_worker().late_checks().stop_all();
         crate::nothing_heard::forget_this_run(self.backend().dirs());
         shutdown_in_order(
             self.0.host.as_ref(),
