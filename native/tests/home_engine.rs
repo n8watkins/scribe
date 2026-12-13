@@ -176,16 +176,26 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
         home.refresh();
         home.wait_idle();
         let after = home.model();
+        // This copy takes no global hotkeys (the host's last argument, as
+        // `main` without `--hotkeys`): the card says so, and no row blames
+        // another app (it once said "6 hotkeys aren't working. Another app
+        // may use them.").
+        let failing = after.hotkey_rows().iter().filter(|r| r.failed).count();
         format!(
-            "{} {:?} {} {} {:?}",
+            "{} {:?} {} {} {:?} | {} | {failing} failing | warns {}",
             opened.loaded,
             opened.error,
             opened.models.is_some(),
             after.loaded,
-            after.error
+            after.error,
+            after.hotkey_note(),
+            after.hotkey_note_warns()
         )
     });
-    assert_eq!(shown, "true None true true None");
+    assert_eq!(
+        shown,
+        "true None true true None | Started without --hotkeys: this copy takes no hotkeys. | 0 failing | warns false"
+    );
 
     step("the engine shuts down");
     drop(page);
