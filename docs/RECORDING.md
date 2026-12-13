@@ -25,25 +25,49 @@ The saved file is the same, byte for byte, as the one the stop used to write fro
 - The sinc resampler gets the same 4096-sample blocks from the same first sample, and is finished the same way.
   The linear fallback (used only when the sinc resampler can't be built) is streamed to the same samples too.
 
-One case differs on purpose: at most 60 s of a pause is held back.
-When speech follows a longer pause, the file keeps only the pause's last 60 s (the transcript is the same; the words on both sides are kept).
-A recording that ends in such a pause is trimmed exactly as before.
-So the spool file never holds more than twice the rest of that minute: 21 MB at 48 kHz, 84 MB at 192 kHz.
-The pause could not be stored more compactly: the resampler must be fed the exact samples, and storing them at 16 kHz or 16-bit would change the file.
+Nothing is ever cut from the middle of a recording.
+A quiet stretch can be soft speech, and before this change Whisper got all of it, so however long a pause is, all of it is held until speech releases it or the stop drops it.
+`recording_file::tests::a_quiet_stretch_of_minutes_is_kept_whole` checks a 3-minute quiet stretch followed by speech, through the spool file, byte for byte against the old stop.
+
+The spool file holds 32-bit samples at the microphone's rate.
+No smaller form is exact: the resampler must be fed the exact samples, and microphones deliver arbitrary floats (Windows delivers floats, and two channels are averaged), so storing them at 16 kHz or 16-bit would change the file.
+So the spool file can grow to the whole recording less the 5 s in memory.
+At the longest recording ceiling (60 minutes) that is 691 MB at 48 kHz, 1.4 GB at 96 kHz and 2.8 GB at 192 kHz.
+When speech releases a pause, the spool file is read back from its start, moved down as it is read, and emptied once read; it is deleted at the stop and at a cancel.
+Releasing it costs little: the resampler converts a minute of audio in about 20 ms in a release build, so even an hour-long pause is about 1.2 s of work.
+
+The one exception: a spool file that can't be written or read (a full disk) does not fail the recording, and only the pause it failed in is left out.
+The newest 5 s of that pause in memory are kept, the speech on both sides of it is kept, the log says so with the session id only, and the next pause tries the spool file again.
+`recording_file::tests::a_spool_that_breaks_once_loses_only_that_pause` checks this.
 
 ## The disk
 
 The writer's queue holds 256 buffers (about 2.5 s of 10 ms buffers).
 When it is full, the recording worker waits for room while the writer makes progress; the microphone's callback never waits, it only queues buffers for the worker.
 The writer releases a long pause that speech ends a slice at a time, between the buffers that keep coming, so the queue keeps moving.
-When the writer makes no progress at all for 5 s, or a write fails (disk full, file locked), the recording ends at once: the worker asks for the stop, and the stop gives the usual recording error, so the app returns to Idle with the error shown.
+A recording ends at once, as a failed write does, when:
+
+- a write fails (disk full, file locked);
+- the writer makes no progress at all for 5 s (a disk that stopped answering);
+- the writer keeps moving but falls 10 s behind the microphone: a buffer the worker still can't queue 10 s after it was captured.
+
+The last rule bounds the worker's own queue from the microphone, which can't be bounded by refusing buffers (that would lose audio): it never holds more than 10 s of audio (1.9 MB at 48 kHz).
+In each case the worker asks for the stop, and the stop gives the usual recording error, so the app returns to Idle with the error shown.
 What was written is kept in the failed recordings folder (`failed/`).
 
-A spool file that can't be written or read does not fail the recording: the pause it held is left out, and the speech on both sides of it is kept.
+## How long the stop can take
 
-The stop waits for the writer at most 10 s in all (queueing the stop, the rest of the queue, the pause speech released, the resampler's end and the rename), and less when the writer makes no progress for 5 s.
-That wait happens with the audio service's lock held, so it is the longest anything waiting for that lock can wait on the writer.
-If the stop gives up, it reports the recording error, and the writer, when it gets there, moves the file into `failed/` instead of finishing it.
+The stop runs with the audio service's lock held, so its length is the longest anything waiting for that lock can wait.
+After the 300 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
+From then on, the buffers the worker still has to queue (including one it was already waiting to queue) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
+The stop gives up sooner when the writer makes no progress for 5 s.
+When it gives up, it reports the recording error, the worker queues nothing more, and the writer, when it gets there, moves the file into `failed/` instead of finishing it: the recording is never lost and never reported saved.
+`audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk five times slower than the microphone.
+
+Two things outside the writer also run inside that time and are not cut short by it.
+The incremental transcription writes its last phrase (at most 25 s at 16 kHz, 800 KB) to its own file, as it did before this change.
+A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
+
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.
 
 ## Who owns the files

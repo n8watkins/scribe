@@ -25,22 +25,28 @@
 //!   it. The newest [`HELD_IN_MEMORY_MS`] of it stay in memory, older parts
 //!   go to `<session>.partial.spool` (raw samples at the microphone's rate,
 //!   which the resampler needs unchanged) and are read back from there.
-//!   At most [`HELD_LIMIT_MS`] are held: a longer pause loses its oldest
-//!   part, so when speech follows it the file has only its last minute
-//!   (the one case where the file differs from before; a recording that
-//!   ends in such a pause is trimmed exactly as before).
+//!   However long the pause, all of it is held: nothing is ever cut from
+//!   the middle of a recording (a quiet stretch can be soft speech). The
+//!   one exception is a spool file that can't be written or read (a full
+//!   disk): then that pause, and only that one, is left out, with a log
+//!   line naming the session, and the speech around it is kept.
 //! - The resampler is fed the same 4096-frame blocks from the same first
 //!   sample as before, and finished the same way, so its output is
 //!   unchanged.
 //!
 //! The worker never waits on the disk for long: the writer's queue holds
 //! [`WRITER_QUEUE`] buffers (about 2.5 s of audio). When it is full the
-//! worker waits for room while the writer makes progress, and the recording
-//! fails, as a failed write does, once the writer made none for
-//! [`DISK_STALL_LIMIT`] (the microphone's callback never waits: it only
-//! queues buffers for the worker). The stop waits for the writer to finish
-//! the file at most [`FINISH_LIMIT`] in all; if it gives up, the writer
-//! keeps the file with the failed recordings when it gets there.
+//! worker waits for room while the writer makes progress (the microphone's
+//! callback never waits: it only queues buffers for the worker). The
+//! recording fails, as a failed write does, once the writer made no
+//! progress for [`DISK_STALL_LIMIT`], or once it fell [`LAG_LIMIT`] behind
+//! the microphone, so the worker's own queue never holds more than that.
+//! The stop starts a [`StopClock`] when it asks the recording to end; the
+//! buffers the worker still queues and the finish of the file share one
+//! [`FINISH_LIMIT`] from then (each wait looks every 50 ms, so it may run
+//! over by that much). When it runs out the stop fails with the recording
+//! error and the writer keeps the file with the failed recordings when it
+//! gets there; it is never lost, and never reported saved.
 //!
 //! The writer keeps its files open for itself ([`open_owned`]), so no other
 //! Scribe sharing the folder takes them while they are being written.
@@ -58,7 +64,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -88,12 +94,13 @@ pub(crate) const TRIM_WINDOW_MS: u32 = 20;
 /// through in fixed blocks keeps the resampler's own buffers small.
 pub(crate) const RESAMPLE_CHUNK_FRAMES: usize = 4_096;
 /// The newest held-back samples stay in memory; older ones go to the spool
-/// file.
+/// file, however many: a pause is never shortened. The spool file holds
+/// raw 32-bit samples at the microphone's rate (the resampler needs them
+/// unchanged, and microphones deliver arbitrary floats, so no smaller form
+/// is exact), at most the whole recording less these 5 s: at the longest
+/// ceiling (60 minutes) 691 MB at 48 kHz, 1.4 GB at 96 kHz, 2.8 GB at
+/// 192 kHz.
 pub(crate) const HELD_IN_MEMORY_MS: u64 = 5_000;
-/// The longest pause held back. The spool file is at most twice the rest
-/// of it (55 s of samples, 10.6 MB at 48 kHz, 42 MB at 192 kHz), so at
-/// most 21 MB at 48 kHz.
-pub(crate) const HELD_LIMIT_MS: u64 = 60_000;
 /// Samples read back from the spool file at a time.
 const SPOOL_READ_SAMPLES: usize = 65_536;
 /// Held samples fed to the resampler between two buffers from the queue,
@@ -104,9 +111,16 @@ pub(crate) const WRITER_QUEUE: usize = 256;
 /// How long the writer may make no progress at all (a disk that stopped
 /// answering) before the recording fails.
 pub(crate) const DISK_STALL_LIMIT: Duration = Duration::from_secs(5);
-/// The longest the stop waits for the writer to finish the file, in all:
-/// queueing the stop, the rest of the queue, the held audio speech
-/// released, the resampler's tail and the rename.
+/// How far the writer may fall behind the microphone (a disk that keeps
+/// moving, but slower than the audio comes) before the recording fails:
+/// a buffer the worker still can't queue this long after it was captured.
+/// The worker's own queue from the microphone holds at most this much
+/// audio (1.9 MB at 48 kHz).
+pub(crate) const LAG_LIMIT: Duration = Duration::from_secs(10);
+/// The longest the stop waits, in all, from the moment it asks the
+/// recording to end: the buffers the worker still had to queue, the rest
+/// of the writer's queue, the held audio speech released, the resampler's
+/// tail and the rename.
 pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
 /// How often a wait on the writer looks at its progress.
 const POLL: Duration = Duration::from_millis(50);
@@ -132,6 +146,7 @@ pub(crate) const SPOOL_SUFFIX: &str = ".partial.spool";
 /// Where a session's files are.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordingPaths {
+    pub(crate) session_id: String,
     pub(crate) partial: PathBuf,
     pub(crate) spool: PathBuf,
     pub(crate) saved: PathBuf,
@@ -140,6 +155,7 @@ pub(crate) struct RecordingPaths {
 impl RecordingPaths {
     pub(crate) fn new(temp_dir: &Path, session_id: &str) -> Self {
         Self {
+            session_id: session_id.to_string(),
             partial: temp_dir.join(format!("{session_id}{PARTIAL_SUFFIX}")),
             spool: temp_dir.join(format!("{session_id}{SPOOL_SUFFIX}")),
             saved: temp_dir.join(format!("{session_id}.wav")),
@@ -559,31 +575,30 @@ impl Converter {
     }
 }
 
-/// How much held-back audio may be kept, in samples at the microphone's
-/// rate.
+/// How much held-back audio stays in memory, in samples at the
+/// microphone's rate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HeldLimits {
     /// Kept in memory; older samples go to the spool file.
     memory: usize,
-    /// Held in all; a longer pause loses its oldest samples.
-    total: usize,
 }
 
 impl HeldLimits {
     pub(crate) fn for_rate(source_rate: u32) -> Self {
-        let samples = |ms: u64| (source_rate as u64 * ms / 1_000) as usize;
         Self {
-            memory: samples(HELD_IN_MEMORY_MS),
-            total: samples(HELD_LIMIT_MS),
+            memory: (source_rate as u64 * HELD_IN_MEMORY_MS / 1_000) as usize,
         }
     }
 }
 
 /// Samples waiting for the trim to decide whether they are kept, oldest
 /// first: those read back from the spool file, the rest of the spool file,
-/// then the newest, in memory.
+/// then the newest, in memory. Nothing is ever dropped from the middle of
+/// a recording, except a pause the spool file failed to hold.
 struct Held {
     limits: HeldLimits,
+    /// For the log line when the spool file fails.
+    session_id: String,
     read: VecDeque<f32>,
     spool_path: PathBuf,
     spool: Option<File>,
@@ -591,20 +606,23 @@ struct Held {
     /// (offsets in samples).
     spool_start: usize,
     spool_end: usize,
-    /// The spool file failed: only memory is used from then on.
+    /// The spool file failed during the pause being held: the rest of
+    /// that pause is kept in memory only, and the next pause tries the
+    /// spool file again.
     spool_failed: bool,
     tail: VecDeque<f32>,
-    /// Samples dropped from the front: a pause longer than the limit, or
-    /// one the spool file lost.
+    /// Samples dropped from the front: only ever a pause the spool file
+    /// could not hold.
     dropped: usize,
     bytes: Vec<u8>,
     spill: Vec<f32>,
 }
 
 impl Held {
-    fn new(limits: HeldLimits, spool_path: PathBuf) -> Self {
+    fn new(limits: HeldLimits, session_id: &str, spool_path: PathBuf) -> Self {
         Self {
             limits,
+            session_id: session_id.to_string(),
             read: VecDeque::new(),
             spool_path,
             spool: None,
@@ -657,6 +675,18 @@ impl Held {
         {
             return Err(io::Error::other("No space left on device (simulated)"));
         }
+        // Tests: a spool file whose first write fails.
+        #[cfg(test)]
+        if self
+            .spool_path
+            .to_string_lossy()
+            .contains(tests::SIMULATE_SPOOL_BREAKS_ONCE)
+            && self.spool.is_none()
+            && !self.spool_path.with_extension("broke").exists()
+        {
+            fs::write(self.spool_path.with_extension("broke"), b"")?;
+            return Err(io::Error::other("No space left on device (simulated)"));
+        }
         if self.spool.is_none() {
             self.spool = Some(open_owned(&self.spool_path, true)?);
             self.spool_start = 0;
@@ -675,12 +705,15 @@ impl Held {
         Ok(())
     }
 
-    /// The spool file could not be written or read: everything older than
-    /// the samples in memory is dropped (with `lost`, samples that were on
-    /// their way to it), and only memory is used from then on.
+    /// The spool file could not be written or read: the part of the pause
+    /// older than the samples in memory is dropped (with `lost`, samples
+    /// that were on their way to it), and the rest of this pause is held
+    /// in memory only.
     fn spool_broke(&mut self, error: &io::Error, lost: usize) {
         log::warn!(
-            "A pause in the recording could not be held on disk ({error}); it is left out, and the speech around it is kept"
+            "Session {}: a pause in the recording could not be held on disk ({}); it is left out, and the speech around it is kept",
+            self.session_id,
+            error.kind()
         );
         self.dropped += self.read.len() + self.spooled() + lost;
         self.read = VecDeque::new();
@@ -847,9 +880,8 @@ impl Stream {
     }
 
     /// Feeds the converter up to `budget` of the held samples now known to
-    /// be kept. Once none are left: a pause held back longer than the limit
-    /// loses its oldest samples, and the header is brought up to date when
-    /// a pause starts being held, so a crash in it keeps the phrase before.
+    /// be kept. Once none are left, the header is brought up to date when a
+    /// pause starts being held, so a crash in it keeps the phrase before.
     fn release(&mut self, received: usize, budget: usize, output: &mut Output) -> io::Result<()> {
         let mut left = budget;
         loop {
@@ -870,12 +902,10 @@ impl Stream {
             pushed?;
         }
         if self.due(received) == 0 {
-            let waiting = self.held.len();
-            if waiting > self.held.limits.total {
-                self.held.drop_front(waiting - self.held.limits.total);
-            }
-            if waiting == 0 {
+            if self.held.len() == 0 {
                 self.holding = false;
+                // The pause is over: the next one tries the spool again.
+                self.held.spool_failed = false;
             } else if !self.holding {
                 self.holding = true;
                 output.checkpoint()?;
@@ -977,7 +1007,7 @@ impl RecordingFile {
         limits: HeldLimits,
     ) -> io::Result<Self> {
         let output = Output::create(paths.partial.clone())?;
-        let held = Held::new(limits, paths.spool.clone());
+        let held = Held::new(limits, &paths.session_id, paths.spool.clone());
         Ok(Self {
             source_rate,
             limits,
@@ -1094,7 +1124,11 @@ impl RecordingFile {
         let recent_start = trim.recent_start;
         self.stream.held.clear();
         self.output.restart()?;
-        let held = Held::new(self.limits, self.paths.spool.clone());
+        let held = Held::new(
+            self.limits,
+            &self.paths.session_id,
+            self.paths.spool.clone(),
+        );
         self.stream = Stream::new(start, Some(keep_until), self.source_rate, held);
         let mut skip = start.saturating_sub(recent_start);
         let (front, back) = recent.as_slices();
@@ -1348,6 +1382,7 @@ impl<'a> Progress<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timing {
     stall: Duration,
+    lag: Duration,
     finish: Duration,
     discard_wait: Duration,
 }
@@ -1356,9 +1391,28 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             stall: DISK_STALL_LIMIT,
+            lag: LAG_LIMIT,
             finish: FINISH_LIMIT,
             discard_wait: DISCARD_WAIT,
         }
+    }
+}
+
+/// When the stop asked the recording to end. Shared by the stop, the
+/// recording worker's writer and the writer's waits, so one
+/// [`FINISH_LIMIT`] covers the buffers still queued and the finish
+/// together, including a push the worker was already waiting in.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StopClock(Arc<OnceLock<Instant>>);
+
+impl StopClock {
+    /// Starts the clock; later calls keep the first time.
+    pub(crate) fn start(&self) {
+        let _ = self.0.set(Instant::now());
+    }
+
+    fn started(&self) -> Option<Instant> {
+        self.0.get().copied()
     }
 }
 
@@ -1396,20 +1450,35 @@ pub(crate) struct RecordingWriter {
     /// Disconnected once the writer thread has ended, however it ended.
     ended: Receiver<()>,
     timing: Timing,
+    stop_clock: StopClock,
 }
 
 impl RecordingWriter {
     /// Starts the writer thread for a session. The file is created on that
     /// thread; a failure there fails the recording like any write.
-    /// `data_dir` holds the failed recordings folder.
+    /// `data_dir` holds the failed recordings folder; the stop starts
+    /// `stop_clock`.
     pub(crate) fn start(
         temp_dir: &Path,
         data_dir: &Path,
         session_id: &str,
         source_rate: u32,
         trim_silence: bool,
+        stop_clock: StopClock,
     ) -> Self {
-        Self::spawn(
+        #[allow(unused_mut)]
+        let mut timing = Timing::default();
+        // Tests: a disk that keeps moving, but slower than the microphone,
+        // under a short stop limit.
+        #[cfg(test)]
+        let slow = temp_dir
+            .to_string_lossy()
+            .contains(tests::SIMULATE_SLOW_DISK);
+        #[cfg(test)]
+        if slow {
+            timing.finish = tests::SLOW_DISK_FINISH_LIMIT;
+        }
+        let mut writer = Self::spawn(
             WriterJob {
                 paths: RecordingPaths::new(temp_dir, session_id),
                 data_dir: data_dir.to_path_buf(),
@@ -1419,10 +1488,19 @@ impl RecordingWriter {
                 limits: HeldLimits::for_rate(source_rate),
                 shared: Shared::new(),
                 #[cfg(test)]
-                hooks: tests::Hooks::default(),
+                hooks: tests::Hooks {
+                    pace: if slow {
+                        tests::SLOW_DISK_PACE
+                    } else {
+                        Duration::ZERO
+                    },
+                    ..tests::Hooks::default()
+                },
             },
-            Timing::default(),
-        )
+            timing,
+        );
+        writer.stop_clock = stop_clock;
+        writer
     }
 
     fn spawn(job: WriterJob, timing: Timing) -> Self {
@@ -1440,6 +1518,7 @@ impl RecordingWriter {
             thread: None,
             ended,
             timing,
+            stop_clock: StopClock::default(),
         };
         let spawned = thread::Builder::new()
             .name("scribe-recording-writer".to_string())
@@ -1468,18 +1547,35 @@ impl RecordingWriter {
         }
     }
 
+    /// The clock the stop starts when it asks the recording to end.
+    #[cfg(test)]
+    pub(crate) fn stop_clock(&self) -> &StopClock {
+        &self.stop_clock
+    }
+
     /// Queues one buffer. Waits only while the queue is full, and fails the
-    /// recording once the writer made no progress for [`DISK_STALL_LIMIT`].
-    pub(crate) fn push(&mut self, samples: Vec<f32>) {
+    /// recording once the writer made no progress for [`DISK_STALL_LIMIT`],
+    /// once the buffer was captured [`LAG_LIMIT`] ago (the writer fell that
+    /// far behind the microphone, so the worker's own queue never holds
+    /// more than that), or once the stop's [`FINISH_LIMIT`] ran out.
+    pub(crate) fn push(&mut self, samples: Vec<f32>, captured: Instant) {
         if samples.is_empty() || self.failed() {
             return;
         }
-        if let Err(error) = self.send(WriterMessage::Samples(samples), None) {
+        let behind_at = captured + self.timing.lag;
+        if let Err(error) = self.send(WriterMessage::Samples(samples), Some(behind_at)) {
             self.fail(error);
         }
     }
 
-    fn send(&self, message: WriterMessage, deadline: Option<Instant>) -> Result<(), CommandError> {
+    /// When the stop's limit runs out, once the stop started.
+    fn stop_deadline(&self) -> Option<Instant> {
+        self.stop_clock
+            .started()
+            .map(|started| started + self.timing.finish)
+    }
+
+    fn send(&self, message: WriterMessage, behind_at: Option<Instant>) -> Result<(), CommandError> {
         let Some(queue) = self.queue.as_ref() else {
             return Err(writer_stopped());
         };
@@ -1494,12 +1590,23 @@ impl RecordingWriter {
                     if progress.stalled() {
                         return Err(self.stalled());
                     }
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    let now = Instant::now();
+                    if self.stop_deadline().is_some_and(|deadline| now >= deadline) {
                         return Err(self.too_slow());
+                    }
+                    if behind_at.is_some_and(|behind_at| now >= behind_at) {
+                        return Err(self.fell_behind());
                     }
                 }
             }
         }
+    }
+
+    fn fell_behind(&self) -> CommandError {
+        failed_write(format!(
+            "The disk fell more than {} s behind the microphone.",
+            self.timing.lag.as_secs_f32()
+        ))
     }
 
     fn stalled(&self) -> CommandError {
@@ -1517,16 +1624,19 @@ impl RecordingWriter {
     }
 
     /// Finishes the file: `<session>.wav`, or the error that stopped it.
-    /// Waits at most [`FINISH_LIMIT`], less when the writer makes no
-    /// progress for [`DISK_STALL_LIMIT`]; then the writer keeps the file
-    /// with the failed recordings when it gets there.
+    /// Waits until [`FINISH_LIMIT`] after the stop started (the buffers
+    /// queued since count against the same limit), less when the writer
+    /// makes no progress for [`DISK_STALL_LIMIT`]; then the writer keeps
+    /// the file with the failed recordings when it gets there.
     pub(crate) fn finish(mut self) -> Reply {
+        self.stop_clock.start();
         if let Some(error) = self.error.clone() {
             self.abandon();
             return Err(error);
         }
-        let deadline = Instant::now() + self.timing.finish;
-        if let Err(error) = self.send(WriterMessage::Finish, Some(deadline)) {
+        let started = self.stop_clock.started().unwrap_or_else(Instant::now);
+        let deadline = started + self.timing.finish;
+        if let Err(error) = self.send(WriterMessage::Finish, None) {
             return self.give_up(error);
         }
         let mut progress = Progress::new(&self.shared, self.timing.stall);
@@ -1663,7 +1773,7 @@ fn run_writer(job: WriterJob, messages: Receiver<WriterMessage>, reply: Sender<R
             }
         };
         #[cfg(test)]
-        job.hooks.before_message();
+        job.hooks.before_message(backlog);
         let fate = shared.fate();
         if fate != Fate::Open {
             return settle(&job, file, fate);

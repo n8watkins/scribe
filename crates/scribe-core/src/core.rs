@@ -139,10 +139,11 @@ impl Core {
     /// and removes its discovery file, and the speech engine process stops.
     /// A "Nothing heard" recording kept for this run only (History or audio
     /// saving is off) is removed too. A recording still being made is
-    /// discarded first, exactly as a cancel does: its files are deleted
-    /// before this returns (only a crash or a kill leaves one, for the next
-    /// start, `recording_file::keep_interrupted_recordings`). Safe to call
-    /// more than once.
+    /// discarded first, as a cancel does but quietly (no stop cue, no event
+    /// for a closing window): its files are deleted before this returns
+    /// (only a crash, a kill or the end of the Windows session leaves one,
+    /// for the next start, `recording_file::keep_interrupted_recordings`).
+    /// Safe to call more than once.
     pub fn shutdown(&self) {
         let recording = self
             .backend()
@@ -151,7 +152,7 @@ impl Core {
             .and_then(|audio| audio.active_session_id().map(str::to_owned));
         if let Some(session_id) = recording {
             log::info!("Scribe is closing while recording: session {session_id} is discarded");
-            if let Err(error) = crate::audio::cancel_recording(self) {
+            if let Err(error) = crate::audio::discard_recording_at_exit(self) {
                 log::warn!(
                     "Discarding session {session_id} at exit failed: {}",
                     error.message

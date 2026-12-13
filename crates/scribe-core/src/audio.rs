@@ -28,7 +28,7 @@ use crate::{
     events::CoreEvent,
     host::Host,
     mic_check::{self, CaptureEndpoint, MicOff},
-    recording_file::RecordingWriter,
+    recording_file::{RecordingWriter, StopClock},
     settings::AppSettings,
 };
 
@@ -184,6 +184,18 @@ enum StopReason {
 #[derive(Debug)]
 struct AudioChunk {
     samples: Vec<f32>,
+    /// When the buffer left the microphone (how far behind the recording's
+    /// file is, `recording_file::LAG_LIMIT`).
+    captured: Instant,
+}
+
+impl AudioChunk {
+    fn new(samples: Vec<f32>) -> Self {
+        Self {
+            samples,
+            captured: Instant::now(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -232,6 +244,9 @@ struct RecordingSession {
     /// Set once the start cue has played (at once, or at a watched
     /// microphone's first sound).
     start_cue_played: Arc<AtomicBool>,
+    /// Started by the stop: the recording's writer has
+    /// `recording_file::FINISH_LIMIT` from then, in all.
+    stop_clock: StopClock,
 }
 
 #[derive(Debug)]
@@ -406,6 +421,8 @@ impl AudioService {
             None
         };
         let worker_info = info.clone();
+        let stop_clock = StopClock::default();
+        let worker_stop_clock = stop_clock.clone();
         let worker = thread::spawn(move || {
             recording_worker(
                 core_for_worker,
@@ -419,6 +436,7 @@ impl AudioService {
                 limits,
                 incremental,
                 live,
+                worker_stop_clock,
             )
         });
 
@@ -444,6 +462,7 @@ impl AudioService {
             worker,
             timeout_active,
             start_cue_played,
+            stop_clock,
         };
         self.active = Some(session);
         self.last_result = None;
@@ -480,6 +499,9 @@ impl AudioService {
         if reason == StopReason::Completed && !session.info.is_test_clip {
             thread::sleep(Duration::from_millis(STOP_GRACE_MS));
         }
+        // From here the recording's writer has `FINISH_LIMIT` in all, even
+        // for a buffer the worker is still waiting to queue.
+        session.stop_clock.start();
         drop(session.stream);
         let _ = session.control_tx.send(WorkerControl::Stop(reason));
         let mut result = finished_recording(session.worker.join())?;
@@ -597,10 +619,24 @@ pub fn stop_recording(core: &Core) -> Result<RecordingResult, CommandError> {
 
 /// Drops the active recording without transcribing it.
 pub fn cancel_recording(core: &Core) -> Result<(), CommandError> {
-    cancel_recording_on(Parts::of(core))
+    cancel_recording_on(Parts::of(core), Closing::No)
 }
 
-fn cancel_recording_on(parts: Parts) -> Result<(), CommandError> {
+/// Scribe is closing while recording (`Core::shutdown`): the recording is
+/// discarded as a cancel discards it, quietly. No stop cue, and no event
+/// for a window that is closing; the shutdown then publishes Idle itself.
+pub(crate) fn discard_recording_at_exit(core: &Core) -> Result<(), CommandError> {
+    cancel_recording_on(Parts::of(core), Closing::Yes)
+}
+
+/// Whether a cancel happens because Scribe is closing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    No,
+    Yes,
+}
+
+fn cancel_recording_on(parts: Parts, closing: Closing) -> Result<(), CommandError> {
     let state = parts.backend;
     let stopping = state.audio()?.active_session_id().map(str::to_owned);
     let stopped = state.audio()?.stop(StopReason::Cancelled);
@@ -626,13 +662,17 @@ fn cancel_recording_on(parts: Parts) -> Result<(), CommandError> {
         if result.is_transform {
             state.discard_pending_transform();
         }
-        emit_recording_stopped(parts, &result);
+        if closing == Closing::No {
+            emit_recording_stopped(parts, &result);
+        }
     }
 
     let snapshot = state.app_state()?.snapshot();
     if snapshot.status == AppStatus::Recording {
         let snapshot = state.transition_app_state(AppEvent::CancelRecording)?;
-        parts.publish(&snapshot);
+        if closing == Closing::No {
+            parts.publish(&snapshot);
+        }
     }
 
     Ok(())
@@ -1051,6 +1091,7 @@ fn recording_worker(
     limits: StopLimits,
     mut incremental: Option<crate::incremental::WorkerLink>,
     live: LiveSetup,
+    stop_clock: StopClock,
 ) -> Result<RecordingResult, CommandError> {
     // The audio goes to the recording's file as it comes, never kept whole
     // in memory (`recording_file`).
@@ -1060,6 +1101,7 @@ fn recording_worker(
         &info.session_id,
         source_sample_rate,
         silence_trim_enabled,
+        stop_clock,
     ));
     let mut last_level_emit = Instant::now()
         .checked_sub(LEVEL_EVENT_INTERVAL)
@@ -1105,7 +1147,7 @@ fn recording_worker(
                         if let Some(link) = incremental.as_mut() {
                             link.push_chunk(&chunk.samples);
                         }
-                        if audio.push(chunk.samples) {
+                        if audio.push(chunk) {
                             // The file can't be written (disk full, file
                             // locked, the disk stopped answering): ended now,
                             // and the stop reports why.
@@ -1150,7 +1192,8 @@ fn recording_worker(
         if let Some(link) = incremental.as_mut() {
             link.push_chunk(&chunk.samples);
         }
-        audio.push(chunk.samples);
+        // Queued under the stop's limit, which the stop already started.
+        audio.push(chunk);
     }
     if let Some(memory) = &live.memory {
         memory.learn(&live.device_id, watch.observation());
@@ -1204,10 +1247,10 @@ impl CapturedAudio {
 
     /// Counts and queues one buffer. True the first time the writer is
     /// found failed.
-    fn push(&mut self, samples: Vec<f32>) -> bool {
-        self.samples += samples.len();
-        self.digital_silence.observe(&samples);
-        self.writer.push(samples);
+    fn push(&mut self, chunk: AudioChunk) -> bool {
+        self.samples += chunk.samples.len();
+        self.digital_silence.observe(&chunk.samples);
+        self.writer.push(chunk.samples, chunk.captured);
         if self.writer.failed() && !self.reported_failure {
             self.reported_failure = true;
             return true;
@@ -1674,7 +1717,7 @@ impl CaptureStream {
                     &clip,
                     started,
                     &stop_rx,
-                    |samples| chunk_tx.send(AudioChunk { samples }).is_ok(),
+                    |samples| chunk_tx.send(AudioChunk::new(samples)).is_ok(),
                     || {
                         log::error!("Audio stream error: the test microphone was unplugged");
                         worker.send(DictationCommand::FinishDisconnected { session_id });
@@ -1879,7 +1922,7 @@ where
                     mono.push(sum / frame.len().max(1) as f32);
                 }
 
-                let _ = chunk_tx.send(AudioChunk { samples: mono });
+                let _ = chunk_tx.send(AudioChunk::new(mono));
             },
             err_fn,
             None,
@@ -2395,9 +2438,10 @@ mod tests {
             &info.session_id,
             rate,
             trim,
+            StopClock::default(),
         ));
         for part in samples.chunks(buffer.max(1)) {
-            audio.push(part.to_vec());
+            audio.push(AudioChunk::new(part.to_vec()));
         }
         audio
     }
@@ -3003,12 +3047,12 @@ mod tests {
         let fixture = Fixture::new();
         fixture.drive(&[AppEvent::StartRecording]);
 
-        cancel_recording_on(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts(), Closing::No).unwrap();
         assert_eq!(fixture.published_states(), ["Idle"]);
         assert_eq!(fixture.sent().len(), 1);
 
         // Nothing to cancel and nothing recording: nothing is sent.
-        cancel_recording_on(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts(), Closing::No).unwrap();
         assert_eq!(fixture.sent().len(), 1);
     }
 
@@ -3137,7 +3181,18 @@ mod recording_memory {
         let core = test.core.clone();
         let worker = thread::spawn(move || {
             recording_worker(
-                core, info, chunk_rx, control_rx, temp_dir, RATE, 300, true, limits, None, live,
+                core,
+                info,
+                chunk_rx,
+                control_rx,
+                temp_dir,
+                RATE,
+                300,
+                true,
+                limits,
+                None,
+                live,
+                StopClock::default(),
             )
         });
         let total = seconds * RATE as usize;
@@ -3149,7 +3204,7 @@ mod recording_memory {
             }
             let samples = (index..(index + CHUNK).min(total)).map(sample).collect();
             index += CHUNK;
-            chunk_tx.send(AudioChunk { samples }).unwrap();
+            chunk_tx.send(AudioChunk::new(samples)).unwrap();
         }
         // As `AudioService::stop` does: the stream goes, then the reason.
         drop(chunk_tx);
@@ -3240,9 +3295,10 @@ mod recording_memory {
         // the byte in practice), give or take how full the writer's queue
         // happened to get (fed faster than real time it can hold up to
         // `WRITER_QUEUE` buffers, about 0.5 MB here; in real time it stays
-        // nearly empty). Keeping it all, as before, adds 88 MB.
+        // nearly empty), with room to spare for a runner's noise. Keeping
+        // it all, as before, adds 88 MB, so this still catches that.
         assert!(
-            long_peak < two_peak + 512 * 1_024,
+            long_peak < two_peak + 1_024 * 1_024,
             "10 minutes held {} KB more than 2 minutes",
             long_peak.saturating_sub(two_peak) / 1_024
         );
@@ -4023,11 +4079,75 @@ mod live_check_end_to_end {
         assert_eq!(recording_files(&failed), [format!("{session}.wav")]);
     }
 
+    /// A disk that keeps moving, but five times slower than the microphone:
+    /// the stop holds the app no longer than its limit (here 1 s) from the
+    /// moment it asks the recording to end, though the worker is still
+    /// waiting to queue hundreds of buffers (about 50 s of the writer's
+    /// time). The stop reports the recording error, nothing is
+    /// transcribed, and the recording is kept with the failed ones.
+    #[test]
+    fn a_stop_with_a_crawling_disk_ends_within_its_limit() {
+        let mut bench = Bench::new();
+        let temp = bench
+            .test
+            .dir
+            .path()
+            .join(crate::recording_file::tests::SIMULATE_SLOW_DISK);
+        std::fs::create_dir_all(&temp).unwrap();
+        bench.test.core.backend().audio().unwrap().temp_dir = temp.clone();
+        bench.microphone(&room_noise(20_000), None);
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        // 5 s of audio: the writer's queue is full (2.6 s) and the worker
+        // has more than 200 buffers waiting behind it.
+        std::thread::sleep(Duration::from_millis(5_000));
+        let pressed = Instant::now();
+        bench.press(Intent::Toggle);
+        bench.wait_until("the recording error", 15_000, || {
+            bench.events().contains(&"audio://recording-error")
+        });
+        let answered = pressed.elapsed();
+        bench.wait_idle(5_000);
+        // The 0.3 s grace, the 1 s limit and its 50 ms looks (about 1.4 s),
+        // with room for a busy runner: far less than the writer would need
+        // for what was waiting, and less than the lag rule alone would
+        // take to end it (about 8 s here).
+        assert!(answered < Duration::from_secs(5), "{answered:?}");
+        let error = bench
+            .test
+            .host
+            .events()
+            .into_iter()
+            .skip(bench.events_from)
+            .find_map(|event| match event {
+                CoreEvent::RecordingError(error) => Some(error),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(error.code, "recording_failed");
+        assert!(error.message.contains("longer than"), "{}", error.message);
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+        let failed = bench.test.dir.path().join("data").join("failed");
+        bench.wait_until("the recording kept", 10_000, || {
+            recording_files(&failed).len() == 1 && recording_files(&temp).is_empty()
+        });
+    }
+
     /// Scribe closes while recording: the recording is discarded as a
-    /// cancel discards it, its files gone before the shutdown returns.
+    /// cancel discards it, its files gone before the shutdown returns, and
+    /// quietly: no stop cue, and no recording or state event for a window
+    /// that is closing.
     #[test]
     fn quitting_while_recording_discards_the_recording() {
-        let bench = Bench::new();
+        let mut bench = Bench::new();
         let temp = bench.test.dir.path().join("cache").join("recordings");
         bench.microphone(&nothing_said(5_000), None);
         bench.press(Intent::Toggle);
@@ -4038,9 +4158,13 @@ mod live_check_end_to_end {
                 .any(|name| name.ends_with(crate::recording_file::PARTIAL_SUFFIX))
         });
         std::thread::sleep(Duration::from_millis(500));
+        bench.test.host.forget_level_events();
+        bench.mark();
 
         bench.test.core.shutdown();
 
+        assert_eq!(bench.cue_names(), [], "a cue while closing");
+        assert_eq!(bench.events(), Vec::<&str>::new(), "events while closing");
         assert!(
             recording_files(&temp).is_empty(),
             "{:?}",

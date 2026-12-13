@@ -13,6 +13,15 @@ pub(crate) const SIMULATE_RENAME_BUSY: &str = "simulate-rename-busy";
 pub(crate) const SIMULATE_RENAME_FAILS: &str = "simulate-rename-fails";
 /// A folder with this in its name: the spool file can't be written.
 pub(crate) const SIMULATE_SPOOL_FAILS: &str = "simulate-spool-fails";
+/// A folder with this in its name: the spool file's first write fails,
+/// later ones work (a disk that was full for a moment).
+pub(crate) const SIMULATE_SPOOL_BREAKS_ONCE: &str = "simulate-spool-breaks-once";
+/// A folder with this in its name: the writer keeps moving, but takes
+/// [`SLOW_DISK_PACE`] for each buffer (slower than the microphone), and
+/// the stop's limit is [`SLOW_DISK_FINISH_LIMIT`].
+pub(crate) const SIMULATE_SLOW_DISK: &str = "simulate-slow-disk";
+pub(crate) const SLOW_DISK_PACE: Duration = Duration::from_millis(200);
+pub(crate) const SLOW_DISK_FINISH_LIMIT: Duration = Duration::from_secs(1);
 
 /// A small deterministic generator: buffer sizes and room noise.
 struct Lcg(u64);
@@ -104,7 +113,6 @@ fn fixtures(rate: u32) -> Vec<(&'static str, Vec<f32>)> {
 fn tiny(rate: u32) -> HeldLimits {
     HeldLimits {
         memory: rate as usize / 20,
-        ..HeldLimits::for_rate(rate)
     }
 }
 
@@ -403,49 +411,84 @@ fn a_pause_of_exactly_the_memory_limit_stays_in_memory() {
     }
 }
 
-/// A pause longer than the limit: if the recording ends in it, the file is
-/// the same as before, and the spool file stays under twice the limit; if
-/// speech follows, the pause keeps only its last part.
+/// A quiet stretch of several minutes that speech follows is kept whole
+/// (it could be soft speech, and before, Whisper got all of it): the file
+/// is the same, byte for byte, as the one the stop wrote from memory. The
+/// stretch goes through the spool file, memory holds only its newest
+/// [`HELD_IN_MEMORY_MS`], and the spool file is never larger than the
+/// stretch itself.
 #[test]
-fn a_pause_longer_than_the_limit_is_shortened() {
+fn a_quiet_stretch_of_minutes_is_kept_whole() {
     let rate = 48_000;
-    let limits = HeldLimits {
-        memory: rate as usize / 2,
-        total: rate as usize * 2,
-    };
     let dir = tempfile::tempdir().unwrap();
-
-    let ends_quiet = joined(vec![tone(rate, 1_000, 0.3), room(rate, 20_000, 60)]);
-    let expected = whole_buffer(dir.path(), &ends_quiet, rate, true);
-    let paths = RecordingPaths::new(dir.path(), "long");
-    let mut file = RecordingFile::create_with(paths.clone(), rate, true, limits).unwrap();
-    let mut largest = 0;
-    for part in ends_quiet.chunks(480) {
-        file.push(part).unwrap();
-        largest = largest.max(fs::metadata(&paths.spool).map_or(0, |m| m.len()));
-        assert!(file.stream.held.len() <= limits.total + 480);
-    }
-    let spool_limit = 2 * (limits.total - limits.memory) as u64 * 4 + 2 * 480 * 4;
-    assert!(largest > 0, "the pause was spooled");
-    assert!(largest <= spool_limit, "{largest} > {spool_limit}");
-    let saved = file.finish().unwrap();
-    assert!(fs::read(&saved.path).unwrap() == expected);
-    fs::remove_file(saved.path).unwrap();
-
-    let speech_after = joined(vec![
-        tone(rate, 1_000, 0.3),
-        room(rate, 6_000, 61),
-        tone(rate, 1_000, 0.3),
+    let samples = joined(vec![
+        room(rate, 400, 60),
+        tone(rate, 1_500, 0.3),
+        room(rate, 3 * 60_000, 61),
+        tone(rate, 1_500, 0.3),
+        room(rate, 500, 62),
     ]);
-    let whole = samples_in(&whole_buffer(dir.path(), &speech_after, rate, true));
-    let bytes = streamed(dir.path(), &speech_after, rate, true, limits, || 480);
-    // The pause past the padding (5.7 s) kept to its last 2 s.
-    let shortened = whole - samples_in(&bytes);
-    let dropped = 16_000 * 3_700 / 1_000;
+    let expected = whole_buffer(dir.path(), &samples, rate, true);
+    let limits = HeldLimits::for_rate(rate);
+    let paths = RecordingPaths::new(dir.path(), "minutes");
+    let mut file = RecordingFile::create(paths.clone(), rate, true).unwrap();
+    let mut largest = 0;
+    let mut lcg = Lcg(63);
+    let mut rest = &samples[..];
+    while !rest.is_empty() {
+        let take = (1 + lcg.below(960)).min(rest.len());
+        file.push(&rest[..take]).unwrap();
+        rest = &rest[take..];
+        let held = &file.stream.held;
+        assert!(held.read.len() + held.tail.len() <= limits.memory + SPOOL_READ_SAMPLES + 960);
+        largest = largest.max(fs::metadata(&paths.spool).map_or(0, |m| m.len()));
+    }
+    let stretch = rate as u64 * 3 * 60 * 4;
     assert!(
-        shortened.abs_diff(dropped) <= 200,
-        "shortened by {shortened} samples"
+        largest > stretch / 2,
+        "the stretch went to the spool ({largest} bytes)"
     );
+    assert!(largest <= stretch, "{largest} > {stretch}");
+    let saved = file.finish().unwrap();
+    assert!(
+        fs::read(&saved.path).unwrap() == expected,
+        "the quiet stretch was not kept whole"
+    );
+}
+
+/// A spool file that fails once loses only the pause it failed in: the
+/// next pause tries it again and is kept whole.
+#[test]
+fn a_spool_that_breaks_once_loses_only_that_pause() {
+    let rate = 48_000;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(SIMULATE_SPOOL_BREAKS_ONCE);
+    fs::create_dir_all(&dir).unwrap();
+    let samples = joined(vec![
+        tone(rate, 1_000, 0.3),
+        room(rate, 8_000, 64),
+        tone(rate, 1_000, 0.3),
+        room(rate, 8_000, 65),
+        tone(rate, 1_000, 0.3),
+        room(rate, 500, 66),
+    ]);
+    let whole = samples_in(&whole_buffer(&dir, &samples, rate, true));
+    let paths = RecordingPaths::new(&dir, "once");
+    let mut file = RecordingFile::create(paths.clone(), rate, true).unwrap();
+    for part in samples.chunks(480) {
+        file.push(part).unwrap();
+    }
+    assert!(
+        dir.join("once.partial.broke").exists(),
+        "the spool file broke"
+    );
+    let saved = file.finish().unwrap();
+    let length = hound::WavReader::open(&saved.path).unwrap().duration() as usize;
+    // The first pause past the padding and the 5 s in memory (2.7 s) is
+    // left out; the second is whole.
+    let lost = whole - length;
+    let one_pause = 16_000 * 2_700 / 1_000;
+    assert!(lost.abs_diff(one_pause) <= 400, "lost {lost} samples");
 }
 
 /// A spool file that can't be written doesn't fail the recording: the
@@ -527,15 +570,22 @@ fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
 #[derive(Default)]
 pub(crate) struct Hooks {
     /// The writer waits here before each message while a test holds it.
-    gate: Option<Arc<Mutex<()>>>,
+    pub(crate) gate: Option<Arc<Mutex<()>>>,
     /// A slow disk: this long for each message.
-    pace: Duration,
+    pub(crate) pace: Duration,
     /// This long between finishing the file and renaming it.
     pub(crate) before_rename: Duration,
+    /// Counts the writer's turns while speech-released audio waits.
+    pub(crate) backlog_steps: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl Hooks {
-    pub(crate) fn before_message(&self) {
+    pub(crate) fn before_message(&self, backlog: bool) {
+        if backlog {
+            if let Some(steps) = &self.backlog_steps {
+                steps.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         if let Some(gate) = &self.gate {
             drop(gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
@@ -543,10 +593,38 @@ impl Hooks {
     }
 }
 
-/// Short limits, so tests of a stuck writer are quick.
+/// The writer as the recording worker starts it, with a stop clock of its
+/// own.
+fn start_writer(
+    temp_dir: &Path,
+    data_dir: &Path,
+    session_id: &str,
+    source_rate: u32,
+    trim_silence: bool,
+) -> RecordingWriter {
+    RecordingWriter::start(
+        temp_dir,
+        data_dir,
+        session_id,
+        source_rate,
+        trim_silence,
+        StopClock::default(),
+    )
+}
+
+impl RecordingWriter {
+    /// Queues a buffer captured just now.
+    fn push_now(&mut self, samples: Vec<f32>) {
+        self.push(samples, Instant::now());
+    }
+}
+
+/// Short limits, so tests of a stuck writer are quick; the ones a test
+/// does not exercise are long, so a slow runner never trips them.
 fn quick() -> Timing {
     Timing {
         stall: Duration::from_millis(300),
+        lag: Duration::from_secs(60),
         finish: Duration::from_secs(2),
         discard_wait: Duration::from_millis(300),
     }
@@ -606,9 +684,9 @@ fn the_writer_thread_saves_the_same_wav() {
     let bench = Bench::new("recordings");
     let (_, samples) = fixtures(48_000).remove(0);
     let expected = whole_buffer(&bench.data, &samples, 48_000, true);
-    let mut writer = RecordingWriter::start(&bench.temp, &bench.data, "threaded", 48_000, true);
+    let mut writer = start_writer(&bench.temp, &bench.data, "threaded", 48_000, true);
     for part in samples.chunks(441) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     let saved = writer.finish().unwrap();
     assert_eq!(saved.path, bench.temp.join("threaded.wav"));
@@ -661,11 +739,11 @@ fn the_file_is_readable_while_recording() {
 #[test]
 fn discarding_deletes_the_files_at_once() {
     let bench = Bench::new("recordings");
-    let mut writer = RecordingWriter::start(&bench.temp, &bench.data, "gone", 48_000, true);
-    writer.push(tone(48_000, 1_000, 0.3));
+    let mut writer = start_writer(&bench.temp, &bench.data, "gone", 48_000, true);
+    writer.push_now(tone(48_000, 1_000, 0.3));
     // A pause long enough to be spooled.
     for part in room(48_000, 8_000, 12).chunks(4_800) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     writer.discard();
     assert!(
@@ -682,9 +760,9 @@ fn discarding_deletes_the_files_at_once() {
 #[test]
 fn a_failed_write_fails_the_recording() {
     let bench = Bench::new(SIMULATE_DISK_FULL);
-    let mut writer = RecordingWriter::start(&bench.temp, &bench.data, "full", 16_000, false);
+    let mut writer = start_writer(&bench.temp, &bench.data, "full", 16_000, false);
     for part in tone(16_000, 3_000, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     wait_until("the failure", Duration::from_secs(10), || writer.failed());
     let error = writer.finish().unwrap_err();
@@ -698,7 +776,7 @@ fn a_failed_write_fails_the_recording() {
     let kept = hound::WavReader::open(bench.failed("full")).unwrap();
     assert!(kept.duration() >= 16_000 - 160, "{}", kept.duration());
 
-    let mut writer = RecordingWriter::start(
+    let mut writer = start_writer(
         &bench.temp,
         &bench.data,
         "full-then-cancelled",
@@ -706,7 +784,7 @@ fn a_failed_write_fails_the_recording() {
         false,
     );
     for part in tone(16_000, 3_000, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     writer.discard();
     assert!(
@@ -721,11 +799,11 @@ fn a_failed_write_fails_the_recording() {
 fn a_folder_that_cannot_be_written_fails_the_recording() {
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("no-such-folder");
-    let mut writer = RecordingWriter::start(&missing, root.path(), "nowhere", 48_000, true);
-    writer.push(tone(48_000, 100, 0.3));
+    let mut writer = start_writer(&missing, root.path(), "nowhere", 48_000, true);
+    writer.push_now(tone(48_000, 100, 0.3));
     let error = writer.finish().unwrap_err();
     assert_eq!(error.code, "recording_failed");
-    let writer = RecordingWriter::start(&missing, root.path(), "nowhere", 48_000, true);
+    let writer = start_writer(&missing, root.path(), "nowhere", 48_000, true);
     writer.discard();
 }
 
@@ -743,7 +821,7 @@ fn a_stop_that_gives_up_leaves_the_recording_with_the_failed_ones() {
     };
     let mut writer = bench.writer("slow", 16_000, false, quick(), gated);
     for part in tone(16_000, 1_500, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     let shared = writer.shared.clone();
     wait_until("the first buffers written", Duration::from_secs(10), || {
@@ -751,9 +829,11 @@ fn a_stop_that_gives_up_leaves_the_recording_with_the_failed_ones() {
     });
     let held = gate.lock().unwrap();
     for part in tone(16_000, 1_000, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
-    let asked = Instant::now();
+    // The writer stays stuck until the gate opens below: the stop
+    // answering at all, with the stall rule's error, is the proof it did
+    // not wait for the writer.
     let error = writer.finish().unwrap_err();
     assert_eq!(error.code, "recording_failed");
     assert!(
@@ -762,9 +842,8 @@ fn a_stop_that_gives_up_leaves_the_recording_with_the_failed_ones() {
         error.message
     );
     assert!(
-        asked.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        asked.elapsed()
+        !bench.failed("slow").exists(),
+        "kept before the writer moved"
     );
 
     drop(held);
@@ -776,37 +855,130 @@ fn a_stop_that_gives_up_leaves_the_recording_with_the_failed_ones() {
 }
 
 /// The longest a stop waits is [`FINISH_LIMIT`] (here 0.5 s), even while
-/// the writer makes progress; the writer then keeps the recording with the
-/// failed ones.
+/// the writer makes progress: it never answers before the limit, and
+/// answers while the writer is still far from done (it needs 10 s for
+/// what is queued). The writer then keeps the recording with the failed
+/// ones.
 #[test]
 fn a_stop_waits_no_longer_than_the_limit() {
     let bench = Bench::new("recordings");
     let timing = Timing {
         stall: Duration::from_secs(60),
         finish: Duration::from_millis(500),
-        discard_wait: Duration::from_millis(300),
+        ..quick()
     };
-    // A slow disk: a buffer every 20 ms, 2 s for the second queued.
+    // A slow disk that keeps moving: a buffer every 100 ms.
     let slow = Hooks {
-        pace: Duration::from_millis(20),
+        pace: Duration::from_millis(100),
         ..Hooks::default()
     };
     let mut writer = bench.writer("limit", 16_000, false, timing, slow);
     for part in tone(16_000, 1_000, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     let shared = writer.shared.clone();
     let asked = Instant::now();
     let error = writer.finish().unwrap_err();
     let waited = asked.elapsed();
+    let done = shared.progress.load(Ordering::SeqCst);
     assert!(error.message.contains("longer than"), "{}", error.message);
-    assert!(
-        waited >= Duration::from_millis(500) && waited < Duration::from_millis(900),
-        "{waited:?}"
-    );
-    assert!(shared.progress.load(Ordering::SeqCst) > 0);
+    assert!(waited >= Duration::from_millis(500), "{waited:?}");
+    assert!(done > 0, "the writer was moving");
+    assert!(done < 100, "the stop waited for the writer ({done} of 100)");
     wait_until("the recording kept", Duration::from_secs(20), || {
         bench.failed("limit").exists() && files_in(&bench.temp).is_empty()
+    });
+}
+
+/// The stop's limit counts from when the stop starts its clock, and
+/// covers the buffers the worker still has to queue as well as the
+/// finish: a worker already waiting in a push to a crawling writer gives
+/// up when the limit runs out, the rest of its buffers go nowhere, and
+/// the recording is kept with the failed ones, never reported saved.
+#[test]
+fn a_stop_counts_the_buffers_still_queued_against_its_limit() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        finish: Duration::from_millis(500),
+        ..quick()
+    };
+    let slow = Hooks {
+        pace: Duration::from_millis(100),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("crawl", 16_000, false, timing, slow);
+    let clock = writer.stop_clock().clone();
+    let shared = writer.shared.clone();
+    let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = queued.clone();
+    // The recording worker: 600 buffers, far more than the queue holds.
+    let worker = thread::spawn(move || {
+        for part in tone(16_000, 6_000, 0.3).chunks(160) {
+            writer.push_now(part.to_vec());
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        writer.finish()
+    });
+    wait_until(
+        "the worker waiting on a full queue",
+        Duration::from_secs(20),
+        || queued.load(Ordering::SeqCst) > WRITER_QUEUE,
+    );
+    clock.start();
+    let error = worker.join().unwrap().unwrap_err();
+    let done = shared.progress.load(Ordering::SeqCst);
+    assert!(error.message.contains("longer than"), "{}", error.message);
+    assert!(done < 300, "the stop waited for the writer ({done} of 601)");
+    wait_until("the recording kept", Duration::from_secs(20), || {
+        bench.failed("crawl").exists() && files_in(&bench.temp).is_empty()
+    });
+}
+
+/// A writer that keeps moving but slower than the microphone fails the
+/// recording once it is [`LAG_LIMIT`] (here 0.5 s) behind, long before
+/// the stall rule (60 s) would, so the worker's own queue never grows
+/// past that; what was saved is kept with the failed recordings.
+#[test]
+fn a_writer_that_falls_behind_the_microphone_fails_the_recording() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        lag: Duration::from_millis(500),
+        ..quick()
+    };
+    let slow = Hooks {
+        pace: Duration::from_millis(50),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("behind", 16_000, false, timing, slow);
+    // A microphone delivering a buffer every 10 ms, the first 256 already
+    // waiting when the recording's file starts.
+    let first = Instant::now()
+        .checked_sub(Duration::from_millis(10) * WRITER_QUEUE as u32)
+        .unwrap_or_else(Instant::now);
+    let mut pushed = 0;
+    for (index, part) in tone(16_000, 10_000, 0.3).chunks(160).enumerate() {
+        if writer.failed() {
+            break;
+        }
+        writer.push(
+            part.to_vec(),
+            first + Duration::from_millis(10) * index as u32,
+        );
+        pushed += 1;
+    }
+    assert!(writer.failed(), "a writer five times too slow kept up");
+    // Behind by 40 ms more with each buffer past the queue: about a dozen.
+    assert!(pushed < WRITER_QUEUE + 100, "{pushed} buffers queued first");
+    let error = writer.finish().unwrap_err();
+    assert!(
+        error.message.contains("behind the microphone"),
+        "{}",
+        error.message
+    );
+    wait_until("the recording kept", Duration::from_secs(30), || {
+        bench.failed("behind").exists() && files_in(&bench.temp).is_empty()
     });
 }
 
@@ -816,7 +988,10 @@ fn a_stop_waits_no_longer_than_the_limit() {
 #[test]
 fn a_stop_that_gives_up_during_the_finish_never_leaves_a_saved_file() {
     let bench = Bench::new("recordings");
+    // Only the finish limit can end the wait (the stall rule could too,
+    // as the writer sleeps before the rename, so it is set out of reach).
     let timing = Timing {
+        stall: Duration::from_secs(60),
         finish: Duration::from_millis(300),
         ..quick()
     };
@@ -825,7 +1000,7 @@ fn a_stop_that_gives_up_during_the_finish_never_leaves_a_saved_file() {
         ..Hooks::default()
     };
     let mut writer = bench.writer("late", 16_000, false, timing, late);
-    writer.push(tone(16_000, 1_000, 0.3));
+    writer.push_now(tone(16_000, 1_000, 0.3));
     let error = writer.finish().unwrap_err();
     assert!(error.message.contains("longer than"), "{}", error.message);
     wait_until("the recording kept", Duration::from_secs(10), || {
@@ -847,7 +1022,10 @@ fn a_stop_that_gives_up_during_the_finish_never_leaves_a_saved_file() {
 
 /// Speech after a long pause releases it a slice at a time between the
 /// buffers that keep coming, so the queue keeps moving and the stall rule
-/// (here 0.3 s) never fails a recording whose writer is busy, not stuck.
+/// never fails a recording whose writer is busy, not stuck: the writer
+/// takes many turns while the released pause waits (one turn per
+/// [`RELEASE_SLICE`]; all in one turn, it would take none), and the file
+/// is the same.
 #[test]
 fn a_long_pause_released_by_speech_does_not_stall_the_queue() {
     let bench = Bench::new("recordings");
@@ -859,13 +1037,25 @@ fn a_long_pause_released_by_speech_does_not_stall_the_queue() {
         room(rate, 500, 111),
     ]);
     let expected = whole_buffer(&bench.data, &samples, rate, true);
-    let mut writer = bench.writer("backlog", rate, true, quick(), Hooks::default());
+    let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = Hooks {
+        backlog_steps: Some(steps.clone()),
+        ..Hooks::default()
+    };
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        ..quick()
+    };
+    let mut writer = bench.writer("backlog", rate, true, timing, counting);
     for part in samples.chunks(480) {
-        writer.push(part.to_vec());
-        assert!(!writer.failed(), "the stall rule failed a busy writer");
+        writer.push_now(part.to_vec());
     }
     let saved = writer.finish().unwrap();
     assert!(fs::read(saved.path).unwrap() == expected);
+    // The pause is 2.4 million samples: about 145 slices of 16,384. A
+    // fixed floor, so a change to the slice size can't make this pass.
+    let steps = steps.load(Ordering::SeqCst);
+    assert!(steps >= 40, "{steps} turns while the pause waited");
 }
 
 /// A cancel after the disk stalled: the files are gone at once, and the
@@ -881,10 +1071,10 @@ fn a_cancel_after_a_stall_leaves_nothing() {
         ..Hooks::default()
     };
     let mut writer = bench.writer("stalled", 48_000, true, quick(), gated);
-    writer.push(tone(48_000, 1_000, 0.3));
+    writer.push_now(tone(48_000, 1_000, 0.3));
     // A long pause queued behind: would be spooled.
     for part in room(48_000, 8_000, 90).chunks(480) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     assert!(writer.failed(), "the stall was seen");
     writer.discard();
@@ -908,7 +1098,7 @@ fn a_writer_that_panics_fails_the_recording_and_keeps_it() {
     let bench = Bench::new(SIMULATE_WRITER_PANIC);
     let mut writer = bench.writer("panics", 16_000, false, quick(), Hooks::default());
     for part in tone(16_000, 3_000, 0.3).chunks(160) {
-        writer.push(part.to_vec());
+        writer.push_now(part.to_vec());
     }
     let error = writer.finish().unwrap_err();
     assert_eq!(error.code, "recording_failed");
@@ -925,8 +1115,8 @@ fn a_writer_that_panics_fails_the_recording_and_keeps_it() {
 #[test]
 fn a_rename_that_is_busy_for_a_moment_is_tried_again() {
     let bench = Bench::new(SIMULATE_RENAME_BUSY);
-    let mut writer = RecordingWriter::start(&bench.temp, &bench.data, "busy", 16_000, false);
-    writer.push(tone(16_000, 1_000, 0.3));
+    let mut writer = start_writer(&bench.temp, &bench.data, "busy", 16_000, false);
+    writer.push_now(tone(16_000, 1_000, 0.3));
     let saved = writer.finish().unwrap();
     assert_eq!(saved.path, bench.temp.join("busy.wav"));
     assert_eq!(files_in(&bench.temp), ["busy.wav"]);
@@ -937,8 +1127,8 @@ fn a_rename_that_is_busy_for_a_moment_is_tried_again() {
 #[test]
 fn a_rename_that_keeps_failing_keeps_the_recording() {
     let bench = Bench::new(SIMULATE_RENAME_FAILS);
-    let mut writer = RecordingWriter::start(&bench.temp, &bench.data, "stuck", 16_000, false);
-    writer.push(tone(16_000, 1_000, 0.3));
+    let mut writer = start_writer(&bench.temp, &bench.data, "stuck", 16_000, false);
+    writer.push_now(tone(16_000, 1_000, 0.3));
     let error = writer.finish().unwrap_err();
     assert_eq!(error.code, "recording_failed");
     assert!(
