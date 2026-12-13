@@ -248,9 +248,12 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         Screen::Main(window) => Box::new(window.port()),
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
-    // The sign-in entry is this copy's to keep only when it is the
-    // installed Scribe; any other copy gets a refused one.
-    let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
+    // The installed copy always takes the global hotkeys (no flag; a hotkey
+    // service that cannot start fails the start, as with `--hotkeys`); a
+    // test copy only with `--hotkeys`. The sign-in entry is this copy's to
+    // keep only when it is the installed Scribe; any other copy gets a
+    // refused one.
+    let host = match NativeHost::new(paths, flavor, state, port, copy.hotkeys(args)) {
         Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, copy))),
         Err(error) => {
             log::error!("The host could not start: {error}");
