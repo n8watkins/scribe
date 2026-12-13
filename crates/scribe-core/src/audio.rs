@@ -1488,9 +1488,10 @@ fn act_on_stop_signal(core: &Core, session_id: &str, signal: StopSignal, limits:
                 session_id,
                 limits.silence_ms
             );
-            // Stops exactly like a toggle press. Double stops are harmless,
-            // since the worker skips a stop unless the app is still Recording.
-            crate::dictation_worker::submit(core, Intent::Stop);
+            // Stops exactly like a toggle press, but timed as a stop nobody
+            // asked for. Double stops are harmless, since the worker skips a
+            // stop unless the app is still Recording.
+            crate::dictation_worker::submit_on_its_own(core, Intent::Stop);
         }
         StopSignal::LongRecordingSilence | StopSignal::Ceiling => {
             if signal == StopSignal::Ceiling {
