@@ -14,14 +14,11 @@
 
 - Release candidates go out through the beta channel before a stable release, and every stable release and published beta waits in GitHub for the owner's approval: the updater key is a secret of the `release` environment, which only the "Sign with the updater key" jobs name. Never approve a deployment, change that environment or move the key yourself; see `docs/BETA.md`, "The owner's approval". `RELEASING.md` is release-kit's and is rewritten on every `apply`, so Scribe's own release steps live in `docs/BETA.md`, not in `RELEASING.md`.
 
-## CI: macOS and Linux bundles
+## CI: Windows only
 
-- The macOS and Linux bundle builds and their install-and-launch smoke tests (`.github/workflows/macos.yml`, `linux.yml`) take about 17 minutes on macOS, so a pull request runs them only when it changes something that can affect them (owner decision, 2026-12-07).
-- The rule is the `pull_request.paths` list in those two workflows, which must stay identical: the shared engine and desktop crates, the Tauri app, lock files, toolchain and packaging inputs, and the workflow and smoke script files. Windows-only files (the `cfg(windows)` modules, `app/e2e/`) and Markdown are excluded. If unsure whether a path can affect them, leave it in.
-- Pushes to main and manual runs always run them, so main always has a build of record. They are not required checks, so a skipped run never blocks a merge.
-- If you change the Windows version of something, make the matching change in the Tauri version: that change touches the listed paths, so the bundles build and are smoke-tested before merge.
-- Run `node .github/scripts/check-bundle-paths.mjs` after editing the list: it checks both workflows agree and that example paths land on the right side.
-- Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
+- Scribe is Windows-only (owner decision, 2026-12-12): pull requests and pushes to main build and test only the Windows app and the native Windows shell. No macOS or Linux app job runs on them.
+- `.github/workflows/macos.yml` and `linux.yml` stay only because `release.yml` calls them for a stable release; they have no pull request or push trigger. Do not add one back.
+- Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
 
 ## CI: the native checks
 
