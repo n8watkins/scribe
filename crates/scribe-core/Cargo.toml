@@ -52,12 +52,6 @@ sha2 = "0.10"
 arboard = "3.4"
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native"] }
-# Small synchronous HTTP server for the in-process dictation-state interface
-# (GET /v1/status + the /v1/events SSE stream). Chosen over axum/hyper because
-# the app is std::thread/blocking throughout and has no tokio runtime of its
-# own; tiny_http fits that model on a dedicated thread with hand-written SSE
-# framing, and pulls in almost no transitive dependencies.
-tiny_http = "0.12"
 # The app's folders (src/paths.rs). The same major as Tauri's path resolver
 # uses in the desktop shell, so both name the same folders.
 dirs = "7"
@@ -74,6 +68,9 @@ windows = { version = "0.58", features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    # The display adapters present now, with their driver versions: part of
+    # the GPU probe's key (src/gpu.rs).
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     # IAudioEndpointVolume: whether the microphone is muted (src/platform/windows/mic_state.rs).
@@ -141,6 +138,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
+# A stand-in update feed for the updater's tests (src/updates.rs). The
+# dictation-state server itself (src/state_server.rs) is a plain
+# std::net::TcpListener and needs no HTTP crate.
+tiny_http = "0.12"
 # The bundler's MSI upgrade code is a UUID v5 of the product name
 # (src/updates.rs checks the constant against it).
 uuid = { version = "1", features = ["v5"] }

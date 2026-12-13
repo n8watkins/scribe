@@ -313,6 +313,7 @@ impl Stop for WarmTranscriber {
 
 fn shutdown_in_order(host: &dyn Host, dictation_server: Option<&dyn Stop>, warm: &dyn Stop) {
     crate::status_file::publish_idle(host);
+    crate::status_file::stop_retrying(host);
     if let Some(server) = dictation_server {
         server.stop();
     }

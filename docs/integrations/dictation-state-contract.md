@@ -197,7 +197,9 @@ This is a fallback; the HTTP transport is canonical.
 
 - Location: the Scribe app cache directory, filename `status.json`.
   (This is the Tauri per-app cache dir, which already gives dev/stable separation. It is NOT in `~/.scribe/`.)
-- Written atomically (temp file + rename) next to every state change, AND re-written on a periodic heartbeat every ~5 seconds so `updatedAt` stays fresh during a long recording.
+- Written atomically (temp file + rename) next to every state change, AND, while a dictation cycle is under way (`busy` is true), re-written on a periodic heartbeat every ~5 seconds so `updatedAt` stays fresh during a long recording.
+- At idle (`busy` is false) the file is written only when the state changes, so the `updatedAt` of an idle file is often old.
+  That is expected: an old idle file means exactly what a fresh one does (not dictating), and the `pid` check (section 7.2) is the liveness signal.
 - Graceful shutdown writes a final `Idle` snapshot.
 
 Shape (a superset of the section-1 snapshot):
@@ -243,8 +245,10 @@ A consumer reading `status.json` MUST apply this exact algorithm:
 3. `now - updatedAt > TTL` -> unknown -> treat as not dictating.
 4. Otherwise -> trust `dictating` / `busy` from the file.
 
-- Heartbeat interval: ~5 seconds (Scribe re-writes `status.json` this often while alive).
+- Heartbeat interval: ~5 seconds (Scribe re-writes `status.json` this often while a dictation cycle is under way).
 - Recommended TTL: 15 seconds (3x the heartbeat).
+- At idle Scribe does not re-write the file, so step 3 often fires for an idle file; the answer is the same (not dictating).
+  A consumer that wants to know whether Scribe is running uses step 2 (the `pid`), never the age of `updatedAt`.
 - "Unknown -> not dictating" deliberately fails toward "you may act," the only safe failure for the hard requirement.
 - Graceful shutdown already writes a final `Idle` snapshot, so an ordered exit leaves the file correct without waiting out the TTL.
 
