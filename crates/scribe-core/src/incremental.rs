@@ -273,23 +273,15 @@ fn append_segment(joined: &mut String, text: &str) {
     if piece.is_empty() {
         return;
     }
+    // A piece of symbols alone ("-", "&") has no words and is never an echo.
     let words = comparable_words(piece);
-    if words.is_empty() {
-        // Nothing but symbols: keep it as said ("-", "&"), it is not an echo.
-    } else {
-        let before = comparable_words(joined);
-        if before.ends_with(&words) {
-            return;
-        }
+    if !words.is_empty() && comparable_words(joined).ends_with(&words) {
+        return;
     }
-    if joined.is_empty() {
-        joined.push_str(piece);
-    } else if starts_with_contraction(piece) {
-        joined.push_str(piece);
-    } else {
+    if !joined.is_empty() && !starts_with_contraction(piece) {
         joined.push(' ');
-        joined.push_str(piece);
     }
+    joined.push_str(piece);
 }
 
 /// Lowercased words with punctuation removed, for comparing texts.
