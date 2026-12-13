@@ -207,7 +207,18 @@ function Carry-Over-Scenario {
   $panics = @($nativeLog -split "`n" | Where-Object { $_.Contains("PANIC") } | Select-Object -First 3)
   Check "the native app's log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
   Check "the native app read its settings without resetting any" (-not $nativeLog.Contains("Stored settings could not be read"))
+  # Started plainly, it is the installed copy (native/src/this_copy.rs): the
+  # hotkeys (held, carry-over-show.ps1 checks with Windows), the updater and
+  # notifications under the identifier, with no flag.
+  $said = [regex]::Match($nativeLog, 'This is [^\r\n]*').Value.Trim()
+  Check "the native app says it is the installed copy: hotkeys on, updates on, notifications as $identifier" ($said -eq "This is the installed copy: global hotkeys on, updates on, notifications as $identifier") "('$said')"
+  Check "the native app logged no hotkeys-off or updates-off line" (-not ($nativeLog.Contains("Global hotkeys are off in this copy") -or $nativeLog.Contains("Update checks at launch are off in this copy")))
+  Check-Toast-Identity $userStartMenu
   Keep-Log
+  # Its first start backed up the release's data once, before writing
+  # anything: the database, readable and value for value the release's, and
+  # replacements.txt (native/src/switch_backup.rs).
+  Co-Results @("backup", "--data", $roamingData, "--before", $tauri, "--label", "the native app's one-time backup")
 
   $native = Co-Snapshot "2-native"
   Co-Results @("expect", "--plan", $coPlan, "--snap", $native, "--label", "after the native app ran")
