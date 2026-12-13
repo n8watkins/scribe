@@ -138,8 +138,26 @@ impl Core {
     /// stranded on Recording), the dictation-state server closes its streams
     /// and removes its discovery file, and the speech engine process stops.
     /// A "Nothing heard" recording kept for this run only (History or audio
-    /// saving is off) is removed too. Safe to call more than once.
+    /// saving is off) is removed too. A recording still being made is
+    /// discarded first, exactly as a cancel does: its files are deleted
+    /// before this returns (only a crash or a kill leaves one, for the next
+    /// start, `recording_file::keep_interrupted_recordings`). Safe to call
+    /// more than once.
     pub fn shutdown(&self) {
+        let recording = self
+            .backend()
+            .audio()
+            .ok()
+            .and_then(|audio| audio.active_session_id().map(str::to_owned));
+        if let Some(session_id) = recording {
+            log::info!("Scribe is closing while recording: session {session_id} is discarded");
+            if let Err(error) = crate::audio::cancel_recording(self) {
+                log::warn!(
+                    "Discarding session {session_id} at exit failed: {}",
+                    error.message
+                );
+            }
+        }
         crate::nothing_heard::forget_this_run(self.backend().dirs());
         shutdown_in_order(
             self.0.host.as_ref(),

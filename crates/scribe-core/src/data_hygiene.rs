@@ -274,8 +274,25 @@ pub fn run_startup_maintenance(
     run_startup_maintenance_logged(state, pre_rebrand_dir, migration_complete, LogPaths::Full);
 }
 
-/// [`run_startup_maintenance`], with the rebrand repair's log lines naming
-/// the folders as `log_paths` says.
+/// The line saying recordings interrupted by a crash were kept, naming the
+/// folder as `log_paths` says.
+fn interrupted_line(count: usize, log_paths: LogPaths, failed_dir: &Path) -> String {
+    match log_paths {
+        LogPaths::Full => format!(
+            "Kept {count} recording(s) interrupted by a crash in {}",
+            failed_dir.display()
+        ),
+        LogPaths::ByKind => {
+            format!(
+                "Kept {count} recording(s) interrupted by a crash in the failed recordings folder"
+            )
+        }
+    }
+}
+
+/// [`run_startup_maintenance`], with the rebrand repair's log lines and the
+/// line about recordings interrupted by a crash naming the folders as
+/// `log_paths` says.
 pub fn run_startup_maintenance_logged(
     state: &BackendState,
     pre_rebrand_dir: Option<PathBuf>,
@@ -334,8 +351,8 @@ pub fn run_startup_maintenance_logged(
     );
     if interrupted > 0 {
         log::warn!(
-            "Kept {interrupted} recording(s) interrupted by a crash in {}",
-            dirs.failed_recordings().display()
+            "{}",
+            interrupted_line(interrupted, log_paths, &dirs.failed_recordings())
         );
     }
     removed.add(remove_files_older_than(
@@ -1254,6 +1271,16 @@ mod tests {
         assert_eq!(reader.duration(), 8_002, "every written sample is kept");
         assert!(!partial.exists());
         assert!(!temp.join("s1.partial.spool").exists());
+    }
+
+    /// The native shell's log names folders only by kind.
+    #[test]
+    fn the_interrupted_recordings_line_names_the_folder_as_asked() {
+        let folder = Path::new("/home/someone/.local/share/Scribe/failed");
+        let by_kind = interrupted_line(2, LogPaths::ByKind, folder);
+        assert!(!by_kind.contains("someone"), "{by_kind}");
+        assert!(by_kind.contains("failed recordings folder"), "{by_kind}");
+        assert!(interrupted_line(2, LogPaths::Full, folder).contains("someone"));
     }
 
     /// Failed recordings past the history retention window and clips no

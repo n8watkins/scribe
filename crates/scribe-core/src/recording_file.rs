@@ -9,8 +9,8 @@
 //! 16 kHz and appends it to `<session>.partial.wav` in the temp recordings
 //! folder. The stop renames the finished file to `<session>.wav`.
 //!
-//! The saved WAV is the same, sample for sample, as the one the stop wrote
-//! from memory (`audio::tests::streamed_recording_matches_the_whole_buffer`):
+//! The saved WAV is the same, byte for byte, as the one the stop wrote from
+//! memory (`tests::streamed_recording_matches_the_whole_buffer_*`):
 //!
 //! - Leading silence: until the first loud 20 ms window, the file holds the
 //!   whole recording from its first sample (all of it is kept when no
@@ -22,38 +22,51 @@
 //!   loud window is held back from the resampler, because the stop would
 //!   cut it and the resampler's last samples depend on where the recording
 //!   ends. Speech that follows releases it into the file; the stop drops
-//!   it. Up to [`HELD_IN_MEMORY_MS`] of it stays in memory; a longer pause
-//!   goes to `<session>.partial.spool` and is read back from there.
+//!   it. The newest [`HELD_IN_MEMORY_MS`] of it stay in memory, older parts
+//!   go to `<session>.partial.spool` (raw samples at the microphone's rate,
+//!   which the resampler needs unchanged) and are read back from there.
+//!   At most [`HELD_LIMIT_MS`] are held: a longer pause loses its oldest
+//!   part, so when speech follows it the file has only its last minute
+//!   (the one case where the file differs from before; a recording that
+//!   ends in such a pause is trimmed exactly as before).
 //! - The resampler is fed the same 4096-frame blocks from the same first
 //!   sample as before, and finished the same way, so its output is
 //!   unchanged.
 //!
 //! The worker never waits on the disk for long: the writer's queue holds
 //! [`WRITER_QUEUE`] buffers (about 2.5 s of audio). When it is full the
-//! worker waits for room for up to [`DISK_STALL_LIMIT`] (the microphone's
-//! callback never waits: it only queues buffers for the worker), and then
-//! the recording fails as a failed write does: the error is reported at the
-//! stop, which the worker asks for at once.
+//! worker waits for room while the writer makes progress, and the recording
+//! fails, as a failed write does, once the writer made none for
+//! [`DISK_STALL_LIMIT`] (the microphone's callback never waits: it only
+//! queues buffers for the worker). The stop waits for the writer to finish
+//! the file at most [`FINISH_LIMIT`] in all; if it gives up, the writer
+//! keeps the file with the failed recordings when it gets there.
 //!
+//! The writer keeps its files open for itself ([`open_owned`]), so no other
+//! Scribe sharing the folder takes them while they are being written.
 //! A crash or a kill leaves `<session>.partial.wav`, valid up to its last
-//! header update (once a second of saved audio). The next start moves it
-//! into the failed recordings folder like a recording whose transcription
-//! failed ([`keep_interrupted_recordings`]).
+//! header update (once a second of saved audio, and whenever a pause starts
+//! being held back). The next start moves it into the failed recordings
+//! folder like a recording whose transcription failed
+//! ([`keep_interrupted_recordings`]). A clean exit discards a recording in
+//! progress as a cancel does (`Core::shutdown`).
 
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
     },
-    thread,
-    time::Duration,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
-use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender};
+use crossbeam_channel::{
+    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError,
+};
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
@@ -74,22 +87,41 @@ pub(crate) const TRIM_WINDOW_MS: u32 = 20;
 /// Input frames the sinc resampler takes per call. Streaming the recording
 /// through in fixed blocks keeps the resampler's own buffers small.
 pub(crate) const RESAMPLE_CHUNK_FRAMES: usize = 4_096;
-/// Trailing silence held back from the resampler in memory before it goes
-/// to the spool file.
+/// The newest held-back samples stay in memory; older ones go to the spool
+/// file.
 pub(crate) const HELD_IN_MEMORY_MS: u64 = 5_000;
+/// The longest pause held back. The spool file is at most twice the rest
+/// of it (55 s of samples, 10.6 MB at 48 kHz, 42 MB at 192 kHz), so at
+/// most 21 MB at 48 kHz.
+pub(crate) const HELD_LIMIT_MS: u64 = 60_000;
 /// Samples read back from the spool file at a time.
 const SPOOL_READ_SAMPLES: usize = 65_536;
+/// Held samples fed to the resampler between two buffers from the queue,
+/// so a long pause that speech releases never holds the queue up.
+const RELEASE_SLICE: usize = RESAMPLE_CHUNK_FRAMES * 4;
 /// Buffers queued for the writer thread: about 2.5 s of 10 ms buffers.
 pub(crate) const WRITER_QUEUE: usize = 256;
-/// How long the recording worker waits for room in a full writer queue
-/// before the recording fails.
+/// How long the writer may make no progress at all (a disk that stopped
+/// answering) before the recording fails.
 pub(crate) const DISK_STALL_LIMIT: Duration = Duration::from_secs(5);
-/// How long the stop waits for the writer to finish the file.
-const FINISH_LIMIT: Duration = Duration::from_secs(15);
+/// The longest the stop waits for the writer to finish the file, in all:
+/// queueing the stop, the rest of the queue, the held audio speech
+/// released, the resampler's tail and the rename.
+pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
+/// How often a wait on the writer looks at its progress.
+const POLL: Duration = Duration::from_millis(50);
+/// How long a discard waits for the writer to stop, after deleting the
+/// files. A writer still busy then deletes them itself when it stops.
+const DISCARD_WAIT: Duration = Duration::from_secs(1);
+/// The waits before each try at the rename at the stop: another program
+/// (a virus scanner, a backup tool) may have the file open for a moment.
+const RENAME_BACKOFF_MS: [u64; 4] = [0, 25, 75, 200];
 /// The header is brought up to date after this many saved samples (one
 /// second), so a file left by a crash is a valid WAV of nearly all of it.
 const CHECKPOINT_SAMPLES: usize = TARGET_SAMPLE_RATE as usize;
-/// The size of the WAV header hound writes for 16-bit mono PCM.
+/// Saved samples are written out in pieces of about this size.
+const OUTPUT_BUFFER_BYTES: usize = 64 * 1024;
+/// The size of the WAV header for 16-bit mono PCM.
 const WAV_HEADER_BYTES: u64 = 44;
 
 /// The suffix of a recording's file while it is being made.
@@ -129,27 +161,96 @@ fn failed_write(error: impl std::fmt::Display) -> CommandError {
     )
 }
 
-fn wav_error(error: hound::Error) -> io::Error {
-    match error {
-        hound::Error::IoError(error) => error,
-        other => io::Error::other(other.to_string()),
+fn writer_stopped() -> CommandError {
+    failed_write("The writer thread stopped.")
+}
+
+/// Opens one of a recording's own files so that, while it is open, no other
+/// Scribe (the installed native app and the Tauri app can share the temp
+/// folder) can take it: on Windows no one else may open it to write (it can
+/// still be read, renamed and deleted), elsewhere an exclusive lock is held
+/// on it. The startup rule opens files the same way and skips any it can't
+/// ([`keep_interrupted_recordings`]). `create` starts a new, empty file.
+fn open_owned(path: &Path, create: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    if create {
+        options.create(true).truncate(true);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    }
+    let file = options.open(path)?;
+    #[cfg(not(windows))]
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another Scribe has this recording open",
+            ))
+        }
+        // A file system without locks: used unlocked, as before.
+        Err(fs::TryLockError::Error(_)) => {}
+    }
+    Ok(file)
+}
+
+/// The 44-byte header of a 16 kHz 16-bit mono PCM WAV with `data` bytes of
+/// samples, as hound writes it (`audio::write_wav`).
+fn wav_header(data: u32) -> [u8; WAV_HEADER_BYTES as usize] {
+    let block_align = TARGET_CHANNELS * TARGET_BITS_PER_SAMPLE / 8;
+    let byte_rate = TARGET_SAMPLE_RATE * u32::from(block_align);
+    let mut header = [0u8; WAV_HEADER_BYTES as usize];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&(data + 36).to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes());
+    header[22..24].copy_from_slice(&TARGET_CHANNELS.to_le_bytes());
+    header[24..28].copy_from_slice(&TARGET_SAMPLE_RATE.to_le_bytes());
+    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    header[32..34].copy_from_slice(&block_align.to_le_bytes());
+    header[34..36].copy_from_slice(&TARGET_BITS_PER_SAMPLE.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data.to_le_bytes());
+    header
+}
+
+fn data_bytes(samples: usize) -> io::Result<u32> {
+    samples
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .filter(|bytes| *bytes <= u32::MAX - 36)
+        .ok_or_else(|| io::Error::other("the recording is too long for a WAV file"))
 }
 
 /// The 16 kHz WAV being written.
 struct Output {
+    /// Tests: where the simulated failures look.
+    #[cfg(test)]
     path: PathBuf,
-    writer: Option<hound::WavWriter<BufWriter<File>>>,
-    /// Samples written since the file (re)started.
+    file: File,
+    /// Samples converted and not yet written out.
+    buffer: Vec<u8>,
+    /// Samples in the file (written or buffered) since it (re)started.
     written: usize,
     since_checkpoint: usize,
 }
 
 impl Output {
     fn create(path: PathBuf) -> io::Result<Self> {
+        let file = open_owned(&path, true)?;
         let mut output = Self {
+            #[cfg(test)]
             path,
-            writer: None,
+            file,
+            buffer: Vec::with_capacity(OUTPUT_BUFFER_BYTES),
             written: 0,
             since_checkpoint: 0,
         };
@@ -157,19 +258,12 @@ impl Output {
         Ok(output)
     }
 
-    /// Empties the file and starts it again.
+    /// Empties the file and starts it again (keeping it open, and owned).
     fn restart(&mut self) -> io::Result<()> {
-        // Closed before it is opened again.
-        self.writer = None;
-        let spec = hound::WavSpec {
-            channels: TARGET_CHANNELS,
-            sample_rate: TARGET_SAMPLE_RATE,
-            bits_per_sample: TARGET_BITS_PER_SAMPLE,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(&self.path, spec).map_err(wav_error)?;
-        writer.flush().map_err(wav_error)?;
-        self.writer = Some(writer);
+        self.buffer.clear();
+        self.file.set_len(0)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&wav_header(0))?;
         self.written = 0;
         self.since_checkpoint = 0;
         Ok(())
@@ -186,35 +280,41 @@ impl Output {
         {
             return Err(io::Error::other("No space left on device (simulated)"));
         }
-        let Some(writer) = self.writer.as_mut() else {
-            return Err(io::Error::other("the recording file is closed"));
-        };
+        self.buffer.reserve(samples.len() * 2);
         for sample in samples {
             // As `audio::write_wav` does.
             let sample = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-            writer.write_sample(sample).map_err(wav_error)?;
+            self.buffer.extend_from_slice(&sample.to_le_bytes());
         }
         self.written += samples.len();
         self.since_checkpoint += samples.len();
         if self.since_checkpoint >= CHECKPOINT_SAMPLES {
-            self.since_checkpoint = 0;
-            writer.flush().map_err(wav_error)?;
+            self.checkpoint()
+        } else if self.buffer.len() >= OUTPUT_BUFFER_BYTES {
+            self.write_out()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn write_out(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            self.file.write_all(&self.buffer)?;
+            self.buffer.clear();
         }
         Ok(())
     }
 
-    fn finalize(mut self) -> io::Result<()> {
-        match self.writer.take() {
-            Some(writer) => writer.finalize().map_err(wav_error),
-            None => Ok(()),
-        }
-    }
-
-    /// Brings the header up to date and closes the file, keeping it.
-    fn close(mut self) {
-        if let Some(mut writer) = self.writer.take() {
-            let _ = writer.flush();
-        }
+    /// Writes out what is buffered and brings the header up to date: the
+    /// file is then a valid WAV of everything saved.
+    fn checkpoint(&mut self) -> io::Result<()> {
+        self.write_out()?;
+        let header = wav_header(data_bytes(self.written)?);
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&header)?;
+        self.file.seek(SeekFrom::End(0))?;
+        self.since_checkpoint = 0;
+        Ok(())
     }
 }
 
@@ -459,51 +559,108 @@ impl Converter {
     }
 }
 
-/// Samples waiting for the trim to decide whether they are kept: in memory
-/// up to a limit, then in the spool file, oldest first.
+/// How much held-back audio may be kept, in samples at the microphone's
+/// rate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeldLimits {
+    /// Kept in memory; older samples go to the spool file.
+    memory: usize,
+    /// Held in all; a longer pause loses its oldest samples.
+    total: usize,
+}
+
+impl HeldLimits {
+    pub(crate) fn for_rate(source_rate: u32) -> Self {
+        let samples = |ms: u64| (source_rate as u64 * ms / 1_000) as usize;
+        Self {
+            memory: samples(HELD_IN_MEMORY_MS),
+            total: samples(HELD_LIMIT_MS),
+        }
+    }
+}
+
+/// Samples waiting for the trim to decide whether they are kept, oldest
+/// first: those read back from the spool file, the rest of the spool file,
+/// then the newest, in memory.
 struct Held {
-    memory: VecDeque<f32>,
-    memory_limit: usize,
+    limits: HeldLimits,
+    read: VecDeque<f32>,
     spool_path: PathBuf,
     spool: Option<File>,
-    /// Samples in the spool file, and how many were read back.
-    spooled: usize,
-    read_back: usize,
+    /// The held samples in the spool file are `spool_start..spool_end`
+    /// (offsets in samples).
+    spool_start: usize,
+    spool_end: usize,
+    /// The spool file failed: only memory is used from then on.
+    spool_failed: bool,
+    tail: VecDeque<f32>,
+    /// Samples dropped from the front: a pause longer than the limit, or
+    /// one the spool file lost.
+    dropped: usize,
     bytes: Vec<u8>,
+    spill: Vec<f32>,
 }
 
 impl Held {
-    fn new(memory_limit: usize, spool_path: PathBuf) -> Self {
+    fn new(limits: HeldLimits, spool_path: PathBuf) -> Self {
         Self {
-            memory: VecDeque::new(),
-            memory_limit,
+            limits,
+            read: VecDeque::new(),
             spool_path,
             spool: None,
-            spooled: 0,
-            read_back: 0,
+            spool_start: 0,
+            spool_end: 0,
+            spool_failed: false,
+            tail: VecDeque::new(),
+            dropped: 0,
             bytes: Vec::new(),
+            spill: Vec::new(),
         }
+    }
+
+    fn spooled(&self) -> usize {
+        self.spool_end - self.spool_start
     }
 
     fn len(&self) -> usize {
-        self.memory.len() + self.spooled - self.read_back
+        self.read.len() + self.spooled() + self.tail.len()
     }
 
-    fn push(&mut self, samples: &[f32]) -> io::Result<()> {
-        if self.spooled == self.read_back && self.memory.len() + samples.len() <= self.memory_limit
+    /// Adds samples at the back. The spool file failing never fails the
+    /// recording: what it held is dropped, as a pause (`spool_broke`).
+    fn push(&mut self, samples: &[f32]) {
+        self.tail.extend(samples.iter().copied());
+        let over = self.tail.len().saturating_sub(self.limits.memory);
+        if over == 0 {
+            return;
+        }
+        if self.spool_failed {
+            self.drop_front(over);
+            return;
+        }
+        let mut spill = std::mem::take(&mut self.spill);
+        spill.clear();
+        spill.extend(self.tail.drain(..over));
+        if let Err(error) = self.append_to_spool(&spill) {
+            self.spool_broke(&error, spill.len());
+        }
+        self.spill = spill;
+    }
+
+    fn append_to_spool(&mut self, samples: &[f32]) -> io::Result<()> {
+        // Tests: a spool file that can't be written.
+        #[cfg(test)]
+        if self
+            .spool_path
+            .to_string_lossy()
+            .contains(tests::SIMULATE_SPOOL_FAILS)
         {
-            self.memory.extend(samples.iter().copied());
-            return Ok(());
+            return Err(io::Error::other("No space left on device (simulated)"));
         }
         if self.spool.is_none() {
-            self.spool = Some(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&self.spool_path)?,
-            );
+            self.spool = Some(open_owned(&self.spool_path, true)?);
+            self.spool_start = 0;
+            self.spool_end = 0;
         }
         let Some(spool) = self.spool.as_mut() else {
             return Ok(());
@@ -512,61 +669,132 @@ impl Held {
         for sample in samples {
             self.bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        spool.seek(SeekFrom::Start(self.spooled as u64 * 4))?;
+        spool.seek(SeekFrom::Start(self.spool_end as u64 * 4))?;
         spool.write_all(&self.bytes)?;
-        self.spooled += samples.len();
+        self.spool_end += samples.len();
         Ok(())
+    }
+
+    /// The spool file could not be written or read: everything older than
+    /// the samples in memory is dropped (with `lost`, samples that were on
+    /// their way to it), and only memory is used from then on.
+    fn spool_broke(&mut self, error: &io::Error, lost: usize) {
+        log::warn!(
+            "A pause in the recording could not be held on disk ({error}); it is left out, and the speech around it is kept"
+        );
+        self.dropped += self.read.len() + self.spooled() + lost;
+        self.read = VecDeque::new();
+        self.close_spool();
+        self.spool_failed = true;
+    }
+
+    fn close_spool(&mut self) {
+        if self.spool.take().is_some() {
+            let _ = fs::remove_file(&self.spool_path);
+        }
+        self.spool_start = 0;
+        self.spool_end = 0;
     }
 
     /// Moves up to `count` of the oldest samples into `into`.
-    fn take(&mut self, count: usize, into: &mut Vec<f32>) -> io::Result<()> {
+    fn take(&mut self, count: usize, into: &mut Vec<f32>) {
         into.clear();
         while into.len() < count {
-            if self.memory.is_empty() {
-                self.refill()?;
-                if self.memory.is_empty() {
-                    break;
-                }
+            if self.read.is_empty() && self.spooled() > 0 {
+                self.refill();
             }
-            let take = (count - into.len()).min(self.memory.len());
-            into.extend(self.memory.drain(..take));
+            let source = if self.read.is_empty() {
+                &mut self.tail
+            } else {
+                &mut self.read
+            };
+            if source.is_empty() {
+                break;
+            }
+            let take = (count - into.len()).min(source.len());
+            into.extend(source.drain(..take));
         }
-        Ok(())
     }
 
     /// Reads the next part of the spool back into memory.
-    fn refill(&mut self) -> io::Result<()> {
-        let waiting = self.spooled - self.read_back;
+    fn refill(&mut self) {
+        let count = self.spooled().min(SPOOL_READ_SAMPLES);
+        let Some(spool) = self.spool.as_mut() else {
+            return;
+        };
+        self.bytes.resize(count * 4, 0);
+        let read = spool
+            .seek(SeekFrom::Start(self.spool_start as u64 * 4))
+            .and_then(|_| spool.read_exact(&mut self.bytes));
+        if let Err(error) = read {
+            self.spool_broke(&error, 0);
+            return;
+        }
+        let (samples, _) = self.bytes.as_chunks::<4>();
+        self.read
+            .extend(samples.iter().map(|bytes| f32::from_le_bytes(*bytes)));
+        self.spool_start += count;
+        self.after_spool_shrank();
+    }
+
+    /// Drops the `count` oldest samples.
+    fn drop_front(&mut self, count: usize) {
+        let from_read = count.min(self.read.len());
+        self.read.drain(..from_read);
+        let from_spool = (count - from_read).min(self.spooled());
+        self.spool_start += from_spool;
+        let from_tail = (count - from_read - from_spool).min(self.tail.len());
+        self.tail.drain(..from_tail);
+        self.dropped += from_read + from_spool + from_tail;
+        if from_spool > 0 {
+            self.after_spool_shrank();
+        }
+    }
+
+    /// An empty spool file is emptied on disk too; one whose read part is
+    /// as large as what it still holds has that moved to its start, so the
+    /// file never holds more than twice what is held.
+    fn after_spool_shrank(&mut self) {
+        let live = self.spooled();
+        let result = if live == 0 {
+            self.spool_start = 0;
+            self.spool_end = 0;
+            self.spool.as_mut().map_or(Ok(()), |spool| spool.set_len(0))
+        } else if self.spool_start >= SPOOL_READ_SAMPLES && self.spool_start >= live {
+            self.compact(live)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            self.spool_broke(&error, 0);
+        }
+    }
+
+    fn compact(&mut self, live: usize) -> io::Result<()> {
         let Some(spool) = self.spool.as_mut() else {
             return Ok(());
         };
-        if waiting == 0 {
-            return Ok(());
+        let mut moved = 0;
+        while moved < live {
+            let count = (live - moved).min(SPOOL_READ_SAMPLES);
+            self.bytes.resize(count * 4, 0);
+            spool.seek(SeekFrom::Start((self.spool_start + moved) as u64 * 4))?;
+            spool.read_exact(&mut self.bytes)?;
+            spool.seek(SeekFrom::Start(moved as u64 * 4))?;
+            spool.write_all(&self.bytes)?;
+            moved += count;
         }
-        let count = waiting.min(SPOOL_READ_SAMPLES);
-        self.bytes.resize(count * 4, 0);
-        spool.seek(SeekFrom::Start(self.read_back as u64 * 4))?;
-        spool.read_exact(&mut self.bytes)?;
-        let (samples, _) = self.bytes.as_chunks::<4>();
-        self.memory
-            .extend(samples.iter().map(|bytes| f32::from_le_bytes(*bytes)));
-        self.read_back += count;
-        if self.read_back == self.spooled {
-            spool.set_len(0)?;
-            self.spooled = 0;
-            self.read_back = 0;
-        }
+        spool.set_len(live as u64 * 4)?;
+        self.spool_start = 0;
+        self.spool_end = live;
         Ok(())
     }
 
     /// Drops everything held, and the spool file.
     fn clear(&mut self) {
-        self.memory = VecDeque::new();
-        if self.spool.take().is_some() || self.spooled > 0 {
-            let _ = fs::remove_file(&self.spool_path);
-        }
-        self.spooled = 0;
-        self.read_back = 0;
+        self.read = VecDeque::new();
+        self.tail = VecDeque::new();
+        self.close_spool();
     }
 }
 
@@ -582,6 +810,9 @@ struct Stream {
     fed: usize,
     converter: Converter,
     scratch: Vec<f32>,
+    /// A pause is being held back (and the header was brought up to date
+    /// when it started).
+    holding: bool,
 }
 
 impl Stream {
@@ -593,46 +824,70 @@ impl Stream {
             fed: 0,
             converter: Converter::new(source_rate),
             scratch: Vec::new(),
+            holding: false,
         }
     }
 
-    fn push(&mut self, samples: &[f32], received: usize, output: &mut Output) -> io::Result<()> {
+    /// Held samples now known to be kept.
+    fn due(&self, received: usize) -> usize {
+        let kept = self.keep_until.unwrap_or(usize::MAX).min(received);
+        kept.saturating_sub(self.start)
+            .saturating_sub(self.fed + self.held.dropped)
+            .min(self.held.len())
+    }
+
+    fn push(&mut self, samples: &[f32], output: &mut Output) -> io::Result<()> {
         if self.keep_until.is_none() && self.held.len() == 0 {
             // Nothing to wait for: straight through.
             self.fed += samples.len();
             return self.converter.push(samples, output);
         }
-        self.held.push(samples)?;
-        self.release(received, output)
+        self.held.push(samples);
+        Ok(())
     }
 
-    /// Feeds the converter everything now known to be kept.
-    fn release(&mut self, received: usize, output: &mut Output) -> io::Result<()> {
-        let kept = self.keep_until.unwrap_or(usize::MAX).min(received);
-        let mut due = kept.saturating_sub(self.start).saturating_sub(self.fed);
-        while due > 0 && self.held.len() > 0 {
+    /// Feeds the converter up to `budget` of the held samples now known to
+    /// be kept. Once none are left: a pause held back longer than the limit
+    /// loses its oldest samples, and the header is brought up to date when
+    /// a pause starts being held, so a crash in it keeps the phrase before.
+    fn release(&mut self, received: usize, budget: usize, output: &mut Output) -> io::Result<()> {
+        let mut left = budget;
+        loop {
+            let due = self.due(received).min(left);
+            if due == 0 {
+                break;
+            }
             let mut scratch = std::mem::take(&mut self.scratch);
-            self.held
-                .take(due.min(RESAMPLE_CHUNK_FRAMES * 4), &mut scratch)?;
+            self.held.take(due.min(RELEASE_SLICE), &mut scratch);
             if scratch.is_empty() {
                 self.scratch = scratch;
                 break;
             }
-            due -= scratch.len();
+            left -= scratch.len();
             self.fed += scratch.len();
             let pushed = self.converter.push(&scratch, output);
             self.scratch = scratch;
             pushed?;
         }
+        if self.due(received) == 0 {
+            let waiting = self.held.len();
+            if waiting > self.held.limits.total {
+                self.held.drop_front(waiting - self.held.limits.total);
+            }
+            if waiting == 0 {
+                self.holding = false;
+            } else if !self.holding {
+                self.holding = true;
+                output.checkpoint()?;
+            }
+        }
         Ok(())
     }
 
-    fn keep_until(&mut self, index: usize, received: usize, output: &mut Output) -> io::Result<()> {
-        self.keep_until = Some(index);
-        self.release(received, output)
-    }
-
-    fn finish(&mut self, output: &mut Output) -> io::Result<()> {
+    /// Releases all that is kept, drops the rest and finishes the
+    /// converter.
+    fn finish(&mut self, received: usize, output: &mut Output) -> io::Result<()> {
+        self.release(received, usize::MAX, output)?;
         self.held.clear();
         self.converter.finish(output)
     }
@@ -686,22 +941,46 @@ enum Loud {
 pub(crate) struct RecordingFile {
     paths: RecordingPaths,
     source_rate: u32,
+    limits: HeldLimits,
     trim: Option<Trim>,
     received: usize,
     stream: Stream,
     output: Output,
 }
 
+/// A recording with everything written and its header final, still open
+/// (and owned) under its partial name.
+pub(crate) struct Completed {
+    paths: RecordingPaths,
+    output: Output,
+}
+
 impl RecordingFile {
+    #[cfg(test)]
     pub(crate) fn create(
         paths: RecordingPaths,
         source_rate: u32,
         trim_silence: bool,
     ) -> io::Result<Self> {
+        Self::create_with(
+            paths,
+            source_rate,
+            trim_silence,
+            HeldLimits::for_rate(source_rate),
+        )
+    }
+
+    fn create_with(
+        paths: RecordingPaths,
+        source_rate: u32,
+        trim_silence: bool,
+        limits: HeldLimits,
+    ) -> io::Result<Self> {
         let output = Output::create(paths.partial.clone())?;
-        let held = Held::new(held_limit(source_rate), paths.spool.clone());
+        let held = Held::new(limits, paths.spool.clone());
         Ok(Self {
             source_rate,
+            limits,
             trim: (trim_silence && source_rate > 0).then(|| Trim::new(source_rate)),
             received: 0,
             stream: Stream::new(0, None, source_rate, held),
@@ -710,15 +989,28 @@ impl RecordingFile {
         })
     }
 
+    /// Adds a buffer, then feeds the converter one slice of what speech
+    /// released ([`RELEASE_SLICE`]); [`Self::release_slice`] feeds more.
     pub(crate) fn push(&mut self, samples: &[f32]) -> io::Result<()> {
         if samples.is_empty() {
             return Ok(());
+        }
+        // Tests: a writer thread that panics after a second.
+        #[cfg(test)]
+        if self
+            .paths
+            .partial
+            .to_string_lossy()
+            .contains(tests::SIMULATE_WRITER_PANIC)
+            && self.received > self.source_rate as usize
+        {
+            panic!("simulated panic in the recording writer");
         }
         self.received += samples.len();
         if let Some(trim) = self.trim.as_mut().filter(|trim| !trim.heard) {
             trim.recent.extend(samples.iter().copied());
         }
-        self.stream.push(samples, self.received, &mut self.output)?;
+        self.stream.push(samples, &mut self.output)?;
 
         let mut rest = samples;
         while !rest.is_empty() {
@@ -732,7 +1024,19 @@ impl RecordingFile {
                 self.close_window()?;
             }
         }
-        Ok(())
+        self.release_slice()
+    }
+
+    /// Feeds the converter one more slice of the held audio speech
+    /// released.
+    pub(crate) fn release_slice(&mut self) -> io::Result<()> {
+        self.stream
+            .release(self.received, RELEASE_SLICE, &mut self.output)
+    }
+
+    /// Whether held audio that speech released is still waiting.
+    pub(crate) fn has_backlog(&self) -> bool {
+        self.stream.due(self.received) > 0
     }
 
     /// Judges the window being filled (full, or the last partial one at the
@@ -774,8 +1078,8 @@ impl RecordingFile {
         match loud {
             None => Ok(()),
             Some(Loud::Again { keep_until }) => {
-                self.stream
-                    .keep_until(keep_until, self.received, &mut self.output)
+                self.stream.keep_until = Some(keep_until);
+                Ok(())
             }
             Some(Loud::First { start, keep_until }) => self.start_at(start, keep_until),
         }
@@ -790,7 +1094,7 @@ impl RecordingFile {
         let recent_start = trim.recent_start;
         self.stream.held.clear();
         self.output.restart()?;
-        let held = Held::new(held_limit(self.source_rate), self.paths.spool.clone());
+        let held = Held::new(self.limits, self.paths.spool.clone());
         self.stream = Stream::new(start, Some(keep_until), self.source_rate, held);
         let mut skip = start.saturating_sub(recent_start);
         let (front, back) = recent.as_slices();
@@ -799,15 +1103,27 @@ impl RecordingFile {
             skip -= skipped;
             let part = &part[skipped..];
             if !part.is_empty() {
-                self.stream.held.push(part)?;
+                self.stream.held.push(part);
             }
         }
-        self.stream.release(self.received, &mut self.output)
+        Ok(())
     }
 
-    /// Ends the recording: the last partial window, the converter's tail,
-    /// the header, and the file renamed to `<session>.wav`.
-    pub(crate) fn finish(mut self) -> io::Result<SavedRecording> {
+    /// Ends the recording: the last partial window, the held audio that is
+    /// kept, the converter's tail and the header. On an error the file is
+    /// given back (closed as [`Self::close`] does), to be kept as far as it
+    /// got.
+    pub(crate) fn complete(mut self) -> Result<Completed, (io::Error, File)> {
+        match self.write_the_rest() {
+            Ok(()) => Ok(Completed {
+                paths: self.paths,
+                output: self.output,
+            }),
+            Err(error) => Err((error, self.close())),
+        }
+    }
+
+    fn write_the_rest(&mut self) -> io::Result<()> {
         if self
             .trim
             .as_ref()
@@ -815,43 +1131,233 @@ impl RecordingFile {
         {
             self.close_window()?;
         }
-        self.stream.finish(&mut self.output)?;
-        self.output.finalize()?;
-        fs::rename(&self.paths.partial, &self.paths.saved)?;
-        let bytes = fs::metadata(&self.paths.saved)
-            .ok()
-            .map(|metadata| metadata.len());
-        Ok(SavedRecording {
-            path: self.paths.saved,
-            bytes,
-        })
+        self.stream.finish(self.received, &mut self.output)?;
+        self.output.checkpoint()
+    }
+
+    /// Finishes the file and renames it to `<session>.wav`.
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> io::Result<SavedRecording> {
+        let completed = self.complete().map_err(|(error, _)| error)?;
+        rename_with_retries(&completed.paths.partial, &completed.paths.saved)?;
+        Ok(completed.saved())
     }
 
     /// Deletes the recording.
     pub(crate) fn discard(mut self) {
         self.stream.held.clear();
-        drop(self.output);
-        remove_recording_files(&self.paths);
+        let paths = self.paths.clone();
+        drop(self);
+        for path in [&paths.partial, &paths.spool] {
+            let _ = fs::remove_file(path);
+        }
     }
 
-    /// Keeps what was written (the header brought up to date) for the next
-    /// start to move into the failed recordings; drops the rest.
-    fn abandon(mut self) {
+    /// Stops writing, keeping what was saved (the header brought up to
+    /// date): the open file, still owned, for the caller to keep.
+    fn close(mut self) -> File {
         self.stream.held.clear();
-        self.output.close();
+        let _ = self.output.checkpoint();
+        self.output.file
+    }
+
+    /// Tests: what a kill leaves, without a last write or header update.
+    #[cfg(test)]
+    pub(crate) fn kill(mut self) {
+        self.output.buffer.clear();
     }
 }
 
-fn held_limit(source_rate: u32) -> usize {
-    (source_rate as u64 * HELD_IN_MEMORY_MS / 1_000) as usize
+impl Completed {
+    /// After the rename: closes the file and says where it is.
+    fn saved(self) -> SavedRecording {
+        let path = self.paths.saved;
+        drop(self.output);
+        let bytes = fs::metadata(&path).ok().map(|metadata| metadata.len());
+        SavedRecording { path, bytes }
+    }
 }
 
-fn remove_recording_files(paths: &RecordingPaths) {
+/// Renames the finished file, trying again for a moment if another program
+/// has it open.
+fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {
+    let mut last = io::Error::other("not renamed");
+    for (attempt, wait) in RENAME_BACKOFF_MS.iter().enumerate() {
+        if *wait > 0 {
+            thread::sleep(Duration::from_millis(*wait));
+        }
+        match rename_once(from, to, attempt) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(error),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn rename_once(from: &Path, to: &Path, attempt: usize) -> io::Result<()> {
+    // Tests: another program holding the file, for a moment or for good.
+    #[cfg(test)]
+    {
+        let name = from.to_string_lossy();
+        if name.contains(tests::SIMULATE_RENAME_FAILS)
+            || (name.contains(tests::SIMULATE_RENAME_BUSY) && attempt < 2)
+        {
+            return Err(io::Error::other(
+                "The process cannot access the file because it is being used by another process (simulated)",
+            ));
+        }
+    }
+    fs::rename(from, to)
+}
+
+fn remove_recording_files(paths: &RecordingPaths, session_id: &str) {
     for path in [&paths.partial, &paths.spool] {
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!("Could not delete {}: {error}", path.display()),
+            Err(error) => {
+                log::warn!("Session {session_id}: could not delete a recording file: {error}")
+            }
+        }
+    }
+}
+
+/// Moves a recording that could not be finished into the failed
+/// recordings folder (`dictation::move_to_failed_recordings`), its header
+/// set to cover everything in it, and deletes its spool file. `file` is the
+/// recording, still open; without it the file is opened here, and left
+/// alone if another Scribe has it. A file with no audio is deleted.
+/// True when it was kept.
+fn keep_recording(
+    path: &Path,
+    spool: &Path,
+    file: Option<File>,
+    data_dir: &Path,
+    session_id: &str,
+    why: &str,
+) -> bool {
+    let _ = fs::remove_file(spool);
+    let Some(mut file) = file.or_else(|| open_owned(path, false).ok()) else {
+        return false;
+    };
+    let audio_bytes = file
+        .metadata()
+        .map(|metadata| metadata.len().saturating_sub(WAV_HEADER_BYTES))
+        .unwrap_or(0);
+    if audio_bytes < 2 {
+        let _ = fs::remove_file(path);
+        return false;
+    }
+    if let Err(error) = repair_header(&mut file) {
+        log::warn!("Session {session_id}: could not repair the recording's header: {error}");
+    }
+    match crate::dictation::move_to_failed_recordings(data_dir, path, session_id) {
+        Ok(_) => {
+            log::warn!(
+                "Session {session_id}: {why}; what was saved is kept with the failed recordings"
+            );
+            true
+        }
+        Err(error) => {
+            log::warn!(
+                "Session {session_id}: {why}; it could not be kept with the failed recordings ({error}), the next start tries again"
+            );
+            false
+        }
+    }
+}
+
+/// What becomes of the recording once its writer stops, decided under the
+/// lock by whichever side gets there first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Open,
+    /// The stop gave up waiting, or the recording was dropped without a
+    /// stop: what was saved goes to the failed recordings.
+    Abandoned,
+    /// Cancelled: every file is deleted.
+    Discarded,
+    /// Finished and handed to the stop.
+    Saved,
+}
+
+struct Shared {
+    failed: AtomicBool,
+    /// Bumped by the writer for each buffer and slice it gets through.
+    progress: AtomicU64,
+    fate: Mutex<Fate>,
+}
+
+impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            failed: AtomicBool::new(false),
+            progress: AtomicU64::new(0),
+            fate: Mutex::new(Fate::Open),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Fate> {
+        self.fate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn fate(&self) -> Fate {
+        *self.lock()
+    }
+
+    fn bump(&self) {
+        self.progress.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Watches the writer's progress during a wait.
+struct Progress<'a> {
+    shared: &'a Shared,
+    limit: Duration,
+    seen: u64,
+    since: Instant,
+}
+
+impl<'a> Progress<'a> {
+    fn new(shared: &'a Shared, limit: Duration) -> Self {
+        Self {
+            shared,
+            limit,
+            seen: shared.progress.load(Ordering::SeqCst),
+            since: Instant::now(),
+        }
+    }
+
+    /// True once the writer made no progress for the limit.
+    fn stalled(&mut self) -> bool {
+        let now = self.shared.progress.load(Ordering::SeqCst);
+        if now != self.seen {
+            self.seen = now;
+            self.since = Instant::now();
+            return false;
+        }
+        self.since.elapsed() >= self.limit
+    }
+}
+
+/// The limits of a writer's waits; shorter in tests.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timing {
+    stall: Duration,
+    finish: Duration,
+    discard_wait: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            stall: DISK_STALL_LIMIT,
+            finish: FINISH_LIMIT,
+            discard_wait: DISCARD_WAIT,
         }
     }
 }
@@ -859,202 +1365,465 @@ fn remove_recording_files(paths: &RecordingPaths) {
 enum WriterMessage {
     Samples(Vec<f32>),
     Finish,
-    Discard,
+}
+
+type Reply = Result<SavedRecording, CommandError>;
+
+/// What the writer thread works on.
+struct WriterJob {
+    paths: RecordingPaths,
+    data_dir: PathBuf,
+    session_id: String,
+    source_rate: u32,
+    trim_silence: bool,
+    limits: HeldLimits,
+    shared: Arc<Shared>,
+    #[cfg(test)]
+    hooks: tests::Hooks,
 }
 
 /// The recording worker's handle on the writer thread.
 pub(crate) struct RecordingWriter {
     paths: RecordingPaths,
+    data_dir: PathBuf,
+    session_id: String,
     queue: Option<Sender<WriterMessage>>,
-    replies: Receiver<Result<Option<SavedRecording>, CommandError>>,
-    /// Set by the writer when a write failed, and here when the queue
-    /// stayed full.
-    failed: Arc<AtomicBool>,
-    /// Why, when this side saw it.
+    replies: Receiver<Reply>,
+    shared: Arc<Shared>,
+    /// Why the recording can't be saved, when this side saw it.
     error: Option<CommandError>,
+    thread: Option<JoinHandle<()>>,
+    /// Disconnected once the writer thread has ended, however it ended.
+    ended: Receiver<()>,
+    timing: Timing,
 }
 
 impl RecordingWriter {
     /// Starts the writer thread for a session. The file is created on that
     /// thread; a failure there fails the recording like any write.
+    /// `data_dir` holds the failed recordings folder.
     pub(crate) fn start(
         temp_dir: &Path,
+        data_dir: &Path,
         session_id: &str,
         source_rate: u32,
         trim_silence: bool,
     ) -> Self {
-        let paths = RecordingPaths::new(temp_dir, session_id);
+        Self::spawn(
+            WriterJob {
+                paths: RecordingPaths::new(temp_dir, session_id),
+                data_dir: data_dir.to_path_buf(),
+                session_id: session_id.to_string(),
+                source_rate,
+                trim_silence,
+                limits: HeldLimits::for_rate(source_rate),
+                shared: Shared::new(),
+                #[cfg(test)]
+                hooks: tests::Hooks::default(),
+            },
+            Timing::default(),
+        )
+    }
+
+    fn spawn(job: WriterJob, timing: Timing) -> Self {
         let (queue, messages) = bounded::<WriterMessage>(WRITER_QUEUE);
         let (reply, replies) = bounded(1);
-        let failed = Arc::new(AtomicBool::new(false));
+        let (alive, ended) = bounded::<()>(0);
         let mut writer = Self {
-            paths: paths.clone(),
+            paths: job.paths.clone(),
+            data_dir: job.data_dir.clone(),
+            session_id: job.session_id.clone(),
             queue: Some(queue),
             replies,
-            failed: failed.clone(),
+            shared: job.shared.clone(),
             error: None,
+            thread: None,
+            ended,
+            timing,
         };
-        let session = session_id.to_string();
         let spawned = thread::Builder::new()
             .name("scribe-recording-writer".to_string())
             .spawn(move || {
-                run_writer(
-                    paths,
-                    source_rate,
-                    trim_silence,
-                    session,
-                    messages,
-                    reply,
-                    failed,
-                )
+                let _alive = alive;
+                run_writer(job, messages, reply);
             });
-        if let Err(error) = spawned {
-            writer.fail(failed_write(format!(
+        match spawned {
+            Ok(handle) => writer.thread = Some(handle),
+            Err(error) => writer.fail(failed_write(format!(
                 "The writer thread did not start. {error}"
-            )));
+            ))),
         }
         writer
     }
 
     /// Whether the recording can no longer be saved.
     pub(crate) fn failed(&self) -> bool {
-        self.failed.load(Ordering::SeqCst)
+        self.shared.failed.load(Ordering::SeqCst)
     }
 
     fn fail(&mut self, error: CommandError) {
-        self.failed.store(true, Ordering::SeqCst);
+        self.shared.failed.store(true, Ordering::SeqCst);
         if self.error.is_none() {
             self.error = Some(error);
         }
-        // The writer thread is gone or stuck: nothing more goes to it.
-        self.queue = None;
     }
 
-    /// Queues one buffer. Waits only while the queue is full, at most
-    /// [`DISK_STALL_LIMIT`].
+    /// Queues one buffer. Waits only while the queue is full, and fails the
+    /// recording once the writer made no progress for [`DISK_STALL_LIMIT`].
     pub(crate) fn push(&mut self, samples: Vec<f32>) {
         if samples.is_empty() || self.failed() {
             return;
         }
+        if let Err(error) = self.send(WriterMessage::Samples(samples), None) {
+            self.fail(error);
+        }
+    }
+
+    fn send(&self, message: WriterMessage, deadline: Option<Instant>) -> Result<(), CommandError> {
         let Some(queue) = self.queue.as_ref() else {
-            return;
+            return Err(writer_stopped());
         };
-        match queue.send_timeout(WriterMessage::Samples(samples), DISK_STALL_LIMIT) {
-            Ok(()) => {}
-            Err(SendTimeoutError::Timeout(_)) => self.fail(failed_write(format!(
-                "The disk did not keep up for {} s.",
-                DISK_STALL_LIMIT.as_secs()
-            ))),
-            Err(SendTimeoutError::Disconnected(_)) => {
-                self.fail(failed_write("The writer thread stopped."))
+        let mut message = message;
+        let mut progress = Progress::new(&self.shared, self.timing.stall);
+        loop {
+            match queue.send_timeout(message, POLL) {
+                Ok(()) => return Ok(()),
+                Err(SendTimeoutError::Disconnected(_)) => return Err(writer_stopped()),
+                Err(SendTimeoutError::Timeout(back)) => {
+                    message = back;
+                    if progress.stalled() {
+                        return Err(self.stalled());
+                    }
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(self.too_slow());
+                    }
+                }
             }
         }
     }
 
-    fn request(&mut self, message: WriterMessage) -> Result<Option<SavedRecording>, CommandError> {
-        if let Some(error) = self.error.clone() {
-            return Err(error);
-        }
-        let Some(queue) = self.queue.take() else {
-            return Err(failed_write("The writer thread stopped."));
-        };
-        if queue.send_timeout(message, FINISH_LIMIT).is_err() {
-            return Err(failed_write("The writer thread stopped."));
-        }
-        match self.replies.recv_timeout(FINISH_LIMIT) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(failed_write(format!(
-                "Saving it took longer than {} s.",
-                FINISH_LIMIT.as_secs()
-            ))),
-            Err(RecvTimeoutError::Disconnected) => Err(failed_write("The writer thread stopped.")),
-        }
+    fn stalled(&self) -> CommandError {
+        failed_write(format!(
+            "The disk did not keep up for {} s.",
+            self.timing.stall.as_secs_f32()
+        ))
+    }
+
+    fn too_slow(&self) -> CommandError {
+        failed_write(format!(
+            "Saving it took longer than {} s.",
+            self.timing.finish.as_secs_f32()
+        ))
     }
 
     /// Finishes the file: `<session>.wav`, or the error that stopped it.
-    pub(crate) fn finish(mut self) -> Result<SavedRecording, CommandError> {
-        self.request(WriterMessage::Finish)?
-            .ok_or_else(|| failed_write("The writer thread stopped."))
+    /// Waits at most [`FINISH_LIMIT`], less when the writer makes no
+    /// progress for [`DISK_STALL_LIMIT`]; then the writer keeps the file
+    /// with the failed recordings when it gets there.
+    pub(crate) fn finish(mut self) -> Reply {
+        if let Some(error) = self.error.clone() {
+            self.abandon();
+            return Err(error);
+        }
+        let deadline = Instant::now() + self.timing.finish;
+        if let Err(error) = self.send(WriterMessage::Finish, Some(deadline)) {
+            return self.give_up(error);
+        }
+        let mut progress = Progress::new(&self.shared, self.timing.stall);
+        loop {
+            match self.replies.recv_timeout(POLL) {
+                Ok(reply) => return reply,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.abandon();
+                    return Err(writer_stopped());
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if progress.stalled() {
+                        let error = self.stalled();
+                        return self.give_up(error);
+                    }
+                    if Instant::now() >= deadline {
+                        let error = self.too_slow();
+                        return self.give_up(error);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stops waiting: the writer's answer if it came just now, else `error`.
+    fn give_up(&mut self, error: CommandError) -> Reply {
+        {
+            let mut fate = self.shared.lock();
+            if let Ok(reply) = self.replies.try_recv() {
+                return reply;
+            }
+            if *fate == Fate::Open {
+                *fate = Fate::Abandoned;
+            }
+        }
+        self.abandon();
+        Err(error)
+    }
+
+    /// No stop will be waited for: what was saved goes to the failed
+    /// recordings, kept by the writer, or from here if it has ended.
+    fn abandon(&mut self) {
+        {
+            let mut fate = self.shared.lock();
+            if *fate == Fate::Open {
+                *fate = Fate::Abandoned;
+            }
+        }
+        self.queue = None;
+        // A writer that is ending (it panicked) is given a moment to be
+        // gone; one that is stuck keeps the file itself when it gets there.
+        if let Err(RecvTimeoutError::Disconnected) = self.ended.recv_timeout(POLL) {
+            if let Some(thread) = self.thread.take() {
+                if thread.join().is_err() {
+                    log::error!("Session {}: the recording writer panicked", self.session_id);
+                }
+            }
+            keep_recording(
+                &self.paths.partial,
+                &self.paths.spool,
+                None,
+                &self.data_dir,
+                &self.session_id,
+                "the recording's writer stopped",
+            );
+        }
     }
 
     /// Deletes the recording's files before returning, whatever happened
-    /// to the writer.
+    /// to the writer; a writer still busy deletes anything it still writes
+    /// when it stops.
     pub(crate) fn discard(mut self) {
-        let paths = self.paths.clone();
-        if self.error.is_none() && self.request(WriterMessage::Discard).is_ok() {
-            return;
+        *self.shared.lock() = Fate::Discarded;
+        self.queue = None;
+        remove_recording_files(&self.paths, &self.session_id);
+        match self.ended.recv_timeout(self.timing.discard_wait) {
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+                remove_recording_files(&self.paths, &self.session_id);
+            }
+            _ => log::warn!(
+                "Session {}: the recording's writer is still busy; it deletes the recording when it stops",
+                self.session_id
+            ),
         }
-        // The writer failed or did not answer: deleted from here (a writer
-        // that failed has closed its file).
-        drop(self.queue.take());
-        remove_recording_files(&paths);
     }
 }
 
-fn run_writer(
-    paths: RecordingPaths,
-    source_rate: u32,
-    trim_silence: bool,
-    session_id: String,
-    messages: Receiver<WriterMessage>,
-    reply: Sender<Result<Option<SavedRecording>, CommandError>>,
-    failed: Arc<AtomicBool>,
-) {
+impl Drop for RecordingWriter {
+    /// Dropped without a stop (the recording worker panicked): the writer
+    /// keeps what was saved with the failed recordings.
+    fn drop(&mut self) {
+        let mut fate = self.shared.lock();
+        if *fate == Fate::Open {
+            *fate = Fate::Abandoned;
+        }
+    }
+}
+
+fn run_writer(job: WriterJob, messages: Receiver<WriterMessage>, reply: Sender<Reply>) {
+    let shared = job.shared.clone();
     let mut error: Option<CommandError> = None;
-    let mut file = match RecordingFile::create(paths.clone(), source_rate, trim_silence) {
+    let mut file = match RecordingFile::create_with(
+        job.paths.clone(),
+        job.source_rate,
+        job.trim_silence,
+        job.limits,
+    ) {
         Ok(file) => Some(file),
         Err(cause) => {
-            log::error!("Session {session_id}: could not create the recording file: {cause}");
+            log::error!(
+                "Session {}: could not create the recording file: {cause}",
+                job.session_id
+            );
             error = Some(failed_write(cause));
-            failed.store(true, Ordering::SeqCst);
+            shared.failed.store(true, Ordering::SeqCst);
             None
         }
     };
     loop {
-        let Ok(message) = messages.recv() else {
-            // The worker went away without a stop: keep what was written.
-            if let Some(file) = file.take() {
-                file.abandon();
+        let backlog = error.is_none() && file.as_ref().is_some_and(RecordingFile::has_backlog);
+        let message = if backlog {
+            match messages.try_recv() {
+                Ok(message) => Some(message),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => break,
             }
-            return;
+        } else {
+            match messages.recv() {
+                Ok(message) => Some(message),
+                Err(_) => break,
+            }
         };
+        #[cfg(test)]
+        job.hooks.before_message();
+        let fate = shared.fate();
+        if fate != Fate::Open {
+            return settle(&job, file, fate);
+        }
         match message {
-            WriterMessage::Samples(samples) => {
-                let Some(current) = file.as_mut() else {
-                    continue;
-                };
-                if let Err(cause) = current.push(&samples) {
-                    log::error!("Session {session_id}: writing the recording failed: {cause}");
-                    error = Some(failed_write(cause));
-                    failed.store(true, Ordering::SeqCst);
-                    if let Some(file) = file.take() {
-                        file.abandon();
+            Some(WriterMessage::Finish) => return finish_file(&job, file, error, &reply),
+            Some(WriterMessage::Samples(samples)) => {
+                if error.is_none() {
+                    if let Some(current) = file.as_mut() {
+                        if let Err(cause) = current.push(&samples) {
+                            error = Some(write_failed(&job, cause));
+                        }
                     }
                 }
             }
-            WriterMessage::Finish => {
-                let result = match (file.take(), error.take()) {
-                    (_, Some(error)) => Err(error),
-                    (Some(file), None) => file.finish().map(Some).map_err(|cause| {
-                        log::error!(
-                            "Session {session_id}: finishing the recording file failed: {cause}"
-                        );
-                        failed_write(cause)
-                    }),
-                    (None, None) => Err(failed_write("The recording file is gone.")),
-                };
-                let _ = reply.send(result);
-                return;
-            }
-            WriterMessage::Discard => {
-                match file.take() {
-                    Some(file) => file.discard(),
-                    None => remove_recording_files(&paths),
+            None => {
+                if let Some(current) = file.as_mut() {
+                    if let Err(cause) = current.release_slice() {
+                        error = Some(write_failed(&job, cause));
+                    }
                 }
-                let _ = reply.send(Ok(None));
-                return;
             }
         }
+        shared.bump();
+    }
+    // Every handle on the queue is gone: the fate was set before.
+    let fate = match shared.fate() {
+        Fate::Open => Fate::Abandoned,
+        fate => fate,
+    };
+    settle(&job, file, fate);
+}
+
+fn write_failed(job: &WriterJob, cause: io::Error) -> CommandError {
+    log::error!(
+        "Session {}: writing the recording failed: {cause}",
+        job.session_id
+    );
+    job.shared.failed.store(true, Ordering::SeqCst);
+    failed_write(cause)
+}
+
+/// Carries out a fate the stop side decided.
+fn settle(job: &WriterJob, file: Option<RecordingFile>, fate: Fate) {
+    match fate {
+        Fate::Discarded => {
+            if let Some(file) = file {
+                file.discard();
+            }
+            remove_recording_files(&job.paths, &job.session_id);
+        }
+        Fate::Abandoned => {
+            keep_recording(
+                &job.paths.partial,
+                &job.paths.spool,
+                file.map(RecordingFile::close),
+                &job.data_dir,
+                &job.session_id,
+                "the recording was not finished",
+            );
+        }
+        Fate::Open | Fate::Saved => {}
+    }
+}
+
+/// The stop: the file finished and renamed to `<session>.wav`, unless the
+/// stop stopped waiting first; on an error, what was saved is kept with the
+/// failed recordings.
+fn finish_file(
+    job: &WriterJob,
+    file: Option<RecordingFile>,
+    error: Option<CommandError>,
+    reply: &Sender<Reply>,
+) {
+    let keep = |file: Option<File>, why: &str| {
+        keep_recording(
+            &job.paths.partial,
+            &job.paths.spool,
+            file,
+            &job.data_dir,
+            &job.session_id,
+            why,
+        )
+    };
+    let mut file = match (file, error) {
+        (Some(file), None) => file,
+        (file, error) => {
+            keep(
+                file.map(RecordingFile::close),
+                "writing the recording failed",
+            );
+            let _ = reply.send(Err(error.unwrap_or_else(writer_stopped)));
+            return;
+        }
+    };
+    // What speech released, a slice at a time, so the stop sees progress.
+    while file.has_backlog() {
+        if let Err(cause) = file.release_slice() {
+            let error = write_failed(job, cause);
+            keep(Some(file.close()), "writing the recording failed");
+            let _ = reply.send(Err(error));
+            return;
+        }
+        job.shared.bump();
+    }
+    let completed = match file.complete() {
+        Ok(completed) => completed,
+        Err((cause, file)) => {
+            log::error!(
+                "Session {}: finishing the recording file failed: {cause}",
+                job.session_id
+            );
+            keep(Some(file), "finishing the recording failed");
+            let _ = reply.send(Err(failed_write(cause)));
+            return;
+        }
+    };
+    #[cfg(test)]
+    thread::sleep(job.hooks.before_rename);
+    if job.shared.fate() != Fate::Open {
+        keep(
+            Some(completed.output.file),
+            "the stop stopped waiting for the recording",
+        );
+        return;
+    }
+    if let Err(cause) = rename_with_retries(&completed.paths.partial, &completed.paths.saved) {
+        log::error!(
+            "Session {}: the finished recording could not be renamed: {cause}",
+            job.session_id
+        );
+        let kept = keep(
+            Some(completed.output.file),
+            "the finished recording could not be renamed",
+        );
+        let kept = if kept {
+            " What was saved is kept with the failed recordings."
+        } else {
+            ""
+        };
+        let _ = reply.send(Err(failed_write(format!(
+            "It could not be renamed ({cause}).{kept}"
+        ))));
+        return;
+    }
+    let saved = completed.saved();
+    let mut fate = job.shared.lock();
+    if *fate == Fate::Open {
+        *fate = Fate::Saved;
+        let _ = reply.send(Ok(saved));
+    } else {
+        drop(fate);
+        keep_recording(
+            &saved.path,
+            &job.paths.spool,
+            None,
+            &job.data_dir,
+            &job.session_id,
+            "the stop stopped waiting for the recording",
+        );
     }
 }
 
@@ -1062,8 +1831,9 @@ fn run_writer(
 /// is moved into the failed recordings folder (`DataDirs::failed_recordings`,
 /// kept and pruned as a recording whose transcription failed), with its
 /// header repaired to cover everything written. A file with no audio in it
-/// and spool files are deleted. `active` is a recording this run is making
-/// now, which is left alone.
+/// and spool files are deleted. A file another Scribe has open (a recording
+/// it is making now, [`open_owned`]) and `active`, a recording this run is
+/// making, are left alone. Returns how many were kept.
 pub(crate) fn keep_interrupted_recordings(
     temp_dir: &Path,
     data_dir: &Path,
@@ -1088,19 +1858,20 @@ pub(crate) fn keep_interrupted_recordings(
         if active == Some(session) {
             continue;
         }
-        let audio_bytes = fs::metadata(&path)
-            .map(|metadata| metadata.len().saturating_sub(WAV_HEADER_BYTES))
-            .unwrap_or(0);
-        if is_spool || audio_bytes < 2 {
+        // Being written: by this Scribe or another one sharing the folder.
+        let Ok(file) = open_owned(&path, false) else {
+            continue;
+        };
+        if is_spool {
             let _ = fs::remove_file(&path);
             continue;
         }
-        if let Err(error) = repair_header(&path) {
-            log::warn!("Could not repair the header of {}: {error}", path.display());
-        }
-        if crate::dictation::quarantine_failed_recording(
-            data_dir,
+        let spool = path.with_file_name(format!("{session}{SPOOL_SUFFIX}"));
+        if keep_recording(
             &path,
+            &spool,
+            Some(file),
+            data_dir,
             session,
             "Scribe stopped while recording",
         ) {
@@ -1112,9 +1883,9 @@ pub(crate) fn keep_interrupted_recordings(
 
 /// Sets the sizes in a partial file's header to what the file holds: the
 /// audio written after its last header update is kept too.
-fn repair_header(path: &Path) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+fn repair_header(file: &mut File) -> io::Result<()> {
     let mut header = [0u8; WAV_HEADER_BYTES as usize];
+    file.seek(SeekFrom::Start(0))?;
     file.read_exact(&mut header)?;
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" || &header[36..40] != b"data" {
         return Err(io::Error::other("not a recording Scribe wrote"));
@@ -1123,396 +1894,14 @@ fn repair_header(path: &Path) -> io::Result<()> {
     // Whole 16-bit samples only.
     let data = (length - WAV_HEADER_BYTES) & !1;
     file.set_len(WAV_HEADER_BYTES + data)?;
-    let data = u32::try_from(data).map_err(io::Error::other)?;
-    file.seek(SeekFrom::Start(4))?;
-    file.write_all(&(data + 36).to_le_bytes())?;
-    file.seek(SeekFrom::Start(40))?;
-    file.write_all(&data.to_le_bytes())?;
+    let data = u32::try_from(data)
+        .ok()
+        .filter(|data| *data <= u32::MAX - 36)
+        .ok_or_else(|| io::Error::other("too long for a WAV file"))?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&wav_header(data))?;
     file.flush()
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::audio::{
-        normalize_to_whisper_wav_samples, resample_linear, trim_silence, write_wav,
-    };
-
-    /// A session id with this in its folder fails its writes after a second.
-    pub(crate) const SIMULATE_DISK_FULL: &str = "simulate-disk-full";
-
-    /// A small deterministic generator: buffer sizes and room noise.
-    struct Lcg(u64);
-
-    impl Lcg {
-        fn next(&mut self) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            self.0 >> 33
-        }
-
-        fn below(&mut self, limit: usize) -> usize {
-            (self.next() % limit as u64) as usize
-        }
-    }
-
-    fn room(rate: u32, ms: usize, seed: u64) -> Vec<f32> {
-        let mut lcg = Lcg(seed);
-        (0..rate as usize * ms / 1_000)
-            .map(|_| (lcg.below(2_001) as f32 / 1_000.0 - 1.0) * 1e-3)
-            .collect()
-    }
-
-    fn tone(rate: u32, ms: usize, amplitude: f32) -> Vec<f32> {
-        (0..rate as usize * ms / 1_000)
-            .map(|index| {
-                let t = index as f32 / rate as f32;
-                amplitude * (2.0 * std::f32::consts::PI * 210.0 * t).sin()
-                    + 0.1 * amplitude * (2.0 * std::f32::consts::PI * 1_330.0 * t).sin()
-            })
-            .collect()
-    }
-
-    fn joined(parts: Vec<Vec<f32>>) -> Vec<f32> {
-        parts.into_iter().flatten().collect()
-    }
-
-    /// Recordings that reach every case of the trim: speech in the middle
-    /// with a pause longer than [`HELD_IN_MEMORY_MS`] (spooled), speech
-    /// from the first sample, speech up to the last (partial) window, no
-    /// speech at all, exact zeros, one click, clipping, and less than one
-    /// window.
-    fn fixtures(rate: u32) -> Vec<(&'static str, Vec<f32>)> {
-        vec![
-            (
-                "speech with pauses",
-                joined(vec![
-                    room(rate, 1_200, 1),
-                    tone(rate, 2_000, 0.3),
-                    room(rate, 700, 2),
-                    tone(rate, 1_500, 0.2),
-                    room(rate, 6_500, 3),
-                    tone(rate, 1_000, 0.4),
-                    room(rate, 2_000, 4),
-                ]),
-            ),
-            (
-                "loud from the start",
-                joined(vec![tone(rate, 1_000, 0.5), room(rate, 1_000, 5)]),
-            ),
-            (
-                "loud to the end",
-                joined(vec![
-                    room(rate, 500, 6),
-                    tone(rate, 1_000, 0.5),
-                    tone(rate, 3, 0.5),
-                ]),
-            ),
-            ("all quiet", room(rate, 2_000, 7)),
-            ("zeros", vec![0.0; rate as usize]),
-            (
-                "one click",
-                joined(vec![
-                    room(rate, 1_000, 8),
-                    tone(rate, 10, 0.9),
-                    room(rate, 1_000, 9),
-                ]),
-            ),
-            (
-                "clipping",
-                joined(vec![room(rate, 400, 10), tone(rate, 800, 1.6)]),
-            ),
-            ("shorter than a window", tone(rate, 2, 0.5)),
-        ]
-    }
-
-    /// The WAV the stop wrote from the whole recording in memory.
-    fn whole_buffer(dir: &Path, samples: &[f32], rate: u32, trim: bool) -> Vec<u8> {
-        let path = dir.join("whole.wav");
-        let trimmed = trim_silence(samples.to_vec(), rate, trim);
-        let normalized = normalize_to_whisper_wav_samples(trimmed, rate);
-        write_wav(&path, &normalized).unwrap();
-        fs::read(path).unwrap()
-    }
-
-    /// The WAV written as the samples come, in buffers of `sizes`.
-    fn streamed(
-        dir: &Path,
-        samples: &[f32],
-        rate: u32,
-        trim: bool,
-        mut size: impl FnMut() -> usize,
-    ) -> Vec<u8> {
-        let paths = RecordingPaths::new(dir, "streamed");
-        let mut file = RecordingFile::create(paths, rate, trim).unwrap();
-        let mut rest = samples;
-        while !rest.is_empty() {
-            let take = size().clamp(1, rest.len());
-            file.push(&rest[..take]).unwrap();
-            rest = &rest[take..];
-        }
-        let saved = file.finish().unwrap();
-        assert!(!dir.join("streamed.partial.wav").exists());
-        assert!(!dir.join("streamed.partial.spool").exists());
-        let bytes = fs::read(&saved.path).unwrap();
-        assert_eq!(saved.bytes, Some(bytes.len() as u64));
-        fs::remove_file(saved.path).unwrap();
-        bytes
-    }
-
-    /// The streamed WAV is byte for byte the one the stop wrote from memory,
-    /// for every fixture, with the trim on and off, however the audio is cut
-    /// into buffers (where the buffers join is where a resampler or trim
-    /// that kept state wrongly would show).
-    fn assert_streamed_matches(rate: u32) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut lcg = Lcg(u64::from(rate));
-        for (name, samples) in fixtures(rate) {
-            for trim in [true, false] {
-                let expected = whole_buffer(dir.path(), &samples, rate, trim);
-                let random = streamed(dir.path(), &samples, rate, trim, || 1 + lcg.below(3_000));
-                assert!(
-                    random == expected,
-                    "{rate} Hz, {name}, trim {trim}: random buffers differ ({} vs {} bytes)",
-                    random.len(),
-                    expected.len()
-                );
-                if rate == 48_000 {
-                    for size in [480, 4_096, usize::MAX] {
-                        let fixed = streamed(dir.path(), &samples, rate, trim, || size);
-                        assert!(
-                            fixed == expected,
-                            "{rate} Hz, {name}, trim {trim}: {size}-sample buffers differ"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn streamed_recording_matches_the_whole_buffer_at_48_khz() {
-        assert_streamed_matches(48_000);
-    }
-
-    #[test]
-    fn streamed_recording_matches_the_whole_buffer_at_44_1_khz() {
-        assert_streamed_matches(44_100);
-    }
-
-    #[test]
-    fn streamed_recording_matches_the_whole_buffer_at_16_khz() {
-        assert_streamed_matches(16_000);
-    }
-
-    #[test]
-    fn streamed_recording_matches_the_whole_buffer_when_upsampling() {
-        assert_streamed_matches(8_000);
-        assert_streamed_matches(22_050);
-    }
-
-    /// The linear fallback (used when the sinc resampler can't be built),
-    /// as the samples come, against `audio::resample_linear` over the
-    /// whole buffer.
-    #[test]
-    fn the_linear_fallback_streams_to_the_same_samples() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut lcg = Lcg(7);
-        for rate in [48_000, 44_100, 22_050, 11_025, 8_000] {
-            for (name, samples) in fixtures(rate) {
-                let path = dir.path().join("whole.wav");
-                write_wav(&path, &resample_linear(&samples, rate, TARGET_SAMPLE_RATE)).unwrap();
-                let expected = fs::read(&path).unwrap();
-
-                let streamed_path = dir.path().join("linear.wav");
-                let mut output = Output::create(streamed_path.clone()).unwrap();
-                let mut linear = LinearStream::new(rate);
-                let mut rest = &samples[..];
-                while !rest.is_empty() {
-                    let take = (1 + lcg.below(2_000)).min(rest.len());
-                    linear.push(&rest[..take], &mut output).unwrap();
-                    rest = &rest[take..];
-                }
-                linear.finish(&mut output).unwrap();
-                output.finalize().unwrap();
-                assert!(
-                    fs::read(&streamed_path).unwrap() == expected,
-                    "{rate} Hz, {name}"
-                );
-            }
-        }
-    }
-
-    /// The same through the writer thread, the way a recording uses it.
-    #[test]
-    fn the_writer_thread_saves_the_same_wav() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, samples) = fixtures(48_000).remove(0);
-        let expected = whole_buffer(dir.path(), &samples, 48_000, true);
-        let mut writer = RecordingWriter::start(dir.path(), "threaded", 48_000, true);
-        for part in samples.chunks(441) {
-            writer.push(part.to_vec());
-        }
-        let saved = writer.finish().unwrap();
-        assert_eq!(saved.path, dir.path().join("threaded.wav"));
-        assert!(fs::read(&saved.path).unwrap() == expected);
-        assert_eq!(files_in(dir.path()), ["threaded.wav", "whole.wav"]);
-    }
-
-    fn files_in(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
-    }
-
-    /// A pause longer than [`HELD_IN_MEMORY_MS`] after speech goes to the
-    /// spool file, not memory, and comes back when speech follows.
-    #[test]
-    fn a_long_pause_is_held_on_disk_not_in_memory() {
-        let rate = 48_000;
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RecordingPaths::new(dir.path(), "pause");
-        let mut file = RecordingFile::create(paths.clone(), rate, true).unwrap();
-        file.push(&tone(rate, 1_000, 0.3)).unwrap();
-        for part in room(rate, 30_000, 11).chunks(480) {
-            file.push(part).unwrap();
-        }
-        assert!(file.stream.held.memory.len() <= held_limit(rate));
-        assert!(paths.spool.exists(), "the pause is spooled");
-        assert!(
-            file.stream.held.len() > 29 * rate as usize,
-            "held back: {}",
-            file.stream.held.len()
-        );
-        file.push(&tone(rate, 500, 0.3)).unwrap();
-        assert_eq!(file.stream.held.len(), 0, "speech released the pause");
-        let saved = file.finish().unwrap();
-        assert!(!paths.spool.exists());
-        let length = hound::WavReader::open(&saved.path).unwrap().duration();
-        // 1 s, the 30 s pause and 0.5 s: speech to the last sample.
-        assert_eq!(length, 16_000 * 31_500 / 1_000);
-    }
-
-    /// While a recording runs its file is a WAV of what was saved so far (up
-    /// to the last second), so a crash leaves something readable.
-    #[test]
-    fn the_file_is_readable_while_recording() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RecordingPaths::new(dir.path(), "live");
-        let mut file = RecordingFile::create(paths.clone(), 16_000, false).unwrap();
-        file.push(&tone(16_000, 2_500, 0.3)).unwrap();
-        let reader = hound::WavReader::open(&paths.partial).unwrap();
-        assert!(reader.duration() >= 32_000, "{}", reader.duration());
-        file.discard();
-    }
-
-    #[test]
-    fn discarding_deletes_the_files_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut writer = RecordingWriter::start(dir.path(), "gone", 48_000, true);
-        writer.push(tone(48_000, 1_000, 0.3));
-        // A pause long enough to be spooled.
-        for part in room(48_000, 8_000, 12).chunks(4_800) {
-            writer.push(part.to_vec());
-        }
-        writer.discard();
-        assert!(
-            files_in(dir.path()).is_empty(),
-            "{:?}",
-            files_in(dir.path())
-        );
-    }
-
-    /// A disk that fills up mid-recording: the writer says so, the stop
-    /// gets the usual recording error (no panic, no wait), and a discard
-    /// still deletes everything.
-    #[test]
-    fn a_failed_write_fails_the_recording() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(SIMULATE_DISK_FULL);
-        fs::create_dir_all(&dir).unwrap();
-        let mut writer = RecordingWriter::start(&dir, "full", 16_000, false);
-        for part in tone(16_000, 3_000, 0.3).chunks(160) {
-            writer.push(part.to_vec());
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !writer.failed() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the failure was never seen"
-            );
-            thread::yield_now();
-        }
-        let error = writer.finish().unwrap_err();
-        assert_eq!(error.code, "recording_failed");
-        assert!(error.message.contains("No space left"), "{}", error.message);
-        // What was written stays for the next start to keep.
-        assert_eq!(files_in(&dir), ["full.partial.wav"]);
-
-        let mut writer = RecordingWriter::start(&dir, "full-then-cancelled", 16_000, false);
-        for part in tone(16_000, 3_000, 0.3).chunks(160) {
-            writer.push(part.to_vec());
-        }
-        writer.discard();
-        assert_eq!(files_in(&dir), ["full.partial.wav"]);
-    }
-
-    #[test]
-    fn a_folder_that_cannot_be_written_fails_the_recording() {
-        let root = tempfile::tempdir().unwrap();
-        let missing = root.path().join("no-such-folder");
-        let mut writer = RecordingWriter::start(&missing, "nowhere", 48_000, true);
-        writer.push(tone(48_000, 100, 0.3));
-        let error = writer.finish().unwrap_err();
-        assert_eq!(error.code, "recording_failed");
-        let writer = RecordingWriter::start(&missing, "nowhere", 48_000, true);
-        writer.discard();
-    }
-
-    /// A kill mid-recording: the next start keeps the file with the failed
-    /// recordings, everything that reached the disk in it; leaves a
-    /// recording that is running now alone; drops spool files and files
-    /// with no audio.
-    #[test]
-    fn a_recording_left_by_a_kill_is_kept_at_the_next_start() {
-        let root = tempfile::tempdir().unwrap();
-        let temp = root.path().join("recordings");
-        let data = root.path().join("data");
-        fs::create_dir_all(&temp).unwrap();
-
-        let mut file =
-            RecordingFile::create(RecordingPaths::new(&temp, "killed"), 16_000, false).unwrap();
-        file.push(&tone(16_000, 2_300, 0.3)).unwrap();
-        // Killed: no finish, no drop.
-        std::mem::forget(file);
-        let mut running =
-            RecordingFile::create(RecordingPaths::new(&temp, "running"), 16_000, false).unwrap();
-        running.push(&tone(16_000, 200, 0.3)).unwrap();
-        // Killed before any audio: a header alone.
-        drop(RecordingFile::create(RecordingPaths::new(&temp, "empty"), 16_000, false).unwrap());
-        fs::write(temp.join("old.partial.spool"), b"held").unwrap();
-
-        let kept = keep_interrupted_recordings(&temp, &data, Some("running"));
-
-        assert_eq!(kept, 1);
-        let reader = hound::WavReader::open(data.join("failed").join("killed.wav")).unwrap();
-        // Everything past the last header update that left the 8 KB write
-        // buffer is kept too.
-        assert!(reader.duration() >= 32_000, "{}", reader.duration());
-        assert_eq!(
-            files_in(&temp),
-            ["running.partial.wav"],
-            "only the running recording stays"
-        );
-        running.discard();
-    }
-}
+pub(crate) mod tests;

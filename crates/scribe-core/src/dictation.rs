@@ -209,7 +209,7 @@ fn transcribe_recording_checked(
                 &core.backend().dirs().data_dir,
                 &wav_path,
                 &recording.session_id,
-                &format!("Transcription failed ({})", error.message),
+                &error.message,
             ) {
                 cleanup.remove();
             }
@@ -227,9 +227,8 @@ const MAX_FAILED_RECORDINGS: usize = 20;
 /// transient transcription failure instead of being deleted. Returns true when
 /// the clip was preserved (the caller then skips its normal delete), false on
 /// any problem (the caller deletes as usual). Never errors and never affects
-/// the dictation result. Also where a recording interrupted by a crash goes
-/// at the next start (`recording_file::keep_interrupted_recordings`).
-pub(crate) fn quarantine_failed_recording(
+/// the dictation result.
+fn quarantine_failed_recording(
     data_dir: &Path,
     wav_path: &Path,
     session_id: &str,
@@ -263,13 +262,34 @@ pub(crate) fn quarantine_failed_recording(
     };
     if preserved {
         log::warn!(
-            "{}; kept the recording at {} so the audio is not lost (recoverable from disk).",
+            "Transcription failed ({}); kept the recording at {} so the audio is not lost (recoverable from disk).",
             reason,
             target.display()
         );
         prune_failed_recordings(&dir, MAX_FAILED_RECORDINGS);
     }
     preserved
+}
+
+/// Moves a recording into the same `failed/` folder (renamed, or copied and
+/// then deleted across volumes) and prunes the folder the same way, logging
+/// nothing: the caller says what happened, naming the folder as its
+/// `LogPaths` allow. For a recording that could not be finished or was left
+/// by a crash (`recording_file`). Returns where it went.
+pub(crate) fn move_to_failed_recordings(
+    data_dir: &Path,
+    wav_path: &Path,
+    session_id: &str,
+) -> std::io::Result<PathBuf> {
+    let dir = data_dir.join("failed");
+    fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{session_id}.wav"));
+    if fs::rename(wav_path, &target).is_err() {
+        fs::copy(wav_path, &target)?;
+        let _ = fs::remove_file(wav_path);
+    }
+    prune_failed_recordings(&dir, MAX_FAILED_RECORDINGS);
+    Ok(target)
 }
 
 /// Best-effort: keeps only the newest `keep` WAVs in `dir`, deleting older ones
@@ -927,7 +947,7 @@ fn keep_nothing_heard(
         &dirs.data_dir,
         wav,
         &recording.session_id,
-        "The \"Nothing heard\" recording could not be kept",
+        "the \"Nothing heard\" recording could not be kept",
     ) {
         log::warn!(
             "Session {}: the \"Nothing heard\" recording could not be kept or quarantined; leaving it in the temp folder",
