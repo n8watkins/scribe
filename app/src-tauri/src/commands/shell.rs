@@ -70,12 +70,20 @@ pub async fn update_state(
 
 /// Checks this flavor's feed: `background` is the window's focus check,
 /// which honors "Automatically check for updates" and announces a new
-/// version; otherwise it is the panel's "Check for updates".
+/// version; otherwise it is the panel's "Check for updates". Refused on
+/// macOS and Linux, where Scribe is paused (`crate::platform_pause`).
 #[tauri::command]
 pub async fn update_check(
     core: tauri::State<'_, Core>,
     background: Option<bool>,
 ) -> Result<crate::updates::UpdateCheckResult, CommandError> {
+    use crate::platform_pause;
+    if !platform_pause::checks_for_updates(platform_pause::Os::current()) {
+        return Err(CommandError::new(
+            platform_pause::CHECKS_PAUSED,
+            platform_pause::CHECKS_PAUSED_MESSAGE,
+        ));
+    }
     let background = background.unwrap_or(false);
     off_main_core(core.inner().clone(), move |core| {
         crate::updates::check_now(core, background)

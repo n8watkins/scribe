@@ -577,6 +577,29 @@ pub fn dismiss_whats_new(core: State<'_, Core>, version: String) -> Result<(), C
     core.backend().db()?.set_whats_new_seen_version(version)
 }
 
+/// Whether the "Scribe for macOS and Linux is paused" notice should show:
+/// on macOS and Linux until it has been closed once; never on Windows
+/// (`crate::platform_pause`).
+#[tauri::command]
+pub fn platform_paused_notice_pending(core: State<'_, Core>) -> Result<bool, CommandError> {
+    use crate::platform_pause::{notice_pending, paused, Os};
+    let os = Os::current();
+    if !paused(os) {
+        return Ok(false);
+    }
+    let seen = core.backend().db()?.platform_paused_notice_seen_version()?;
+    Ok(notice_pending(os, seen.as_deref()))
+}
+
+/// Remembers that the paused notice was closed, and in which version.
+#[tauri::command]
+pub fn dismiss_platform_paused_notice(core: State<'_, Core>) -> Result<(), CommandError> {
+    let version = core.host().app_version();
+    core.backend()
+        .db()?
+        .set_platform_paused_notice_seen_version(&version)
+}
+
 /// Builds the diagnostics report, with the host's version (the app's own,
 /// which Dev builds override).
 #[tauri::command]

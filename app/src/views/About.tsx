@@ -2,6 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion as getAppVersion } from "@tauri-apps/api/app";
 import { forPlatform } from "../lib/platform";
 import {
+  PAUSED_UPDATES_LINE,
+  platformPaused,
+  showPlatformPausedNotice,
+} from "../lib/platformPause";
+import {
   ArrowUpRight,
   Check,
   Clock,
@@ -121,18 +126,38 @@ export function AboutView({
             <div className="about-block-head">
               <strong>Updates</strong>
             </div>
-            <small>Checking and installing updates is on General.</small>
-            <div className="about-block-actions">
-              <button
-                className="secondary-button about-update-button"
-                disabled={!setActiveView}
-                onClick={() => setActiveView?.("General")}
-                type="button"
-              >
-                Open General
-                <ArrowUpRight aria-hidden="true" size={15} />
-              </button>
-            </div>
+            {platformPaused() ? (
+              <>
+                <small>
+                  {PAUSED_UPDATES_LINE} This version keeps working as it is,
+                  and Scribe continues on Windows.
+                </small>
+                <div className="about-block-actions">
+                  <button
+                    className="secondary-button about-update-button"
+                    onClick={showPlatformPausedNotice}
+                    type="button"
+                  >
+                    Read the notice
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <small>Checking and installing updates is on General.</small>
+                <div className="about-block-actions">
+                  <button
+                    className="secondary-button about-update-button"
+                    disabled={!setActiveView}
+                    onClick={() => setActiveView?.("General")}
+                    type="button"
+                  >
+                    Open General
+                    <ArrowUpRight aria-hidden="true" size={15} />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="about-block">

@@ -27,6 +27,10 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 /// The app version whose "What's new" card was last dismissed (or skipped on
 /// a fresh install). Its own key, so whole-settings saves never overwrite it.
 const WHATS_NEW_SEEN_KEY: &str = "whats_new_seen_version";
+/// The app version in which the macOS and Linux "Scribe is paused" notice was
+/// closed (the Tauri app on those systems only). Its own key, like
+/// [`WHATS_NEW_SEEN_KEY`].
+const PLATFORM_PAUSED_SEEN_KEY: &str = "platform_paused_notice_seen_version";
 
 pub struct Database {
     conn: Connection,
@@ -1138,6 +1142,19 @@ impl Database {
 
     pub fn set_whats_new_seen_version(&self, version: &str) -> Result<(), CommandError> {
         self.upsert_setting(WHATS_NEW_SEEN_KEY, version)
+    }
+
+    /// The version in which the "Scribe for macOS and Linux is paused"
+    /// notice was closed, or `None` while it has never been closed.
+    pub fn platform_paused_notice_seen_version(&self) -> Result<Option<String>, CommandError> {
+        self.get_setting_value(PLATFORM_PAUSED_SEEN_KEY)
+    }
+
+    pub fn set_platform_paused_notice_seen_version(
+        &self,
+        version: &str,
+    ) -> Result<(), CommandError> {
+        self.upsert_setting(PLATFORM_PAUSED_SEEN_KEY, version)
     }
 
     /// True once settings have been saved at least once (any install that
