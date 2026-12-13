@@ -15,7 +15,7 @@ name: Auto-merge
 on:
   pull_request:
   workflow_run:
-    workflows: ["Bundle bridge spike", "CI", "Commit messages", "Windows end-to-end", "Installer upgrade", "Linux (beta)", "macOS (beta)", "Security scan", "Updater"]
+    workflows: ["Bundle bridge spike", "CI", "Commit messages", "Windows end-to-end", "Installer upgrade", "Native installer", "Native proofs (Windows)", "Security scan", "Updater"]
     types: [completed]
   schedule:
     - cron: "37 7 * * *" # release-kit: look again at waiting update pull requests
