@@ -2865,7 +2865,9 @@ class Run:
     # window styles say, so over a full-screen app the pill lets every click
     # through to the app (app/src-tauri/src/pill_window.rs): there it only
     # shows the dictation, and the hotkey stops it. Over any other window the
-    # pill keeps its click to stop and its drag.
+    # pill keeps its click to stop and its drag. The native pill does the same
+    # (native/src/win.rs, `show_pill`): it is never activated, yet a click on
+    # it still minimized a game in exclusive full screen.
 
     def pill_rect(self, pill: int) -> tuple[int, int, int, int]:
         rect = wintypes.RECT()
@@ -2894,6 +2896,30 @@ class Run:
         )
         print(f"{differ} of {len(pixels) // 4} pixels of the pill differ from the app below it")
         return differ > len(pixels) // 4 // 50
+
+    def check_corners_show(self, pill: int, background: tuple[int, int, int]) -> None:
+        """The pill's rounded shape is see-through around it: a pixel just
+        inside each corner of its window shows the plain `background` under
+        it, not black (a layered window that lost its per-pixel alpha)."""
+        left, top, right, bottom = self.pill_rect(pill)
+        width, height = right - left, bottom - top
+        pixels = screen_region(left, top, width, height)
+        corners = {}
+        for name, (x, y) in {
+            "top left": (1, 1),
+            "top right": (width - 2, 1),
+            "bottom left": (1, height - 2),
+            "bottom right": (width - 2, height - 2),
+        }.items():
+            offset = (y * width + x) * 4
+            corners[name] = (pixels[offset + 2], pixels[offset + 1], pixels[offset])
+        print(f"The pill's corners over {background}: {corners}")
+        wrong = {
+            name: rgb
+            for name, rgb in corners.items()
+            if max(abs(rgb[i] - background[i]) for i in range(3)) > 12
+        }
+        check(not wrong, f"The pill's corners do not show the app below it: {wrong}")
 
     def drag(self, x: int, y: int) -> None:
         """Presses the left button at (x, y), moves 120 px left and 60 px up
@@ -2924,40 +2950,27 @@ class Run:
             active = thread_active_window(self.scribe_thread())
             check(active != pill, "Precondition: the pill was already Scribe's active window, which would hide an activation")
             style = ex_style(pill)
-            if NATIVE:
-                # The native pill is a window that is never activated, so it
-                # keeps its mouse over a full-screen app (docs/PARITY.md): a
-                # click stops the dictation, a drag moves it, and the game
-                # keeps the foreground (in_front_of_a_game).
-                check(
-                    style & WS_EX_NOACTIVATE and not style & WS_EX_TRANSPARENT,
-                    f"The native pill can be activated or lets clicks through (its styles: {ex_style_names(style)})",
-                )
-                check(self.pill_draws_over(pill, GAME_BACKGROUND), "The pill is not drawn over the game")
-                where = self.pill_rect(pill)
-                clicks = game.activation_events().count("mouse down")
-                x, y = self.pill_center(pill)
-                self.mark(f"the runner: {describe}")
-                use_mouse(x, y)
-                self.mark("the runner's mouse is done")
-                check(
-                    game.activation_events().count("mouse down") == clicks,
-                    "The game got the mouse that was meant for the pill",
-                )
-                if use_mouse is click:
-                    wait_until("the click on the pill to stop the dictation", lambda: status() != "Recording", 10)
-                else:
-                    wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
-                    stays("the dictation to keep recording", lambda: status() == "Recording", 1.0)
-                    press("toggleDictation")
-                return
             check(
                 style & WS_EX_TRANSPARENT and style & WS_EX_LAYERED,
                 f"The pill takes clicks over a full-screen app (its styles: {ex_style_names(style)})",
             )
+            if NATIVE:
+                # The native pill is the same (docs/PARITY.md): a no-activate
+                # window that lets the mouse through over a full-screen app.
+                # The see-through layered pill must still be drawn, with its
+                # rounded corners showing the game and not black.
+                check(style & WS_EX_NOACTIVATE, f"The native pill can be activated ({ex_style_names(style)})")
+                wait_until(
+                    "the native pill to log that it lets clicks through over the game",
+                    lambda: log_lines(PILL_MODE_LOG[0]),
+                    5,
+                )
+                self.check_corners_show(pill, GAME_BACKGROUND)
+                pill_mouse = len(log_lines("The pill was clicked", "The pill was dragged"))
             check(self.pill_draws_over(pill, GAME_BACKGROUND), "The click-through pill is not drawn over the game")
             where = self.pill_rect(pill)
             clicks = game.activation_events().count("mouse down")
+            releases = game.activation_events().count("mouse up")
             x, y = self.pill_center(pill)
             self.mark(f"the runner: {describe}")
             use_mouse(x, y)
@@ -2967,6 +2980,18 @@ class Run:
                 lambda: game.activation_events().count("mouse down") > clicks,
                 5,
             )
+            if NATIVE:
+                # The whole click or drag reached the game, its release too
+                # (WinForms keeps the mouse captured from the press).
+                wait_until(
+                    "the game to get the release of the mouse too",
+                    lambda: game.activation_events().count("mouse up") > releases,
+                    5,
+                )
+                check(
+                    len(log_lines("The pill was clicked", "The pill was dragged")) == pill_mouse,
+                    "The native pill got the mouse that was meant for the game",
+                )
             stays(
                 "the dictation to keep recording and the pill to stay put",
                 lambda: status() == "Recording" and self.pill_rect(pill) == where,

@@ -10,7 +10,17 @@
 //! never-activate tool-window style (`spikes/slint-trial/RESULTS.md`,
 //! surprises 1 and 2; N8 Tray's D39), and a click or a drag on it never
 //! activates it either (`win::style_pill` answers `WM_MOUSEACTIVATE` with
-//! `MA_NOACTIVATE`), so a full-screen game under it keeps the foreground.
+//! `MA_NOACTIVATE`).
+//!
+//! While a full-screen app is in front the pill takes no mouse input at all,
+//! as today's pill (`app/src-tauri/src/pill_window.rs`): it is click-through
+//! (`WS_EX_TRANSPARENT | WS_EX_LAYERED`), a click or a drag lands in the app
+//! under it, and the hotkey stops the dictation there. A game in exclusive
+//! full screen minimized on a click on the pill even though the pill was
+//! never activated. In front of any other window the pill keeps its click
+//! to stop, its drag and Copy. It is decided as the pill is shown and again
+//! at each foreground change while it is shown (`win::show_pill`).
+//!
 //! The window is made the first time the pill has something to show, and
 //! kept, hidden, after that.
 #![forbid(unsafe_code)]
@@ -854,7 +864,9 @@ impl Controller {
             // it while the pill was hidden (`win::style_pill` keeps it).
             let before = crate::win::ex_style(hwnd);
             crate::win::style_pill(hwnd);
-            crate::win::show_inactive(hwnd);
+            // Click-through over a full-screen app, decided now and at each
+            // foreground change while it is shown.
+            crate::win::show_pill(hwnd);
             log::debug!(
                 "The pill's window {:#x} is shown (extended style {before:#x} before, {:#x} after)",
                 hwnd.0,

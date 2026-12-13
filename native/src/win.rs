@@ -6,6 +6,8 @@
 //! The only module of the crate that may use unsafe code.
 #![allow(unsafe_code)]
 
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -14,6 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
 };
+use windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -23,7 +26,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
-    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::place::Rect;
@@ -156,10 +160,246 @@ pub fn is_foreground(window: Hwnd) -> bool {
 /// The extended style bits the pill always has, and the one it never has.
 const PILL_EX_ON: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
 const PILL_EX_OFF: u32 = WS_EX_APPWINDOW;
+/// The bits that let every click and drag through the pill to the window
+/// under it: Windows' hit testing skips a window that has both, whatever
+/// process the window under it belongs to (what tao's and winit's "ignore
+/// cursor events" set, and today's pill over a full-screen app).
+const PILL_EX_PASS_THROUGH: u32 = WS_EX_TRANSPARENT | WS_EX_LAYERED;
 
-/// The pill's extended style made from any other.
-fn pill_ex_style(style: u32) -> u32 {
-    (style | PILL_EX_ON) & !PILL_EX_OFF
+/// The pill's extended style made from any other: a no-activate topmost
+/// tool window, click-through or not (`app/src-tauri/src/pill_window.rs`,
+/// `pill_ex_style`, the same bits).
+fn pill_ex_style(style: u32, click_through: bool) -> u32 {
+    let style = (style | PILL_EX_ON) & !PILL_EX_OFF;
+    if click_through {
+        style | PILL_EX_PASS_THROUGH
+    } else {
+        style & !PILL_EX_PASS_THROUGH
+    }
+}
+
+/// Whether the pill lets clicks through now: a full-screen app was in front
+/// when it was last decided (`set_click_through`). The style guard in
+/// `pill_proc` keeps the bits to match.
+static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
+/// The pill's window, for the foreground watch (0 until it is made).
+static PILL: AtomicIsize = AtomicIsize::new(0);
+/// Whether the foreground watch is installed (once, for the process).
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// Windows of the desktop and the taskbar, which cover a monitor without
+/// being a full-screen app.
+const SHELL_CLASSES: [&str; 4] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
+
+/// Whether `window` covers all of `monitor`.
+fn covers(window: &RECT, monitor: &RECT) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
+/// What the full-screen test reads of the window in front.
+struct Front {
+    /// It belongs to Scribe itself.
+    ours: bool,
+    /// Its window class.
+    class: String,
+    /// Its `GWL_STYLE`.
+    style: u32,
+    /// Its rectangle, and its monitor's (none when either is unknown).
+    rects: Option<(RECT, RECT)>,
+}
+
+/// Whether the app in front runs in full screen, from what was read of it:
+/// Windows' own answer that a Direct3D app runs in exclusive full screen
+/// (`d3d_full_screen`), or a window of another app, not the desktop or the
+/// taskbar, with no title bar, that covers its whole monitor (a borderless
+/// full-screen game or a full-screen video). A maximized window keeps its
+/// title bar and does not count. Today's `full_screen_in_front`, the same
+/// test.
+fn is_full_screen(d3d_full_screen: bool, front: Option<&Front>) -> bool {
+    if d3d_full_screen {
+        return true;
+    }
+    let Some(front) = front else { return false };
+    if front.ours || SHELL_CLASSES.contains(&front.class.as_str()) {
+        return false;
+    }
+    if front.style & WS_CAPTION == WS_CAPTION {
+        return false;
+    }
+    front
+        .rects
+        .is_some_and(|(window, monitor)| covers(&window, &monitor))
+}
+
+/// Whether the app in front runs in full screen (`is_full_screen`).
+fn full_screen_in_front() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetClassNameW, GetWindowThreadProcessId,
+    };
+    let mut state = 0;
+    // SAFETY: `state` is a valid out value that outlives the call.
+    let d3d = unsafe { SHQueryUserNotificationState(&raw mut state) } >= 0
+        && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+    if d3d {
+        return true;
+    }
+    // SAFETY: takes no arguments.
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_null() {
+        return is_full_screen(false, None);
+    }
+    let mut process = 0u32;
+    let mut class = [0u16; 64];
+    let mut window = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: MONITORINFO is plain data, valid when zeroed.
+    let mut monitor: MONITORINFO = unsafe { std::mem::zeroed() };
+    monitor.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: `front` is a window handle from Windows (a stale one only makes
+    // these calls fail); every out value is valid, sized and outlives its
+    // call.
+    let (ours, length, style, rects) = unsafe {
+        GetWindowThreadProcessId(front, &raw mut process);
+        let length = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let style = GetWindowLongPtrW(front, GWL_STYLE) as u32;
+        let rects = (GetWindowRect(front, &raw mut window) != 0
+            && GetMonitorInfoW(
+                MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST),
+                &raw mut monitor,
+            ) != 0)
+            .then_some((window, monitor.rcMonitor));
+        (process == GetCurrentProcessId(), length, style, rects)
+    };
+    is_full_screen(
+        false,
+        Some(&Front {
+            ours,
+            class: String::from_utf16_lossy(&class[..length]),
+            style,
+            rects,
+        }),
+    )
+}
+
+/// Decides again whether the pill lets clicks through, for the app in front
+/// now, and sets its style to match, without activating or moving it. As
+/// today's app does (`apply_styles`), at every show and at every foreground
+/// change while it is shown.
+fn set_click_through(window: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
+    let click_through = full_screen_in_front();
+    if CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through {
+        // The same words as today's app: the end-to-end run reads them.
+        if click_through {
+            log::info!("The pill lets clicks through: a full-screen app is in front");
+        } else {
+            log::info!("The pill takes clicks again: no full-screen app is in front");
+        }
+    }
+    // SAFETY: the handle is the pill's, a live window of this process's UI
+    // thread, on which this runs; these calls take no pointers.
+    unsafe {
+        let current = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+        let wanted = pill_ex_style(current, click_through);
+        if wanted != current {
+            // `pill_proc` keeps the bits from here on, from `CLICK_THROUGH`.
+            SetWindowLongPtrW(window, GWL_EXSTYLE, wanted as isize);
+        }
+        if click_through {
+            // A window made layered is not drawn until its layered
+            // attributes are set, and they go with the bit. No color key and
+            // no alpha (flags 0): the pill keeps its own per-pixel
+            // transparency, so its rounded corners still show the game
+            // (GLFW's mouse passthrough does the same).
+            SetLayeredWindowAttributes(window, 0, 255, 0);
+        }
+        if wanted == current {
+            return;
+        }
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+unsafe extern "system" fn on_foreground_change(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let pill = PILL.load(Ordering::Relaxed) as HWND;
+    // SAFETY: a handle of this process's UI thread, which this runs on (an
+    // out-of-context hook calls back on the thread that set it); a stale
+    // one only makes the call fail.
+    if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
+        set_click_through(pill);
+    }
+}
+
+/// Follows foreground changes while the pill is shown, on the UI thread's
+/// message loop (today's `watch_foreground`).
+fn watch_foreground(window: HWND) {
+    use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+    };
+    PILL.store(window as isize, Ordering::Relaxed);
+    if WATCHING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: an out-of-context hook with a callback that lives as long as
+    // the program, called on this (the UI) thread.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(on_foreground_change),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if hook.is_null() {
+        log::warn!("Could not follow the app in front for the pill");
+    }
+}
+
+/// Shows the pill where it is, without activating it, with its style for
+/// the app in front: over a full-screen app it lets every click and drag
+/// through to the app (the hotkey stops the dictation there); over any
+/// other window it takes them. Decided again at each foreground change
+/// while it is shown.
+pub fn show_pill(window: Hwnd) {
+    watch_foreground(window.raw());
+    set_click_through(window.raw());
+    show_inactive(window);
 }
 
 /// The id of the pill's subclass (`SetWindowSubclass`).
@@ -171,7 +411,9 @@ const PILL_SUBCLASS: usize = 0x5343_5250;
 /// the whole extended style again from its own flags whenever one of them
 /// changes (`WindowFlags::apply_diff`), which dropped the tool window and
 /// no-activate bits and put the pill in the taskbar. Every change of the
-/// extended style passes through `WM_STYLECHANGING`, where it is corrected.
+/// extended style passes through `WM_STYLECHANGING`, where it is corrected,
+/// the click-through bits included: they follow `CLICK_THROUGH`, which only
+/// `set_click_through` changes.
 ///
 /// And it answers a press with "do not activate". `WS_EX_NOACTIVATE` only
 /// keeps a clicked window from becoming the foreground window: Windows still
@@ -181,7 +423,8 @@ const PILL_SUBCLASS: usize = 0x5343_5250;
 /// start of every drag, over a full-screen game too. `MA_NOACTIVATE` (and
 /// `PA_NOACTIVATE` for a pen or a touch) leaves the activation alone and
 /// still delivers the press, so the click stops the dictation and the drag
-/// moves the pill as before.
+/// moves the pill as before, over a normal window. Over a full-screen app
+/// the pill gets no press at all: it is click-through there (`show_pill`).
 unsafe extern "system" fn pill_proc(
     hwnd: HWND,
     message: u32,
@@ -200,7 +443,7 @@ unsafe extern "system" fn pill_proc(
         // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
         // Windows will apply once this returns.
         let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-        let kept = pill_ex_style(change.styleNew);
+        let kept = pill_ex_style(change.styleNew, CLICK_THROUGH.load(Ordering::Relaxed));
         if kept != change.styleNew {
             log::debug!(
                 "Kept the pill's style: {:#x} was asked for, {kept:#x} is set",
@@ -222,7 +465,8 @@ unsafe extern "system" fn pill_proc(
 /// `WS_EX_APPWINDOW`), never the foreground window (`WS_EX_NOACTIVATE`)
 /// and never activated by a press (`MA_NOACTIVATE`), always on top, and no
 /// Windows 11 rounding on top of the pill's own. The style is kept from then
-/// on (`pill_proc`).
+/// on (`pill_proc`); whether it lets clicks through is decided as it is
+/// shown (`show_pill`).
 pub fn style_pill(window: Hwnd) {
     let corners: i32 = DWMWCP_DONOTROUND;
     // SAFETY: the handle is a live window of this process's UI thread, on
@@ -235,7 +479,7 @@ pub fn style_pill(window: Hwnd) {
             );
         }
         let style = GetWindowLongPtrW(window.raw(), GWL_EXSTYLE);
-        let wanted = pill_ex_style(style as u32) as isize;
+        let wanted = pill_ex_style(style as u32, CLICK_THROUGH.load(Ordering::Relaxed)) as isize;
         SetWindowLongPtrW(window.raw(), GWL_EXSTYLE, wanted);
         SetWindowPos(
             window.raw(),
@@ -724,5 +968,132 @@ impl slint::winit_030::winit::raw_window_handle::HasDisplayHandle for DialogPare
         slint::winit_030::winit::raw_window_handle::HandleError,
     > {
         Ok(slint::winit_030::winit::raw_window_handle::DisplayHandle::windows())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_POPUP, WS_VISIBLE};
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    const MONITOR: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+
+    /// A borderless window of another app over the whole monitor.
+    fn game() -> Front {
+        Front {
+            ours: false,
+            class: "RiotWindowClass".into(),
+            style: WS_POPUP | WS_VISIBLE,
+            rects: Some((MONITOR, MONITOR)),
+        }
+    }
+
+    #[test]
+    fn the_pill_is_a_no_activate_topmost_tool_window_off_the_taskbar() {
+        for click_through in [false, true] {
+            let style = pill_ex_style(WS_EX_APPWINDOW | WS_EX_TOPMOST, click_through);
+            assert_ne!(style & WS_EX_NOACTIVATE, 0);
+            assert_ne!(style & WS_EX_TOOLWINDOW, 0);
+            assert_ne!(style & WS_EX_TOPMOST, 0);
+            assert_eq!(style & WS_EX_APPWINDOW, 0);
+        }
+    }
+
+    #[test]
+    fn over_a_full_screen_app_the_pill_lets_clicks_through_and_takes_them_again_after() {
+        let through = pill_ex_style(0, true);
+        assert_ne!(through & WS_EX_TRANSPARENT, 0);
+        assert_ne!(through & WS_EX_LAYERED, 0);
+        let back = pill_ex_style(through, false);
+        assert_eq!(back & (WS_EX_TRANSPARENT | WS_EX_LAYERED), 0);
+        assert_ne!(back & WS_EX_NOACTIVATE, 0);
+    }
+
+    #[test]
+    fn the_style_guard_keeps_the_click_through_bits_winit_drops() {
+        // winit writes the extended style from its own flags, which know
+        // nothing of the pass-through bits nor the tool window.
+        let from_winit = WS_EX_APPWINDOW | WS_EX_TOPMOST;
+        let kept = pill_ex_style(from_winit, true);
+        assert_eq!(kept & PILL_EX_PASS_THROUGH, PILL_EX_PASS_THROUGH);
+        assert_eq!(kept, pill_ex_style(kept, true));
+        // And never adds them over a normal window.
+        assert_eq!(
+            pill_ex_style(from_winit | WS_EX_TRANSPARENT, false) & PILL_EX_PASS_THROUGH,
+            0
+        );
+    }
+
+    #[test]
+    fn a_window_covers_its_monitor_only_when_it_spans_all_of_it() {
+        assert!(covers(&MONITOR, &MONITOR));
+        // A maximized window's frame hangs over the edges; still covers.
+        assert!(covers(&rect(-8, -8, 2568, 1448), &MONITOR));
+        // Above the taskbar only.
+        assert!(!covers(&rect(0, 0, 2560, 1392), &MONITOR));
+    }
+
+    #[test]
+    fn a_borderless_window_over_its_whole_monitor_or_exclusive_direct3d_is_full_screen() {
+        assert!(is_full_screen(false, Some(&game())));
+        assert!(is_full_screen(true, None));
+        assert!(is_full_screen(
+            true,
+            Some(&Front {
+                rects: None,
+                ..game()
+            })
+        ));
+    }
+
+    #[test]
+    fn a_window_with_a_title_bar_the_desktop_the_taskbar_or_scribe_is_not_full_screen() {
+        assert!(!is_full_screen(false, None));
+        let maximized = Front {
+            style: WS_CAPTION | WS_VISIBLE,
+            rects: Some((rect(-8, -8, 2568, 1448), MONITOR)),
+            ..game()
+        };
+        assert!(!is_full_screen(false, Some(&maximized)));
+        for class in SHELL_CLASSES {
+            let shell = Front {
+                class: class.into(),
+                ..game()
+            };
+            assert!(!is_full_screen(false, Some(&shell)), "{class}");
+        }
+        assert!(!is_full_screen(
+            false,
+            Some(&Front {
+                ours: true,
+                ..game()
+            })
+        ));
+        let smaller = Front {
+            rects: Some((rect(0, 0, 1280, 720), MONITOR)),
+            ..game()
+        };
+        assert!(!is_full_screen(false, Some(&smaller)));
+        assert!(!is_full_screen(
+            false,
+            Some(&Front {
+                rects: None,
+                ..game()
+            })
+        ));
     }
 }

@@ -9,7 +9,7 @@
 # minimizes itself as soon as it loses activation. Every activation change is
 # appended to "<InfoPath>.events" ("activated" or "deactivated"), so the test
 # can tell if anything took the focus from it, however briefly, and so is
-# every mouse button press it gets ("mouse down").
+# every mouse button press and release it gets ("mouse down", "mouse up").
 # Run with Windows PowerShell in STA mode:
 #   powershell -NoProfile -STA -ExecutionPolicy Bypass -File target.ps1 -Title T -InfoPath p -Left 20 -Top 20
 param(
@@ -52,6 +52,9 @@ if ($Game) {
   # A click or drag that reaches the game rather than a window over it.
   $form.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
   $box.Add_MouseDown({ Add-Content -Path $events -Value "mouse down" -Encoding ascii })
+  # And its release: a click or drag that reached the game whole.
+  $form.Add_MouseUp({ Add-Content -Path $events -Value "mouse up" -Encoding ascii })
+  $box.Add_MouseUp({ Add-Content -Path $events -Value "mouse up" -Encoding ascii })
   $form.Add_Deactivate({
     Add-Content -Path $events -Value "deactivated" -Encoding ascii
     $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized

@@ -121,6 +121,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    # The pill's watch on the app in front (src/win.rs, `watch_foreground`).
+    "Win32_UI_Accessibility",
 ] }
 # The tray icon and its menu (src/tray.rs): the version the Slint trial
 # used, without its Linux pieces.
