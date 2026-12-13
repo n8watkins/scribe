@@ -11,6 +11,10 @@
 #   reference      today's footprint: the Tauri release installed, started,
 #                  uninstalled; what its uninstall leaves is what the native
 #                  uninstall must leave.
+#   carry-over     a user's own state (native/installer/carry-over-plan.json)
+#                  in the release, the native update, the native app showing
+#                  every value and leaving the data as it found it, and the
+#                  release again over what it left (carry-over.ps1).
 #   nsis-closed    the app closed before the update (/S /UPDATE, no /R so
 #                  the data folders can be compared byte for byte before the
 #                  exe opens them), then started as sign-in does (--minimized)
@@ -329,6 +333,18 @@ Uninstall-Nsis $defaultDir
 $reference = Footprint $defaultDir
 foreach ($k in $reference.Keys) { Note "today's uninstall leaves: $k = $($reference[$k])" }
 Check "today's uninstall keeps the WebView data (the delete-data box is off when silent)" (Test-Path $webView)
+
+# ---- carry-over: a user's own state, Tauri -> native -> Tauri ---------------
+# The release is given a rich, non-default, invented state (every page's
+# settings, history with a clip and a note, replacements, custom words and
+# fillers, a custom theme, changed hotkeys, launch at startup and beta
+# updates on, a GitHub sign-in in the credential store), proves it kept it
+# by starting on it, is updated by the native setup, and the native app,
+# started as a person starts it, must SHOW every value (carry-over-show.ps1)
+# and leave the data as it found it; then the release goes back over it (the
+# plan's Rollback) and must read what the native app left.
+. (Join-Path $PSScriptRoot "carry-over.ps1")
+Carry-Over-Scenario
 
 # ---- NSIS -------------------------------------------------------------------
 function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bool] $minimized) {
