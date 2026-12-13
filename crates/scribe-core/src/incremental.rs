@@ -1,14 +1,15 @@
 //! Incremental transcription: while the user is still talking, finished
-//! phrases are cut at natural pauses, written out as 16 kHz WAV segments, and
-//! transcribed in the background through the shared
+//! phrases are cut at natural pauses, made into 16 kHz WAV segments in
+//! memory (a file only for a path that reads one: Parakeet, or the
+//! whisper-cli fallback), and transcribed in the background through the shared
 //! [`WarmTranscriber`](crate::whisper_server::WarmTranscriber). On
 //! stop only the tail phrase remains to transcribe, so stop-to-text latency
 //! stays near-instant regardless of recording length.
 //!
 //! Architecture per recording session:
 //! - The recording worker owns a [`WorkerLink`] (segmenter + sender). It cuts
-//!   segments and hands their WAV paths to the coordinator in order.
-//! - A coordinator thread receives segment paths, transcribes each one,
+//!   segments and hands their WAVs to the coordinator in order.
+//! - A coordinator thread receives the segments, transcribes each one,
 //!   accumulates the texts in order, and emits
 //!   `scribe:partial-transcript` events as it goes.
 //! - The dictation stop path looks the session up in the [`Registry`] and
@@ -18,8 +19,11 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -30,10 +34,11 @@ use crate::{
     audio::{self, AUTO_STOP_SPEECH_RMS, SILENCE_RMS_THRESHOLD},
     backend::BackendState,
     core::Core,
+    error::CommandError,
     events::CoreEvent,
     host::Host,
     model_manager,
-    whisper::WhisperRequest,
+    whisper::{WavBytes, WhisperRequest},
 };
 
 // The pause threshold and length cap are now per-recording settings
@@ -197,10 +202,62 @@ fn join_segments(texts: &[String]) -> String {
         .join(" ")
 }
 
+/// A segment's WAV: held in memory (`wav`), or written to `path` when
+/// [`SEGMENTS_IN_MEMORY`] were already held. The warm Whisper server is
+/// sent bytes in memory as they are; a path that reads a file (the
+/// whisper-cli fallback, Parakeet) gets them written to `path`. The file
+/// is deleted once the segment is done.
+#[derive(Debug)]
+struct Segment {
+    path: PathBuf,
+    wav: Option<WavBytes>,
+    /// For a segment written to its file by the spill thread: whether the
+    /// file was written, once it is. Dropping it before then has the spill
+    /// thread delete the file once written.
+    written: Option<Receiver<bool>>,
+}
+
+/// Live segments held in memory at once, queued or being transcribed: 2,
+/// about 1.6 MB at the 25 s segment cap (16 kHz, 16-bit). When speech
+/// outruns transcription (a slow CPU), later segments go to files as
+/// before, so memory stays flat however far transcription falls behind.
+const SEGMENTS_IN_MEMORY: usize = 2;
+
+/// Segments waiting for the spill thread to write them, past the one it is
+/// writing: 2. The recording worker never writes a file itself, so a disk
+/// that stops answering never holds it up (the level meter, the stop rules
+/// and the ceiling run on it); when the disk falls this far behind as
+/// well, the live transcript is given up and the whole recording is
+/// transcribed from its WAV at the stop, as when a segment fails. So at
+/// most 5 segments are in memory (about 4 MB at the cap) and none is lost.
+const SPILL_QUEUE: usize = 2;
+
+/// A segment for the spill thread to write.
+struct SpillJob {
+    path: PathBuf,
+    wav: Vec<u8>,
+    written: Sender<bool>,
+}
+
+/// Writes segments to their files, in order, off the recording worker.
+/// A file whose segment was dropped meanwhile (the session ended, or the
+/// coordinator is gone) is deleted once written, so none is left behind.
+/// Ends when the session's link is dropped.
+fn run_spill(jobs: Receiver<SpillJob>, #[cfg(test)] gate: Option<Arc<Mutex<()>>>) {
+    for job in jobs {
+        #[cfg(test)]
+        let _held = gate.as_ref().map(|gate| gate.lock());
+        let ok = fs::write(&job.path, &job.wav).is_ok();
+        if !ok || job.written.send(ok).is_err() {
+            let _ = fs::remove_file(&job.path);
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Msg {
     /// An ordered, finished segment WAV (16 kHz mono PCM16) to transcribe.
-    Segment(PathBuf),
+    Segment(Segment),
     /// The worker could not produce a segment; the session must fall back.
     Fail,
     /// End of stream: all segments (including the tail) have been sent.
@@ -305,6 +362,14 @@ pub struct WorkerLink {
     segmenter: Segmenter,
     next_segment: u32,
     failed: bool,
+    /// Segments in memory, not yet done by the coordinator.
+    in_memory: Arc<AtomicUsize>,
+    /// The spill thread's queue, started at the first segment past
+    /// [`SEGMENTS_IN_MEMORY`].
+    spill: Option<Sender<SpillJob>>,
+    /// Holds the spill thread before each write while a test holds it.
+    #[cfg(test)]
+    spill_gate: Option<Arc<Mutex<()>>>,
 }
 
 impl WorkerLink {
@@ -345,13 +410,24 @@ impl WorkerLink {
         ));
         self.next_segment += 1;
 
-        match audio::write_wav(&path, &normalized) {
-            Ok(()) => {
-                let _ = self.msg_tx.send(Msg::Segment(path));
+        let segment = audio::wav_bytes(&normalized).and_then(|wav| {
+            if self.in_memory.load(Ordering::SeqCst) < SEGMENTS_IN_MEMORY {
+                self.in_memory.fetch_add(1, Ordering::SeqCst);
+                return Ok(Segment {
+                    path,
+                    wav: Some(WavBytes(Arc::new(wav))),
+                    written: None,
+                });
+            }
+            self.spill(path, wav)
+        });
+        match segment {
+            Ok(segment) => {
+                let _ = self.msg_tx.send(Msg::Segment(segment));
             }
             Err(error) => {
                 log::warn!(
-                    "Could not write incremental segment WAV for session {}; falling back to full-clip transcription. {}",
+                    "Could not make incremental segment WAV for session {}; falling back to full-clip transcription. {}",
                     self.session_id,
                     error.message
                 );
@@ -359,6 +435,55 @@ impl WorkerLink {
                 let _ = self.msg_tx.send(Msg::Fail);
             }
         }
+    }
+
+    /// Hands a segment to the spill thread to be written to `path`, never
+    /// waiting: an error when the thread can't start or is
+    /// [`SPILL_QUEUE`] behind (the session then falls back).
+    fn spill(&mut self, path: PathBuf, wav: Vec<u8>) -> Result<Segment, CommandError> {
+        let behind = || {
+            CommandError::new(
+                "recording_failed",
+                "The disk is too far behind to keep the live segments.",
+            )
+        };
+        if self.spill.is_none() {
+            let (jobs_tx, jobs_rx) = bounded(SPILL_QUEUE);
+            #[cfg(test)]
+            let gate = self.spill_gate.clone();
+            std::thread::Builder::new()
+                .name("incremental-spill".into())
+                .spawn(move || {
+                    run_spill(
+                        jobs_rx,
+                        #[cfg(test)]
+                        gate,
+                    )
+                })
+                .map_err(|error| {
+                    CommandError::new(
+                        "recording_failed",
+                        format!("Could not start writing the live segments. {error}"),
+                    )
+                })?;
+            self.spill = Some(jobs_tx);
+        }
+        let (written_tx, written_rx) = bounded(1);
+        let job = SpillJob {
+            path: path.clone(),
+            wav,
+            written: written_tx,
+        };
+        self.spill
+            .as_ref()
+            .ok_or_else(behind)?
+            .try_send(job)
+            .map_err(|_| behind())?;
+        Ok(Segment {
+            path,
+            wav: None,
+            written: Some(written_rx),
+        })
     }
 }
 
@@ -387,9 +512,21 @@ pub fn start_session(
 
     let coordinator_core = core.clone();
     let coordinator_session = session_id.to_string();
+    let in_memory = Arc::new(AtomicUsize::new(0));
     let spawned = std::thread::Builder::new()
         .name("incremental-transcribe".to_string())
-        .spawn(move || run_coordinator(coordinator_core, coordinator_session, msg_rx, result_tx));
+        .spawn({
+            let in_memory = in_memory.clone();
+            move || {
+                run_coordinator(
+                    coordinator_core,
+                    coordinator_session,
+                    msg_rx,
+                    result_tx,
+                    in_memory,
+                )
+            }
+        });
 
     if let Err(error) = spawned {
         log::warn!(
@@ -417,6 +554,10 @@ pub fn start_session(
         segmenter: Segmenter::new(source_sample_rate, pause_ms, max_ms),
         next_segment: 0,
         failed: false,
+        in_memory,
+        spill: None,
+        #[cfg(test)]
+        spill_gate: None,
     })
 }
 
@@ -441,7 +582,15 @@ fn run_coordinator(
     session_id: String,
     msg_rx: Receiver<Msg>,
     result_tx: Sender<Result<AssembledTranscript, ()>>,
+    in_memory: Arc<AtomicUsize>,
 ) {
+    // A segment is done: its file goes, and one held in memory makes room.
+    let done = |segment: Segment| {
+        let _ = fs::remove_file(&segment.path);
+        if segment.wav.is_some() {
+            in_memory.fetch_sub(1, Ordering::SeqCst);
+        }
+    };
     let mut texts: Vec<String> = Vec::new();
     let mut segments: u32 = 0;
     let mut failed = false;
@@ -449,11 +598,30 @@ fn run_coordinator(
 
     loop {
         match msg_rx.recv() {
-            Ok(Msg::Segment(path)) => {
+            Ok(Msg::Segment(segment)) => {
+                // A segment the spill thread writes: wait for its file (on
+                // this thread, never the recording worker's).
+                if !failed
+                    && segment
+                        .written
+                        .as_ref()
+                        .is_some_and(|written| written.recv() != Ok(true))
+                {
+                    log::warn!(
+                        "Could not write an incremental segment for session {}; falling back to full-clip transcription.",
+                        session_id
+                    );
+                    failed = true;
+                }
                 if !failed {
                     let accumulated = join_segments(&texts);
-                    match transcribe_segment(&core, &session_id, &mut context, &path, &accumulated)
-                    {
+                    match transcribe_segment(
+                        &core,
+                        &session_id,
+                        &mut context,
+                        &segment,
+                        &accumulated,
+                    ) {
                         Ok(text) => {
                             segments += 1;
                             if !text.is_empty() {
@@ -477,7 +645,7 @@ fn run_coordinator(
                         }
                     }
                 }
-                let _ = fs::remove_file(&path);
+                done(segment);
             }
             Ok(Msg::Fail) => failed = true,
             Ok(Msg::Finish) => {
@@ -497,10 +665,10 @@ fn run_coordinator(
     }
 
     // Session over (finish, cancel, or all senders gone): delete any segment
-    // WAVs still queued so nothing is left behind in the temp dir.
+    // files still queued so nothing is left behind in the temp dir.
     while let Ok(message) = msg_rx.try_recv() {
-        if let Msg::Segment(path) = message {
-            let _ = fs::remove_file(&path);
+        if let Msg::Segment(segment) = message {
+            done(segment);
         }
     }
 }
@@ -509,7 +677,7 @@ fn transcribe_segment(
     core: &Core,
     session_id: &str,
     context: &mut Option<SegmentContext>,
-    wav_path: &Path,
+    segment: &Segment,
     accumulated: &str,
 ) -> Result<String, String> {
     if context.is_none() {
@@ -520,6 +688,17 @@ fn transcribe_segment(
         )?);
     }
     let context = context.as_ref().expect("segment context resolved above");
+    // Parakeet's sidecar reads a file; Whisper's warm server is sent the
+    // bytes (and its whisper-cli fallback writes them out if it runs).
+    let wav = match &segment.wav {
+        Some(wav) if context.engine == crate::models::EngineKind::Parakeet => {
+            fs::write(&segment.path, wav.0.as_slice())
+                .map_err(|error| format!("Could not write the segment WAV. {error}"))?;
+            None
+        }
+        // In memory, or already a file (`None`).
+        wav => wav.clone(),
+    };
 
     let transcription = core
         .warm_transcriber()
@@ -527,7 +706,8 @@ fn transcribe_segment(
             engine: context.engine,
             model_id: context.model_id.clone(),
             model_path: context.model_path.clone(),
-            wav_path: wav_path.to_path_buf(),
+            wav_path: segment.path.clone(),
+            wav,
             language: context.language.clone(),
             translate: context.translate,
             vocabulary_prompt: crate::prompt_budget::prompt_with_context(
@@ -795,5 +975,266 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A live segment goes to the coordinator as WAV bytes, with no file in
+    /// the temp folder, and the bytes are those the segment's file had: the
+    /// same samples, resampled and padded as before, so Whisper hears the
+    /// same audio.
+    #[test]
+    fn a_segment_is_sent_from_memory_with_the_file_s_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 48_000;
+        let (msg_tx, msg_rx) = unbounded::<Msg>();
+        let mut link = WorkerLink {
+            session_id: "memory".into(),
+            temp_dir: dir.path().to_path_buf(),
+            msg_tx,
+            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
+            next_segment: 0,
+            failed: false,
+            in_memory: Arc::new(AtomicUsize::new(0)),
+            spill: None,
+            spill_gate: None,
+        };
+        let samples: Vec<f32> = (0..rate as usize * 2)
+            .map(|index| 0.5 * (index as f32 * 0.05).sin())
+            .collect();
+        link.send_segment(samples.clone());
+        let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
+            panic!("no segment sent");
+        };
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "a segment file was written"
+        );
+        let mut expected = audio::normalize_to_whisper_wav_samples(samples, rate);
+        let pad = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
+        expected.extend(std::iter::repeat_n(0.0, pad));
+        let file = dir.path().join("expected.wav");
+        audio::write_wav(&file, &expected).unwrap();
+        assert!(
+            *segment.wav.unwrap().0 == fs::read(&file).unwrap(),
+            "the segment's bytes differ from its file's"
+        );
+        assert_eq!(segment.path, dir.path().join("memory-segment-0.wav"));
+    }
+
+    /// A link for tests, its spill thread held at `gate` while it is held.
+    fn test_link(
+        dir: &std::path::Path,
+        session: &str,
+        rate: u32,
+        in_memory: Arc<AtomicUsize>,
+        gate: Option<Arc<Mutex<()>>>,
+    ) -> (WorkerLink, Receiver<Msg>) {
+        let (msg_tx, msg_rx) = unbounded::<Msg>();
+        let link = WorkerLink {
+            session_id: session.into(),
+            temp_dir: dir.to_path_buf(),
+            msg_tx,
+            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
+            next_segment: 0,
+            failed: false,
+            in_memory,
+            spill: None,
+            spill_gate: gate,
+        };
+        (link, msg_rx)
+    }
+
+    /// Sends a segment, then waits until the spill thread (if it has
+    /// one queued) has taken it, so the queue's count is exact.
+    fn send_and_hand_over(link: &mut WorkerLink, samples: &[f32]) {
+        link.send_segment(samples.to_vec());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while link.spill.as_ref().is_some_and(|jobs| !jobs.is_empty()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the spill thread never took it"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn segments_sent(msg_rx: &Receiver<Msg>) -> Vec<Segment> {
+        msg_rx
+            .try_iter()
+            .map(|message| match message {
+                Msg::Segment(segment) => segment,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Transcription slower than speech: at most `SEGMENTS_IN_MEMORY`
+    /// segments are held in memory at once; the next ones go to files with
+    /// the same bytes, written by the spill thread, and a segment the
+    /// coordinator is done with makes room in memory again. No segment is
+    /// lost, and none is left on disk when the session ends with segments
+    /// still queued.
+    #[test]
+    fn segments_past_the_memory_bound_go_to_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 16_000;
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(dir.path(), "bound", rate, in_memory.clone(), None);
+        let samples: Vec<f32> = (0..rate as usize)
+            .map(|index| 0.5 * (index as f32 * 0.05).sin())
+            .collect();
+        // Five segments while none is transcribed.
+        for _ in 0..5 {
+            send_and_hand_over(&mut link, &samples);
+        }
+        let segments = segments_sent(&msg_rx);
+        assert_eq!(segments.len(), 5);
+        let held = segments.iter().filter(|s| s.wav.is_some()).count();
+        assert_eq!(held, SEGMENTS_IN_MEMORY);
+        assert_eq!(in_memory.load(Ordering::SeqCst), SEGMENTS_IN_MEMORY);
+        let in_memory_bytes = segments[0].wav.clone().unwrap().0;
+        for (index, segment) in segments.iter().enumerate() {
+            match &segment.wav {
+                Some(_) => assert!(index < SEGMENTS_IN_MEMORY, "segment {index}"),
+                None => {
+                    let written = segment.written.as_ref().unwrap().recv();
+                    assert_eq!(written, Ok(true), "segment {index}");
+                    assert_eq!(
+                        fs::read(&segment.path).unwrap(),
+                        *in_memory_bytes,
+                        "segment {index}'s file"
+                    );
+                }
+            }
+        }
+
+        // The session is cancelled with them all still queued: the
+        // coordinator gives the count back and deletes every file.
+        let (queue_tx, queue_rx) = unbounded::<Msg>();
+        queue_tx.send(Msg::Cancel).unwrap();
+        for segment in segments {
+            queue_tx.send(Msg::Segment(segment)).unwrap();
+        }
+        let core = crate::core::test_core::TestCore::new();
+        let (result_tx, _result_rx) = bounded(1);
+        run_coordinator(
+            core.core.clone(),
+            "bound".into(),
+            queue_rx,
+            result_tx,
+            in_memory.clone(),
+        );
+        assert_eq!(in_memory.load(Ordering::SeqCst), 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // Room again: the next segment is held in memory.
+        link.send_segment(samples);
+        let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
+            panic!("no segment sent");
+        };
+        assert!(segment.wav.is_some());
+    }
+
+    /// A disk that stops answering while transcription is behind: the
+    /// recording worker never waits for it. With 2 segments in memory, one
+    /// held by the stuck spill thread and 2 queued for it, the next
+    /// segment gives the live transcript up (`Fail`: the whole recording is
+    /// transcribed from its WAV at the stop) instead of waiting or holding
+    /// more. When the disk answers, the queued files are written, and one
+    /// whose segment was dropped meanwhile (the coordinator gone) is
+    /// deleted once written: nothing is left behind.
+    #[test]
+    fn a_frozen_disk_never_holds_the_recording_worker_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 16_000;
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(
+            dir.path(),
+            "frozen",
+            rate,
+            in_memory.clone(),
+            Some(gate.clone()),
+        );
+        let samples: Vec<f32> = (0..rate as usize)
+            .map(|index| 0.5 * (index as f32 * 0.05).sin())
+            .collect();
+        // 2 in memory, 1 taken by the spill thread (stuck at the gate),
+        // 2 queued for it: all sent while the disk is frozen.
+        for _ in 0..SEGMENTS_IN_MEMORY + 1 {
+            send_and_hand_over(&mut link, &samples);
+        }
+        for _ in 0..SPILL_QUEUE {
+            link.send_segment(samples.clone());
+        }
+        assert!(!link.failed);
+        // One more: the worker does not wait, the live transcript is
+        // given up.
+        link.send_segment(samples.clone());
+        assert!(link.failed);
+        let messages: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(matches!(messages.last(), Some(Msg::Fail)), "{messages:?}");
+        let mut segments: Vec<Segment> = messages
+            .into_iter()
+            .filter_map(|message| match message {
+                Msg::Segment(segment) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segments.len(), SEGMENTS_IN_MEMORY + 1 + SPILL_QUEUE);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // The first queued one is dropped before its file is written.
+        let dropped = segments.remove(SEGMENTS_IN_MEMORY + 1);
+        let dropped_path = dropped.path.clone();
+        drop(dropped);
+        drop(held);
+        for segment in &segments[SEGMENTS_IN_MEMORY..] {
+            assert_eq!(segment.written.as_ref().unwrap().recv(), Ok(true));
+            assert!(segment.path.exists());
+        }
+        // Written in order: the dropped one was handled before the last.
+        assert!(!dropped_path.exists(), "a dropped segment's file was left");
+        assert_eq!(in_memory.load(Ordering::SeqCst), SEGMENTS_IN_MEMORY);
+    }
+
+    /// A request with the WAV in memory and no file: whisper-cli, which
+    /// reads a file, gets the bytes written to the request's path first.
+    #[test]
+    fn the_whisper_cli_fallback_gets_the_segment_as_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("segment.wav");
+        let model = dir.path().join("model.bin");
+        fs::write(&model, b"not a model").unwrap();
+        let bytes = audio::wav_bytes(&[0.1; 1_600]).unwrap();
+        let request = WhisperRequest {
+            engine: crate::models::EngineKind::Whisper,
+            model_id: "tiny.en".into(),
+            model_path: model,
+            wav_path: wav.clone(),
+            wav: Some(WavBytes(bytes.clone().into())),
+            language: "en".into(),
+            translate: false,
+            vocabulary_prompt: String::new(),
+            filler: None,
+            gpu: crate::settings::GpuAcceleration::Off,
+            gpu_device_index: None,
+        };
+        assert!(request.has_audio());
+        let root = dir.path();
+        let host = crate::host::RecordingHost::new(
+            crate::paths::Paths::from_parts(
+                root.join("data"),
+                root.join("cache"),
+                root.join("logs"),
+                None,
+                None,
+            ),
+            crate::host::Flavor::Stable,
+        );
+        // No whisper-cli in tests: it fails after the file is there.
+        let _ = crate::whisper::transcribe(&host, request);
+        assert_eq!(fs::read(&wav).unwrap(), bytes);
     }
 }

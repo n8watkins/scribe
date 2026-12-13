@@ -348,6 +348,7 @@ pub fn run_startup_maintenance_logged(
         &dirs.temp_recordings(),
         &dirs.data_dir,
         active.as_deref(),
+        state.started(),
     );
     if interrupted > 0 {
         log::warn!(

@@ -44,9 +44,18 @@ pub fn output(mut command: Command) -> io::Result<std::process::Output> {
     spawn(command)?.wait_with_output()
 }
 
+/// How long [`output_within`] waits, after killing a child that ran past
+/// its limit, for it to end and for its pipes to close. A child stuck in a
+/// driver call may not end when killed, and one that left a process of its
+/// own holding the pipes keeps them open: past this the caller is answered
+/// anyway, and the child and the threads reading its pipes are left to end
+/// on their own.
+const AFTER_KILL: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// [`output`], but the child gets at most `limit`: past it the child is
-/// killed and the answer is `Ok(None)`. stdout and stderr are read on their
-/// own threads, so a child that fills a pipe cannot stall the wait.
+/// killed and the answer is `Ok(None)`, at most [`AFTER_KILL`] later.
+/// stdout and stderr are read on their own threads, so a child that fills
+/// a pipe cannot stall the wait.
 pub fn output_within(
     mut command: Command,
     limit: std::time::Duration,
@@ -85,10 +94,24 @@ pub fn output_within(
         }
     };
     let Some(status) = status else {
-        // Killing closes the child's ends of the pipes, so the readers end.
+        // Killing closes the child's ends of the pipes, so the readers
+        // normally end at once; neither the child's end nor theirs is
+        // waited for past `AFTER_KILL`.
         let _ = child.kill();
-        let _ = child.wait();
-        let _ = (stdout.join(), stderr.join());
+        let deadline = Instant::now() + AFTER_KILL;
+        let mut ended = false;
+        while Instant::now() < deadline {
+            ended = ended || !matches!(child.try_wait(), Ok(None));
+            if ended && stdout.is_finished() && stderr.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for reader in [stdout, stderr] {
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
+        }
         return Ok(None);
     };
     Ok(Some(std::process::Output {
@@ -395,6 +418,33 @@ mod tests {
             wait_gone(&identity, Duration::from_secs(10)),
             "the guarded child outlived its parent"
         );
+    }
+
+    /// A child past its limit that left a process of its own holding its
+    /// pipes (as one stuck in a driver call keeps them): killing it does
+    /// not close them, and the readers would wait the minute the other
+    /// process runs. The answer comes `AFTER_KILL` (3 s) after the limit
+    /// anyway; the bound (20 s) tells that from the minute.
+    #[test]
+    fn a_child_whose_pipes_stay_open_is_not_waited_for_past_the_kill() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args([
+                "/C",
+                "start /B powershell -NoProfile -Command Start-Sleep -Seconds 60 & powershell -NoProfile -Command Start-Sleep -Seconds 60",
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 60 & sleep 60"]);
+            command
+        };
+        command.env("SCRIBE_TEST", "1");
+        let started = Instant::now();
+        let out = output_within(command, Duration::from_millis(500)).unwrap();
+        let took = started.elapsed();
+        assert!(out.is_none());
+        assert!(took < Duration::from_secs(20), "waited {took:?}");
     }
 
     #[test]

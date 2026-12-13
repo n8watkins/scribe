@@ -1058,12 +1058,20 @@ mod tests {
         let (base, _token, hub, server) = test_server();
 
         // A client that never finishes its head is answered 400 (without
-        // the deadline this read would wait for ever).
+        // the deadline this read would wait for ever), after the 5 s
+        // deadline: the bound (20 s, room for a busy runner) tells it from
+        // the 30 s the server used to wait.
         let mut slow = TcpStream::connect(server.addr).unwrap();
+        let sent = std::time::Instant::now();
         slow.write_all(b"GET /v1/status HTTP/1.1\r\n").unwrap();
         let mut answer = String::new();
         slow.read_to_string(&mut answer).unwrap();
+        let took = sent.elapsed();
         assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        assert!(
+            took < std::time::Duration::from_secs(20),
+            "answered after {took:?}"
+        );
 
         // A large body the server never reads, on a refused request.
         let client = reqwest::blocking::Client::new();
