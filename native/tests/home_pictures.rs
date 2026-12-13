@@ -12,9 +12,11 @@
 //! `warnings` (the GPU and live transcription off with their fixes, custom
 //! words too long, a skipped replacement, a hotkey that did not register),
 //! `error` (the same with a refused save's error line), `empty` (no
-//! transcript, no stats), `compact` (960 x 660, the Compact window's tighter
-//! cards) and `narrow` (860 x 660: two cards a row, one column below,
-//! scrolled by the page). All but `error`, `compact` and `narrow` are also
+//! transcript, no stats), `hotkeys-off` (a copy started without `--hotkeys`:
+//! no row warned, the note in the muted color), `compact` (960 x 660, the
+//! Compact window's tighter cards) and `narrow` (860 x 660: two cards a row,
+//! one column below, scrolled by the page). All but `error`, `hotkeys-off`
+//! (today's app always has hotkeys), `compact` and `narrow` are also
 //! pictured from today's page (`gallery/web/home-scenes.mjs`).
 //!
 //! Refresh with `SCRIBE_HOME_GOLDENS=1 cargo test --test home_pictures`,
@@ -58,7 +60,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes, the fixture scene each starts from, and the window size.
-const SCENES: [(&str, &str, (u32, u32)); 9] = [
+const SCENES: [(&str, &str, (u32, u32)); 10] = [
     ("default", "default", (1120, 760)),
     ("no-model", "no-model", (1120, 760)),
     ("fallback", "fallback", (1120, 760)),
@@ -66,6 +68,7 @@ const SCENES: [(&str, &str, (u32, u32)); 9] = [
     ("warnings", "warnings", (1120, 760)),
     ("error", "warnings", (1120, 760)),
     ("empty", "empty", (1120, 760)),
+    ("hotkeys-off", "hotkeys-off", (1120, 760)),
     ("compact", "default", (960, 660)),
     ("narrow", "default", (860, 660)),
 ];

@@ -475,6 +475,10 @@ function Run-Proofs {
     # 1.57 MB there) is held by the window, not the page.
     $detailsUp = & $mbOf $m2 $m1
     $kept = & $mbOf $m4 $m1
+    # Home after six more visits to Release notes, over Home after the first
+    # (1.15 MB on run 49075420682, its Rust heap 0.02 MB lower): what the
+    # visits keep, judged as a visit's growth is.
+    $keptAgain = & $mbOf $m7 $m4
     $notesUp = & $mbOf $m3 $m2
     $tabBack = & $mbOf $m3 $m3b
     $pageBack = & $mbOf $m3b $m4
@@ -485,6 +489,7 @@ function Run-Proofs {
       "at most $AB_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m8.privateWorkingSetMb -and $m8.privateWorkingSetMb -le $AB_MEMORY_CLOSED_MB), "$($m8.privateWorkingSetMb) MB")
       "App details at most 2 MB over Home" = @(($null -ne $detailsUp -and $detailsUp -le 2), "$detailsUp MB")
       "Home after About at most 2 MB over Home before it" = @(($null -ne $kept -and $kept -le 2), "$kept MB")
+      "Home after leaving Release notes again is at most $AB_MEMORY_GROWTH_MB MB over Home after the first visit" = @(($null -ne $keptAgain -and $keptAgain -le $AB_MEMORY_GROWTH_MB), "$keptAgain MB")
       "the window there with Release notes open" = [bool]$m6.windowExists
       "the window gone after closing" = [bool](-not $m8.windowExists)
     }) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB$(if ($null -ne $_.heapMb) { ", Rust heap $($_.heapMb) MB" }))" }) -join "; ") + "; Release notes over App details: $notesUp MB, given back by leaving them for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged)") "M"

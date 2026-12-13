@@ -306,7 +306,8 @@ component NoteCharItem {
 // A word wider than a whole line (`NoteWordItem`): its characters wrapping
 // at the line's width, each laid out `k` times larger than drawn, or, past
 // the cap of `update_view::LONG_CAP` (no characters given), one plain text
-// that wraps anywhere. `wrapped` is its lines' height.
+// that wraps anywhere. `wrapped` is its lines' height; the word that makes
+// it hears of it one step late on a resize (`NoteWordItem`, below).
 component NoteLongWord {
     in property <NoteWord> word;
     in property <bool> by-char;
@@ -439,6 +440,11 @@ component NoteWordItem {
         }
         // A word wider than a line: its characters, or one wrapping text.
         // Made only for a long word; its height comes back as it changes.
+        // Slint lets nothing outside an `if` bind to what is inside it, so
+        // the height comes back through `changed`, which runs after the
+        // change settles: on a resize a long word's height (and the lines
+        // after it) settle one step late, on the next frame. Built always,
+        // to bind it, the layout costs every word of the notes.
         if root.long: NoteLongWord {
             x: 0;
             y: 0;
