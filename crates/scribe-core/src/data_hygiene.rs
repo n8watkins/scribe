@@ -355,6 +355,7 @@ pub fn run_startup_maintenance_logged(
             "{}",
             interrupted_line(interrupted, log_paths, &dirs.failed_recordings())
         );
+        crate::dictation::forget_clips_never_moved(state);
     }
     removed.add(remove_files_older_than(
         &dirs.temp_recordings(),

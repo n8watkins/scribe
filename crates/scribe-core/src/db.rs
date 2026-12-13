@@ -110,6 +110,18 @@ impl Database {
         }
     }
 
+    /// From now on every History or note row save fails as a full disk
+    /// would; settings (and so the Last Transcript Buffer) still save.
+    #[cfg(test)]
+    pub(crate) fn fail_transcript_saves(&self) {
+        self.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_transcript_insert BEFORE INSERT ON transcripts
+                 BEGIN SELECT RAISE(ABORT, 'transcript saves fail in this test'); END;",
+            )
+            .unwrap();
+    }
+
     /// From now on every settings save fails as a full disk would (tests of
     /// the callers' rollback). Reads still work.
     #[cfg(test)]
@@ -985,6 +997,44 @@ impl Database {
         Ok(())
     }
 
+    /// Drops every reference (transcripts and the Last Transcript Buffer) to
+    /// a clip in `clips_dir` whose file is not there, from transcripts
+    /// created before `created_before`: a kill between a transcript's save
+    /// and its clip's move leaves one. A reference whose file exists, or
+    /// whose existence can't be told (an error), is kept, and so is one to
+    /// a file outside `clips_dir` and one of a transcript created since
+    /// (another Scribe sharing the folder may be moving its clip). Deletes
+    /// no file. Returns how many clip paths were forgotten.
+    pub fn forget_missing_clips(
+        &self,
+        clips_dir: &Path,
+        created_before: DateTime<Utc>,
+    ) -> Result<usize, CommandError> {
+        // created_at is an RFC3339 UTC string: compared as text, in order.
+        let mut paths = self.clip_paths(
+            "SELECT audio_path FROM transcripts
+             WHERE audio_path IS NOT NULL AND created_at < ?1",
+            [created_before.to_rfc3339()],
+        )?;
+        if let Some(buffer) = self.buffer_transcript()? {
+            if buffer.created_at < created_before {
+                paths.extend(buffer.audio_path);
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        let mut forgotten = 0;
+        for path in paths {
+            let file = Path::new(&path);
+            if file.parent() != Some(clips_dir) || !matches!(file.try_exists(), Ok(false)) {
+                continue;
+            }
+            self.forget_clip(&path)?;
+            forgotten += 1;
+        }
+        Ok(forgotten)
+    }
+
     /// Rebuilds the database file so space freed by deletions is returned to
     /// the disk and no deleted text survives in the file.
     pub fn vacuum(&self) -> Result<(), CommandError> {
@@ -1665,6 +1715,51 @@ mod tests {
         );
 
         assert!(db.save_note_analysis("tx_missing", "x", "y").is_err());
+    }
+
+    /// Only a reference to a missing clip inside the clips folder, of a
+    /// transcript made before the cut-off, is forgotten (in History and the
+    /// Last Transcript Buffer); a clip that is there, a path outside the
+    /// folder and a newer transcript keep theirs, and no file is touched.
+    #[test]
+    fn only_references_to_missing_clips_in_the_folder_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let clips = dir.path().join("clips");
+        std::fs::create_dir_all(&clips).unwrap();
+        let db = Database::in_memory().unwrap();
+        let with_clip = |text: &str, path: std::path::PathBuf, age_minutes: i64| {
+            let mut transcript = transcript_with_text(text);
+            transcript.created_at = Utc::now() - Duration::minutes(age_minutes);
+            transcript.audio_path = Some(path.to_string_lossy().into_owned());
+            transcript
+        };
+        let missing = with_clip("missing", clips.join("missing.wav"), 10);
+        let present_path = clips.join("present.wav");
+        std::fs::write(&present_path, b"RIFF").unwrap();
+        let present = with_clip("present", present_path.clone(), 10);
+        let outside = with_clip("outside", dir.path().join("elsewhere.wav"), 10);
+        let newer = with_clip("newer", clips.join("moving.wav"), 0);
+        for transcript in [&present, &outside, &newer] {
+            db.save_last_transcript(transcript).unwrap();
+        }
+        // The missing one last: it is the Last Transcript Buffer too.
+        db.save_last_transcript(&missing).unwrap();
+
+        let cut_off = Utc::now() - Duration::minutes(5);
+        assert_eq!(db.forget_missing_clips(&clips, cut_off).unwrap(), 1);
+
+        let audio = |transcript: &Transcript| {
+            db.get_transcript_by_id(&transcript.id)
+                .unwrap()
+                .unwrap()
+                .audio_path
+        };
+        assert_eq!(audio(&missing), None);
+        assert_eq!(db.get_last_transcript().unwrap().unwrap().audio_path, None);
+        assert_eq!(audio(&present), present.audio_path);
+        assert_eq!(audio(&outside), outside.audio_path);
+        assert_eq!(audio(&newer), newer.audio_path);
+        assert!(present_path.is_file());
     }
 
     /// A transcript plus a real on-disk clip file (the transcript id keeps
