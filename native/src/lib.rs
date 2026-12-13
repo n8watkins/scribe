@@ -22,6 +22,7 @@ pub mod proof;
 pub mod settings_search;
 pub mod shutdown;
 pub mod state;
+pub mod this_copy;
 pub mod toasts;
 #[cfg(windows)]
 pub mod tray;
