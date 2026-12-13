@@ -399,14 +399,14 @@ fn installed_folder(host: &dyn Host) -> Option<String> {
 fn installed_folder_of(flavor: crate::host::Flavor) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let recorded = windows_entry::recorded_install_folders(flavor.product_name());
-    installed_folder(&exe, flavor.product_name(), &recorded)
+    installed_exe_folder(&exe, flavor.product_name(), &recorded)
 }
 
 /// The folder of `exe` when it is the installed copy of `product`: its file
 /// is the one the installers put there (`<product>.exe`, the Tauri configs'
 /// `mainBinaryName`; case ignored), in a folder an installer recorded. A
 /// copy under another name in the install folder is not the installed one.
-pub fn installed_folder(
+pub fn installed_exe_folder(
     exe: &std::path::Path,
     product: &str,
     recorded: &[String],
@@ -550,7 +550,7 @@ mod tests {
         use std::path::Path;
         let recorded = vec!["c:/apps/scribe/".to_string(), "D:/Other".to_string()];
         let installed = |exe: &str, product: &str| {
-            installed_folder(Path::new(exe), product, &recorded).is_some()
+            installed_exe_folder(Path::new(exe), product, &recorded).is_some()
         };
         assert!(installed("C:/Apps/Scribe/Scribe.exe", "Scribe"));
         assert!(installed("C:/Apps/Scribe/scribe.EXE", "Scribe"));
