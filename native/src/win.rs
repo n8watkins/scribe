@@ -307,20 +307,29 @@ pub fn pill_click_through() -> bool {
 /// now, and sets its whole style to match, topmost, without activating or
 /// moving it. As today's app does (`apply_styles`), at every show (`show`:
 /// it is put on top of the topmost windows again, as each show did before)
-/// and at every foreground change while it is shown.
-fn set_click_through(window: HWND, show: bool) {
+/// and at every foreground change while it is shown. A settle pass
+/// (`only_on`) may only turn click-through on (`next_click_through`).
+fn set_click_through(window: HWND, show: bool, only_on: bool) {
     use windows_sys::Win32::Graphics::Gdi::{RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
-    let click_through = full_screen_in_front();
+    let full_screen = full_screen_in_front();
+    let click_through =
+        next_click_through(CLICK_THROUGH.load(Ordering::Relaxed), full_screen, only_on);
     // SAFETY: takes no arguments.
     let front = unsafe { GetForegroundWindow() };
     log::debug!(
-        "The pill decided for the window in front {:#x}: {}",
+        "The pill looked at the window in front {:#x}{}: {}, so it {}",
         front as isize,
-        if click_through {
-            "full screen, click-through"
+        if only_on { " (settle pass)" } else { "" },
+        if full_screen {
+            "full screen"
         } else {
-            "not full screen, takes clicks"
+            "not full screen"
+        },
+        if click_through {
+            "lets clicks through"
+        } else {
+            "takes clicks"
         }
     );
     let flipped = CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through;
@@ -402,24 +411,45 @@ unsafe extern "system" fn on_foreground_change(
     // out-of-context hook calls back on the thread that set it); a stale
     // one only makes the call fail.
     if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
-        set_click_through(pill, false);
+        set_click_through(pill, false, false);
         // A window is brought to the front before it has its final size and
         // style: a game just started, or one restored from the taskbar,
         // goes full screen a moment after it is activated. So the pill
-        // decides again shortly after, once.
-        slint::Timer::single_shot(SETTLE, decide_again);
+        // looks again twice, shortly after.
+        for settle in SETTLE {
+            slint::Timer::single_shot(settle, settle_pass);
+        }
     }
 }
 
-/// How long after a foreground change the pill decides again.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// When, after a foreground change, the pill looks again.
+const SETTLE: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(400),
+    std::time::Duration::from_millis(1500),
+];
 
-/// Decides again, for the app in front now, while the pill is shown.
-fn decide_again() {
+/// A settle pass while the pill is shown: it may make the pill
+/// click-through, never take it out of it (`next_click_through`).
+fn settle_pass() {
     let pill = PILL.load(Ordering::Relaxed) as HWND;
     // SAFETY: as `on_foreground_change`; this runs on the UI thread.
     if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
-        set_click_through(pill, false);
+        set_click_through(pill, false, true);
+    }
+}
+
+/// Whether the pill lets clicks through after a decision: `now` is its mode,
+/// `full_screen` what the app in front looks like. A settle pass
+/// (`only_on`) may only turn click-through on: a game in the middle of
+/// switching modes can look, for a moment, neither exclusive nor the size of
+/// its monitor, and must not get a clickable pill until the next foreground
+/// change or show. Turning it off is left to the immediate decision at a
+/// foreground change and to the next show.
+fn next_click_through(now: bool, full_screen: bool, only_on: bool) -> bool {
+    if only_on {
+        now || full_screen
+    } else {
+        full_screen
     }
 }
 
@@ -456,7 +486,8 @@ fn watch_foreground(window: HWND) {
 /// the app in front: over a full-screen app it lets every click and drag
 /// through to the app (the hotkey stops the dictation there); over any
 /// other window it takes them. Decided again at each foreground change
-/// while it is shown, and once more a moment after it (`SETTLE`).
+/// while it is shown, and looked at twice more after it (`SETTLE`), which
+/// may only turn click-through on (`next_click_through`).
 ///
 /// The whole style is set again before every show, in case anything changed
 /// it while the pill was hidden; `style_pill` gave it its subclass and
@@ -468,7 +499,7 @@ fn watch_foreground(window: HWND) {
 /// next show or foreground change (docs/PARITY.md).
 pub fn show_pill(window: Hwnd) {
     watch_foreground(window.raw());
-    set_click_through(window.raw(), true);
+    set_click_through(window.raw(), true, false);
     show_inactive(window);
 }
 
@@ -1106,6 +1137,27 @@ mod tests {
             pill_ex_style(from_winit | WS_EX_TRANSPARENT, false) & PILL_EX_PASS_THROUGH,
             0
         );
+    }
+
+    #[test]
+    fn a_settle_pass_only_turns_click_through_on() {
+        // A game that went full screen a moment after it came to the front.
+        assert!(next_click_through(false, true, true));
+        // A game in the middle of a mode switch looks, for a moment, not
+        // full screen: a settle pass keeps the pill click-through.
+        assert!(next_click_through(true, false, true));
+        assert!(next_click_through(true, true, true));
+        assert!(!next_click_through(false, false, true));
+    }
+
+    #[test]
+    fn the_immediate_decision_turns_click_through_on_and_off() {
+        // A foreground change or a show: leaving the game gives the mouse
+        // back at once.
+        assert!(!next_click_through(true, false, false));
+        assert!(next_click_through(false, true, false));
+        assert!(next_click_through(true, true, false));
+        assert!(!next_click_through(false, false, false));
     }
 
     #[test]

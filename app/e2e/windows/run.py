@@ -3035,7 +3035,7 @@ class Run:
         if NATIVE:
             # After the game scenarios the native pill was made layered and
             # back: it must still be drawn whole, not blank but clickable.
-            self.check_pill_drawn(pill, "over a normal window")
+            self.check_pill_drawn(pill, "over a normal window", target)
         click(*self.pill_center(pill))
         wait_until("the click to stop the dictation", lambda: nothing_heard_count() > empties, 15)
         wait_idle()
@@ -3050,27 +3050,53 @@ class Run:
         wait_recording()
         pill = wait_until("the pill to show", self.pill_window, 10)
         if NATIVE:
-            self.check_pill_drawn(pill, "over a normal window")
+            self.check_pill_drawn(pill, "over a normal window", target)
         where = self.pill_rect(pill)
         self.drag(*self.pill_center(pill))
         wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
         print(f"The pill moved from {where[:2]} to {self.pill_rect(pill)[:2]}")
         check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
         if NATIVE:
-            self.check_pill_drawn(pill, "after a drag")
+            self.check_pill_drawn(pill, "after a drag", target)
         press("toggleDictation")
         wait_idle()
 
-    def check_pill_drawn(self, pill: int, where: str) -> None:
-        """The pill is drawn whole where it is, over whatever is under it:
-        its pixels differ from the screen just left of it, and its corners
-        show what is under them (`check_corners_show`)."""
-        left, top, _right, bottom = self.pill_rect(pill)
-        beside = screen_region(left - 4, (top + bottom) // 2, 1, 1)
-        under = (beside[2], beside[1], beside[0])
-        print(f"Under the pill {where} (the pixel left of it): {under}")
-        wait_until(f"the pill to be drawn {where}", lambda: self.pill_draws_over(pill, under), 3)
-        self.check_corners_show(pill)
+    def check_pill_drawn(self, pill: int, where: str, target: Target) -> None:
+        """The pill is drawn whole where it is. `target`'s white text box is
+        moved under it first (the target keeps the focus and its place in
+        the z-order), so a pill that is not drawn fails both ways: one that
+        shows what is under it leaves only white (`pill_draws_over`), and a
+        black or otherwise solid one has corners that are not white
+        (`check_corners_show`). The target goes back where it was after."""
+        swp_nosize, swp_nozorder, swp_noactivate = 0x0001, 0x0004, 0x0010
+        before = wintypes.RECT()
+        user32.GetWindowRect(target.form, ctypes.byref(before))
+        box = wintypes.RECT()
+        user32.GetWindowRect(target.box, ctypes.byref(box))
+        left, top, right, bottom = self.pill_rect(pill)
+        # The box's center on the pill's center.
+        dx = (left + right) // 2 - (box.left + box.right) // 2
+        dy = (top + bottom) // 2 - (box.top + box.bottom) // 2
+        flags = swp_nosize | swp_nozorder | swp_noactivate
+        user32.SetWindowPos(target.form, None, before.left + dx, before.top + dy, 0, 0, flags)
+        try:
+            user32.GetWindowRect(target.box, ctypes.byref(box))
+            check(
+                box.left < left - 4 and box.right > right + 4 and box.top < top and box.bottom > bottom,
+                f"The target's text box ({box.left},{box.top},{box.right},{box.bottom}) does not cover the pill "
+                f"({left},{top},{right},{bottom}) {where}",
+            )
+            white = (255, 255, 255)
+
+            def drawn() -> bool:
+                beside = screen_region(left - 4, (top + bottom) // 2, 1, 1)
+                under = (beside[2], beside[1], beside[0])
+                return under == white and self.pill_draws_over(pill, white)
+
+            wait_until(f"the pill to be drawn {where}, over the target's white text box", drawn, 3)
+            self.check_corners_show(pill)
+        finally:
+            user32.SetWindowPos(target.form, None, before.left, before.top, 0, 0, flags)
 
     def pill_follows_a_game_brought_to_the_front(self) -> None:
         """The pill decides again at each foreground change while it shows
@@ -3145,7 +3171,7 @@ class Run:
                 lambda: any(PILL_MODE_LOG[1] in line for line in log_lines(*PILL_MODE_LOG)[modes:]),
                 5,
             )
-            self.check_pill_drawn(pill, "once it takes clicks again")
+            self.check_pill_drawn(pill, "once it takes clicks again", target)
             where = self.pill_rect(pill)
             self.drag(*self.pill_center(pill))
             wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
