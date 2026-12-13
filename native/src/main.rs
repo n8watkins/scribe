@@ -17,7 +17,6 @@ use scribe_core::{
 use scribe_desktop::{
     instance::{self, Acquired, LaunchGate, SecondLaunch},
     logging::{self, LogConfig, LogGuard},
-    notify::Sender,
     start::{BeforeStart, START, SafeModeToasts, SafeModeUpdates, SafeModeUpdatesByFileName},
 };
 use scribe_native::{
@@ -179,10 +178,10 @@ fn count_start_and_run_safe_mode(args: &Args, copy: ThisCopy, paths: &Paths) {
         app_version: APP_VERSION,
         cache_dir,
     });
-    // This shell's own sender, as `NativeHost::notification_sender`: the
-    // host does not exist yet.
+    // This copy's sender, as `NativeHost::notification_sender` (Scribe's in
+    // the installed copy): the host does not exist yet.
     let toasts = SafeModeToasts {
-        sender: Sender::new(&format!("{}.native", flavor.identifier()), false),
+        sender: copy.notification_sender(flavor),
         name: flavor.display_name(),
     };
     if START.run_safe_mode(&updater, &toasts) == BeforeStart::ExitForSetup {
@@ -261,7 +260,10 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // keep only when it is the installed Scribe; any other copy gets a
     // refused one.
     let host = match NativeHost::new(paths, flavor, state, port, copy.hotkeys(args)) {
-        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, copy))),
+        Ok(host) => Arc::new(
+            host.for_copy(copy)
+                .with_sign_in(sign_in_for_this_copy(flavor, copy)),
+        ),
         Err(error) => {
             log::error!("The host could not start: {error}");
             return AfterStop::Exit(1);
@@ -345,13 +347,14 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // What this copy is and does, for the log and the installer proofs.
     let on_off = |on: bool| if on { "on" } else { "off" };
     log::info!(
-        "This is {}: global hotkeys {}, updates {}",
+        "This is {}: global hotkeys {}, updates {}, notifications as {}",
         match copy {
             ThisCopy::Installed => "the installed copy",
             ThisCopy::Test => "a test copy",
         },
         on_off(host.hotkeys_enabled()),
         on_off(updates_on),
+        host.notification_sender().name(),
     );
 
     // The launch check (and install when "Install updates automatically" is

@@ -103,6 +103,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
         &[
             "let updates_on = copy.updates(args);",
             "NativeHost::new(paths, flavor, state, port, copy.hotkeys(args))",
+            "host.for_copy(copy)",
             "sign_in_for_this_copy(flavor, copy)",
             "let _ = HOST.set(",
             "let options = copy.start_options(args);",

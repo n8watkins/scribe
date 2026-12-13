@@ -101,6 +101,10 @@ pub struct NativeHost {
     /// The sign-in entry: refused unless [`NativeHost::with_sign_in`] gave
     /// one ([`sign_in_for_this_copy`] in the shell).
     sign_in: SignInEntry,
+    /// Which copy this host serves: a test copy's unless
+    /// [`NativeHost::for_copy`] said otherwise. Decides who notifications
+    /// are from.
+    copy: ThisCopy,
     /// The engine, for what reaches the shell from outside it (a hotkey, a
     /// second launch). Filled by `engine::start`.
     cell: CoreCell,
@@ -150,6 +154,7 @@ impl NativeHost {
             window,
             hotkeys,
             sign_in: SignInEntry::refused(SIGN_IN_REFUSED),
+            copy: ThisCopy::Test,
             cell,
             exit_code: AtomicI32::new(0),
             exit_asked: AtomicBool::new(false),
@@ -199,13 +204,25 @@ impl NativeHost {
         self.exit_asked.store(false, Ordering::SeqCst);
     }
 
-    /// Who this copy's notifications are from. Until the switch, never the
-    /// installed Scribe: the sender has a name of its own and is not an
-    /// installed copy, so on Windows the toast carries no AppUserModelID of
-    /// Scribe's (it shows as PowerShell's, as a build run from its target
-    /// folder does), wherever this exe was copied to.
+    /// Who this copy's notifications are from ([`ThisCopy::notification_sender`]):
+    /// in the installed copy Scribe itself, the identifier the Tauri app
+    /// sends as, which on Windows is the AppUserModelID on the installer's
+    /// Start menu shortcut, so the toast has Scribe's name and icon and
+    /// Windows' notification settings for Scribe apply. Every other copy
+    /// (and every host until [`NativeHost::for_copy`] says otherwise) sends
+    /// under a name of its own and as no installed app, so on Windows the
+    /// toast carries no AppUserModelID of Scribe's (it shows as
+    /// PowerShell's), wherever its exe was copied to.
     pub fn notification_sender(&self) -> Sender {
-        Sender::new(&format!("{}.native", self.flavor.identifier()), false)
+        self.copy.notification_sender(self.flavor)
+    }
+
+    /// The host for `copy`: in the installed copy its notifications are
+    /// Scribe's ([`NativeHost::notification_sender`]). Every host starts as
+    /// a test copy's.
+    pub fn for_copy(mut self, copy: ThisCopy) -> Self {
+        self.copy = copy;
+        self
     }
 
     /// The host with `sign_in` as its sign-in entry, in place of the refused
@@ -465,6 +482,30 @@ mod tests {
             host.open_url("https://github.com/login/device"),
             Err(QUITTING.to_string())
         );
+    }
+
+    /// The installed copy's host sends as Scribe, exactly as the Tauri app
+    /// (`Sender::for_this_app(identifier)` for an installed exe): the
+    /// identifier, which is the Start menu shortcut's AppUserModelID.
+    #[test]
+    fn the_installed_copys_notifications_are_scribes() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let host = NativeHost::new(
+                Folders::under("/tmp/scribe-native-host-test").paths(),
+                flavor,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap()
+            .for_copy(ThisCopy::Installed);
+            let sender = host.notification_sender();
+            assert_eq!(sender, Sender::new(flavor.identifier(), true));
+            assert_eq!(sender.app_user_model_id(), Some(flavor.identifier()));
+            // A host told it serves a test copy stays as before.
+            let test = host.for_copy(ThisCopy::Test).notification_sender();
+            assert_eq!(test.app_user_model_id(), None);
+        }
     }
 
     #[test]
