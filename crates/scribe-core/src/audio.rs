@@ -2316,14 +2316,37 @@ pub(crate) fn resample_linear(
     output
 }
 
+/// Writes 16 kHz mono PCM16, as [`wav_bytes`] builds it (tests compare the
+/// two).
+#[cfg(test)]
 pub(crate) fn write_wav(path: &PathBuf, samples: &[f32]) -> Result<(), CommandError> {
+    let file = fs::File::create(path).map_err(|error| {
+        CommandError::new(
+            "recording_failed",
+            format!("Could not create normalized WAV file. {}", error),
+        )
+    })?;
+    write_wav_to(std::io::BufWriter::new(file), samples)
+}
+
+/// The bytes [`write_wav`] would write, built in memory.
+pub(crate) fn wav_bytes(samples: &[f32]) -> Result<Vec<u8>, CommandError> {
+    let mut bytes = std::io::Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
+    write_wav_to(&mut bytes, samples)?;
+    Ok(bytes.into_inner())
+}
+
+fn write_wav_to<W: std::io::Write + std::io::Seek>(
+    sink: W,
+    samples: &[f32],
+) -> Result<(), CommandError> {
     let spec = hound::WavSpec {
         channels: TARGET_CHANNELS,
         sample_rate: TARGET_SAMPLE_RATE,
         bits_per_sample: TARGET_BITS_PER_SAMPLE,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec).map_err(|error| {
+    let mut writer = hound::WavWriter::new(sink, spec).map_err(|error| {
         CommandError::new(
             "recording_failed",
             format!("Could not create normalized WAV file. {}", error),

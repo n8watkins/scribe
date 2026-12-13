@@ -17,7 +17,13 @@ pub struct WhisperRequest {
     /// The catalog id of the model, for status and measurements.
     pub model_id: String,
     pub model_path: PathBuf,
+    /// The WAV to transcribe. With [`WhisperRequest::wav`] set it need not
+    /// exist: the warm server is sent the bytes, and a path that needs a
+    /// file (whisper-cli) writes them here first.
     pub wav_path: PathBuf,
+    /// The WAV itself, from memory (a live segment), so the warm server
+    /// gets it without a file. `None`: read from `wav_path`.
+    pub wav: Option<WavBytes>,
     pub language: String,
     /// Run Whisper's translate task (`--translate`): output English regardless
     /// of the spoken language. Requires a multilingual model.
@@ -60,7 +66,39 @@ impl WhisperRequest {
             filler: crate::filler::FillerConfig::from_settings(settings),
             gpu: settings.gpu_acceleration,
             gpu_device_index: settings.gpu_device_index,
+            wav: None,
         }
+    }
+
+    /// Whether there is audio to send: the bytes, or the file.
+    pub fn has_audio(&self) -> bool {
+        self.wav.is_some() || self.wav_path.is_file()
+    }
+
+    /// For a path that needs the WAV as a file: writes the bytes held in
+    /// memory to `wav_path` (its caller deletes it, as it would have).
+    fn ensure_wav_file(&self) -> Result<(), CommandError> {
+        match &self.wav {
+            Some(wav) if !self.wav_path.is_file() => {
+                fs::write(&self.wav_path, &wav.0).map_err(|error| {
+                    CommandError::new(
+                        "recording_failed",
+                        format!("Could not write the recording WAV. {}", error),
+                    )
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A WAV held in memory, shared without copying; shown by its size only.
+#[derive(Clone)]
+pub struct WavBytes(pub std::sync::Arc<[u8]>);
+
+impl std::fmt::Debug for WavBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "WavBytes({} bytes)", self.0.len())
     }
 }
 
@@ -87,6 +125,8 @@ pub fn transcribe(
         ));
     }
 
+    // A live segment's WAV, held in memory: whisper-cli reads a file.
+    request.ensure_wav_file()?;
     if !request.wav_path.is_file() {
         return Err(CommandError::new(
             "recording_wav_missing",
@@ -566,6 +606,7 @@ mod tests {
             model_id: "tiny.en".into(),
             model_path: root.join("missing.bin"),
             wav_path: root.join("missing.wav"),
+            wav: None,
             language: "en".into(),
             translate: false,
             vocabulary_prompt: String::new(),

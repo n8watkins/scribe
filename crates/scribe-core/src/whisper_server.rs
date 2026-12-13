@@ -656,7 +656,7 @@ impl WarmTranscriber {
         // Missing inputs are user-facing errors, not server failures; let the
         // CLI path produce its existing error messages without touching the
         // failure counter.
-        if request.model_path.is_file() && request.wav_path.is_file() {
+        if request.model_path.is_file() && request.has_audio() {
             if let Some(transcription) = self.try_server(&request) {
                 return Ok(transcription);
             }
@@ -910,8 +910,11 @@ impl WarmTranscriber {
             })
             .ok_or_else(|| "whisper-server is not running".to_string())?;
 
-        let wav_bytes = fs::read(&request.wav_path)
-            .map_err(|error| format!("Could not read recording WAV. {}", error))?;
+        let wav_bytes = match &request.wav {
+            Some(wav) => Ok(wav.0.to_vec()),
+            None => fs::read(&request.wav_path),
+        }
+        .map_err(|error| format!("Could not read recording WAV. {}", error))?;
 
         let mut form = reqwest::blocking::multipart::Form::new()
             .part(
@@ -2213,6 +2216,7 @@ mod tests {
             model_id: "small".to_string(),
             model_path: PathBuf::from("m.bin"),
             wav_path: PathBuf::from("a.wav"),
+            wav: None,
             language: "en".to_string(),
             translate: false,
             vocabulary_prompt: String::new(),
@@ -2670,6 +2674,7 @@ mod tests {
             model_id: "tiny.en".into(),
             model_path: model,
             wav_path: wav,
+            wav: None,
             language: "en".into(),
             translate: false,
             vocabulary_prompt: String::new(),

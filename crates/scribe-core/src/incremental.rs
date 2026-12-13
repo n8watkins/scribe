@@ -1,27 +1,22 @@
 //! Incremental transcription: while the user is still talking, finished
-//! phrases are cut at natural pauses, written out as 16 kHz WAV segments, and
-//! transcribed in the background through the shared
+//! phrases are cut at natural pauses, made into 16 kHz WAV segments in
+//! memory (a file only for a path that reads one: Parakeet, or the
+//! whisper-cli fallback), and transcribed in the background through the shared
 //! [`WarmTranscriber`](crate::whisper_server::WarmTranscriber). On
 //! stop only the tail phrase remains to transcribe, so stop-to-text latency
 //! stays near-instant regardless of recording length.
 //!
 //! Architecture per recording session:
 //! - The recording worker owns a [`WorkerLink`] (segmenter + sender). It cuts
-//!   segments and hands their WAV paths to the coordinator in order.
-//! - A coordinator thread receives segment paths, transcribes each one,
+//!   segments and hands their WAVs to the coordinator in order.
+//! - A coordinator thread receives the segments, transcribes each one,
 //!   accumulates the texts in order, and emits
 //!   `scribe:partial-transcript` events as it goes.
 //! - The dictation stop path looks the session up in the [`Registry`] and
 //!   waits (bounded) for the assembled text. Any failure anywhere degrades
 //!   gracefully to the existing full-clip transcription path.
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
-};
+use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex, time::Duration};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use serde::Serialize;
@@ -33,7 +28,7 @@ use crate::{
     events::CoreEvent,
     host::Host,
     model_manager,
-    whisper::WhisperRequest,
+    whisper::{WavBytes, WhisperRequest},
 };
 
 // The pause threshold and length cap are now per-recording settings
@@ -197,10 +192,19 @@ fn join_segments(texts: &[String]) -> String {
         .join(" ")
 }
 
+/// A segment's WAV, held in memory. The warm Whisper server is sent the
+/// bytes; `path` is where it goes only for a path that reads a file (the
+/// whisper-cli fallback, Parakeet), deleted once the segment is done.
+#[derive(Debug)]
+struct Segment {
+    path: PathBuf,
+    wav: WavBytes,
+}
+
 #[derive(Debug)]
 enum Msg {
     /// An ordered, finished segment WAV (16 kHz mono PCM16) to transcribe.
-    Segment(PathBuf),
+    Segment(Segment),
     /// The worker could not produce a segment; the session must fall back.
     Fail,
     /// End of stream: all segments (including the tail) have been sent.
@@ -345,13 +349,16 @@ impl WorkerLink {
         ));
         self.next_segment += 1;
 
-        match audio::write_wav(&path, &normalized) {
-            Ok(()) => {
-                let _ = self.msg_tx.send(Msg::Segment(path));
+        match audio::wav_bytes(&normalized) {
+            Ok(wav) => {
+                let _ = self.msg_tx.send(Msg::Segment(Segment {
+                    path,
+                    wav: WavBytes(wav.into()),
+                }));
             }
             Err(error) => {
                 log::warn!(
-                    "Could not write incremental segment WAV for session {}; falling back to full-clip transcription. {}",
+                    "Could not build incremental segment WAV for session {}; falling back to full-clip transcription. {}",
                     self.session_id,
                     error.message
                 );
@@ -449,11 +456,16 @@ fn run_coordinator(
 
     loop {
         match msg_rx.recv() {
-            Ok(Msg::Segment(path)) => {
+            Ok(Msg::Segment(segment)) => {
                 if !failed {
                     let accumulated = join_segments(&texts);
-                    match transcribe_segment(&core, &session_id, &mut context, &path, &accumulated)
-                    {
+                    match transcribe_segment(
+                        &core,
+                        &session_id,
+                        &mut context,
+                        &segment,
+                        &accumulated,
+                    ) {
                         Ok(text) => {
                             segments += 1;
                             if !text.is_empty() {
@@ -477,7 +489,8 @@ fn run_coordinator(
                         }
                     }
                 }
-                let _ = fs::remove_file(&path);
+                // Written only if a path that reads a file needed it.
+                let _ = fs::remove_file(&segment.path);
             }
             Ok(Msg::Fail) => failed = true,
             Ok(Msg::Finish) => {
@@ -495,21 +508,14 @@ fn run_coordinator(
             Ok(Msg::Cancel) | Err(_) => break,
         }
     }
-
-    // Session over (finish, cancel, or all senders gone): delete any segment
-    // WAVs still queued so nothing is left behind in the temp dir.
-    while let Ok(message) = msg_rx.try_recv() {
-        if let Msg::Segment(path) = message {
-            let _ = fs::remove_file(&path);
-        }
-    }
+    // Segments still queued are only in memory: nothing on disk to delete.
 }
 
 fn transcribe_segment(
     core: &Core,
     session_id: &str,
     context: &mut Option<SegmentContext>,
-    wav_path: &Path,
+    segment: &Segment,
     accumulated: &str,
 ) -> Result<String, String> {
     if context.is_none() {
@@ -520,6 +526,15 @@ fn transcribe_segment(
         )?);
     }
     let context = context.as_ref().expect("segment context resolved above");
+    // Parakeet's sidecar reads a file; Whisper's warm server is sent the
+    // bytes (and its whisper-cli fallback writes them out if it runs).
+    let wav = if context.engine == crate::models::EngineKind::Parakeet {
+        fs::write(&segment.path, &segment.wav.0)
+            .map_err(|error| format!("Could not write the segment WAV. {error}"))?;
+        None
+    } else {
+        Some(segment.wav.clone())
+    };
 
     let transcription = core
         .warm_transcriber()
@@ -527,7 +542,8 @@ fn transcribe_segment(
             engine: context.engine,
             model_id: context.model_id.clone(),
             model_path: context.model_path.clone(),
-            wav_path: wav_path.to_path_buf(),
+            wav_path: segment.path.clone(),
+            wav,
             language: context.language.clone(),
             translate: context.translate,
             vocabulary_prompt: crate::prompt_budget::prompt_with_context(
@@ -795,5 +811,85 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A live segment goes to the coordinator as WAV bytes, with no file in
+    /// the temp folder, and the bytes are those the segment's file had: the
+    /// same samples, resampled and padded as before, so Whisper hears the
+    /// same audio.
+    #[test]
+    fn a_segment_is_sent_from_memory_with_the_file_s_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 48_000;
+        let (msg_tx, msg_rx) = unbounded::<Msg>();
+        let mut link = WorkerLink {
+            session_id: "memory".into(),
+            temp_dir: dir.path().to_path_buf(),
+            msg_tx,
+            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
+            next_segment: 0,
+            failed: false,
+        };
+        let samples: Vec<f32> = (0..rate as usize * 2)
+            .map(|index| 0.5 * (index as f32 * 0.05).sin())
+            .collect();
+        link.send_segment(samples.clone());
+        let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
+            panic!("no segment sent");
+        };
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "a segment file was written"
+        );
+        let mut expected = audio::normalize_to_whisper_wav_samples(samples, rate);
+        let pad = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
+        expected.extend(std::iter::repeat_n(0.0, pad));
+        let file = dir.path().join("expected.wav");
+        audio::write_wav(&file, &expected).unwrap();
+        assert!(
+            *segment.wav.0 == *fs::read(&file).unwrap(),
+            "the segment's bytes differ from its file's"
+        );
+        assert_eq!(segment.path, dir.path().join("memory-segment-0.wav"));
+    }
+
+    /// A request with the WAV in memory and no file: whisper-cli, which
+    /// reads a file, gets the bytes written to the request's path first.
+    #[test]
+    fn the_whisper_cli_fallback_gets_the_segment_as_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("segment.wav");
+        let model = dir.path().join("model.bin");
+        fs::write(&model, b"not a model").unwrap();
+        let bytes = audio::wav_bytes(&[0.1; 1_600]).unwrap();
+        let request = WhisperRequest {
+            engine: crate::models::EngineKind::Whisper,
+            model_id: "tiny.en".into(),
+            model_path: model,
+            wav_path: wav.clone(),
+            wav: Some(WavBytes(bytes.clone().into())),
+            language: "en".into(),
+            translate: false,
+            vocabulary_prompt: String::new(),
+            filler: None,
+            gpu: crate::settings::GpuAcceleration::Off,
+            gpu_device_index: None,
+        };
+        assert!(request.has_audio());
+        let root = dir.path();
+        let host = crate::host::RecordingHost::new(
+            crate::paths::Paths::from_parts(
+                root.join("data"),
+                root.join("cache"),
+                root.join("logs"),
+                None,
+                None,
+            ),
+            crate::host::Flavor::Stable,
+        );
+        // No whisper-cli in tests: it fails after the file is there.
+        let _ = crate::whisper::transcribe(&host, request);
+        assert_eq!(fs::read(&wav).unwrap(), bytes);
     }
 }
