@@ -465,7 +465,7 @@ fn the_update_screens_are_walked_by_keyboard_and_named_for_a_screen_reader() {
         count(&ui, "NoteRunView")
     );
     assert_eq!(
-        ElementHandle::find_by_element_id(&ui, "NoteWordItem::plain-wrap").count(),
+        ElementHandle::find_by_element_id(&ui, "NoteLongWord::plain-wrap").count(),
         1,
         "the token wraps as one plain text"
     );

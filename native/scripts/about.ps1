@@ -15,8 +15,9 @@
 #      mouse;
 #   K  every control reached by Tab in today's order and every control
 #      named for a screen reader;
-#   M  memory: never opened, About open on each tab, after leaving it, after
-#      closing the window.
+#   M  memory: never opened, About open on each tab, Release notes reopened
+#      five times, after leaving it, after closing the window, at every
+#      page's limits.
 #
 # With -Look it draws the page on each tab beside today's (-Today\about,
 # from native/gallery/web/frame-capture.mjs) in Midnight and Daylight
@@ -70,6 +71,10 @@ $report = [ordered]@{
 
 $RELEASES = "https://github.com/n8watkins/scribe/releases"
 $SLINT = "https://slint.dev"
+# Every page's memory limits (M memory), Release notes included.
+$AB_MEMORY_OPEN_MB = 20
+$AB_MEMORY_GROWTH_MB = 2
+$AB_MEMORY_CLOSED_MB = 8
 
 # ---- the page ------------------------------------------------------------------
 function Calls { $f = Join-Path $script:dataDir "about-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
@@ -404,21 +409,32 @@ function Run-Proofs {
   Stop-Shell
 
   # ---- memory ----
-  Try-Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" {
+  # The standard limits of every page (docs/PARITY.md; models.ps1,
+  # local_ai.ps1): at most 20 MB private working set with the window open
+  # (on any tab, Release notes included), five reopenings of Release notes
+  # adding at most 2 MB, and at most 8 MB with the window closed. Release
+  # notes had limits of their own (60 MB open, 40 MB over App details) while
+  # their rows held 12 MB (21.95 MB open, run 48623948107); each run's style
+  # is now worked out once per line (ui/update/flow.slint).
+  $memoryTitle = "Memory: never opened, About on each tab, Release notes reopened five times, after closing"
+  Try-Check "M" "memory" $memoryTitle {
     Start-Shell "memory" "" @("--minimized")
     Start-Sleep -Seconds 12
     $m0 = Sample "window never opened (12 s after a sign-in start)"
     Second-Launch
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     $m1 = Heap-Sample "window open on Home"
-    Open-Page $hm "About"; Mouse-Away; Start-Sleep -Seconds 2
-    $m2 = Heap-Sample "About open, App details"
     # Every search walks the whole window (`All-Els`): with the list open
     # it would walk every word, and the app keeps a provider for each
-    # element walked. So App details' tab is found before the list opens.
+    # element walked. So the entries and tabs are found before the list
+    # opens, and clicked where they are.
+    $homeAt = Center (Entry $hm "Home")
+    Open-Page $hm "About"; Mouse-Away; Start-Sleep -Seconds 2
+    $m2 = Heap-Sample "About open, App details"
     $detailsAt = Center (Tab-Of $hm "App details")
-    Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
-    $m3 = Heap-Sample "About open, Release notes (the bundled changelog)"
+    $notesAt = Center (Tab-Of $hm "Release notes")
+    Click-At $notesAt[0] $notesAt[1]; Mouse-Away; Start-Sleep -Seconds 2
+    $m3 = Heap-Sample "About open, Release notes (the bundled changelog), first"
     # Back on App details: what the list's rows and their elements gave
     # back while the page is still open.
     Click-At $detailsAt[0] $detailsAt[1]; Mouse-Away; Start-Sleep -Seconds 2
@@ -427,51 +443,51 @@ function Run-Proofs {
     Open-Page $hm "Home"; Mouse-Away; Start-Sleep -Seconds 3
     Let-Go-Of-Elements
     $m4 = Heap-Sample "after leaving About (Home open)"
-    # Release notes a second time, left straight for Home: a cache that is
-    # full stays the same size, what is lost on each visit would add
-    # again. Home's entry is found before the list opens and clicked where
-    # it is: a UI Automation search with the list open walks every word of
-    # it (in run 48455927529 a visit left that way added 1.99 MB).
-    $homeAt = Center (Entry $hm "Home")
-    Open-Page $hm "About"; Click-El (Tab-Of $hm "Release notes"); Mouse-Away; Start-Sleep -Seconds 2
-    Click-At $homeAt[0] $homeAt[1]; [void](Wait-Until "the Home page" { (Page-Title $hm) -eq "Home" } 10)
-    Mouse-Away; Start-Sleep -Seconds 3
+    # One round: About from the sidebar (it opens fresh, on App details),
+    # Release notes, then Home by where its entry is (a UI Automation
+    # search with the list open walks every word of it: in run 48455927529
+    # a visit left that way added 1.99 MB).
+    $round = {
+      Open-Page $hm "About"; Click-At $notesAt[0] $notesAt[1]; Mouse-Away; Start-Sleep -Seconds 2
+    }
+    $toHome = {
+      Click-At $homeAt[0] $homeAt[1]; [void](Wait-Until "the Home page" { (Page-Title $hm) -eq "Home" } 10)
+    }
+    # The second opening is the base, so the growth counts the reopenings,
+    # not the first drawing of the notes' glyphs.
+    & $round
+    $m5 = Heap-Sample "Release notes open, second"
+    for ($i = 0; $i -lt 5; $i++) { & $toHome; & $round }
+    $m6 = Heap-Sample "Release notes open, after five reopenings"
+    & $toHome; Mouse-Away; Start-Sleep -Seconds 3
     Let-Go-Of-Elements
-    $m4b = Heap-Sample "after Release notes a second time (Home open)"
+    $m7 = Heap-Sample "after leaving Release notes again (Home open)"
     Click-El (Btn $hm "Close"); Start-Sleep -Seconds 5
     Let-Go-Of-Elements
-    $m5 = Heap-Sample "window closed, 5 s after"
-    foreach ($m in @($m0, $m1, $m2, $m3, $m3b, $m4, $m4b, $m5)) { [void]$report.memory.Add($m) }
-    # Release notes measured 26.8 MB with only the releases in view built
-    # (runs 48208640016, 48218186076) and about 292 MB with every release
-    # built: at most 60 MB open, and at most 40 MB over App details.
-    $notesUp = if ($m3.privateWorkingSetMb -ne $null -and $m2.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m2.privateWorkingSetMb, 2) } else { $null }
-    # App details reads no release notes: it measured 5.1 MB over Home
-    # while every release was parsed and built for it (run 48420789313),
-    # 0.82 MB once built only for Release notes (run 48429686408). At most
-    # 2 MB. With the rows built only as they come into view (run
-    # 48446005847), leaving Release notes for App details gave back 11.3
-    # of its 14.36 MB; leaving the page, which drops the parsed changelog
-    # and the controller, gave back 0.02 MB more; the closed window held
-    # 7.43 MB, as after five trips to Hotkeys (7.41). What Home keeps
-    # (3.42 MB in run 48462008591) is held by the window, not the page:
-    # at most 4 MB, and closed at most 8 MB, the limit of every page
-    # (docs/PARITY.md). In run 48455927529 a second visit left by a UI
-    # Automation search over the open list added 1.99 MB and the closed
-    # window held 8.65 MB; this check now leaves the list by where the
-    # controls are, so it measures the page, not the search (1.18 MB and
-    # 7.55 MB in run 48462008591). Most of what stayed was the classic
-    # process heap keeping freed memory; on the segment heap (#259), run
-    # 48485939443 measured Home keeping 1.52 MB, a second visit adding
-    # 0.7 MB (the Rust heap 2.69 and 2.7 MB) and the closed window 5.2 MB.
-    # So both are judged at the standard 2 MB, and closed at 8 MB.
-    $detailsUp = if ($m2.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m2.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
-    $kept = if ($m4.privateWorkingSetMb -ne $null -and $m1.privateWorkingSetMb -ne $null) { [math]::Round($m4.privateWorkingSetMb - $m1.privateWorkingSetMb, 2) } else { $null }
-    $again = if ($m4b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m4b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
-    $tabBack = if ($m3.privateWorkingSetMb -ne $null -and $m3b.privateWorkingSetMb -ne $null) { [math]::Round($m3.privateWorkingSetMb - $m3b.privateWorkingSetMb, 2) } else { $null }
-    $pageBack = if ($m3b.privateWorkingSetMb -ne $null -and $m4.privateWorkingSetMb -ne $null) { [math]::Round($m3b.privateWorkingSetMb - $m4.privateWorkingSetMb, 2) } else { $null }
-    $ok = $m0.privateWorkingSetMb -ne $null -and $m0.privateWorkingSetMb -le 2.6 -and -not $m5.windowExists -and $m3.windowExists -and $m3.privateWorkingSetMb -ne $null -and $m3.privateWorkingSetMb -le 60 -and $notesUp -ne $null -and $notesUp -le 40 -and $detailsUp -ne $null -and $detailsUp -le 2 -and $kept -ne $null -and $kept -le 2 -and $again -ne $null -and $again -le 2 -and $m5.privateWorkingSetMb -ne $null -and $m5.privateWorkingSetMb -le 8
-    Check "M" "memory" "Memory: never opened, About on each tab, after leaving it, after closing" (Verdict $ok) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB$(if ($null -ne $_.heapMb) { ", Rust heap $($_.heapMb) MB" }))" }) -join "; ") + "; App details over Home: $detailsUp MB (at most 2); Release notes over App details: $notesUp MB (at most 40; Release notes at most 60 MB, never opened at most 2.6 MB); given back by leaving Release notes for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged); Home open after Release notes over Home open before it: $kept MB (at most 2); a second visit added $again MB (at most 2); closed $($m5.privateWorkingSetMb) MB (at most 8)")
+    $m8 = Heap-Sample "window closed, 5 s after"
+    foreach ($m in @($m0, $m1, $m2, $m3, $m3b, $m4, $m5, $m6, $m7, $m8)) { [void]$report.memory.Add($m) }
+    $mbOf = { param($a, $b) if ($null -ne $a.privateWorkingSetMb -and $null -ne $b.privateWorkingSetMb) { [math]::Round($a.privateWorkingSetMb - $b.privateWorkingSetMb, 2) } else { $null } }
+    $open = @($m1, $m2, $m3, $m3b, $m4, $m5, $m6, $m7)
+    $over = @($open | Where-Object { $null -eq $_.privateWorkingSetMb -or $_.privateWorkingSetMb -gt $AB_MEMORY_OPEN_MB })
+    $growth = & $mbOf $m6 $m5
+    # App details reads no release notes: 0.22 to 0.37 MB over Home (runs
+    # 48603552893 to 48623948107). What Home keeps after About (1.43 to
+    # 1.57 MB there) is held by the window, not the page.
+    $detailsUp = & $mbOf $m2 $m1
+    $kept = & $mbOf $m4 $m1
+    $notesUp = & $mbOf $m3 $m2
+    $tabBack = & $mbOf $m3 $m3b
+    $pageBack = & $mbOf $m3b $m4
+    Check-All "memory" $memoryTitle ([ordered]@{
+      "never opened: at most 2.6 MB" = @([bool]($null -ne $m0.privateWorkingSetMb -and $m0.privateWorkingSetMb -le 2.6), "$($m0.privateWorkingSetMb) MB")
+      "at most $AB_MEMORY_OPEN_MB MB private working set with the window open, Release notes included" = @(($over.Count -eq 0), (($open | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB" }) -join "; "))
+      "five reopenings of Release notes added at most $AB_MEMORY_GROWTH_MB MB" = @(($null -ne $growth -and $growth -le $AB_MEMORY_GROWTH_MB), "$growth MB")
+      "at most $AB_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m8.privateWorkingSetMb -and $m8.privateWorkingSetMb -le $AB_MEMORY_CLOSED_MB), "$($m8.privateWorkingSetMb) MB")
+      "App details at most 2 MB over Home" = @(($null -ne $detailsUp -and $detailsUp -le 2), "$detailsUp MB")
+      "Home after About at most 2 MB over Home before it" = @(($null -ne $kept -and $kept -le 2), "$kept MB")
+      "the window there with Release notes open" = [bool]$m6.windowExists
+      "the window gone after closing" = [bool](-not $m8.windowExists)
+    }) ((($report.memory | ForEach-Object { "$($_.point): $($_.privateWorkingSetMb) MB (commit $($_.privateBytesMb) MB$(if ($null -ne $_.heapMb) { ", Rust heap $($_.heapMb) MB" }))" }) -join "; ") + "; Release notes over App details: $notesUp MB, given back by leaving them for App details: $tabBack MB, then by leaving the page: $pageBack MB (not judged)") "M"
     Stop-Shell
   }
 

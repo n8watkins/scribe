@@ -111,16 +111,49 @@ component NoteLinkButton {
     }
 }
 
+// What a run of one kind is drawn in on its line, worked out once for the
+// line (`NoteFlow`): its font, its size, the font's ascent and descent, its
+// weight, its color and stroke, a space's width in it, and where its text
+// sits in the line box (`top`, `height`). A run reads its style here rather
+// than working each part out itself: every property a run binds is held in
+// memory for as long as it is shown, and a page of notes has hundreds of
+// runs.
+struct NoteStyle {
+    font-size: length,
+    family: string,
+    ascent: float,
+    descent: float,
+    weight: int,
+    ink: brush,
+    stroke: brush,
+    space: length,
+    top: length,
+    height: length,
+}
+
+// A line's styles: a plain run's (the line's own), `.release-notes strong`
+// (600 in the text color), `.release-notes code` (12 px in the browser's
+// monospace font, in the bright accent) and a link's (the line's font in the
+// bright accent); the line box's height and baseline (`size`, the line's
+// font size, sets them, as the browser's strut does) and the letter spacing.
+struct NoteStyles {
+    plain: NoteStyle,
+    strong: NoteStyle,
+    code: NoteStyle,
+    link: NoteStyle,
+    size: length,
+    line-height: float,
+    line: length,
+    baseline: length,
+    letter-spacing: length,
+}
+
 // One run of a word: plain or bold text, a piece of a code chip, or a
-// link's button, in a line box `line` tall whose baseline is the line's
-// (`size`, the line's own font size, sets it, as the browser's strut does).
+// link's button, in a line box `styles.line` tall whose baseline is the
+// line's.
 component NoteRunView {
     in property <NoteRun> run;
-    in property <length> size;
-    in property <int> weight;
-    in property <brush> color;
-    in property <length> letter-spacing;
-    in property <length> line;
+    in property <NoteStyles> styles;
     in property <int> focus-link: -1;
     in property <int> focus-asked;
     // How many times larger than drawn the text is measured: Slint rounds a
@@ -128,51 +161,25 @@ component NoteRunView {
     // a pixel. A long word's characters are measured at 64, since one
     // rounding per character adds up over a line of them.
     in property <float> scale: 8;
-    callback reveal(y: length, height: length);
-    property <bool> code: root.run.kind == NoteRunKind.code;
-    property <bool> link: root.run.kind == NoteRunKind.link;
-    // `.release-notes code`: 12 px in the browser's monospace font, in the
-    // bright accent with its soft border (the global `code` rule), 1 x 5 px
-    // of padding, on the sunken surface. A code piece broken over two lines
-    // has its edges only where it starts and ends (`box-decoration-break:
-    // slice`).
-    property <length> font-size: root.code ? 12px : root.size;
-    property <string> family: root.code ? Theme.mono-family : Theme.font-family;
-    property <float> ascent: root.code ? Theme.mono-ascent : Theme.ascent;
-    property <float> descent: root.code ? Theme.mono-descent : Theme.descent;
-    // `.release-notes strong`: 600 in the text color.
-    property <int> font-weight: root.run.kind == NoteRunKind.strong ? 600 : root.weight;
-    property <brush> ink: root.run.kind == NoteRunKind.strong ? Theme.p.text
-        : root.code || root.link ? Theme.p.accent-bright
-        : root.color;
-    property <length> edge: 5px + Theme.hairline;
-    property <length> lead: root.code && root.run.opens ? root.edge : 0px;
-    property <length> trail: root.code && root.run.closes ? root.edge : 0px;
-    // An empty text (the space after a mark, which is the next text's)
-    // measures as wide as its line's caret, not nothing.
-    property <length> text-width: root.run.text == "" ? 0px : measure.preferred-width / root.scale;
-    property <length> space-width: root.run.space ? space.space : 0px;
-    // Where the browser puts the line's baseline in its box; the run's own
-    // text sits on it.
     // A long word's character draws its slice of the chip with its edges
     // on whole device pixels, the left one rounded down and the right one
     // up, so neighboring slices meet or overlap and the chip's top and
     // bottom borders show no gap (`NoteCharItem`).
     in property <bool> snap;
-    property <length> abs-x: self.absolute-position.x;
-    property <length> chip-left: root.snap
-        ? floor(root.abs-x * Theme.device-scale / 1px) * 1px / Theme.device-scale - root.abs-x
-        : 0px;
-    property <length> chip-right: root.snap
-        ? ceil((root.abs-x + root.width) * Theme.device-scale / 1px) * 1px / Theme.device-scale - root.abs-x
-        : root.width;
-    property <length> baseline: Theme.css-baseline(root.size, root.line);
-    property <length> ascent-px: round(root.font-size * root.ascent / 1px) * 1px;
-    property <length> descent-px: round(root.font-size * root.descent / 1px) * 1px;
-    height: root.line;
-    preferred-width: root.lead + root.text-width + root.space-width + root.trail;
-    min-width: self.preferred-width;
-    max-width: self.preferred-width;
+    callback reveal(y: length, height: length);
+    property <NoteStyle> s: root.run.kind == NoteRunKind.plain ? root.styles.plain
+        : root.run.kind == NoteRunKind.strong ? root.styles.strong
+        : root.run.kind == NoteRunKind.code ? root.styles.code
+        : root.styles.link;
+    // A code piece has 1 x 5 px of padding inside its border, on the sides
+    // where it starts and ends (`box-decoration-break: slice`).
+    property <length> lead: root.run.kind == NoteRunKind.code && root.run.opens ? 5px + Theme.hairline : 0px;
+    property <length> trail: root.run.kind == NoteRunKind.code && root.run.closes ? 5px + Theme.hairline : 0px;
+    // An empty text (the space after a mark, which is the next text's)
+    // measures as wide as its line's caret, not nothing.
+    property <length> text-width: root.run.text == "" ? 0px : measure.preferred-width / root.scale;
+    height: root.styles.line;
+    preferred-width: root.lead + root.text-width + (root.run.space ? root.s.space : 0px) + root.trail;
     accessible-role: none;
 
     measure := Text {
@@ -180,26 +187,30 @@ component NoteRunView {
         width: 0px;
         height: 0px;
         text: root.run.text;
-        font-family: root.family;
-        font-size: root.font-size * root.scale;
-        font-weight: root.font-weight;
-        letter-spacing: root.letter-spacing * root.scale;
+        font-family: root.s.family;
+        font-size: root.s.font-size * root.scale;
+        font-weight: root.s.weight;
+        letter-spacing: root.styles.letter-spacing * root.scale;
         accessible-role: none;
     }
-    space := SpaceWidth {
-        family: root.family;
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-        letter-spacing: root.letter-spacing;
-    }
-    // The chip: its content box is the font's rounded ascent and descent
-    // around the baseline, then the padding and the border. An edge the
-    // piece does not have is cut off.
-    if root.code: Rectangle {
-        x: root.chip-left;
-        y: root.baseline - root.ascent-px - 1px - Theme.hairline;
-        width: root.chip-right - root.chip-left;
-        height: root.ascent-px + root.descent-px + 2px + 2 * Theme.hairline;
+    // The chip (`.release-notes code`: the bright accent's soft border on
+    // the sunken surface): its content box is the font's rounded ascent and
+    // descent around the baseline, then the padding and the border. An edge
+    // the piece does not have is cut off.
+    if root.run.kind == NoteRunKind.code: Rectangle {
+        property <length> abs-x: root.absolute-position.x;
+        property <length> left: root.snap
+            ? floor(self.abs-x * Theme.device-scale / 1px) * 1px / Theme.device-scale - self.abs-x
+            : 0px;
+        property <length> right: root.snap
+            ? ceil((self.abs-x + root.width) * Theme.device-scale / 1px) * 1px / Theme.device-scale - self.abs-x
+            : root.width;
+        property <length> ascent-px: round(root.s.font-size * root.s.ascent / 1px) * 1px;
+        property <length> descent-px: round(root.s.font-size * root.s.descent / 1px) * 1px;
+        x: self.left;
+        y: root.styles.baseline - self.ascent-px - 1px - Theme.hairline;
+        width: self.right - self.left;
+        height: self.ascent-px + self.descent-px + 2px + 2 * Theme.hairline;
         clip: !(root.run.opens && root.run.closes);
         Rectangle {
             x: root.run.opens ? 0px : -8px;
@@ -212,20 +223,20 @@ component NoteRunView {
     }
     Text {
         x: root.lead;
-        y: root.baseline - root.font-size * root.ascent;
+        y: root.s.top;
         // The drawn text keeps the pixel Slint rounds its width up to.
         width: root.text-width + 1px;
-        height: root.font-size * (root.ascent + root.descent);
+        height: root.s.height;
         text: root.run.text;
-        font-family: root.family;
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-        color: root.ink;
+        font-family: root.s.family;
+        font-size: root.s.font-size;
+        font-weight: root.s.weight;
+        color: root.s.ink;
         // `Theme.text-stroke`, on regular text only (as `Label`).
-        stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? root.ink : transparent;
+        stroke: root.s.stroke;
         stroke-width: Theme.text-stroke;
         stroke-style: center;
-        letter-spacing: root.letter-spacing;
+        letter-spacing: root.styles.letter-spacing;
         vertical-alignment: top;
         wrap: no-wrap;
         accessible-role: none;
@@ -233,25 +244,31 @@ component NoteRunView {
     // `.release-notes-link`: a button in the text, underlined 2 px under
     // the baseline (`text-underline-offset`), that opens the address; Tab
     // reaches it, Enter and Space press it.
-    if root.link: Rectangle {
-        x: 0;
-        y: root.baseline + 2px;
-        width: root.text-width;
-        height: max(1px, round(root.font-size / 14px) * 1px);
-        background: root.ink;
-    }
-    if root.link: NoteLinkButton {
+    if root.run.kind == NoteRunKind.link: Rectangle {
         x: 0;
         y: 0;
         width: root.text-width;
         height: root.height;
-        text: root.run.text;
-        url: root.run.url;
-        index: root.run.link-index;
-        focus-link: root.focus-link;
-        focus-asked: root.focus-asked;
-        reveal(y, height) => {
-            root.reveal(y, height);
+        Rectangle {
+            x: 0;
+            y: root.styles.baseline + 2px;
+            width: root.text-width;
+            height: max(1px, round(root.s.font-size / 14px) * 1px);
+            background: root.s.ink;
+        }
+        NoteLinkButton {
+            x: 0;
+            y: 0;
+            width: root.text-width;
+            height: root.height;
+            text: root.run.text;
+            url: root.run.url;
+            index: root.run.link-index;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
         }
     }
 }
@@ -260,16 +277,12 @@ component NoteRunView {
 // times larger than it is drawn, as the words are.
 component NoteCharItem {
     in property <NoteRun> run;
-    in property <length> size;
-    in property <int> weight;
-    in property <brush> color;
-    in property <length> letter-spacing;
-    in property <length> line;
+    in property <NoteStyles> styles;
     in property <float> k: 1;
     min-width: view.preferred-width * root.k;
     preferred-width: self.min-width;
     max-width: self.min-width;
-    min-height: root.line * root.k;
+    min-height: root.styles.line * root.k;
     preferred-height: self.min-height;
     max-height: self.min-height;
 
@@ -277,20 +290,71 @@ component NoteCharItem {
         x: root.x / root.k - root.x;
         y: root.y / root.k - root.y;
         width: view.preferred-width;
-        height: root.line;
+        height: root.styles.line;
         view := NoteRunView {
             x: 0;
             y: 0;
             width: parent.width;
             run: root.run;
-            size: root.size;
-            weight: root.weight;
-            color: root.color;
-            letter-spacing: root.letter-spacing;
-            line: root.line;
+            styles: root.styles;
             scale: 64;
             snap: true;
         }
+    }
+}
+
+// A word wider than a whole line (`NoteWordItem`): its characters wrapping
+// at the line's width, each laid out `k` times larger than drawn, or, past
+// the cap of `update_view::LONG_CAP` (no characters given), one plain text
+// that wraps anywhere. `wrapped` is its lines' height.
+component NoteLongWord {
+    in property <NoteWord> word;
+    in property <bool> by-char;
+    in property <length> avail;
+    in property <NoteStyles> styles;
+    in property <float> k: 1;
+    property <length> line: root.styles.line;
+    out property <length> wrapped: root.by-char
+        ? max(1, floor(wrap.preferred-height / root.k / root.line + 0.5)) * root.line
+        : max(1, floor(plain-wrap.preferred-height / root.line + 0.01)) * root.line;
+    width: root.avail;
+    height: root.wrapped;
+
+    wrap := FlexboxLayout {
+        visible: root.by-char;
+        x: 0;
+        y: 0;
+        width: root.avail * root.k;
+        spacing-horizontal: 0px;
+        spacing-vertical: 0px;
+        padding: 0px;
+        alignment: start;
+        cross-axis-alignment: start;
+        for run in root.by-char ? root.word.chars : []: NoteCharItem {
+            run: run;
+            styles: root.styles;
+            k: root.k;
+        }
+    }
+    plain-wrap := Text {
+        visible: !root.by-char;
+        x: 0;
+        y: Theme.baseline-shift(root.styles.size, root.line);
+        width: root.avail;
+        height: root.wrapped + root.line * 0.25;
+        text: root.by-char ? "" : root.word.text;
+        font-family: Theme.font-family;
+        font-size: root.styles.size;
+        font-weight: root.styles.plain.weight;
+        color: root.styles.plain.ink;
+        stroke: root.styles.plain.stroke;
+        stroke-width: Theme.text-stroke;
+        stroke-style: center;
+        letter-spacing: root.styles.letter-spacing;
+        vertical-alignment: top;
+        line-height-factor: root.styles.line-height / (Theme.ascent + Theme.descent);
+        wrap: char-wrap;
+        accessible-role: none;
     }
 }
 
@@ -312,32 +376,26 @@ component NoteCharItem {
 component NoteWordItem {
     in property <NoteWord> word;
     in property <length> avail;
-    in property <length> gap;
-    in property <length> size;
-    in property <int> weight;
-    in property <brush> color;
-    in property <length> letter-spacing;
-    in property <float> line-height;
+    in property <NoteStyles> styles;
     in property <float> k: 1;
     in property <int> focus-link: -1;
     in property <int> focus-asked;
     callback reveal(y: length, height: length);
-    property <length> line: root.size * root.line-height;
-    property <length> natural: row.preferred-width - (root.word.last ? 0px : root.gap);
+    // Its runs side by side: the first, then any others (most words have
+    // one run, drawn here with no list of its own).
+    property <length> runs-width: first.preferred-width + (root.word.rest.length > 0 ? rest.preferred-width : 0px);
+    // Less the space between words, which is the line's.
+    property <length> natural: root.runs-width - (root.word.last ? 0px : root.styles.plain.space);
     property <bool> long: !root.word.link && root.natural > root.avail + 0.01px;
-    // A long word is drawn character by character when it has its
-    // characters (`NoteWord.chars`), else as one plain text that wraps
-    // anywhere (a word past the cap of `update_view::LONG_CAP`).
-    property <bool> by-char: root.long && root.word.chars.length > 0;
-    property <bool> plain: root.long && root.word.chars.length == 0;
-    property <length> wrapped: root.by-char
-        ? max(1, floor(wrap.preferred-height / root.k / root.line + 0.5)) * root.line
-        : max(1, floor(plain-wrap.preferred-height / root.line + 0.01)) * root.line;
+    // The long word's lines, as its view measures them (`NoteLongWord`,
+    // which only a long word has).
+    property <length> wrapped: root.styles.line;
     property <length> box: root.long ? root.avail : root.natural;
+    property <length> tall: root.long ? root.wrapped : root.styles.line;
     min-width: root.box * root.k;
     preferred-width: root.box * root.k;
     max-width: root.box * root.k;
-    min-height: (root.long ? root.wrapped : root.line) * root.k;
+    min-height: root.tall * root.k;
     preferred-height: self.min-height;
     max-height: self.min-height;
 
@@ -346,72 +404,55 @@ component NoteWordItem {
         x: root.x / root.k - root.x;
         y: root.y / root.k - root.y;
         width: root.box;
-        height: root.long ? root.wrapped : root.line;
-        Rectangle {
+        height: root.tall;
+        first := NoteRunView {
             x: 0;
             y: 0;
-            width: row.preferred-width;
-            height: root.line;
+            width: self.preferred-width;
             visible: !root.long;
-            row := HorizontalLayout {
-                spacing: 0px;
-                padding: 0px;
-                for run in root.word.runs: NoteRunView {
-                    run: run;
-                    size: root.size;
-                    weight: root.weight;
-                    color: root.color;
-                    letter-spacing: root.letter-spacing;
-                    line: root.line;
-                    focus-link: root.focus-link;
-                    focus-asked: root.focus-asked;
-                    reveal(y, height) => {
-                        root.reveal(y, height);
-                    }
+            run: root.word.first;
+            styles: root.styles;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
+        }
+        rest := HorizontalLayout {
+            x: first.width;
+            y: 0;
+            width: self.preferred-width;
+            height: root.styles.line;
+            visible: !root.long;
+            spacing: 0px;
+            padding: 0px;
+            for run in root.word.rest: NoteRunView {
+                width: self.preferred-width;
+                run: run;
+                styles: root.styles;
+                focus-link: root.focus-link;
+                focus-asked: root.focus-asked;
+                reveal(y, height) => {
+                    root.reveal(y, height);
                 }
             }
         }
-        // A long word's characters, wrapping at the line's width; made only
-        // for a long word.
-        wrap := FlexboxLayout {
-            visible: root.by-char;
+        // A word wider than a line: its characters, or one wrapping text.
+        // Made only for a long word; its height comes back as it changes.
+        if root.long: NoteLongWord {
             x: 0;
             y: 0;
-            width: root.avail * root.k;
-            spacing-horizontal: 0px;
-            spacing-vertical: 0px;
-            padding: 0px;
-            alignment: start;
-            cross-axis-alignment: start;
-            for run in root.by-char ? root.word.chars : []: NoteCharItem {
-                run: run;
-                size: root.size;
-                weight: root.weight;
-                color: root.color;
-                letter-spacing: root.letter-spacing;
-                line: root.line;
-                k: root.k;
+            word: root.word;
+            by-char: root.word.chars.length > 0;
+            avail: root.avail;
+            styles: root.styles;
+            k: root.k;
+            init => {
+                root.wrapped = self.wrapped;
             }
-        }
-        plain-wrap := Text {
-            visible: root.plain;
-            x: 0;
-            y: Theme.baseline-shift(root.size, root.line);
-            width: root.avail;
-            height: root.wrapped + root.line * 0.25;
-            text: root.plain ? root.word.text : "";
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: root.weight;
-            color: root.color;
-            stroke: Theme.text-stroke > 0 && root.weight < 600 ? root.color : transparent;
-            stroke-width: Theme.text-stroke;
-            stroke-style: center;
-            letter-spacing: root.letter-spacing;
-            vertical-alignment: top;
-            line-height-factor: root.line-height / (Theme.ascent + Theme.descent);
-            wrap: char-wrap;
-            accessible-role: none;
+            changed wrapped => {
+                root.wrapped = self.wrapped;
+            }
         }
     }
 }
@@ -433,7 +474,65 @@ component NoteFlow {
     // see `NoteWordItem`, and rounds; the lines are counted).
     property <float> k: 8;
     property <length> line: root.font-size * root.line-height;
+    property <length> baseline: Theme.css-baseline(root.font-size, root.line);
     property <length> lines-height: floor(flow.preferred-height / root.k / root.line + 0.5) * root.line;
+    // Text drawn in a font at a size sits with its baseline on the line's.
+    property <length> mono-size: 12px;
+    property <NoteStyles> styles: {
+        plain: {
+            font-size: root.font-size,
+            family: Theme.font-family,
+            ascent: Theme.ascent,
+            descent: Theme.descent,
+            weight: root.font-weight,
+            ink: root.color,
+            stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? root.color : transparent,
+            space: space.space,
+            top: root.baseline - root.font-size * Theme.ascent,
+            height: root.font-size * (Theme.ascent + Theme.descent),
+        },
+        strong: {
+            font-size: root.font-size,
+            family: Theme.font-family,
+            ascent: Theme.ascent,
+            descent: Theme.descent,
+            weight: 600,
+            ink: Theme.p.text,
+            stroke: transparent,
+            space: strong-space.space,
+            top: root.baseline - root.font-size * Theme.ascent,
+            height: root.font-size * (Theme.ascent + Theme.descent),
+        },
+        code: {
+            font-size: root.mono-size,
+            family: Theme.mono-family,
+            ascent: Theme.mono-ascent,
+            descent: Theme.mono-descent,
+            weight: root.font-weight,
+            ink: Theme.p.accent-bright,
+            stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? Theme.p.accent-bright : transparent,
+            space: code-space.space,
+            top: root.baseline - root.mono-size * Theme.mono-ascent,
+            height: root.mono-size * (Theme.mono-ascent + Theme.mono-descent),
+        },
+        link: {
+            font-size: root.font-size,
+            family: Theme.font-family,
+            ascent: Theme.ascent,
+            descent: Theme.descent,
+            weight: root.font-weight,
+            ink: Theme.p.accent-bright,
+            stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? Theme.p.accent-bright : transparent,
+            space: space.space,
+            top: root.baseline - root.font-size * Theme.ascent,
+            height: root.font-size * (Theme.ascent + Theme.descent),
+        },
+        size: root.font-size,
+        line-height: root.line-height,
+        line: root.line,
+        baseline: root.baseline,
+        letter-spacing: root.letter-spacing,
+    };
     min-width: 0px;
     preferred-width: 0px;
     min-height: root.lines-height;
@@ -442,9 +541,23 @@ component NoteFlow {
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
 
+    // A space's width in the line's style, in bold and in code, measured
+    // once for the line's words.
     space := SpaceWidth {
         family: Theme.font-family;
         font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+    }
+    strong-space := SpaceWidth {
+        family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: root.letter-spacing;
+    }
+    code-space := SpaceWidth {
+        family: Theme.mono-family;
+        font-size: root.mono-size;
         font-weight: root.font-weight;
         letter-spacing: root.letter-spacing;
     }
@@ -462,12 +575,7 @@ component NoteFlow {
         for word in root.words: NoteWordItem {
             word: word;
             avail: root.width;
-            gap: space.space;
-            size: root.font-size;
-            weight: root.font-weight;
-            color: root.color;
-            letter-spacing: root.letter-spacing;
-            line-height: root.line-height;
+            styles: root.styles;
             k: root.k;
             focus-link: root.focus-link;
             focus-asked: root.focus-asked;
