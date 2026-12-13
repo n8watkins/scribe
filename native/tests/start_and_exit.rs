@@ -54,6 +54,7 @@ fn the_start_is_counted_right_after_the_single_copy_guard() {
             "Acquired::Forwarded",
             "count_start_and_run_safe_mode(&args, copy, &paths);",
             "updates::test_fail_start(",
+            "switch_backup::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());",
             "run(&args, copy, &folders, paths)",
             "drop(single_copy);",
             "AfterStop::Restart => start_again()",

@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use scribe_core::{
     autostart, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
@@ -28,6 +28,7 @@ use scribe_native::{
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     state::ShellState,
+    switch_backup,
     this_copy::ThisCopy,
     window::{self, MainWindow},
 };
@@ -120,6 +121,14 @@ fn main() {
         log::error!("Test: this start crashes on purpose during setup");
         log::logger().flush();
         std::process::exit(EXIT_PANIC);
+    }
+
+    // The installed copy's first start on data the Tauri app wrote backs up
+    // the database and the replacements, once, before the engine writes
+    // anything; a later start removes that backup when its time has come.
+    // Never stops the start (`switch_backup`).
+    if copy.is_installed() {
+        switch_backup::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());
     }
 
     let after = run(&args, copy, &folders, paths);

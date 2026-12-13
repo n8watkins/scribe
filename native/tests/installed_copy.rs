@@ -125,3 +125,66 @@ fn the_installed_copys_updater_acts_without_a_flag() {
     }
     core.shutdown();
 }
+
+/// The installed copy's first start on data the Tauri app left (here the
+/// same engine wrote it, as the Tauri app does, then stopped): the database
+/// and the replacements are backed up before the engine opens them, the
+/// copy is a database the engine reads with the user's settings in it, and
+/// the start goes on as usual; the next start takes no second backup.
+#[test]
+fn the_first_installed_start_backs_up_the_tauri_apps_data() {
+    use scribe_native::{
+        engine,
+        switch_backup::{self, Outcome},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let flipped = !scribe_core::settings::AppSettings::default().minimize_to_tray;
+    let host_in = || {
+        Arc::new(
+            NativeHost::new(
+                Folders::under(dir.path()).paths(),
+                Flavor::Stable,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap(),
+        )
+    };
+    {
+        let core = engine::start(host_in()).expect("the engine starts");
+        let db = core.backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.minimize_to_tray = flipped;
+        db.save_settings(&settings).unwrap();
+        drop(db);
+        core.shutdown();
+    }
+    let data = dir.path().join("data");
+    let now = std::time::SystemTime::now();
+    assert_eq!(
+        switch_backup::at_start(&data, "0.21.0", now),
+        Outcome::Taken
+    );
+    let core = engine::start(host_in()).expect("the engine starts after the backup");
+    core.shutdown();
+    assert_eq!(switch_backup::at_start(&data, "0.21.0", now), Outcome::Kept);
+
+    // The copy opens as Scribe's database, with the user's settings.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let copy = elsewhere.path().join("scribe.sqlite3");
+    std::fs::copy(
+        data.join(switch_backup::FOLDER)
+            .join(switch_backup::DATABASE),
+        &copy,
+    )
+    .unwrap();
+    let db = scribe_core::db::Database::open(copy).expect("the copy opens");
+    assert_eq!(db.get_settings().unwrap().minimize_to_tray, flipped);
+    assert!(
+        data.join(switch_backup::FOLDER)
+            .join(switch_backup::REPLACEMENTS)
+            .is_file()
+    );
+}
