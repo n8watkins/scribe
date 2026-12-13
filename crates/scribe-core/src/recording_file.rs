@@ -547,11 +547,9 @@ impl Held {
         self.bytes.resize(count * 4, 0);
         spool.seek(SeekFrom::Start(self.read_back as u64 * 4))?;
         spool.read_exact(&mut self.bytes)?;
-        self.memory.extend(
-            self.bytes
-                .chunks_exact(4)
-                .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-        );
+        let (samples, _) = self.bytes.as_chunks::<4>();
+        self.memory
+            .extend(samples.iter().map(|bytes| f32::from_le_bytes(*bytes)));
         self.read_back += count;
         if self.read_back == self.spooled {
             spool.set_len(0)?;
