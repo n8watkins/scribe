@@ -10,7 +10,17 @@
 //! never-activate tool-window style (`spikes/slint-trial/RESULTS.md`,
 //! surprises 1 and 2; N8 Tray's D39), and a click or a drag on it never
 //! activates it either (`win::style_pill` answers `WM_MOUSEACTIVATE` with
-//! `MA_NOACTIVATE`), so a full-screen game under it keeps the foreground.
+//! `MA_NOACTIVATE`).
+//!
+//! While a full-screen app is in front the pill takes no mouse input at all,
+//! as today's pill (`app/src-tauri/src/pill_window.rs`): it is click-through
+//! (`WS_EX_TRANSPARENT | WS_EX_LAYERED`), a click or a drag lands in the app
+//! under it, and the hotkey stops the dictation there. A game in exclusive
+//! full screen minimized on a click on the pill even though the pill was
+//! never activated. In front of any other window the pill keeps its click
+//! to stop, its drag and Copy. It is decided as the pill is shown and again
+//! at each foreground change while it is shown (`win::show_pill`).
+//!
 //! The window is made the first time the pill has something to show, and
 //! kept, hidden, after that.
 #![forbid(unsafe_code)]
@@ -158,6 +168,31 @@ pub fn stop() {
     }
 }
 
+/// The pill's window became click-through, or took clicks again
+/// (`win::show_pill`): the screen reader's hint follows, and the whole pill
+/// is drawn again, as the window was made layered or not again and lost
+/// what was drawn.
+pub fn restyled() {
+    with(|pill| {
+        let view = pill.model.view();
+        pill.write(&view);
+        pill.repaints = pill.repaints.wrapping_add(1);
+        if let Some(ui) = &pill.ui {
+            ui.set_repaint(pill.repaints);
+        }
+    });
+}
+
+/// What a screen reader says the pill does: over a full-screen app the
+/// clicks go to the app, so it says to stop with the hotkey instead.
+fn hint(view: &PillView) -> String {
+    #[cfg(windows)]
+    if view.recording && crate::win::pill_click_through() {
+        return "Stop with your hotkey - clicks go to the full-screen app".to_string();
+    }
+    view.hint.clone()
+}
+
 /// Runs `f` on the pill, if it exists and is not already in use.
 pub fn with<R>(f: impl FnOnce(&mut Controller) -> R) -> Option<R> {
     PILL.with(|pill| {
@@ -235,6 +270,8 @@ pub struct Controller {
     positioned: bool,
     shown: bool,
     press: Option<Press>,
+    /// Bumped to have the whole pill drawn again (`restyled`).
+    repaints: i32,
 }
 
 impl Controller {
@@ -262,6 +299,7 @@ impl Controller {
             positioned: false,
             shown: false,
             press: None,
+            repaints: 0,
         }
     }
 
@@ -482,7 +520,7 @@ impl Controller {
         ui.set_label(view.label.as_str().into());
         ui.set_live_text(view.live_text.as_str().into());
         ui.set_confirm_text(view.confirm_text.as_str().into());
-        ui.set_hint(view.hint.as_str().into());
+        ui.set_hint(hint(view).into());
         ui.set_bar_color(color(&view.color_normal, (0xfb, 0xbf, 0x24)));
         ui.set_bar_note_color(color(&view.color_note, (0x38, 0xbd, 0xf8)));
         ui.set_bg(color(&view.color_background, (0x0f, 0x1e, 0x38)));
@@ -851,10 +889,11 @@ impl Controller {
         #[cfg(windows)]
         if let Some(hwnd) = self.hwnd {
             // The style again before every show, in case anything changed
-            // it while the pill was hidden (`win::style_pill` keeps it).
+            // it while the pill was hidden, click-through over a full-screen
+            // app or not, decided now and at each foreground change while it
+            // is shown (`win::show_pill`).
             let before = crate::win::ex_style(hwnd);
-            crate::win::style_pill(hwnd);
-            crate::win::show_inactive(hwnd);
+            crate::win::show_pill(hwnd);
             log::debug!(
                 "The pill's window {:#x} is shown (extended style {before:#x} before, {:#x} after)",
                 hwnd.0,
