@@ -369,7 +369,17 @@ impl AudioService {
         };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
-        let session_id = Uuid::new_v4().to_string();
+        // A test clip's WAV is never taken for an untranscribed recording
+        // (`recording_file::keep_interrupted_recordings`).
+        let session_id = if is_test_clip {
+            format!(
+                "{}{}",
+                crate::recording_file::TEST_CLIP_PREFIX,
+                Uuid::new_v4()
+            )
+        } else {
+            Uuid::new_v4().to_string()
+        };
         let started_at = Utc::now();
         let limits = StopLimits::for_recording(
             settings,
@@ -4617,14 +4627,57 @@ mod live_check_end_to_end {
         // The disk comes back: the recording is finished, not discarded.
         std::fs::remove_file(&switch).unwrap();
         bench.wait_settled(20_000);
-        let failed = bench.test.dir.path().join("data").join("failed");
+        let data = bench.test.dir.path().join("data");
+        let failed = data.join("failed");
         let saved = format!("{session}.wav");
+        // The next start: whatever the quitting run got to (a transcription
+        // that failed keeps it in failed/; a process that ended between the
+        // finish and the transcription leaves `<session>.wav` in temp), the
+        // recording is then in failed/, never left for the sweep of old
+        // temp files.
+        crate::recording_file::keep_interrupted_recordings(
+            &temp,
+            &data,
+            None,
+            std::time::SystemTime::now() + Duration::from_secs(1),
+        );
         assert!(
-            recording_files(&temp).contains(&saved) || recording_files(&failed).contains(&saved),
+            recording_files(&failed).contains(&saved) && !recording_files(&temp).contains(&saved),
             "temp {:?}, failed {:?}",
             recording_files(&temp),
             recording_files(&failed)
         );
+    }
+
+    /// Scribe ends between a stop and the transcription (quit while the
+    /// transcription waits, or a crash): the finished `<session>.wav` is in
+    /// the temp folder. The next start (`run_startup_maintenance`, as the
+    /// shells call it) moves it into failed/, byte for byte, before the
+    /// sweep of temp files older than a day could delete it.
+    #[test]
+    fn a_recording_finished_but_never_transcribed_is_kept_at_the_next_start() {
+        let test = TestCore::new();
+        let dirs = test.core.backend().dirs().clone();
+        let temp = dirs.temp_recordings();
+        std::fs::create_dir_all(&temp).unwrap();
+        let wav = temp.join("left.wav");
+        write_wav(&wav, &[0.2_f32; 16_000]);
+        let bytes = std::fs::read(&wav).unwrap();
+        // Two days old: past the sweep of old temp files.
+        std::fs::File::options()
+            .write(true)
+            .open(&wav)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+            .unwrap();
+
+        crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
+
+        assert_eq!(
+            std::fs::read(dirs.failed_recordings().join("left.wav")).unwrap(),
+            bytes
+        );
+        assert!(!wav.exists());
     }
 
     #[test]

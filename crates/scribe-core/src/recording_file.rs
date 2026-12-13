@@ -75,7 +75,7 @@ use std::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -2239,11 +2239,20 @@ fn finish_file(
 /// header repaired to cover everything written. A file with no audio in it
 /// and spool files are deleted. A file another Scribe has open (a recording
 /// it is making now, [`open_owned`]) and `active`, a recording this run is
-/// making, are left alone. Returns how many were kept.
+/// making, are left alone.
+///
+/// A finished recording (`<session>.wav`) still in the folder from before
+/// `finished_before` (this run's start) was never transcribed: Scribe quit
+/// or crashed between the stop and the transcription, which moves or
+/// deletes it. It is kept the same way, so the sweep of old temp files
+/// never deletes it. Test clips ([`TEST_CLIP_PREFIX`]) and live segment
+/// files are not recordings and are left to that sweep. Returns how many
+/// were kept.
 pub(crate) fn keep_interrupted_recordings(
     temp_dir: &Path,
     data_dir: &Path,
     active: Option<&str>,
+    finished_before: SystemTime,
 ) -> usize {
     let Ok(entries) = fs::read_dir(temp_dir) else {
         return 0;
@@ -2254,38 +2263,63 @@ pub(crate) fn keep_interrupted_recordings(
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let (session, is_spool) = if let Some(session) = name.strip_suffix(PARTIAL_SUFFIX) {
-            (session, false)
+        let (session, kind) = if let Some(session) = name.strip_suffix(PARTIAL_SUFFIX) {
+            (session, Left::Partial)
         } else if let Some(session) = name.strip_suffix(SPOOL_SUFFIX) {
-            (session, true)
+            (session, Left::Spool)
+        } else if let Some(session) = name.strip_suffix(".wav") {
+            (session, Left::Finished)
         } else {
             continue;
         };
         if active == Some(session) {
             continue;
         }
+        if kind == Left::Finished {
+            let untranscribed = !session.starts_with(TEST_CLIP_PREFIX)
+                && !session.contains("-segment-")
+                && entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified < finished_before);
+            if !untranscribed {
+                continue;
+            }
+        }
         // Being written: by this Scribe or another one sharing the folder.
         let Ok(file) = open_owned(&path, false) else {
             continue;
         };
-        if is_spool {
+        if kind == Left::Spool {
             let _ = fs::remove_file(&path);
             continue;
         }
         let spool = path.with_file_name(format!("{session}{SPOOL_SUFFIX}"));
-        if keep_recording(
-            &path,
-            &spool,
-            Some(file),
-            data_dir,
-            session,
-            "Scribe stopped while recording",
-        ) {
+        let why = match kind {
+            Left::Finished => "Scribe stopped before transcribing the recording",
+            _ => "Scribe stopped while recording",
+        };
+        if keep_recording(&path, &spool, Some(file), data_dir, session, why) {
             kept += 1;
         }
     }
     kept
 }
+
+/// What [`keep_interrupted_recordings`] found in the temp folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// A recording being written when Scribe stopped.
+    Partial,
+    /// A spool file of held-back audio.
+    Spool,
+    /// A finished recording never transcribed.
+    Finished,
+}
+
+/// Session ids of test clips start with this, so their WAVs, which only
+/// the Settings page plays back, are never taken for recordings.
+pub(crate) const TEST_CLIP_PREFIX: &str = "test-clip-";
 
 /// Sets the sizes in a partial file's header to what the file holds: the
 /// audio written after its last header update is kept too.

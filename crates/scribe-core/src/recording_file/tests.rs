@@ -1026,17 +1026,18 @@ fn a_finish_that_keeps_moving_outlasts_the_limit() {
 
 /// A disk slow for the first steps of the finish (a scan of the spool file
 /// as it opens, a disk waking), then fast: the first steps alone would say
-/// the rest takes far past the cap (3 steps of 200 ms, and about 60 to
-/// go), but nothing is judged before the stop's limit (2 s, well after
-/// the 0.6 s of slow steps), and from then the pace of the last window is
-/// the fast one. The recording is saved, byte for byte the same.
+/// the rest takes far past the cap (3 steps of 300 ms with about 60 to go:
+/// about 17 s against 12 s), but nothing is judged before the stop's limit
+/// (3 s, well after the 0.9 s of slow steps), and from then the pace of
+/// the last window is the fast one. The recording is saved, byte for byte
+/// the same. The fast part has 9 s to spare for a busy runner.
 #[test]
 fn a_slow_first_second_then_a_fast_disk_saves() {
     let bench = Bench::new("recordings");
     let timing = Timing {
         stall: Duration::from_secs(60),
-        finish: Duration::from_secs(2),
-        finish_cap: Duration::from_secs(4),
+        finish: Duration::from_secs(3),
+        finish_cap: Duration::from_secs(12),
         moving: Duration::from_secs(60),
         pace_window: Duration::from_millis(300),
         ..quick()
@@ -1045,7 +1046,7 @@ fn a_slow_first_second_then_a_fast_disk_saves() {
         &bench,
         "slow-start",
         timing,
-        Duration::from_millis(200),
+        Duration::from_millis(300),
         Some(3),
     );
     let saved = reply.unwrap();
@@ -1488,6 +1489,59 @@ fn a_rename_that_keeps_failing_keeps_the_recording() {
     assert_eq!(kept.duration(), 16_000);
 }
 
+/// A finished recording never transcribed (Scribe quit or crashed between
+/// the stop and the transcription): the next start keeps it with the
+/// failed recordings, byte for byte, so the sweep of old temp files never
+/// deletes it. A recording this run finished (after `finished_before`), a
+/// test clip and a live segment file are left alone.
+#[test]
+fn a_finished_recording_never_transcribed_is_kept_at_the_next_start() {
+    let bench = Bench::new("recordings");
+    let (temp, data) = (&bench.temp, &bench.data);
+    let this_run = SystemTime::now();
+    let earlier = this_run - Duration::from_secs(60);
+    // Finished at `at`, set explicitly: no file system clock is relied on.
+    let wav = |name: &str, at: SystemTime| {
+        let mut file =
+            RecordingFile::create(RecordingPaths::new(temp, name), 16_000, false).unwrap();
+        file.push(&tone(16_000, 1_000, 0.3)).unwrap();
+        let saved = file.finish().unwrap().path;
+        File::options()
+            .write(true)
+            .open(&saved)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+        fs::read(saved).unwrap()
+    };
+    let orphan = wav("orphan", earlier);
+    let test_clip = format!("{TEST_CLIP_PREFIX}clip");
+    wav(&test_clip, earlier);
+    let segment = temp.join("orphan-segment-0.wav");
+    fs::write(&segment, b"RIFF-segment").unwrap();
+    File::options()
+        .write(true)
+        .open(&segment)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    // A dictation of this run, stopped, now being transcribed.
+    wav("transcribing", this_run + Duration::from_secs(60));
+
+    let kept = keep_interrupted_recordings(temp, data, None, this_run);
+
+    assert_eq!(kept, 1);
+    assert_eq!(fs::read(bench.failed("orphan")).unwrap(), orphan);
+    assert_eq!(
+        files_in(temp),
+        [
+            "orphan-segment-0.wav".to_string(),
+            format!("{test_clip}.wav"),
+            "transcribing.wav".to_string(),
+        ]
+    );
+}
+
 /// A kill mid-recording: the next start keeps the file with the failed
 /// recordings, everything that reached the disk in it; leaves a recording
 /// that is running now alone; drops spool files and files with no audio.
@@ -1507,7 +1561,7 @@ fn a_recording_left_by_a_kill_is_kept_at_the_next_start() {
     drop(RecordingFile::create(RecordingPaths::new(temp, "empty"), 16_000, false).unwrap());
     fs::write(temp.join("old.partial.spool"), b"held").unwrap();
 
-    let kept = keep_interrupted_recordings(temp, data, Some("running"));
+    let kept = keep_interrupted_recordings(temp, data, Some("running"), SystemTime::now());
 
     assert_eq!(kept, 1);
     let reader = hound::WavReader::open(bench.failed("killed")).unwrap();
@@ -1540,7 +1594,7 @@ fn the_start_leaves_a_recording_someone_has_open_alone() {
     );
 
     assert_eq!(
-        keep_interrupted_recordings(&bench.temp, &bench.data, None),
+        keep_interrupted_recordings(&bench.temp, &bench.data, None, SystemTime::now()),
         0
     );
 
