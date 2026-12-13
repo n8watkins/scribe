@@ -290,7 +290,7 @@ fn quarantine_failed_recording(
     let target = free_failed_name(&dir, session_id);
     // fs::rename cannot cross volumes (the temp dir may live on a different one
     // than app data), so fall back to copy + delete, exactly like
-    // save_audio_clip.
+    // move_into_clip.
     let preserved = if fs::rename(wav_path, &target).is_ok() {
         true
     } else if fs::copy(wav_path, &target).is_ok() {
@@ -506,23 +506,23 @@ fn transcribe_recording_inner(
     transcript.transcription_latency_ms = Some(whisper_result.latency_ms);
     transcript.is_note = recording.is_note;
 
-    // Claim the recording WAV before WavCleanup runs: the move removes the
-    // source, so the cleanup's remove becomes a no-op. A clip failure must
-    // never fail the dictation itself. "Transcribe anyway" saves a clip only
-    // when the recording was kept with the app's data (History and audio
-    // clips on when it was recorded and now): a recording kept for this run
-    // only must not come back as a clip the Last Transcript Buffer points at,
-    // which would outlive a restart.
-    if settings.save_audio_clips && clip_allowed(recording, state.dirs()) {
-        match save_audio_clip(&core.backend().dirs().data_dir, &wav_path, &transcript.id) {
-            Ok(clip_path) => transcript.audio_path = Some(clip_path.to_string_lossy().into_owned()),
-            Err(error) => log::warn!(
-                "Could not save audio clip for transcript {}: {}",
-                transcript.id,
-                error.message
-            ),
-        }
-    }
+    // The transcript points at its clip, `clips/<id>.wav`, from the start,
+    // but the recording moves there only after the save
+    // (`save_and_announce`): until a saved row points at the clip, the WAV
+    // stays in the temp folder with its marker, so a kill at any point
+    // leaves it for the next start to keep in `failed/`, never an
+    // unreferenced clip for the orphaned-clip sweep to delete. A clip
+    // failure must never fail the dictation itself. "Transcribe anyway"
+    // saves a clip only when the recording was kept with the app's data
+    // (History and audio clips on when it was recorded and now): a
+    // recording kept for this run only must not come back as a clip the
+    // Last Transcript Buffer points at, which would outlive a restart.
+    let clip_source =
+        (settings.save_audio_clips && clip_allowed(recording, state.dirs())).then(|| {
+            let target = clip_path(state.dirs(), &transcript.id);
+            transcript.audio_path = Some(target.to_string_lossy().into_owned());
+            wav_path.as_path()
+        });
 
     transition_after_success(parts);
 
@@ -556,6 +556,7 @@ fn transcribe_recording_inner(
         &settings,
         recording,
         transcript,
+        clip_source,
         model_id,
         whisper_result.latency_ms,
     )))
@@ -601,6 +602,10 @@ fn settle_output(transcript: &Transcript, outcome: Result<Option<OutputResult>, 
 /// `scribe:dictation-save-failed` when it did not (the text stays reachable
 /// for Paste last). A saved dictation also wakes the GitHub backup
 /// (`notify_sync`) when the backup that covers it is on.
+///
+/// `clip_source`, when given, is the recording to move into the clip
+/// `transcript.audio_path` already names: moved only once the saved row
+/// points at it ([`keep_clip`]), and never when the save fails.
 #[allow(clippy::too_many_arguments)]
 fn save_and_announce(
     state: &BackendState,
@@ -609,6 +614,7 @@ fn save_and_announce(
     settings: &AppSettings,
     recording: &RecordingResult,
     mut transcript: Transcript,
+    clip_source: Option<&Path>,
     model_id: String,
     transcription_latency_ms: u32,
 ) -> DictationResult {
@@ -626,10 +632,9 @@ fn save_and_announce(
             error.code,
             error.message
         );
-        // A clip whose transcript was never saved would be orphaned forever.
-        if let Some(path) = transcript.audio_path.take() {
-            let _ = fs::remove_file(path);
-        }
+        // No row points at the clip, so the recording was never moved
+        // there: the caller's cleanup deals with it as before.
+        transcript.audio_path = None;
         // Keep it reachable for Paste last until a later save succeeds.
         state.set_unsaved_last_transcript(Some(transcript.clone()));
         host.emit(CoreEvent::DictationSaveFailed(DictationSaveFailedPayload {
@@ -647,6 +652,9 @@ fn save_and_announce(
             duration_ms: recording.duration_ms,
             transcription_latency_ms,
         };
+    }
+    if let Some(source) = clip_source {
+        keep_clip(state, source, &mut transcript);
     }
     state.set_unsaved_last_transcript(None);
     // The save trimmed History to its retention window; a saved "Nothing
@@ -1091,6 +1099,8 @@ fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, Strin
 pub(crate) enum KillAt {
     /// After the paste, before the transcript is saved.
     BeforeSave,
+    /// Right after the save, before the recording is moved into its clip.
+    AfterSave,
     /// After the save, before the recording's marker is cleared.
     BeforeClear,
 }
@@ -1300,27 +1310,61 @@ fn schedule_error_recovery(parts: OwnedParts, entered_at: DateTime<Utc>) {
     });
 }
 
-/// Moves the finished recording WAV into the clips directory, the
-/// permanent home of saved dictation clips: `<data_dir>/clips/{id}.wav`,
-/// where `data_dir` is the app data folder. fs::rename cannot cross volumes
-/// (the recording temp dir may live on a different one than app data), so it
-/// falls back to copy + delete.
-fn save_audio_clip(
-    data_dir: &Path,
-    wav_path: &Path,
-    transcript_id: &str,
-) -> Result<PathBuf, CommandError> {
-    let dir = data_dir.join("clips");
-    fs::create_dir_all(&dir).map_err(|error| {
-        CommandError::new(
-            "audio_clip_save_failed",
-            format!("Could not create clips folder {}. {}", dir.display(), error),
-        )
-    })?;
+/// Where the clip of transcript `transcript_id` lives: `clips/{id}.wav` in
+/// the app data folder, the permanent home of saved dictation clips.
+fn clip_path(dirs: &crate::data_hygiene::DataDirs, transcript_id: &str) -> PathBuf {
+    dirs.clips().join(format!("{transcript_id}.wav"))
+}
 
-    let target = dir.join(format!("{}.wav", transcript_id));
-    if fs::rename(wav_path, &target).is_err() {
-        fs::copy(wav_path, &target).map_err(|error| {
+/// After the save: moves the recording at `source` into the clip the saved
+/// `transcript` points at. Until this move the recording is in the temp
+/// folder with its marker, kept in `failed/` at the next start if Scribe
+/// stops; after it, the clip has the saved row that keeps it from the
+/// orphaned-clip sweep. When the move fails, the reference goes (from the
+/// row, the Last Transcript Buffer and `transcript`) and the recording is
+/// left to the caller's cleanup, as before: a clip failure never fails the
+/// dictation.
+fn keep_clip(state: &BackendState, source: &Path, transcript: &mut Transcript) {
+    let Some(target) = transcript.audio_path.clone() else {
+        return;
+    };
+    #[cfg(test)]
+    killed_at(state, KillAt::AfterSave);
+    let Err(error) = move_into_clip(source, Path::new(&target)) else {
+        return;
+    };
+    log::warn!(
+        "Could not save audio clip for transcript {}: {}",
+        transcript.id,
+        error.message
+    );
+    // A copy that broke off halfway: no one will point at it.
+    let _ = fs::remove_file(&target);
+    if let Err(error) = state.db().and_then(|db| db.forget_clip(&target)) {
+        log::warn!(
+            "Transcript {} still points at an audio clip that was not saved ({}): {}",
+            transcript.id,
+            error.code,
+            error.message
+        );
+    }
+    transcript.audio_path = None;
+}
+
+/// Moves the finished recording WAV to `target` in the clips folder.
+/// fs::rename cannot cross volumes (the recording temp dir may live on a
+/// different one than app data), so it falls back to copy + delete.
+fn move_into_clip(wav_path: &Path, target: &Path) -> Result<(), CommandError> {
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir).map_err(|error| {
+            CommandError::new(
+                "audio_clip_save_failed",
+                format!("Could not create clips folder {}. {}", dir.display(), error),
+            )
+        })?;
+    }
+    if fs::rename(wav_path, target).is_err() {
+        fs::copy(wav_path, target).map_err(|error| {
             CommandError::new(
                 "audio_clip_save_failed",
                 format!("Could not save audio clip {}. {}", target.display(), error),
@@ -1330,7 +1374,7 @@ fn save_audio_clip(
         // retries it right after.
         let _ = fs::remove_file(wav_path);
     }
-    Ok(target)
+    Ok(())
 }
 
 /// Deletes the temp recording WAV once transcription is done. When the
@@ -1783,6 +1827,7 @@ mod engine_tests {
             &settings,
             &recording(false),
             transcript("hello there", false),
+            None,
             "base.en".to_string(),
             321,
         );
@@ -1810,6 +1855,7 @@ mod engine_tests {
             &settings,
             &recording(true),
             transcript("a note", true),
+            None,
             "base.en".to_string(),
             5,
         );
@@ -1839,6 +1885,7 @@ mod engine_tests {
             &settings,
             &forced,
             transcript("a quiet word", false),
+            None,
             "base.en".to_string(),
             5,
         );
@@ -1868,9 +1915,10 @@ mod engine_tests {
             github_sync_all_transcripts: true,
             ..AppSettings::default()
         };
-        let clip = fixture.root.join("clip.wav");
+        let recording_wav = fixture.root.join("recording.wav");
         fs::create_dir_all(&fixture.root).unwrap();
-        fs::write(&clip, b"RIFF").unwrap();
+        fs::write(&recording_wav, b"RIFF").unwrap();
+        let clip = fixture.root.join("clips").join("clip.wav");
         let mut unsaved = transcript("hello there", false);
         unsaved.audio_path = Some(clip.to_string_lossy().into_owned());
         let id = unsaved.id.clone();
@@ -1883,14 +1931,17 @@ mod engine_tests {
             &settings,
             &recording(false),
             unsaved,
+            Some(&recording_wav),
             "base.en".to_string(),
             321,
         );
 
         assert!(matches!(result.status, DictationStatus::NotSaved));
         assert_eq!(result.transcript.audio_path, None);
-        // The clip of a transcript that was never saved is not kept.
+        // A transcript that was never saved gets no clip: the recording
+        // stays where it was, for the caller's cleanup.
         assert!(!clip.exists());
+        assert!(recording_wav.is_file());
         // No backup wake and no dictation-transcribed: only the save failure.
         assert_eq!(woken.get(), 0);
         assert_eq!(
@@ -1907,6 +1958,46 @@ mod engine_tests {
         let last = fixture.backend.last_transcript().unwrap().unwrap();
         assert_eq!(last.id, id);
         assert_eq!(last.text, "hello there");
+    }
+
+    /// Saved, then the recording could not be moved into its clip: the
+    /// dictation is still saved, and nothing points at a clip that is not
+    /// there (not the row, not the Last Transcript Buffer, not the result).
+    #[test]
+    fn a_clip_that_could_not_be_moved_is_forgotten_and_the_text_stays_saved() {
+        let fixture = Fixture::new();
+        let settings = AppSettings {
+            history_enabled: true,
+            ..AppSettings::default()
+        };
+        fs::create_dir_all(&fixture.root).unwrap();
+        // Gone before the move: rename and copy both fail.
+        let missing = fixture.root.join("gone.wav");
+        let clip = fixture.root.join("clips").join("clip.wav");
+        let mut saved = transcript("hello there", false);
+        saved.audio_path = Some(clip.to_string_lossy().into_owned());
+        let id = saved.id.clone();
+
+        let result = save_and_announce(
+            &fixture.backend,
+            fixture.host.as_ref(),
+            || {},
+            &settings,
+            &recording(false),
+            saved,
+            Some(&missing),
+            "base.en".to_string(),
+            5,
+        );
+
+        assert!(matches!(result.status, DictationStatus::Saved));
+        assert_eq!(result.transcript.audio_path, None);
+        assert!(!clip.exists());
+        let db = fixture.backend.db().unwrap();
+        let row = db.get_transcript_by_id(&id).unwrap().expect("in History");
+        assert_eq!(row.text, "hello there");
+        assert_eq!(row.audio_path, None);
+        assert!(db.referenced_clip_paths().unwrap().is_empty());
     }
 }
 
@@ -2100,6 +2191,7 @@ mod kept_recording_tests {
                 &settings,
                 &recording_at(&test.dir.path().join("x.wav"), false),
                 transcript,
+                None,
                 "base.en".to_string(),
                 5,
             )
@@ -2133,6 +2225,8 @@ mod voice_wait_tests {
         answered: Receiver<Verdict>,
         result: Receiver<Result<Option<DictationResult>, CommandError>>,
         wav: PathBuf,
+        /// The recording's bytes, read before the dictation started.
+        bytes: Vec<u8>,
         /// The WAV held open the way the real tool holds it on Windows.
         open: Option<HeldOpen>,
     }
@@ -2244,6 +2338,7 @@ mod voice_wait_tests {
                 .unwrap();
         }
         writer.finalize().unwrap();
+        let bytes = fs::read(&wav).unwrap();
         // Marked as the recording writer marks a dictation's recording.
         fs::write(
             crate::recording_file::pending_marker(&recordings, "recording"),
@@ -2302,6 +2397,7 @@ mod voice_wait_tests {
             answered,
             result,
             wav,
+            bytes,
             open,
         }
     }
@@ -2584,6 +2680,148 @@ mod voice_wait_tests {
             .join("recording.wav");
         assert_eq!(fs::read(kept).unwrap(), bytes);
         held.test.core.shutdown();
+    }
+
+    /// What is left after a next start a day later, in the dictation's own
+    /// data folder: interrupted recordings kept in `failed/`, then the
+    /// orphaned-clip sweep (its one-hour grace long past) over `clips/`.
+    struct NextStart {
+        /// `failed/`: name and bytes of each file.
+        failed: Vec<(String, Vec<u8>)>,
+        /// `clips/`: path and bytes of each file.
+        clips: Vec<(PathBuf, Vec<u8>)>,
+        /// The clip paths the database points at, each once.
+        referenced: Vec<String>,
+    }
+
+    fn next_start_a_day_later(held: &Held) -> NextStart {
+        let backend = held.test.core.backend();
+        let dirs = backend.dirs();
+        let later = std::time::SystemTime::now() + Duration::from_secs(24 * 60 * 60);
+        crate::recording_file::keep_interrupted_recordings(
+            held.wav.parent().unwrap(),
+            &dirs.data_dir,
+            None,
+            later,
+        );
+        let mut referenced = backend.db().unwrap().referenced_clip_paths().unwrap();
+        crate::data_hygiene::sweep_orphan_clips(&dirs.clips(), &referenced, later);
+        // History and the Last Transcript Buffer point at the same clip.
+        referenced.sort();
+        referenced.dedup();
+        let files = |dir: PathBuf| -> Vec<(PathBuf, Vec<u8>)> {
+            let mut files: Vec<_> = fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| (entry.path(), fs::read(entry.path()).unwrap()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            files.sort();
+            files
+        };
+        NextStart {
+            failed: files(dirs.failed_recordings())
+                .into_iter()
+                .map(|(path, bytes)| {
+                    (
+                        path.file_name().unwrap().to_string_lossy().into_owned(),
+                        bytes,
+                    )
+                })
+                .collect(),
+            clips: files(dirs.clips()),
+            referenced,
+        }
+    }
+
+    /// With "Save audio clips" on, a kill at each point between the
+    /// finished recording and the saved History row (and the clear after
+    /// it) never loses the audio to the orphaned-clip sweep: after the next
+    /// start it is in `failed/` or a clip History points at, byte for byte.
+    #[test]
+    fn with_clips_on_a_kill_at_any_point_keeps_the_audio() {
+        for kill in [KillAt::BeforeSave, KillAt::AfterSave, KillAt::BeforeClear] {
+            let held = dictate_as(
+                "Turn left at the light.",
+                Duration::ZERO,
+                true,
+                false,
+                false,
+                Some(kill),
+            );
+            settle(&held);
+            let saved = held.test.core.backend().last_transcript().unwrap();
+            let next = next_start_a_day_later(&held);
+            match kill {
+                // Not saved, or saved before its clip was moved: the
+                // recording is kept in `failed/`, and no clip exists.
+                KillAt::BeforeSave | KillAt::AfterSave => {
+                    assert_eq!(
+                        saved.is_some(),
+                        kill == KillAt::AfterSave,
+                        "{kill:?}: saved only after the save"
+                    );
+                    assert_eq!(
+                        next.failed,
+                        [("recording.wav".to_string(), held.bytes.clone())],
+                        "{kill:?}"
+                    );
+                    assert!(next.clips.is_empty(), "{kill:?}: no clip was made");
+                }
+                // Saved and moved: the clip stays, pointed at, and the next
+                // start keeps nothing more.
+                KillAt::BeforeClear => {
+                    let saved = saved.expect("saved");
+                    let clip = saved.audio_path.expect("the row points at its clip");
+                    assert_eq!(next.clips, [(PathBuf::from(&clip), held.bytes.clone())]);
+                    assert_eq!(next.referenced, [clip]);
+                    assert!(next.failed.is_empty());
+                }
+            }
+            held.test.core.shutdown();
+        }
+    }
+
+    /// A normal dictation, with "Save audio clips" on: exactly one clip,
+    /// the recording byte for byte, pointed at by History and the result;
+    /// nothing in `failed/`, no marker, no temp WAV. Off: no clip at all.
+    #[test]
+    fn a_finished_dictation_leaves_one_referenced_clip_only_with_clips_on() {
+        for clips in [false, true] {
+            let held = dictate("Turn left at the light.", Duration::ZERO, clips, false);
+            let result = output_at_once(&held);
+            settle(&held);
+            let next = next_start_a_day_later(&held);
+            assert!(!held.wav.exists());
+            assert!(!held.wav.with_extension("pending").exists());
+            assert!(next.failed.is_empty(), "clips {clips}");
+            let saved = held
+                .test
+                .core
+                .backend()
+                .db()
+                .unwrap()
+                .get_transcript_by_id(&result.transcript.id)
+                .unwrap()
+                .expect("in History");
+            assert_eq!(saved.audio_path, result.transcript.audio_path);
+            if clips {
+                let clip = result.transcript.audio_path.clone().expect("a clip");
+                assert_eq!(
+                    PathBuf::from(&clip),
+                    clip_path(held.test.core.backend().dirs(), &result.transcript.id)
+                );
+                assert_eq!(next.clips, [(PathBuf::from(&clip), held.bytes.clone())]);
+                assert_eq!(next.referenced, [clip]);
+            } else {
+                assert_eq!(result.transcript.audio_path, None);
+                assert!(next.clips.is_empty());
+                assert!(next.referenced.is_empty());
+            }
+            held.test.core.shutdown();
+        }
     }
 
     /// A dictation that panics after handing its check over never decided

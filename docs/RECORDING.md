@@ -67,7 +67,8 @@ A recording ends at once, as a failed write does, when:
 In each case the worker asks for the stop, and the stop gives the usual recording error, so the app returns to Idle with the error shown.
 What was written is kept in the failed recordings folder (`failed/`); when the stop gave up on a disk that was not answering, the writer, once it does, still writes everything that waited for it before keeping the file there.
 
-A disk that never comes back leaves that writer thread waiting on it, with up to the 2 minutes of audio that waited in memory (92 MB at 192 kHz), for each recording that met it, until the disk answers or Scribe exits.
+A disk that never comes back leaves that writer thread waiting on it, with up to the 2 minutes of audio that waited in memory, for each recording that met it, until the disk answers or Scribe exits.
+That is the known bound: up to 120 s of audio per stuck writer thread, about 23 MB at 48 kHz and 92 MB at 192 kHz.
 The audio is not dropped: a disk that answers late still gets all of it, and a Scribe that exits first leaves the `.partial.wav` for the next start.
 
 ## How long the stop can take
@@ -109,7 +110,8 @@ At the next start (`data_hygiene::run_startup_maintenance`), each `<session>.par
 Spool files and files with no audio in them are deleted.
 A dictation's finished recording is marked: the writer writes `<session>.pending` (`recording_file::pending_marker`), synced to disk, before it renames `<session>.partial.wav` to `<session>.wav`, so no finished recording of a dictation exists without its marker.
 A crash between the two leaves the marker beside the `.partial.wav`, which the next start keeps as above, removing the marker with it.
-If the marker cannot be written, the recording goes on unmarked, with a warning: a recording that was saved is never failed for its marker.
+If the marker cannot be written, it is tried once more; if that fails too, the recording goes on unmarked, with an error in the log naming the session: a recording that was saved is never failed for its marker.
+`recording_file::tests::a_marker_that_fails_is_tried_once_more` checks this.
 Test clips are never marked, and neither are "Transcribe anyway" copies.
 The marker is removed once the dictation's result has reached the person: after the transcript is saved (and pasted), or once "Nothing heard" or silence was decided.
 It is also removed when the recording goes to `failed/` or is deleted.
@@ -122,6 +124,13 @@ A younger orphan is left for a later start; the sweep only takes day-old files, 
 Every WAV without a marker, including everything older versions leave (`<uuid>.wav` test clips, copies and leftovers, which they never mark), stays with the 24 h sweep exactly as before, so none of it can push a real failed recording out of the newest 20.
 A marker whose recording is gone is removed by the same sweep.
 A kill after the transcript was saved but before its marker was cleared gives a copy in `failed/` at the next start: a duplicate, the error allowed, where the other way round a note killed before its save would be lost.
+
+With "Save audio clips" on, the clip is saved only after the transcript is: the transcript points at `clips/<id>.wav` when it is saved, and only then is the recording moved there.
+Until that move the recording stays in the temp folder with its marker, so a kill before the save, or after it but before the move, leaves it for the next start to keep in `failed/`; after the move, the saved row keeps the clip from the orphaned-clip sweep, which deletes only clips nothing points at.
+A clip is never on disk without a saved row pointing at it, so the sweep can never take the only copy of a dictation's audio.
+A kill between the save and the move leaves the row pointing at a clip that is not there (the app shows its audio as missing) and the audio in `failed/`.
+If the move fails, the row stops pointing at the clip and the recording is removed as it is with clips off; the dictation stays saved.
+`dictation::voice_wait_tests::with_clips_on_a_kill_at_any_point_keeps_the_audio` and `a_finished_dictation_leaves_one_referenced_clip_only_with_clips_on`, and `dictation::engine_tests::a_clip_that_could_not_be_moved_is_forgotten_and_the_text_stays_saved` check this.
 The failed recordings are never written over: a second `<session>.wav` becomes `<session>-1.wav`.
 `recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_dictation_s_finished_recording_is_marked_and_a_test_clip_s_is_not`, `a_crash_between_the_marker_and_the_rename_keeps_the_recording`, `unmarked_files_never_crowd_out_failed_recordings` and `a_failed_recording_is_never_written_over` check this.
 So do `dictation::tests::the_marker_follows_the_result`; `dictation::voice_wait_tests::a_dictation_that_finished_leaves_nothing_for_the_next_start`, `a_kill_after_the_save_before_the_clear_keeps_one_copy` and `a_note_killed_before_its_save_is_kept`; and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `what_older_versions_leave_is_swept_as_before_not_kept`.
