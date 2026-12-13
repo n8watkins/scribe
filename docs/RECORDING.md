@@ -42,27 +42,33 @@ The newest 5 s of that pause in memory are kept, the speech on both sides of it 
 
 ## The disk
 
-The writer's queue holds 256 buffers (about 2.5 s of 10 ms buffers).
-When it is full, the recording worker waits for room while the writer makes progress; the microphone's callback never waits, it only queues buffers for the worker.
+The writer's queue holds 256 buffers (about 2.5 s of 10 ms buffers) in normal use.
+When it is full, the recording worker waits for room, but only while the writer keeps moving and for at most 250 ms after the buffer was captured; the microphone's callback never waits, it only queues buffers for the worker.
 The writer releases a long pause that speech ends a slice at a time, between the buffers that keep coming, so the queue keeps moving.
+
+A disk that stops answering for a while (an antivirus scan, a disk waking up) does not fail the recording.
+Past those 250 ms the worker queues each buffer anyway, and the audio waits in memory until the disk is back; the worker, with the level meter, the stop rules and the mute watch, never runs more than 250 ms behind the microphone.
+When the disk answers again the writer works through what waited, in order: nothing is lost, and the WAV is the same, byte for byte, as with a disk that never stopped.
+`recording_file::tests::a_disk_frozen_for_30_s_loses_nothing` checks this, and `audio::recording_memory::a_frozen_disk_holds_the_audio_in_memory_then_lets_it_go` checks that 30 s at 48 kHz wait in memory (about 6.7 MB) and that memory is back to the usual 2.2 MB once the writer has caught up.
+
+What may wait is bounded at 2 minutes of audio: 23 MB at 48 kHz, 46 MB at 96 kHz, 92 MB at 192 kHz.
+The flat memory of a recording is about normal use, where the queue stays nearly empty; the bound only covers a disk that stopped, and freezes of seconds, rarely half a minute, are what it is for.
 A recording ends at once, as a failed write does, when:
 
 - a write fails (disk full, file locked);
-- the writer makes no progress at all for 5 s (a disk that stopped answering);
-- the writer keeps moving but falls 10 s behind the microphone: a buffer the worker still can't queue 10 s after it was captured.
+- more than 2 minutes of audio wait for the disk (a disk that is not coming back).
 
-The last rule bounds the worker's own queue from the microphone, which can't be bounded by refusing buffers (that would lose audio): it never holds more than 10 s of audio (1.9 MB at 48 kHz).
 In each case the worker asks for the stop, and the stop gives the usual recording error, so the app returns to Idle with the error shown.
-What was written is kept in the failed recordings folder (`failed/`).
+What was written is kept in the failed recordings folder (`failed/`); when the stop gave up on a disk that was not answering, the writer, once it does, still writes everything that waited for it before keeping the file there.
 
 ## How long the stop can take
 
 The stop runs with the audio service's lock held, so its length is the longest anything waiting for that lock can wait.
-After the 300 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
-From then on, the buffers the worker still has to queue (including one it was already waiting to queue) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
+After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
+From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
 The stop gives up sooner when the writer makes no progress for 5 s.
-When it gives up, it reports the recording error, the worker queues nothing more, and the writer, when it gets there, moves the file into `failed/` instead of finishing it: the recording is never lost and never reported saved.
-`audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk five times slower than the microphone.
+When it gives up, it reports the recording error, and the writer, when it gets there, writes what was queued and moves the file into `failed/` instead of finishing it under its name: the recording is never lost and never reported saved.
+`audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk four times slower than the microphone, and that the file kept holds all of it.
 
 Two things outside the writer also run inside that time and are not cut short by it.
 The incremental transcription writes its last phrase (at most 25 s at 16 kHz, 800 KB) to its own file, as it did before this change.

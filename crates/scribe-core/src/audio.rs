@@ -184,8 +184,8 @@ enum StopReason {
 #[derive(Debug)]
 struct AudioChunk {
     samples: Vec<f32>,
-    /// When the buffer left the microphone (how far behind the recording's
-    /// file is, `recording_file::LAG_LIMIT`).
+    /// When the buffer left the microphone (how long the worker may wait
+    /// for room in the writer's queue, `recording_file::QUEUE_WAIT`).
     captured: Instant,
 }
 
@@ -3119,9 +3119,16 @@ mod recording_memory {
     use crate::core::test_core::TestCore;
 
     const PROBE_SECONDS: &str = "SCRIBE_RECORDING_MEMORY_PROBE_SECONDS";
+    /// `<from>,<for>`: the disk stops answering at second `from` of the
+    /// recording, for `for` seconds of audio.
+    const PROBE_FREEZE: &str = "SCRIBE_RECORDING_MEMORY_PROBE_FREEZE";
     const RATE: u32 = 48_000;
     /// 10 ms, a typical WASAPI buffer.
     const CHUNK: usize = 480;
+    /// What a recording holds once the writer has caught up, at most (about
+    /// 2.2 MB, the test host's records included): the probe waits for it
+    /// before the stop.
+    const SETTLED: usize = 4 * 1_024 * 1_024;
 
     /// The synthetic talker: a minute of 4 s phrases with 1 s pauses, then an
     /// 8 s pause, again and again. Quiet stretches are a quiet room (about
@@ -3138,16 +3145,43 @@ mod recording_memory {
         }
     }
 
-    /// Records `seconds` of the synthetic talker and returns the most the
-    /// process held above what it held before the start, the recording's
-    /// length and the samples its WAV holds.
-    fn record(seconds: usize) -> (usize, u64, u32) {
+    /// What a probe measured, in bytes held above what the process held
+    /// before the start.
+    #[derive(Debug, Default)]
+    struct Probe {
+        /// The most held, start to stop.
+        peak: usize,
+        duration_ms: u64,
+        /// The samples the WAV holds.
+        saved: u32,
+        /// Held just before a frozen disk came back (0 without a freeze).
+        frozen: usize,
+        /// Held once all the audio was sent and the writer caught up.
+        settled: usize,
+        /// The WAV's SHA-256.
+        wav: String,
+    }
+
+    /// Records `seconds` of the synthetic talker, the disk stopping for
+    /// `freeze` (from, for) seconds of it.
+    fn record(seconds: usize, freeze: Option<(usize, usize)>) -> Probe {
+        use sha2::Digest;
+
         let test = TestCore::new();
         // The test host keeps every event: the level meter's would grow
         // with the time the probe takes, not with what the engine holds.
         test.host.forget_level_events();
-        let temp_dir = test.dir.path().join("cache").join("recordings");
+        let folder = if freeze.is_some() {
+            crate::recording_file::tests::SIMULATE_FROZEN_DISK
+        } else {
+            "recordings"
+        };
+        let temp_dir = test.dir.path().join("cache").join(folder);
         fs::create_dir_all(&temp_dir).unwrap();
+        let switch = temp_dir.join(crate::recording_file::tests::FREEZE_SWITCH);
+        let (freeze_at, thaw_at) = freeze.map_or((usize::MAX, usize::MAX), |(from, length)| {
+            (from * RATE as usize, (from + length) * RATE as usize)
+        });
         let info = RecordingSessionInfo {
             session_id: format!("memory-{}", Uuid::new_v4()),
             microphone_id: "probe".into(),
@@ -3195,6 +3229,8 @@ mod recording_memory {
                 StopClock::default(),
             )
         });
+        let held = || crate::test_heap::live_bytes().saturating_sub(before);
+        let mut frozen = 0;
         let total = seconds * RATE as usize;
         let mut index = 0;
         while index < total {
@@ -3202,9 +3238,28 @@ mod recording_memory {
             while chunk_tx.len() > 16 {
                 thread::yield_now();
             }
+            if index == freeze_at {
+                fs::write(&switch, b"").unwrap();
+            }
+            if index == thaw_at {
+                // Everything sent while the disk was frozen has reached the
+                // worker.
+                while !chunk_tx.is_empty() {
+                    thread::yield_now();
+                }
+                frozen = held();
+                fs::remove_file(&switch).unwrap();
+            }
             let samples = (index..(index + CHUNK).min(total)).map(sample).collect();
             index += CHUNK;
             chunk_tx.send(AudioChunk::new(samples)).unwrap();
+        }
+        // The writer catches up with what it was sent.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut settled = held();
+        while settled > SETTLED && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            settled = held();
         }
         // As `AudioService::stop` does: the stream goes, then the reason.
         drop(chunk_tx);
@@ -3215,24 +3270,45 @@ mod recording_memory {
         let peak = crate::test_heap::peak_bytes().saturating_sub(before);
         let wav = result.wav_path.as_deref().expect("a saved recording");
         let saved = hound::WavReader::open(wav).unwrap().duration();
+        let digest = sha2::Sha256::digest(fs::read(wav).unwrap());
+        let wav = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         test.core.shutdown();
-        (peak, result.duration_ms, saved)
+        Probe {
+            peak,
+            duration_ms: result.duration_ms,
+            saved,
+            frozen,
+            settled,
+            wav,
+        }
     }
 
-    /// Run only by [`a_long_recording_keeps_memory_flat`], in a process of
-    /// its own.
+    /// Run only by the tests below, in a process of its own.
     #[test]
-    #[ignore = "a child process of a_long_recording_keeps_memory_flat"]
+    #[ignore = "a child process of the recording memory tests"]
     fn probe() {
         let Ok(seconds) = std::env::var(PROBE_SECONDS) else {
             return;
         };
-        let (peak, duration_ms, saved) = record(seconds.parse().unwrap());
-        println!("PROBE peak={peak} duration_ms={duration_ms} saved_samples={saved}");
+        let freeze = std::env::var(PROBE_FREEZE).ok().map(|freeze| {
+            let (from, length) = freeze.split_once(',').unwrap();
+            (from.parse().unwrap(), length.parse().unwrap())
+        });
+        let probe = record(seconds.parse().unwrap(), freeze);
+        println!(
+            "PROBE peak={} duration_ms={} saved_samples={} frozen={} settled={} wav={}",
+            probe.peak, probe.duration_ms, probe.saved, probe.frozen, probe.settled, probe.wav
+        );
     }
 
     fn run_probe(seconds: usize) -> (usize, u64, u32) {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let probe = run_probe_with(seconds, None);
+        (probe.peak, probe.duration_ms, probe.saved)
+    }
+
+    fn run_probe_with(seconds: usize, freeze: Option<(usize, usize)>) -> Probe {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "audio::recording_memory::probe",
@@ -3240,9 +3316,11 @@ mod recording_memory {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env(PROBE_SECONDS, seconds.to_string())
-            .output()
-            .unwrap();
+            .env(PROBE_SECONDS, seconds.to_string());
+        if let Some((from, length)) = freeze {
+            command.env(PROBE_FREEZE, format!("{from},{length}"));
+        }
+        let output = command.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
@@ -3253,18 +3331,54 @@ mod recording_memory {
             .lines()
             .find_map(|line| line.split_once("PROBE ").map(|(_, probe)| probe))
             .unwrap_or_else(|| panic!("no probe line in:\n{stdout}"));
-        let field = |name: &str| -> u64 {
+        let text = |name: &str| -> String {
             line.split_whitespace()
                 .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
                 .unwrap()
-                .parse()
-                .unwrap()
+                .to_string()
         };
-        (
-            field("peak") as usize,
-            field("duration_ms"),
-            field("saved_samples") as u32,
-        )
+        let field = |name: &str| -> u64 { text(name).parse().unwrap() };
+        Probe {
+            peak: field("peak") as usize,
+            duration_ms: field("duration_ms"),
+            saved: field("saved_samples") as u32,
+            frozen: field("frozen") as usize,
+            settled: field("settled") as usize,
+            wav: text("wav"),
+        }
+    }
+
+    /// The disk stops answering for 30 s in the middle of a 2-minute
+    /// recording: the audio waits in memory (30 s at 48 kHz is 5.5 MB),
+    /// none of it is lost (the WAV is the one a disk that never stopped
+    /// gives, byte for byte), and once the disk is back and the writer has
+    /// caught up, memory is back to what a recording holds.
+    #[test]
+    fn a_frozen_disk_holds_the_audio_in_memory_then_lets_it_go() {
+        let plain = run_probe_with(120, None);
+        let frozen = run_probe_with(120, Some((30, 30)));
+        println!(
+            "recording memory with a 30 s freeze: {} KB held at the thaw, {} KB once caught up ({} KB without a freeze); peak {} KB ({} KB)",
+            frozen.frozen / 1_024,
+            frozen.settled / 1_024,
+            plain.settled / 1_024,
+            frozen.peak / 1_024,
+            plain.peak / 1_024
+        );
+        assert_eq!(frozen.duration_ms, 120_000);
+        assert_eq!(frozen.saved, plain.saved);
+        assert_eq!(frozen.wav, plain.wav, "the frozen recording's WAV differs");
+        assert!(
+            frozen.frozen > 5 * 1_024 * 1_024,
+            "the 30 s did not wait in memory ({} KB)",
+            frozen.frozen / 1_024
+        );
+        assert!(
+            frozen.settled <= SETTLED && frozen.settled < plain.settled + 1_024 * 1_024,
+            "still {} KB held after the writer caught up ({} KB without a freeze)",
+            frozen.settled / 1_024,
+            plain.settled / 1_024
+        );
     }
 
     #[test]
@@ -3293,10 +3407,11 @@ mod recording_memory {
         );
         // And nothing grows with the length: 10 minutes hold what 2 do (to
         // the byte in practice), give or take how full the writer's queue
-        // happened to get (fed faster than real time it can hold up to
-        // `WRITER_QUEUE` buffers, about 0.5 MB here; in real time it stays
-        // nearly empty), with room to spare for a runner's noise. Keeping
-        // it all, as before, adds 88 MB, so this still catches that.
+        // happened to get (fed faster than real time it holds up to
+        // `WRITER_QUEUE` buffers while the writer keeps moving, about 0.5 MB
+        // here; in real time it stays nearly empty), with room to spare for
+        // a runner's noise. Keeping it all, as before, adds 88 MB, so this
+        // still catches that.
         assert!(
             long_peak < two_peak + 1_024 * 1_024,
             "10 minutes held {} KB more than 2 minutes",
@@ -4079,12 +4194,13 @@ mod live_check_end_to_end {
         assert_eq!(recording_files(&failed), [format!("{session}.wav")]);
     }
 
-    /// A disk that keeps moving, but five times slower than the microphone:
-    /// the stop holds the app no longer than its limit (here 1 s) from the
-    /// moment it asks the recording to end, though the worker is still
-    /// waiting to queue hundreds of buffers (about 50 s of the writer's
-    /// time). The stop reports the recording error, nothing is
-    /// transcribed, and the recording is kept with the failed ones.
+    /// A disk that keeps moving, but four times slower than the microphone:
+    /// the recording carries on, what the disk has not taken yet waiting in
+    /// memory, and the stop holds the app no longer than its limit (here
+    /// 1 s) from the moment it asks the recording to end, though the
+    /// writer still has about 7 s of work. The stop reports the recording
+    /// error, nothing is transcribed, and the writer keeps the whole
+    /// recording with the failed ones when it gets there.
     #[test]
     fn a_stop_with_a_crawling_disk_ends_within_its_limit() {
         let mut bench = Bench::new();
@@ -4100,9 +4216,8 @@ mod live_check_end_to_end {
 
         bench.press(Intent::Toggle);
         bench.wait_recording();
-        // 5 s of audio: the writer's queue is full (2.6 s) and the worker
-        // has more than 200 buffers waiting behind it.
-        std::thread::sleep(Duration::from_millis(5_000));
+        // 2 s of audio: the writer has taken about 50 of 200 buffers.
+        std::thread::sleep(Duration::from_millis(2_000));
         let pressed = Instant::now();
         bench.press(Intent::Toggle);
         bench.wait_until("the recording error", 15_000, || {
@@ -4110,10 +4225,9 @@ mod live_check_end_to_end {
         });
         let answered = pressed.elapsed();
         bench.wait_idle(5_000);
-        // The 0.3 s grace, the 1 s limit and its 50 ms looks (about 1.4 s),
-        // with room for a busy runner: far less than the writer would need
-        // for what was waiting, and less than the lag rule alone would
-        // take to end it (about 8 s here).
+        // The 0.4 s grace, the 1 s limit and its 50 ms looks (about 1.5 s),
+        // with room for a busy runner: far less than the writer needs for
+        // what was waiting.
         assert!(answered < Duration::from_secs(5), "{answered:?}");
         let error = bench
             .test
@@ -4136,9 +4250,13 @@ mod live_check_end_to_end {
             .unwrap()
             .is_none());
         let failed = bench.test.dir.path().join("data").join("failed");
-        bench.wait_until("the recording kept", 10_000, || {
+        bench.wait_until("the recording kept", 30_000, || {
             recording_files(&failed).len() == 1 && recording_files(&temp).is_empty()
         });
+        // All of it: the 2 s before the press and the grace after it.
+        let kept = failed.join(&recording_files(&failed)[0]);
+        let kept = hound::WavReader::open(kept).unwrap().duration();
+        assert!(kept >= 2 * RATE, "{kept} samples kept");
     }
 
     /// Scribe closes while recording: the recording is discarded as a

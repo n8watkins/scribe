@@ -34,19 +34,26 @@
 //!   sample as before, and finished the same way, so its output is
 //!   unchanged.
 //!
-//! The worker never waits on the disk for long: the writer's queue holds
-//! [`WRITER_QUEUE`] buffers (about 2.5 s of audio). When it is full the
-//! worker waits for room while the writer makes progress (the microphone's
-//! callback never waits: it only queues buffers for the worker). The
-//! recording fails, as a failed write does, once the writer made no
-//! progress for [`DISK_STALL_LIMIT`], or once it fell [`LAG_LIMIT`] behind
-//! the microphone, so the worker's own queue never holds more than that.
+//! The worker never waits on the disk for long, and a disk that stops
+//! answering for a while (an antivirus scan, a disk waking up) does not
+//! fail the recording. The writer's queue holds [`WRITER_QUEUE`] buffers
+//! (about 2.5 s of audio) in normal use. When it is full the worker waits
+//! for room, but only while the writer keeps moving and for at most
+//! [`QUEUE_WAIT`]; past that the buffer is queued anyway, held in memory
+//! until the disk is back (the microphone's callback never waits: it only
+//! queues buffers for the worker). The writer then works through what was
+//! held, in order, so nothing is lost and the file is the same. The
+//! recording fails, as a failed write does, only once more than
+//! [`BACKLOG_LIMIT`] of audio waits for the disk; the writer still writes
+//! all of it when the disk comes back, and keeps the file with the failed
+//! recordings.
 //! The stop starts a [`StopClock`] when it asks the recording to end; the
-//! buffers the worker still queues and the finish of the file share one
-//! [`FINISH_LIMIT`] from then (each wait looks every 50 ms, so it may run
-//! over by that much). When it runs out the stop fails with the recording
-//! error and the writer keeps the file with the failed recordings when it
-//! gets there; it is never lost, and never reported saved.
+//! finish of the file has [`FINISH_LIMIT`] from then, less when the writer
+//! makes no progress for [`DISK_STALL_LIMIT`] (each wait looks every 50 ms,
+//! so it may run over by that much). When the stop gives up it fails with the
+//! recording error, and the writer, when it gets there, writes what was
+//! queued and keeps the file with the failed recordings: it is never lost,
+//! and never reported saved.
 //!
 //! The writer keeps its files open for itself ([`open_owned`]), so no other
 //! Scribe sharing the folder takes them while they are being written.
@@ -64,15 +71,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use crossbeam_channel::{
-    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError,
-};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
@@ -106,21 +111,29 @@ const SPOOL_READ_SAMPLES: usize = 65_536;
 /// Held samples fed to the resampler between two buffers from the queue,
 /// so a long pause that speech releases never holds the queue up.
 const RELEASE_SLICE: usize = RESAMPLE_CHUNK_FRAMES * 4;
-/// Buffers queued for the writer thread: about 2.5 s of 10 ms buffers.
+/// Buffers queued for the writer thread before the recording worker waits
+/// for room: about 2.5 s of 10 ms buffers.
 pub(crate) const WRITER_QUEUE: usize = 256;
-/// How long the writer may make no progress at all (a disk that stopped
-/// answering) before the recording fails.
+/// The longest the recording worker waits for room in a full queue, and
+/// only while the writer keeps moving: past it (a disk that stopped
+/// answering, or one slower than the microphone) the buffer is queued
+/// anyway and held in memory, so the worker (the level meter, the stop
+/// rules, the mute watch) never runs more than this behind the microphone.
+pub(crate) const QUEUE_WAIT: Duration = Duration::from_millis(250);
+/// How much audio may wait in memory for the disk before the recording
+/// fails: 2 minutes, 23 MB at 48 kHz (46 MB at 96 kHz, 92 MB at 192 kHz),
+/// on top of the flat memory a recording uses when the disk keeps up. An
+/// antivirus scan or a disk waking up stalls writes for seconds, rarely
+/// half a minute; a disk still not answering after 2 minutes is not
+/// coming back while the person talks. What waited is still written when
+/// it does, into the failed recordings.
+pub(crate) const BACKLOG_LIMIT: Duration = Duration::from_secs(120);
+/// How long the writer may make no progress at all, while the stop waits
+/// for it, before the stop gives up.
 pub(crate) const DISK_STALL_LIMIT: Duration = Duration::from_secs(5);
-/// How far the writer may fall behind the microphone (a disk that keeps
-/// moving, but slower than the audio comes) before the recording fails:
-/// a buffer the worker still can't queue this long after it was captured.
-/// The worker's own queue from the microphone holds at most this much
-/// audio (1.9 MB at 48 kHz).
-pub(crate) const LAG_LIMIT: Duration = Duration::from_secs(10);
 /// The longest the stop waits, in all, from the moment it asks the
-/// recording to end: the buffers the worker still had to queue, the rest
-/// of the writer's queue, the held audio speech released, the resampler's
-/// tail and the rename.
+/// recording to end: the rest of the writer's queue, the held audio speech
+/// released, the resampler's tail and the rename.
 pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
 /// How often a wait on the writer looks at its progress.
 const POLL: Duration = Duration::from_millis(50);
@@ -1317,11 +1330,23 @@ enum Fate {
     Saved,
 }
 
+/// The buffers queued for the writer and not yet written: at most
+/// [`WRITER_QUEUE`] while the disk keeps up, up to [`BACKLOG_LIMIT`] of
+/// audio while it does not.
+#[derive(Debug, Default)]
+struct Backlog {
+    buffers: usize,
+    samples: usize,
+}
+
 struct Shared {
     failed: AtomicBool,
     /// Bumped by the writer for each buffer and slice it gets through.
     progress: AtomicU64,
     fate: Mutex<Fate>,
+    backlog: Mutex<Backlog>,
+    /// Signalled when the writer takes a buffer off the queue.
+    room: Condvar,
 }
 
 impl Shared {
@@ -1330,6 +1355,8 @@ impl Shared {
             failed: AtomicBool::new(false),
             progress: AtomicU64::new(0),
             fate: Mutex::new(Fate::Open),
+            backlog: Mutex::new(Backlog::default()),
+            room: Condvar::new(),
         })
     }
 
@@ -1345,6 +1372,21 @@ impl Shared {
 
     fn bump(&self) {
         self.progress.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn backlog(&self) -> MutexGuard<'_, Backlog> {
+        self.backlog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The writer took a buffer of `samples` off the queue.
+    fn took(&self, samples: usize) {
+        let mut backlog = self.backlog();
+        backlog.buffers = backlog.buffers.saturating_sub(1);
+        backlog.samples = backlog.samples.saturating_sub(samples);
+        drop(backlog);
+        self.room.notify_all();
     }
 }
 
@@ -1382,8 +1424,9 @@ impl<'a> Progress<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timing {
     stall: Duration,
-    lag: Duration,
     finish: Duration,
+    queue_wait: Duration,
+    backlog: Duration,
     discard_wait: Duration,
 }
 
@@ -1391,17 +1434,17 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             stall: DISK_STALL_LIMIT,
-            lag: LAG_LIMIT,
             finish: FINISH_LIMIT,
+            queue_wait: QUEUE_WAIT,
+            backlog: BACKLOG_LIMIT,
             discard_wait: DISCARD_WAIT,
         }
     }
 }
 
-/// When the stop asked the recording to end. Shared by the stop, the
-/// recording worker's writer and the writer's waits, so one
-/// [`FINISH_LIMIT`] covers the buffers still queued and the finish
-/// together, including a push the worker was already waiting in.
+/// When the stop asked the recording to end. Shared by the stop and the
+/// recording worker's writer, so one [`FINISH_LIMIT`] counts from the
+/// moment the stop asked, including the buffers the worker still queued.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StopClock(Arc<OnceLock<Instant>>);
 
@@ -1451,6 +1494,12 @@ pub(crate) struct RecordingWriter {
     ended: Receiver<()>,
     timing: Timing,
     stop_clock: StopClock,
+    /// The most samples that may wait for the disk past a full queue
+    /// ([`BACKLOG_LIMIT`] at the microphone's rate).
+    backlog_limit: usize,
+    /// The writer's progress count when it last moved, and when this side
+    /// saw it move.
+    moved: (u64, Instant),
 }
 
 impl RecordingWriter {
@@ -1478,6 +1527,13 @@ impl RecordingWriter {
         if slow {
             timing.finish = tests::SLOW_DISK_FINISH_LIMIT;
         }
+        // Tests: a disk that stops answering while a file named
+        // `tests::FREEZE_SWITCH` is in the folder.
+        #[cfg(test)]
+        let freeze = temp_dir
+            .to_string_lossy()
+            .contains(tests::SIMULATE_FROZEN_DISK)
+            .then(|| temp_dir.join(tests::FREEZE_SWITCH));
         let mut writer = Self::spawn(
             WriterJob {
                 paths: RecordingPaths::new(temp_dir, session_id),
@@ -1494,6 +1550,7 @@ impl RecordingWriter {
                     } else {
                         Duration::ZERO
                     },
+                    freeze,
                     ..tests::Hooks::default()
                 },
             },
@@ -1504,9 +1561,14 @@ impl RecordingWriter {
     }
 
     fn spawn(job: WriterJob, timing: Timing) -> Self {
-        let (queue, messages) = bounded::<WriterMessage>(WRITER_QUEUE);
+        // Unbounded: the backlog is bounded by [`Self::push`], in audio, so
+        // what waits for a stalled disk is the writer's to write when it
+        // comes back, even after the stop gave up.
+        let (queue, messages) = unbounded::<WriterMessage>();
         let (reply, replies) = bounded(1);
         let (alive, ended) = bounded::<()>(0);
+        let backlog_limit =
+            (u64::from(job.source_rate) * timing.backlog.as_millis() as u64 / 1_000) as usize;
         let mut writer = Self {
             paths: job.paths.clone(),
             data_dir: job.data_dir.clone(),
@@ -1519,6 +1581,8 @@ impl RecordingWriter {
             ended,
             timing,
             stop_clock: StopClock::default(),
+            backlog_limit,
+            moved: (0, Instant::now()),
         };
         let spawned = thread::Builder::new()
             .name("scribe-recording-writer".to_string())
@@ -1547,65 +1611,61 @@ impl RecordingWriter {
         }
     }
 
-    /// The clock the stop starts when it asks the recording to end.
-    #[cfg(test)]
-    pub(crate) fn stop_clock(&self) -> &StopClock {
-        &self.stop_clock
-    }
-
-    /// Queues one buffer. Waits only while the queue is full, and fails the
-    /// recording once the writer made no progress for [`DISK_STALL_LIMIT`],
-    /// once the buffer was captured [`LAG_LIMIT`] ago (the writer fell that
-    /// far behind the microphone, so the worker's own queue never holds
-    /// more than that), or once the stop's [`FINISH_LIMIT`] ran out.
+    /// Queues one buffer, captured at `captured`. While the queue is full
+    /// it waits for room, but only while the writer keeps moving and until
+    /// the buffer is [`QUEUE_WAIT`] old; then it queues the buffer anyway,
+    /// held in memory until the disk takes it. Fails the recording once
+    /// more than [`BACKLOG_LIMIT`] of audio would wait past a full queue.
     pub(crate) fn push(&mut self, samples: Vec<f32>, captured: Instant) {
         if samples.is_empty() || self.failed() {
             return;
         }
-        let behind_at = captured + self.timing.lag;
-        if let Err(error) = self.send(WriterMessage::Samples(samples), Some(behind_at)) {
-            self.fail(error);
-        }
-    }
-
-    /// When the stop's limit runs out, once the stop started.
-    fn stop_deadline(&self) -> Option<Instant> {
-        self.stop_clock
-            .started()
-            .map(|started| started + self.timing.finish)
-    }
-
-    fn send(&self, message: WriterMessage, behind_at: Option<Instant>) -> Result<(), CommandError> {
-        let Some(queue) = self.queue.as_ref() else {
-            return Err(writer_stopped());
-        };
-        let mut message = message;
-        let mut progress = Progress::new(&self.shared, self.timing.stall);
-        loop {
-            match queue.send_timeout(message, POLL) {
-                Ok(()) => return Ok(()),
-                Err(SendTimeoutError::Disconnected(_)) => return Err(writer_stopped()),
-                Err(SendTimeoutError::Timeout(back)) => {
-                    message = back;
-                    if progress.stalled() {
-                        return Err(self.stalled());
-                    }
-                    let now = Instant::now();
-                    if self.stop_deadline().is_some_and(|deadline| now >= deadline) {
-                        return Err(self.too_slow());
-                    }
-                    if behind_at.is_some_and(|behind_at| now >= behind_at) {
-                        return Err(self.fell_behind());
-                    }
-                }
+        let len = samples.len();
+        let shared = self.shared.clone();
+        let mut backlog = shared.backlog();
+        while backlog.buffers >= WRITER_QUEUE && self.writer_moving() {
+            let left =
+                (captured + self.timing.queue_wait).saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
             }
+            backlog = shared
+                .room
+                .wait_timeout(backlog, left.min(POLL))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
         }
+        if backlog.buffers >= WRITER_QUEUE && backlog.samples + len > self.backlog_limit {
+            drop(backlog);
+            let error = self.fell_behind();
+            self.fail(error);
+            return;
+        }
+        backlog.buffers += 1;
+        backlog.samples += len;
+        drop(backlog);
+        let sent = self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.send(WriterMessage::Samples(samples)).is_ok());
+        if !sent {
+            self.fail(writer_stopped());
+        }
+    }
+
+    /// Whether the writer made progress within [`QUEUE_WAIT`].
+    fn writer_moving(&mut self) -> bool {
+        let progress = self.shared.progress.load(Ordering::SeqCst);
+        if progress != self.moved.0 {
+            self.moved = (progress, Instant::now());
+        }
+        self.moved.1.elapsed() < self.timing.queue_wait
     }
 
     fn fell_behind(&self) -> CommandError {
         failed_write(format!(
-            "The disk fell more than {} s behind the microphone.",
-            self.timing.lag.as_secs_f32()
+            "More than {} s of it waited for the disk.",
+            self.timing.backlog.as_secs_f32()
         ))
     }
 
@@ -1624,10 +1684,9 @@ impl RecordingWriter {
     }
 
     /// Finishes the file: `<session>.wav`, or the error that stopped it.
-    /// Waits until [`FINISH_LIMIT`] after the stop started (the buffers
-    /// queued since count against the same limit), less when the writer
-    /// makes no progress for [`DISK_STALL_LIMIT`]; then the writer keeps
-    /// the file with the failed recordings when it gets there.
+    /// Waits until [`FINISH_LIMIT`] after the stop started, less when the
+    /// writer makes no progress for [`DISK_STALL_LIMIT`]; then the writer
+    /// keeps the file with the failed recordings when it gets there.
     pub(crate) fn finish(mut self) -> Reply {
         self.stop_clock.start();
         if let Some(error) = self.error.clone() {
@@ -1636,8 +1695,12 @@ impl RecordingWriter {
         }
         let started = self.stop_clock.started().unwrap_or_else(Instant::now);
         let deadline = started + self.timing.finish;
-        if let Err(error) = self.send(WriterMessage::Finish, None) {
-            return self.give_up(error);
+        let sent = self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.send(WriterMessage::Finish).is_ok());
+        if !sent {
+            return self.give_up(writer_stopped());
         }
         let mut progress = Progress::new(&self.shared, self.timing.stall);
         loop {
@@ -1774,20 +1837,15 @@ fn run_writer(job: WriterJob, messages: Receiver<WriterMessage>, reply: Sender<R
         };
         #[cfg(test)]
         job.hooks.before_message(backlog);
-        let fate = shared.fate();
-        if fate != Fate::Open {
-            return settle(&job, file, fate);
+        match shared.fate() {
+            Fate::Open => {}
+            Fate::Abandoned => return keep_the_rest(&job, file, error, message, &messages),
+            fate => return settle(&job, file, fate),
         }
         match message {
             Some(WriterMessage::Finish) => return finish_file(&job, file, error, &reply),
             Some(WriterMessage::Samples(samples)) => {
-                if error.is_none() {
-                    if let Some(current) = file.as_mut() {
-                        if let Err(cause) = current.push(&samples) {
-                            error = Some(write_failed(&job, cause));
-                        }
-                    }
-                }
+                write_samples(&job, &mut file, &mut error, &samples);
             }
             None => {
                 if let Some(current) = file.as_mut() {
@@ -1800,11 +1858,27 @@ fn run_writer(job: WriterJob, messages: Receiver<WriterMessage>, reply: Sender<R
         shared.bump();
     }
     // Every handle on the queue is gone: the fate was set before.
-    let fate = match shared.fate() {
-        Fate::Open => Fate::Abandoned,
-        fate => fate,
-    };
-    settle(&job, file, fate);
+    match shared.fate() {
+        Fate::Open | Fate::Abandoned => keep_the_rest(&job, file, error, None, &messages),
+        fate => settle(&job, file, fate),
+    }
+}
+
+/// Writes one buffer from the queue, unless the file already failed.
+fn write_samples(
+    job: &WriterJob,
+    file: &mut Option<RecordingFile>,
+    error: &mut Option<CommandError>,
+    samples: &[f32],
+) {
+    if error.is_none() {
+        if let Some(current) = file.as_mut() {
+            if let Err(cause) = current.push(samples) {
+                *error = Some(write_failed(job, cause));
+            }
+        }
+    }
+    job.shared.took(samples.len());
 }
 
 fn write_failed(job: &WriterJob, cause: io::Error) -> CommandError {
@@ -1816,26 +1890,69 @@ fn write_failed(job: &WriterJob, cause: io::Error) -> CommandError {
     failed_write(cause)
 }
 
-/// Carries out a fate the stop side decided.
-fn settle(job: &WriterJob, file: Option<RecordingFile>, fate: Fate) {
-    match fate {
-        Fate::Discarded => {
-            if let Some(file) = file {
-                file.discard();
+/// No stop will collect the recording (the stop gave up waiting, or the
+/// recording worker went away): every buffer still queued is written, the
+/// file is finished and kept with the failed recordings, so nothing that
+/// reached the writer is lost. `next` is a message already taken off the
+/// queue. A cancel that comes meanwhile still deletes everything.
+fn keep_the_rest(
+    job: &WriterJob,
+    mut file: Option<RecordingFile>,
+    mut error: Option<CommandError>,
+    mut next: Option<WriterMessage>,
+    messages: &Receiver<WriterMessage>,
+) {
+    loop {
+        match next.take() {
+            Some(WriterMessage::Samples(samples)) => {
+                write_samples(job, &mut file, &mut error, &samples);
+                job.shared.bump();
             }
-            remove_recording_files(&job.paths, &job.session_id);
+            Some(WriterMessage::Finish) => break,
+            None => {}
         }
-        Fate::Abandoned => {
-            keep_recording(
-                &job.paths.partial,
-                &job.paths.spool,
-                file.map(RecordingFile::close),
-                &job.data_dir,
-                &job.session_id,
-                "the recording was not finished",
-            );
+        // The stop side has let go of the queue, or is about to.
+        let Ok(message) = messages.recv() else {
+            break;
+        };
+        #[cfg(test)]
+        job.hooks.before_message(false);
+        if job.shared.fate() == Fate::Discarded {
+            return settle(job, file, Fate::Discarded);
         }
-        Fate::Open | Fate::Saved => {}
+        next = Some(message);
+    }
+    let kept = match (file, error) {
+        (Some(file), None) => match file.complete() {
+            Ok(completed) => Some(completed.output.file),
+            Err((cause, file)) => {
+                log::error!(
+                    "Session {}: finishing the recording file failed: {cause}",
+                    job.session_id
+                );
+                Some(file)
+            }
+        },
+        (file, _) => file.map(RecordingFile::close),
+    };
+    keep_recording(
+        &job.paths.partial,
+        &job.paths.spool,
+        kept,
+        &job.data_dir,
+        &job.session_id,
+        "the recording was not finished",
+    );
+}
+
+/// Carries out a fate the stop side decided ([`keep_the_rest`] carries out
+/// [`Fate::Abandoned`]).
+fn settle(job: &WriterJob, file: Option<RecordingFile>, fate: Fate) {
+    if fate == Fate::Discarded {
+        if let Some(file) = file {
+            file.discard();
+        }
+        remove_recording_files(&job.paths, &job.session_id);
     }
 }
 

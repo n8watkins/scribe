@@ -20,8 +20,13 @@ pub(crate) const SIMULATE_SPOOL_BREAKS_ONCE: &str = "simulate-spool-breaks-once"
 /// [`SLOW_DISK_PACE`] for each buffer (slower than the microphone), and
 /// the stop's limit is [`SLOW_DISK_FINISH_LIMIT`].
 pub(crate) const SIMULATE_SLOW_DISK: &str = "simulate-slow-disk";
-pub(crate) const SLOW_DISK_PACE: Duration = Duration::from_millis(200);
+pub(crate) const SLOW_DISK_PACE: Duration = Duration::from_millis(40);
 pub(crate) const SLOW_DISK_FINISH_LIMIT: Duration = Duration::from_secs(1);
+/// A folder with this in its name: the writer stops before each buffer
+/// while a file named [`FREEZE_SWITCH`] is in the folder (a disk that
+/// stopped answering).
+pub(crate) const SIMULATE_FROZEN_DISK: &str = "simulate-frozen-disk";
+pub(crate) const FREEZE_SWITCH: &str = "frozen";
 
 /// A small deterministic generator: buffer sizes and room noise.
 struct Lcg(u64);
@@ -577,6 +582,8 @@ pub(crate) struct Hooks {
     pub(crate) before_rename: Duration,
     /// Counts the writer's turns while speech-released audio waits.
     pub(crate) backlog_steps: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// The writer waits before each message while this file exists.
+    pub(crate) freeze: Option<PathBuf>,
 }
 
 impl Hooks {
@@ -588,6 +595,11 @@ impl Hooks {
         }
         if let Some(gate) = &self.gate {
             drop(gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        }
+        if let Some(freeze) = &self.freeze {
+            while freeze.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
         }
         thread::sleep(self.pace);
     }
@@ -624,8 +636,9 @@ impl RecordingWriter {
 fn quick() -> Timing {
     Timing {
         stall: Duration::from_millis(300),
-        lag: Duration::from_secs(60),
         finish: Duration::from_secs(2),
+        queue_wait: Duration::from_millis(100),
+        backlog: BACKLOG_LIMIT,
         discard_wait: Duration::from_millis(300),
     }
 }
@@ -890,96 +903,145 @@ fn a_stop_waits_no_longer_than_the_limit() {
     });
 }
 
-/// The stop's limit counts from when the stop starts its clock, and
-/// covers the buffers the worker still has to queue as well as the
-/// finish: a worker already waiting in a push to a crawling writer gives
-/// up when the limit runs out, the rest of its buffers go nowhere, and
-/// the recording is kept with the failed ones, never reported saved.
-#[test]
-fn a_stop_counts_the_buffers_still_queued_against_its_limit() {
-    let bench = Bench::new("recordings");
-    let timing = Timing {
-        stall: Duration::from_secs(60),
-        finish: Duration::from_millis(500),
-        ..quick()
-    };
-    let slow = Hooks {
-        pace: Duration::from_millis(100),
-        ..Hooks::default()
-    };
-    let mut writer = bench.writer("crawl", 16_000, false, timing, slow);
-    let clock = writer.stop_clock().clone();
-    let shared = writer.shared.clone();
-    let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = queued.clone();
-    // The recording worker: 600 buffers, far more than the queue holds.
-    let worker = thread::spawn(move || {
-        for part in tone(16_000, 6_000, 0.3).chunks(160) {
-            writer.push_now(part.to_vec());
-            counted.fetch_add(1, Ordering::SeqCst);
-        }
-        writer.finish()
-    });
-    wait_until(
-        "the worker waiting on a full queue",
-        Duration::from_secs(20),
-        || queued.load(Ordering::SeqCst) > WRITER_QUEUE,
-    );
-    clock.start();
-    let error = worker.join().unwrap().unwrap_err();
-    let done = shared.progress.load(Ordering::SeqCst);
-    assert!(error.message.contains("longer than"), "{}", error.message);
-    assert!(done < 300, "the stop waited for the writer ({done} of 601)");
-    wait_until("the recording kept", Duration::from_secs(20), || {
-        bench.failed("crawl").exists() && files_in(&bench.temp).is_empty()
-    });
+/// The audio queued for the writer: buffers and samples.
+fn backlog_of(writer: &RecordingWriter) -> (usize, usize) {
+    let backlog = writer.shared.backlog();
+    (backlog.buffers, backlog.samples)
 }
 
-/// A writer that keeps moving but slower than the microphone fails the
-/// recording once it is [`LAG_LIMIT`] (here 0.5 s) behind, long before
-/// the stall rule (60 s) would, so the worker's own queue never grows
-/// past that; what was saved is kept with the failed recordings.
+/// A disk that stops answering mid-recording (an antivirus scan, a disk
+/// waking up) for 30 s of audio, far past the stall rule (here 0.3 s): the
+/// recording carries on, the audio waits in memory, the worker is never
+/// held up past the first [`QUEUE_WAIT`], and when the disk comes back
+/// the writer works through it all: the WAV is the same, byte for byte, as
+/// with a disk that never stopped, and nothing waits in memory any more.
 #[test]
-fn a_writer_that_falls_behind_the_microphone_fails_the_recording() {
+fn a_disk_frozen_for_30_s_loses_nothing() {
+    let rate = 48_000;
     let bench = Bench::new("recordings");
-    let timing = Timing {
-        stall: Duration::from_secs(60),
-        lag: Duration::from_millis(500),
-        ..quick()
-    };
-    let slow = Hooks {
-        pace: Duration::from_millis(50),
+    let before = joined(vec![
+        room(rate, 600, 120),
+        tone(rate, 2_000, 0.3),
+        room(rate, 400, 121),
+    ]);
+    // What the microphone sends while the disk does not answer: speech,
+    // pauses (one long enough for the spool file) and speech again.
+    let frozen = joined(vec![
+        tone(rate, 8_000, 0.3),
+        room(rate, 7_000, 122),
+        tone(rate, 10_000, 0.2),
+        room(rate, 1_000, 123),
+        tone(rate, 4_000, 0.4),
+    ]);
+    let after = joined(vec![tone(rate, 1_500, 0.3), room(rate, 1_000, 124)]);
+    let samples = joined(vec![before.clone(), frozen.clone(), after.clone()]);
+    assert_eq!(frozen.len(), rate as usize * 30);
+    let expected = whole_buffer(&bench.data, &samples, rate, true);
+
+    let gate = Arc::new(Mutex::new(()));
+    let gated = Hooks {
+        gate: Some(gate.clone()),
         ..Hooks::default()
     };
-    let mut writer = bench.writer("behind", 16_000, false, timing, slow);
-    // A microphone delivering a buffer every 10 ms, the first 256 already
-    // waiting when the recording's file starts.
-    let first = Instant::now()
-        .checked_sub(Duration::from_millis(10) * WRITER_QUEUE as u32)
-        .unwrap_or_else(Instant::now);
+    let mut writer = bench.writer("frozen", rate, true, quick(), gated);
+    for part in before.chunks(480) {
+        writer.push_now(part.to_vec());
+    }
+    wait_until("the writer caught up", Duration::from_secs(20), || {
+        backlog_of(&writer).0 == 0
+    });
+
+    let held = gate.lock().unwrap();
+    for part in frozen.chunks(480) {
+        writer.push_now(part.to_vec());
+    }
+    assert!(
+        !writer.failed(),
+        "a disk frozen for 30 s failed the recording"
+    );
+    let (buffers, waiting) = backlog_of(&writer);
+    assert_eq!(buffers, frozen.len() / 480, "every buffer waits in memory");
+    assert_eq!(waiting, frozen.len());
+    // In wall time too the disk stays frozen past the stall rule.
+    thread::sleep(quick().stall * 2);
+    drop(held);
+
+    for part in after.chunks(480) {
+        writer.push_now(part.to_vec());
+    }
+    wait_until(
+        "the writer caught up again",
+        Duration::from_secs(60),
+        || backlog_of(&writer) == (0, 0),
+    );
+    let saved = writer.finish().unwrap();
+    assert!(
+        fs::read(&saved.path).unwrap() == expected,
+        "the frozen recording differs from the unfrozen one"
+    );
+}
+
+/// A disk that does not come back: the recording fails once more than
+/// [`BACKLOG_LIMIT`] (here 4 s) of audio waits for it, the stop answers at
+/// once with the error, and when the disk comes back the writer writes
+/// everything that waited and keeps it with the failed recordings.
+#[test]
+fn a_disk_frozen_past_the_backlog_limit_fails_and_keeps_what_waited() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        backlog: Duration::from_secs(4),
+        ..quick()
+    };
+    let gate = Arc::new(Mutex::new(()));
+    let gated = Hooks {
+        gate: Some(gate.clone()),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("lost-disk", 16_000, false, timing, gated);
+    let audio = tone(16_000, 10_000, 0.3);
+    let (written, rest) = audio.split_at(16_000);
+    for part in written.chunks(160) {
+        writer.push_now(part.to_vec());
+    }
+    wait_until("the first second written", Duration::from_secs(20), || {
+        backlog_of(&writer).0 == 0
+    });
+    let held = gate.lock().unwrap();
     let mut pushed = 0;
-    for (index, part) in tone(16_000, 10_000, 0.3).chunks(160).enumerate() {
+    for part in rest.chunks(160) {
         if writer.failed() {
             break;
         }
-        writer.push(
-            part.to_vec(),
-            first + Duration::from_millis(10) * index as u32,
-        );
+        writer.push_now(part.to_vec());
         pushed += 1;
     }
-    assert!(writer.failed(), "a writer five times too slow kept up");
-    // Behind by 40 ms more with each buffer past the queue: about a dozen.
-    assert!(pushed < WRITER_QUEUE + 100, "{pushed} buffers queued first");
-    let error = writer.finish().unwrap_err();
     assert!(
-        error.message.contains("behind the microphone"),
+        writer.failed(),
+        "a disk that never came back kept the recording going"
+    );
+    // 400 buffers of 10 ms make the 4 s; the next one fails it.
+    assert_eq!(pushed, 401);
+    assert_eq!(backlog_of(&writer), (400, 64_000));
+    let error = writer.finish().unwrap_err();
+    assert_eq!(error.code, "recording_failed");
+    assert!(
+        error.message.contains("waited for the disk"),
         "{}",
         error.message
     );
-    wait_until("the recording kept", Duration::from_secs(30), || {
-        bench.failed("behind").exists() && files_in(&bench.temp).is_empty()
+    assert!(
+        !bench.failed("lost-disk").exists(),
+        "kept before the disk came back"
+    );
+
+    drop(held);
+    wait_until("the recording kept", Duration::from_secs(20), || {
+        bench.failed("lost-disk").exists() && files_in(&bench.temp).is_empty()
     });
+    let kept = hound::WavReader::open(bench.failed("lost-disk")).unwrap();
+    // The first second and the 4 s that waited: nothing that reached the
+    // writer is lost.
+    assert_eq!(kept.duration(), 16_000 * 5);
 }
 
 /// The stop gives up while the writer is already finishing the file: the
@@ -1058,11 +1120,11 @@ fn a_long_pause_released_by_speech_does_not_stall_the_queue() {
     assert!(steps >= 40, "{steps} turns while the pause waited");
 }
 
-/// A cancel after the disk stalled: the files are gone at once, and the
-/// writer, when it gets going again, writes nothing more and deletes
-/// whatever it still had.
+/// A cancel while the disk does not answer: the files are gone at once,
+/// and the writer, when it gets going again, writes nothing more of what
+/// waited for it and deletes whatever it still had.
 #[test]
-fn a_cancel_after_a_stall_leaves_nothing() {
+fn a_cancel_while_the_disk_is_stalled_leaves_nothing() {
     let bench = Bench::new("recordings");
     let gate = Arc::new(Mutex::new(()));
     let held = gate.lock().unwrap();
@@ -1076,7 +1138,11 @@ fn a_cancel_after_a_stall_leaves_nothing() {
     for part in room(48_000, 8_000, 90).chunks(480) {
         writer.push_now(part.to_vec());
     }
-    assert!(writer.failed(), "the stall was seen");
+    assert!(!writer.failed(), "a stalled disk failed the recording");
+    assert!(
+        backlog_of(&writer).0 > WRITER_QUEUE,
+        "the pause waits in memory"
+    );
     writer.discard();
     drop(held);
     wait_until("the files gone", Duration::from_secs(10), || {
