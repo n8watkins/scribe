@@ -117,7 +117,10 @@ mod tests {
         let guard = lib[..spawn]
             .rfind("platform_pause::checks_for_updates(platform_pause::Os::current())")
             .expect("updates::spawn is not guarded by checks_for_updates");
-        assert!(spawn - guard < 400, "the guard is not right before updates::spawn");
+        assert!(
+            spawn - guard < 400,
+            "the guard is not right before updates::spawn"
+        );
 
         let shell = include_str!("commands/shell.rs");
         let check = &shell[shell.find("pub async fn update_check(").unwrap()..];
