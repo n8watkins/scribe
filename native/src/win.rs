@@ -297,14 +297,23 @@ fn full_screen_in_front() -> bool {
     )
 }
 
+/// Whether the pill lets clicks through now (a full-screen app was in front
+/// when it was last decided).
+pub fn pill_click_through() -> bool {
+    CLICK_THROUGH.load(Ordering::Relaxed)
+}
+
 /// Decides again whether the pill lets clicks through, for the app in front
-/// now, and sets its style to match, without activating or moving it. As
-/// today's app does (`apply_styles`), at every show and at every foreground
-/// change while it is shown.
-fn set_click_through(window: HWND) {
+/// now, and sets its whole style to match, topmost, without activating or
+/// moving it. As today's app does (`apply_styles`), at every show (`show`:
+/// it is put on top of the topmost windows again, as each show did before)
+/// and at every foreground change while it is shown.
+fn set_click_through(window: HWND, show: bool) {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
     let click_through = full_screen_in_front();
-    if CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through {
+    let flipped = CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through;
+    if flipped {
         // The same words as today's app: the end-to-end run reads them.
         if click_through {
             log::info!("The pill lets clicks through: a full-screen app is in front");
@@ -313,8 +322,9 @@ fn set_click_through(window: HWND) {
         }
     }
     // SAFETY: the handle is the pill's, a live window of this process's UI
-    // thread, on which this runs; these calls take no pointers.
-    unsafe {
+    // thread, on which this runs; RedrawWindow's null rectangle and region
+    // mean the whole window; the other calls take no pointers.
+    let layered_changed = unsafe {
         let current = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
         let wanted = pill_ex_style(current, click_through);
         if wanted != current {
@@ -329,18 +339,41 @@ fn set_click_through(window: HWND) {
             // (GLFW's mouse passthrough does the same).
             SetLayeredWindowAttributes(window, 0, 255, 0);
         }
-        if wanted == current {
-            return;
+        if wanted != current || show {
+            let frame = if wanted != current {
+                SWP_FRAMECHANGED
+            } else {
+                0
+            };
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                frame | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
-        SetWindowPos(
-            window,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        let layered_changed = (wanted ^ current) & WS_EX_LAYERED != 0;
+        if layered_changed {
+            // What was drawn does not survive the window becoming layered
+            // or not again: all of it is painted anew.
+            RedrawWindow(
+                window,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_FRAME | RDW_ERASE,
+            );
+        }
+        layered_changed
+    };
+    if flipped || layered_changed {
+        // Slint's software renderer draws only what changed since its last
+        // frame, which would leave all but the waveform blank; and the
+        // screen reader's hint follows the mode. On the next turn of the
+        // event loop, out of whatever called this.
+        slint::Timer::single_shot(std::time::Duration::ZERO, crate::pill_window::restyled);
     }
 }
 
@@ -358,7 +391,7 @@ unsafe extern "system" fn on_foreground_change(
     // out-of-context hook calls back on the thread that set it); a stale
     // one only makes the call fail.
     if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
-        set_click_through(pill);
+        set_click_through(pill, false);
     }
 }
 
@@ -396,9 +429,18 @@ fn watch_foreground(window: HWND) {
 /// through to the app (the hotkey stops the dictation there); over any
 /// other window it takes them. Decided again at each foreground change
 /// while it is shown.
+///
+/// The whole style is set again before every show, in case anything changed
+/// it while the pill was hidden; `style_pill` gave it its subclass and
+/// corners once, when the window was made.
+///
+/// Not followed: an app that goes full screen, or leaves it, without the
+/// foreground changing (Alt+Enter in a game, a video made full screen in
+/// the browser in front), as in today's app; it is decided again at the
+/// next show or foreground change (docs/PARITY.md).
 pub fn show_pill(window: Hwnd) {
     watch_foreground(window.raw());
-    set_click_through(window.raw());
+    set_click_through(window.raw(), true);
     show_inactive(window);
 }
 
