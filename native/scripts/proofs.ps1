@@ -71,6 +71,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);
   [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   public static IntPtr Find(uint pid, string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == title) { found = h; return false; } } return true; }, IntPtr.Zero);
@@ -349,10 +350,22 @@ function Dump-Tree($h, $name) {
   }
   Set-Content (Join-Path $out "tree-$name.txt") $lines -Encoding utf8
 }
+# Waits until the window's thread takes a message again (WM_NULL, sent):
+# while it is busy, UI Automation gets no answer to the window's WM_GETOBJECT
+# and falls back to Windows' own provider for the bare window, which has
+# none of Slint's elements. Gives the milliseconds it waited.
+function Wait-Responsive($h, [int]$seconds = 60) {
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [IntPtr]::Zero
+  while ([W]::SendMessageTimeout($h, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero, 0, 250, [ref]$r) -eq [IntPtr]::Zero) {
+    if ($sw.Elapsed.TotalSeconds -gt $seconds) { throw "the window's thread took no message for $seconds s" }
+  }
+  [int]$sw.ElapsedMilliseconds
+}
 # The editor's text, as UI Automation gives it.
 function Editor-El($h) { Find-El $h "Transcript" "Edit" }
 function Editor-Text($h) {
   Start-Sleep -Milliseconds 220
+  [void](Wait-Responsive $h)
   $e = Editor-El $h; if (-not $e) { throw "UI Automation has no edit named Transcript" }
   $p = $null
   if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { return $p.Current.Value }
@@ -698,12 +711,27 @@ try {
 
   Try-Check "C" "non-ascii" "Characters outside ASCII arrive" {
     Press A Ctrl; Press Delete
-    foreach ($ch in "caf$([char]0x00E9) na$([char]0x00EF)ve $([char]0x4F60)$([char]0x597D)".ToCharArray()) { [K]::Unicode($ch); Start-Sleep -Milliseconds 20 }
-    $text = Editor-Text $h
     $want = "caf$([char]0x00E9) na$([char]0x00EF)ve $([char]0x4F60)$([char]0x597D)"
+    foreach ($ch in $want.ToCharArray()) { [K]::Unicode($ch); Start-Sleep -Milliseconds 20 }
+    # The first Chinese characters are the first the shell has no font of
+    # its own for (a fallback font, found and read then). Of 64 runs this
+    # check took 1.1 to 1.4 s in 58, 1.7 to 3.0 s in 5 and 18.8 s in one
+    # (run 49161106266), while every other check took its usual time; the
+    # window takes no message meanwhile, and UI Automation then reads the
+    # bare window without the editor. Read the editor once its thread
+    # answers, until every character has arrived or a minute has passed.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $busy = 0; $reads = 0; $text = ""
+    while ($true) {
+      $busy = [math]::Max($busy, (Wait-Responsive $h)); $reads++
+      $e = Editor-El $h; $p = $null
+      if ($e -and $e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $text = $p.Current.Value }
+      if ($text -ceq $want -or $sw.Elapsed.TotalSeconds -gt 60) { break }
+      Start-Sleep -Milliseconds 150
+    }
     $report.text.nonAscii = $text
+    $report.text.nonAsciiWait = [ordered]@{ ms = [int]$sw.ElapsedMilliseconds; longestBusyMs = $busy; reads = $reads }
     [void](Shot-Client $h "text-non-ascii")
-    Check "C" "non-ascii" "Characters outside ASCII arrive" (Verdict ($text -ceq $want)) "the characters of 'cafe naive' with accents and two Chinese characters, sent as Unicode key events (not through an input method), read back as '$text'; whether their glyphs are drawn is in text-non-ascii.png"
+    Check "C" "non-ascii" "Characters outside ASCII arrive" (Verdict ($text -ceq $want)) "the characters of 'cafe naive' with accents and two Chinese characters, sent as Unicode key events (not through an input method), read back as '$text' after $($sw.ElapsedMilliseconds) ms and $reads reads (the window's thread was busy for at most $busy ms at a time); whether their glyphs are drawn is in text-non-ascii.png"
   }
 
   Try-Check "C" "dead-keys" "Dead keys compose an accented letter" {
