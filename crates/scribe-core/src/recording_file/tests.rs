@@ -29,6 +29,29 @@ pub(crate) const SLOW_DISK_FINISH_CAP: Duration = Duration::from_secs(3);
 pub(crate) const SIMULATE_FROZEN_DISK: &str = "simulate-frozen-disk";
 pub(crate) const FREEZE_SWITCH: &str = "frozen";
 
+/// The writer started last in this process. Read only by the recording
+/// memory probe (`audio::recording_memory`), which runs in a process of its
+/// own with one recording, so "last" is its own.
+static NEWEST_WRITER: Mutex<Option<std::sync::Weak<Shared>>> = Mutex::new(None);
+
+/// Called as each writer starts.
+pub(crate) fn watch_writer(shared: &Arc<Shared>) {
+    *NEWEST_WRITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::downgrade(shared));
+}
+
+/// The buffers queued for the newest writer and not yet taken off its
+/// queue (0 once it has gone).
+pub(crate) fn newest_writer_queued() -> usize {
+    NEWEST_WRITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .map_or(0, |shared| shared.backlog().buffers)
+}
+
 /// A small deterministic generator: buffer sizes and room noise.
 struct Lcg(u64);
 

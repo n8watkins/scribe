@@ -1737,6 +1737,8 @@ impl RecordingWriter {
             last_backlog: 0,
             moved: (0, Instant::now()),
         };
+        #[cfg(test)]
+        tests::watch_writer(&writer.shared);
         let spawned = thread::Builder::new()
             .name("scribe-recording-writer".to_string())
             .spawn(move || {

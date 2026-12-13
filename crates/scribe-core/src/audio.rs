@@ -3275,8 +3275,21 @@ mod recording_memory {
         let total = seconds * RATE as usize;
         let mut index = 0;
         while index < total {
-            // As fast as the worker takes it, never queued up ahead.
-            while chunk_tx.len() > 16 {
+            // As fast as the worker takes it, never queued up ahead. And,
+            // outside a freeze, never more than the writer's queue holds:
+            // fed this much faster than real time, any moment the writer
+            // stood still past `QUEUE_WAIT` (a busy runner, a virus scan)
+            // would otherwise let the worker queue past the full queue
+            // dozens of seconds of audio in a fraction of a second (a
+            // 300 ms stall: 5 MB more at the peak), which a microphone, at
+            // its real pace, never sends. What a stalled disk holds is the
+            // frozen-disk test's to measure.
+            let paced = index < freeze_at || index > thaw_at;
+            while chunk_tx.len() > 16
+                || (paced
+                    && crate::recording_file::tests::newest_writer_queued() + chunk_tx.len() + 1
+                        >= crate::recording_file::WRITER_QUEUE)
+            {
                 thread::yield_now();
             }
             if index == freeze_at {
@@ -3448,11 +3461,10 @@ mod recording_memory {
         );
         // And nothing grows with the length: 10 minutes hold what 2 do (to
         // the byte in practice), give or take how full the writer's queue
-        // happened to get (fed faster than real time it holds up to
-        // `WRITER_QUEUE` buffers while the writer keeps moving, about 0.5 MB
-        // here; in real time it stays nearly empty), with room to spare for
-        // a runner's noise. Keeping it all, as before, adds 88 MB, so this
-        // still catches that.
+        // happened to get (the probe keeps it under `WRITER_QUEUE` buffers
+        // of 10 ms, 255 x 1,920 bytes, about 0.5 MB, however long the
+        // writer stands still; in real time it stays nearly empty). Keeping
+        // it all, as before, adds 88 MB, so this still catches that.
         assert!(
             long_peak < two_peak + 1_024 * 1_024,
             "10 minutes held {} KB more than 2 minutes",
