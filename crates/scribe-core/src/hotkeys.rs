@@ -548,6 +548,13 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
     // mapped to a pollable virtual key; the plugin registration only exists
     // to suppress the keystroke then.
     if action == HotkeyAction::ToggleDictation && runtime.toggle_watched.load(Ordering::SeqCst) {
+        // Logged so a press Windows delivered here but the watcher's
+        // GetAsyncKeyState never saw (an elevated window or another desktop
+        // in front, where UIPI hides the key state) shows in the log as this
+        // line without a "Toggle key pressed" beside it.
+        if event.state == HotKeyState::Pressed {
+            log::debug!("The registered toggle key was pressed; its watcher acts on it");
+        }
         return;
     }
 
