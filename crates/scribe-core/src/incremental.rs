@@ -45,7 +45,7 @@ use crate::{
 // (`segment_pause_*` / `segment_max_ms`), passed into `Segmenter::new` from
 // `start_session`. Why they are the dominant lever on "too much punctuation
 // when I pause": each finalized segment is transcribed as a standalone clip, so
-// Whisper closes it with sentence-final punctuation, and `join_segments` then
+// Whisper closes it with sentence-final punctuation, and `append_segment` then
 // concatenates them — planting a period/comma exactly where the cut happened. A
 // short pause threshold (the old 350 ms) cut on nearly every mid-sentence
 // hesitation, manufacturing sentence breaks all over normal speech; a longer
@@ -106,12 +106,27 @@ struct Segmenter {
     samples: Vec<f32>,
     speech_detected: bool,
     trailing_silence_samples: usize,
+    /// Samples of the buffered segment in chunks loud enough for speech.
+    speech_samples: usize,
+    /// How much speech the segment taken last held, in ms: what tells a
+    /// near-silent segment (see [`NEAR_SILENT_SPEECH_MS`]).
+    taken_speech_ms: u64,
     /// Pause length that finalizes a segment, or `None` to disable pause-based
     /// cutting (segments then end only at `max_ms`).
     pause_ms: Option<u64>,
     /// Hard cap on segment length (Whisper-safe; the caller clamps it).
     max_ms: u64,
 }
+
+/// A segment with less speech than this (chunks at or above
+/// [`AUTO_STOP_SPEECH_RMS`], added up) is near-silent: a click, a breath or
+/// a cough that started a segment. Whisper given such a segment tends to
+/// echo its prompt, the text so far, and only such a segment's text may be
+/// dropped as an echo. 500 ms because two real words take more: at a brisk
+/// 180 words a minute a word lasts about 330 ms, most of it voiced, while
+/// the noises that start an empty segment are tens to a couple of hundred
+/// ms.
+const NEAR_SILENT_SPEECH_MS: u64 = 500;
 
 impl Segmenter {
     fn new(sample_rate: u32, pause_ms: Option<u64>, max_ms: u64) -> Self {
@@ -120,6 +135,8 @@ impl Segmenter {
             samples: Vec::new(),
             speech_detected: false,
             trailing_silence_samples: 0,
+            speech_samples: 0,
+            taken_speech_ms: 0,
             pause_ms,
             max_ms,
         }
@@ -142,6 +159,7 @@ impl Segmenter {
         if rms >= AUTO_STOP_SPEECH_RMS {
             self.speech_detected = true;
             self.trailing_silence_samples = 0;
+            self.speech_samples += chunk.len();
         } else if rms >= SILENCE_RMS_THRESHOLD {
             // Not speech, but not silent either: the silence run is broken.
             self.trailing_silence_samples = 0;
@@ -181,6 +199,7 @@ impl Segmenter {
         } else {
             self.samples.clear();
             self.trailing_silence_samples = 0;
+            self.speech_samples = 0;
             None
         }
     }
@@ -188,25 +207,37 @@ impl Segmenter {
     fn take_segment(&mut self) -> Vec<f32> {
         self.speech_detected = false;
         self.trailing_silence_samples = 0;
+        self.taken_speech_ms = audio::duration_ms(self.speech_samples, self.sample_rate);
+        self.speech_samples = 0;
         std::mem::take(&mut self.samples)
     }
 
     /// The length cap was reached in speech with no qualifying pause. Cutting
     /// exactly at the cap can land inside a word, and each side is then
     /// transcribed as half a word ("inqu" + "iring"). So the cut goes at the
-    /// quietest point of the last [`CAP_CUT_SEARCH_MS`] (the gap between two
-    /// words), and the audio after it stays as the start of the next segment.
-    /// Audio with no quieter point (a constant tone) is cut at the cap, as
-    /// before.
+    /// quietest stretch of the last [`CAP_CUT_SEARCH_MS`] (the gap between
+    /// two words), and the audio after it stays as the start of the next
+    /// segment. Audio with no quieter point (a constant tone) is cut at the
+    /// cap, as before.
     fn take_segment_at_quietest_point(&mut self) -> Vec<f32> {
         let cut = quietest_cut(&self.samples, self.sample_rate);
         let rest = self.samples.split_off(cut);
         let segment = std::mem::replace(&mut self.samples, rest);
-        let window = window_samples(self.sample_rate);
-        self.speech_detected = self
+        // The speech count is split at the cut, by the same measure, 20 ms
+        // at a time, over the part that stays.
+        let window = ((self.sample_rate as u64 * 20 / 1_000) as usize).max(1);
+        let rest_speech: usize = self
             .samples
             .chunks(window)
-            .any(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS);
+            .filter(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS)
+            .map(<[f32]>::len)
+            .sum();
+        self.speech_detected = rest_speech > 0;
+        self.taken_speech_ms = audio::duration_ms(
+            self.speech_samples.saturating_sub(rest_speech),
+            self.sample_rate,
+        );
+        self.speech_samples = rest_speech;
         self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
         segment
     }
@@ -216,97 +247,204 @@ impl Segmenter {
 /// Gaps between words come every fraction of a second in speech, so 3 s
 /// always holds several, and a segment stays at least 22 s at the 25 s cap.
 const CAP_CUT_SEARCH_MS: u64 = 3_000;
-/// The window whose loudness is measured at each candidate cut point.
-const CUT_WINDOW_MS: u64 = 20;
+/// The step the loudness is measured in.
+const CUT_HOP_MS: u64 = 10;
+/// The shortest silence taken for a gap between words. Shorter ones are
+/// often inside a word: the closure before a "p", "t" or "k" is 50 to 80
+/// ms, so a closure can qualify, and the longest silence is chosen, which
+/// in speech is a gap between words.
+const MIN_CUT_GAP_MS: u64 = 40;
 
-fn window_samples(sample_rate: u32) -> usize {
-    ((sample_rate as u64 * CUT_WINDOW_MS / 1_000) as usize).max(1)
-}
-
-/// The index to cut `samples` at: the centre of the quietest window in the
-/// last [`CAP_CUT_SEARCH_MS`], tried every half window from the end back.
-/// A tie keeps the latest point, so audio with nothing quieter is cut at
-/// its end. Costs one pass over 3 s of samples per cap cut.
+/// The index to cut `samples` at, looking at the last
+/// [`CAP_CUT_SEARCH_MS`] in whole [`CUT_HOP_MS`] steps:
+/// - the middle of the longest run of steps below
+///   [`SILENCE_RMS_THRESHOLD`], when one lasts [`MIN_CUT_GAP_MS`] (a tie
+///   keeps the latest);
+/// - otherwise (a noisy room) the middle of the quietest two-step window,
+///   when it is quieter than the last one;
+/// - otherwise the end: audio with nothing quieter is cut at the cap.
+///
+/// Costs one pass over 3 s of samples per cap cut.
 fn quietest_cut(samples: &[f32], sample_rate: u32) -> usize {
-    let half = (window_samples(sample_rate) / 2).max(1);
+    let len = samples.len();
+    let hop = ((sample_rate as u64 * CUT_HOP_MS / 1_000) as usize).max(1);
     let search = (sample_rate as u64 * CAP_CUT_SEARCH_MS / 1_000) as usize;
-    let earliest = samples.len().saturating_sub(search).max(1);
-    let mut best = (f32::INFINITY, samples.len());
-    let mut point = samples.len();
-    while point >= earliest {
-        let around = &samples[point.saturating_sub(half)..(point + half).min(samples.len())];
-        let rms = audio::chunk_rms(around);
+    let steps = search.min(len) / hop;
+    if steps < 2 {
+        return len;
+    }
+    // Step `i` covers samples[from(i)..from(i) + hop], oldest first, the
+    // last one ending at the end.
+    let from = |i: usize| len - (steps - i) * hop;
+    let loudness: Vec<f32> = (0..steps)
+        .map(|i| audio::chunk_rms(&samples[from(i)..from(i) + hop]))
+        .collect();
+
+    let mut longest = (0usize, 0usize); // (steps, first step)
+    let mut run = 0;
+    for (i, &rms) in loudness.iter().enumerate() {
+        run = if rms < SILENCE_RMS_THRESHOLD {
+            run + 1
+        } else {
+            0
+        };
+        if run > 0 && run >= longest.0 {
+            longest = (run, i + 1 - run);
+        }
+    }
+    if longest.0 as u64 * CUT_HOP_MS >= MIN_CUT_GAP_MS {
+        return from(longest.1) + longest.0 * hop / 2;
+    }
+
+    let window = |i: usize| audio::chunk_rms(&samples[from(i)..from(i) + 2 * hop]);
+    let last = window(steps - 2);
+    let mut best = (last, steps - 2);
+    for i in (0..steps - 2).rev() {
+        let rms = window(i);
         if rms < best.0 {
-            best = (rms, point);
-        }
-        match point.checked_sub(half) {
-            Some(next) => point = next,
-            None => break,
+            best = (rms, i);
         }
     }
-    best.1
+    if best.0 < last {
+        from(best.1) + hop
+    } else {
+        len
+    }
 }
 
-/// Joins per-segment transcripts into one text. Each segment is transcribed
-/// on its own, so its text can start with what only makes sense attached to
-/// the one before; the join repairs that:
-/// - punctuation a segment starts with (", J. Dyer.") is dropped, and a
-///   segment of punctuation alone (".") adds nothing;
-/// - a contraction a segment starts with ("'re", "n't") is attached to the
+/// Appends one segment's transcript to the text so far. Each segment is
+/// transcribed on its own, so its text can start with what only makes
+/// sense attached to the one before; the join repairs that:
+/// - punctuation a segment starts with (", and then") is dropped, and a
+///   segment of punctuation alone (".") adds nothing. A "." followed by a
+///   letter or digit is part of what follows (".5", ".NET") and stays. When
+///   the dropped mark is a "," or ";" and the text ends a sentence with "."
+///   (Whisper closed the segment before as a sentence), the period becomes
+///   that mark: "Monday, and then";
+/// - a contraction a segment starts with ("'re", "'t") is attached to the
 ///   word before it with no space ("they're");
-/// - a segment that only repeats the words the text already ends with is
-///   dropped: Whisper given near-silence tends to echo its prompt, which is
-///   the text so far. A phrase said twice in a row across a long pause is
-///   kept only once, a rare cost against a visible repeated tail.
-fn join_segments(texts: &[String]) -> String {
-    let mut joined = String::new();
-    for text in texts {
-        append_segment(&mut joined, text);
+/// - `echo_droppable`: the segment was near-silent (see
+///   [`NEAR_SILENT_SPEECH_MS`]) and was transcribed by Whisper, which was
+///   prompted with the text so far. Whisper given near-silence tends to echo
+///   that prompt, so such a segment's text is dropped when it only repeats
+///   the 2 or more words the text ends with ("J. Dyer."). A segment with
+///   real speech is never dropped.
+///
+/// Costs O(segment): only as many words of the text so far are read as the
+/// segment has.
+fn append_segment(joined: &mut String, text: &str, echo_droppable: bool) {
+    let mut piece = text.trim();
+    let mut dropped_lead = None;
+    while let Some(mark) = piece
+        .chars()
+        .next()
+        .filter(|c| matches!(c, ',' | '.' | ';' | ':' | '!' | '?'))
+    {
+        let after = &piece[mark.len_utf8()..];
+        if mark == '.' && after.chars().next().is_some_and(char::is_alphanumeric) {
+            break;
+        }
+        dropped_lead.get_or_insert(mark);
+        piece = after.trim_start();
     }
-    joined
-}
-
-fn append_segment(joined: &mut String, text: &str) {
-    let piece = text.trim().trim_start_matches(|c: char| {
-        matches!(c, ',' | '.' | ';' | ':' | '!' | '?') || c.is_whitespace()
-    });
     if piece.is_empty() {
         return;
     }
-    // A piece of symbols alone ("-", "&") has no words and is never an echo.
-    let words = comparable_words(piece);
-    if !words.is_empty() && comparable_words(joined).ends_with(&words) {
+    if echo_droppable && is_echo(joined, piece) {
         return;
     }
-    if !joined.is_empty() && !starts_with_contraction(piece) {
+    if let Some(mark @ (',' | ';')) = dropped_lead {
+        if ends_with_sentence_period(joined) {
+            joined.pop();
+            joined.push(mark);
+        }
+    }
+    let attach = starts_with_contraction(piece)
+        && joined
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+    if !joined.is_empty() && !attach {
         joined.push(' ');
     }
     joined.push_str(piece);
 }
 
-/// Lowercased words with punctuation removed, for comparing texts.
-fn comparable_words(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|word| {
-            word.chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        })
-        .filter(|word| !word.is_empty())
+/// A word lowercased with its punctuation removed, for comparing texts.
+fn comparable_word(word: &str) -> String {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
+/// Whether a segment's text may be dropped as an echo of the prompt: it
+/// was near-silent and transcribed by Whisper. Parakeet is not prompted
+/// with the text so far, so it never echoes it.
+fn echo_droppable(near_silent: bool, engine: Option<crate::models::EngineKind>) -> bool {
+    near_silent && engine.is_some_and(|engine| engine != crate::models::EngineKind::Parakeet)
+}
+
+/// Whether `piece` is 2 or more words that `joined` already ends with.
+fn is_echo(joined: &str, piece: &str) -> bool {
+    let words: Vec<String> = piece
+        .split_whitespace()
+        .map(comparable_word)
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.len() >= 2 && last_comparable_words(joined.split_whitespace().rev(), words.len()) == words
+}
+
+/// The last `count` comparable words, in order, from words given last
+/// first, reading no more of them than it needs.
+fn last_comparable_words<'a>(
+    words_from_the_end: impl Iterator<Item = &'a str>,
+    count: usize,
+) -> Vec<String> {
+    let mut last: Vec<String> = words_from_the_end
+        .map(comparable_word)
+        .filter(|word| !word.is_empty())
+        .take(count)
+        .collect();
+    last.reverse();
+    last
+}
+
+/// Whether `text` ends with a sentence's period: a single "." after a word
+/// of 3 or more characters with no other dot ("Monday."), not an ellipsis,
+/// an initial ("J."), "Mr." or "U.S.".
+fn ends_with_sentence_period(text: &str) -> bool {
+    let Some(word) = text.split_whitespace().next_back() else {
+        return false;
+    };
+    let Some(stem) = word.strip_suffix('.') else {
+        return false;
+    };
+    !stem.contains('.') && stem.chars().count() >= 3 && stem.chars().all(char::is_alphanumeric)
+}
+
 /// Whether `piece` starts with an English contraction ending ("'s", "'re",
-/// "n't", "'ll", "'ve", "'d", "'m"), straight or curly apostrophe.
+/// "'t", "'ll", "'ve", "'d", "'m"), straight or curly apostrophe, followed by
+/// neither a letter or digit ("'sup") nor a quote ("'S' is for snake").
 fn starts_with_contraction(piece: &str) -> bool {
-    let lower = piece.to_lowercase().replace('\u{2019}', "'");
-    ["'s", "'re", "'t", "'ll", "'ve", "'d", "'m", "n't"]
+    let start: String = piece
+        .chars()
+        .take(5)
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '\u{2019}' { '\'' } else { c })
+        .collect();
+    ["'s", "'re", "'t", "'ll", "'ve", "'d", "'m"]
         .iter()
         .any(|ending| {
-            lower
-                .strip_prefix(ending)
-                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+            start.strip_prefix(ending).is_some_and(|rest| {
+                rest.chars().next().is_none_or(|c| {
+                    !c.is_alphanumeric()
+                        && !matches!(
+                            c,
+                            '\'' | '"' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}'
+                        )
+                })
+            })
         })
 }
 
@@ -323,6 +461,9 @@ struct Segment {
     /// file was written, once it is. Dropping it before then has the spill
     /// thread delete the file once written.
     written: Option<Receiver<bool>>,
+    /// Under [`NEAR_SILENT_SPEECH_MS`] of speech: its text may be dropped
+    /// as an echo of the prompt.
+    near_silent: bool,
 }
 
 /// Live segments held in memory at once, queued or being transcribed: 2,
@@ -517,6 +658,7 @@ impl WorkerLink {
             self.session_id, self.next_segment
         ));
         self.next_segment += 1;
+        let near_silent = self.segmenter.taken_speech_ms < NEAR_SILENT_SPEECH_MS;
 
         let segment = audio::wav_bytes(&normalized).and_then(|wav| {
             if self.in_memory.load(Ordering::SeqCst) < SEGMENTS_IN_MEMORY {
@@ -525,9 +667,10 @@ impl WorkerLink {
                     path,
                     wav: Some(WavBytes(Arc::new(wav))),
                     written: None,
+                    near_silent,
                 });
             }
-            self.spill(path, wav)
+            self.spill(path, wav, near_silent)
         });
         match segment {
             Ok(segment) => {
@@ -548,7 +691,12 @@ impl WorkerLink {
     /// Hands a segment to the spill thread to be written to `path`, never
     /// waiting: an error when the thread can't start or is
     /// [`SPILL_QUEUE`] behind (the session then falls back).
-    fn spill(&mut self, path: PathBuf, wav: Vec<u8>) -> Result<Segment, CommandError> {
+    fn spill(
+        &mut self,
+        path: PathBuf,
+        wav: Vec<u8>,
+        near_silent: bool,
+    ) -> Result<Segment, CommandError> {
         let behind = || {
             CommandError::new(
                 "recording_failed",
@@ -591,6 +739,7 @@ impl WorkerLink {
             path,
             wav: None,
             written: Some(written_rx),
+            near_silent,
         })
     }
 }
@@ -699,7 +848,8 @@ fn run_coordinator(
             in_memory.fetch_sub(1, Ordering::SeqCst);
         }
     };
-    let mut texts: Vec<String> = Vec::new();
+    // The text so far, each segment appended once as it is transcribed.
+    let mut joined = String::new();
     let mut segments: u32 = 0;
     let mut failed = false;
     let mut context: Option<SegmentContext> = None;
@@ -722,23 +872,18 @@ fn run_coordinator(
                     failed = true;
                 }
                 if !failed {
-                    let accumulated = join_segments(&texts);
-                    match transcribe_segment(
-                        &core,
-                        &session_id,
-                        &mut context,
-                        &segment,
-                        &accumulated,
-                    ) {
+                    match transcribe_segment(&core, &session_id, &mut context, &segment, &joined) {
                         Ok(text) => {
                             segments += 1;
-                            if !text.is_empty() {
-                                texts.push(text);
-                            }
+                            let droppable = echo_droppable(
+                                segment.near_silent,
+                                context.as_ref().map(|context| context.engine),
+                            );
+                            append_segment(&mut joined, &text, droppable);
                             emit_partial_transcript(
                                 core.host().as_ref(),
                                 &session_id,
-                                &join_segments(&texts),
+                                &joined,
                                 segments,
                                 false,
                             );
@@ -761,7 +906,7 @@ fn run_coordinator(
                     Err(())
                 } else {
                     Ok(AssembledTranscript {
-                        text: join_segments(&texts),
+                        text: std::mem::take(&mut joined),
                         segments,
                     })
                 };
@@ -1042,15 +1187,9 @@ mod tests {
 
     #[test]
     fn joins_segments_with_single_spaces_dropping_empties() {
-        let texts = vec![
-            " Hello there. ".to_string(),
-            String::new(),
-            "   ".to_string(),
-            "Second phrase.".to_string(),
-        ];
-
-        assert_eq!(join_segments(&texts), "Hello there. Second phrase.");
-        assert_eq!(join_segments(&[]), "");
+        let texts = [" Hello there. ", "", "   ", "Second phrase."];
+        assert_eq!(join(&texts), "Hello there. Second phrase.");
+        assert_eq!(join(&[]), "");
     }
 
     /// How segments were joined before: trimmed, with one space between.
@@ -1063,20 +1202,25 @@ mod tests {
             .join(" ")
     }
 
+    /// Segments with real speech, none of them droppable as an echo.
     fn join(texts: &[&str]) -> String {
-        join_segments(
-            &texts
-                .iter()
-                .map(|text| text.to_string())
-                .collect::<Vec<_>>(),
-        )
+        join_marked(&texts.iter().map(|text| (*text, false)).collect::<Vec<_>>())
+    }
+
+    /// Segments each marked whether its text may be dropped as an echo.
+    fn join_marked(texts: &[(&str, bool)]) -> String {
+        let mut joined = String::new();
+        for (text, echo_droppable) in texts {
+            append_segment(&mut joined, text, *echo_droppable);
+        }
+        joined
     }
 
     /// Each pattern a segment boundary produced, before and after, on the
     /// same segment texts.
     #[test]
     fn segment_joins_repair_what_a_cut_leaves() {
-        let cases: [(&[&str], &str, &str); 6] = [
+        let cases: [(&[&str], &str, &str); 5] = [
             // A segment starting with a contraction.
             (
                 &["I think they", "'re right."],
@@ -1102,13 +1246,7 @@ mod tests {
             (
                 &["We met on Monday.", ", and then we left."],
                 "We met on Monday. , and then we left.",
-                "We met on Monday. and then we left.",
-            ),
-            // A near-silent tail echoing the text before it.
-            (
-                &["Best regards, J. Dyer.", ", J. Dyer.", "J. Dyer."],
-                "Best regards, J. Dyer. , J. Dyer. J. Dyer.",
-                "Best regards, J. Dyer.",
+                "We met on Monday, and then we left.",
             ),
         ];
         for (texts, before, after) in cases {
@@ -1117,27 +1255,168 @@ mod tests {
         }
     }
 
-    /// The join leaves ordinary segments alone: a repeated word that is not
-    /// the whole segment, a segment that only starts like the text's end,
-    /// and words that start with an apostrophe-like ending but are words.
+    /// The owner's repeated tail: near-silent segments that only repeat the
+    /// text's last words are dropped.
     #[test]
-    fn segment_joins_keep_ordinary_text() {
+    fn a_near_silent_echo_of_the_text_is_dropped() {
+        let texts = [
+            ("Best regards, J. Dyer.", false),
+            (", J. Dyer.", true),
+            ("J. Dyer.", true),
+        ];
         assert_eq!(
-            join(&["I said no.", "No, I really mean it."]),
-            "I said no. No, I really mean it."
+            old_join(&texts.map(|(text, _)| text)),
+            "Best regards, J. Dyer. , J. Dyer. J. Dyer."
         );
-        // The known cost: a segment that is only the text's last words
-        // again is taken for an echo.
+        assert_eq!(join_marked(&texts), "Best regards, J. Dyer.");
+    }
+
+    /// Replies that repeat the text's last words are real speech: kept
+    /// when the segment had speech, and a one-word reply is kept even when
+    /// near-silent (an echo is only dropped at 2 words or more).
+    #[test]
+    fn a_reply_repeating_the_last_words_is_kept() {
+        let cases = [
+            (["Is that OK?", "OK."], "Is that OK? OK."),
+            (["Did you say no?", "No."], "Did you say no? No."),
+            (
+                ["Tell them thanks.", "Thanks."],
+                "Tell them thanks. Thanks.",
+            ),
+            (["The total is 1, 2, 3.", "3."], "The total is 1, 2, 3. 3."),
+            (
+                ["Go to the store.", "The store."],
+                "Go to the store. The store.",
+            ),
+        ];
+        for (texts, kept) in cases {
+            assert_eq!(join(&texts), kept, "with speech: {texts:?}");
+        }
+        for (texts, kept) in &cases[..4] {
+            assert_eq!(
+                join_marked(&[(texts[0], false), (texts[1], true)]),
+                *kept,
+                "one word, near-silent: {texts:?}"
+            );
+        }
+        // Two words, near-silent, transcribed by Whisper: taken for an
+        // echo.
         assert_eq!(
-            join(&["Go to the store.", "The store."]),
+            join_marked(&[("Go to the store.", false), ("The store.", true)]),
             "Go to the store."
         );
+    }
+
+    /// Only a near-silent segment transcribed by Whisper, which is prompted
+    /// with the text so far, may be dropped as an echo; never one from
+    /// Parakeet, which gets no prompt.
+    #[test]
+    fn only_a_near_silent_whisper_segment_may_be_dropped() {
+        use crate::models::EngineKind;
+        assert!(echo_droppable(true, Some(EngineKind::Whisper)));
+        assert!(!echo_droppable(false, Some(EngineKind::Whisper)));
+        assert!(!echo_droppable(true, Some(EngineKind::Parakeet)));
+        assert!(!echo_droppable(true, None));
+    }
+
+    /// The segmenter counts each segment's speech: a segment started by a
+    /// short noise is near-silent, one with a phrase is not, and the mark
+    /// reaches the coordinator with the segment.
+    #[test]
+    fn a_segment_with_little_speech_is_marked_near_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(dir.path(), "near", RATE, in_memory, None);
+        let mut audio = speech(200); // a click or a breath
+        audio.extend(silence(TEST_PAUSE_MS as usize + 100));
+        audio.extend(speech(NEAR_SILENT_SPEECH_MS as usize)); // a phrase
+        audio.extend(silence(TEST_PAUSE_MS as usize + 100));
+        for chunk in audio.chunks(CHUNK) {
+            link.push_chunk(chunk);
+        }
+        let marks: Vec<bool> = segments_sent(&msg_rx)
+            .iter()
+            .map(|segment| segment.near_silent)
+            .collect();
+        assert_eq!(marks, [true, false]);
+
+        // At the cap, the speech is split between the segment cut and the
+        // audio that stays: 24.5 s and 0.5 s of speech after it, each to
+        // within the 20 ms window the part that stays is measured in.
+        let mut segmenter = new_segmenter();
+        let mut audio = speech(24_500);
+        audio.extend(silence(60));
+        audio.extend(speech(500));
+        assert_eq!(feed(&mut segmenter, &audio).len(), 1);
+        let cut_speech = segmenter.taken_speech_ms;
+        assert!((24_480..=24_500).contains(&cut_speech), "{cut_speech}");
+        segmenter.take_tail().expect("tail contains speech");
+        let rest_speech = segmenter.taken_speech_ms;
+        assert!((500..=520).contains(&rest_speech), "{rest_speech}");
+    }
+
+    /// A "." directly before a letter or digit is part of what follows and
+    /// stays, in any segment, the first one too.
+    #[test]
+    fn a_leading_dot_of_a_number_or_name_stays() {
         assert_eq!(
-            join(&["Go to the store.", "The store is closed today."]),
-            "Go to the store. The store is closed today."
+            join(&["The dose is", ".5 milligrams."]),
+            "The dose is .5 milligrams."
         );
+        assert_eq!(join(&["We use", ".NET for it."]), "We use .NET for it.");
+        assert_eq!(join(&[".NET is fine."]), ".NET is fine.");
+        assert_eq!(join(&[". .5 left."]), ".5 left.");
+    }
+
+    /// A contraction attaches only to a word, and never when a quote
+    /// follows it: that is a quoted letter, not a contraction.
+    #[test]
+    fn a_contraction_attaches_only_to_a_word() {
+        assert_eq!(
+            join(&["He wrote", "'S' is for snake."]),
+            "He wrote 'S' is for snake."
+        );
+        assert_eq!(join(&["He said,", "'s fine."]), "He said, 's fine.");
         assert_eq!(join(&["Tom said", "'sup to me."]), "Tom said 'sup to me.");
+        assert_eq!(
+            join(&["I think they", "'re right."]),
+            "I think they're right."
+        );
         assert_eq!(join(&["We", "don't know."]), "We don't know.");
+    }
+
+    /// A segment that starts with "," or ";" continues the sentence the
+    /// one before closed: the period becomes that mark. An initial,
+    /// "Mr." or "U.S." keeps its period.
+    #[test]
+    fn a_continued_sentence_takes_its_comma_back() {
+        assert_eq!(
+            join(&["It rained all Monday.", "; we stayed in."]),
+            "It rained all Monday; we stayed in."
+        );
+        assert_eq!(join(&["Signed, J.", ", Dyer."]), "Signed, J. Dyer.");
+        assert_eq!(join(&["We met Mr.", ", Smith."]), "We met Mr. Smith.");
+        assert_eq!(
+            join(&["Made in the U.S.", ", mostly."]),
+            "Made in the U.S. mostly."
+        );
+        assert_eq!(join(&["Where?", ", there."]), "Where? there.");
+    }
+
+    /// The echo check reads only as many words of the text so far as the
+    /// segment has, from the end: a join costs O(segment), not
+    /// O(transcript).
+    #[test]
+    fn the_echo_check_reads_only_the_last_words() {
+        let joined = "word ".repeat(10_000) + "J. Dyer.";
+        let read = std::cell::Cell::new(0);
+        let words = joined
+            .split_whitespace()
+            .rev()
+            .inspect(|_| read.set(read.get() + 1));
+        assert_eq!(last_comparable_words(words, 2), ["j", "dyer"]);
+        assert_eq!(read.get(), 2);
+        assert!(is_echo(&joined, "J. Dyer."));
     }
 
     /// Speech that runs past the cap with a short gap between words just
@@ -1196,6 +1475,41 @@ mod tests {
 
         let flat = vec![0.4; rate as usize * 10];
         assert_eq!(quietest_cut(&flat, rate), flat.len());
+    }
+
+    /// A stop closure (the silence before a "p" or "t", 60 ms here, inside
+    /// a word) near the cap and a longer gap between words (120 ms) before
+    /// it: the cut lands in the gap, not in the word.
+    #[test]
+    fn the_cap_cut_prefers_a_word_gap_to_a_closure() {
+        let mut samples = speech(25_000);
+        let gap = RATE as usize * 23_000 / 1_000;
+        samples[gap..gap + RATE as usize * 120 / 1_000].fill(0.0);
+        let closure = RATE as usize * 24_700 / 1_000;
+        samples[closure..closure + RATE as usize * 60 / 1_000].fill(0.0);
+        let cut = quietest_cut(&samples, RATE);
+        assert!(
+            (gap..gap + RATE as usize * 120 / 1_000).contains(&cut),
+            "cut at {cut}, not in the gap at {gap}"
+        );
+    }
+
+    /// In a noisy room nothing is below the silence level: the quietest
+    /// whole 20 ms window wins. The last candidate is a whole window too,
+    /// so 10 ms of quieter audio at the very end does not win by being
+    /// measured alone.
+    #[test]
+    fn the_cap_cut_compares_whole_windows_only() {
+        let mut samples = vec![0.4; RATE as usize * 25];
+        let dip = RATE as usize * 23_500 / 1_000;
+        samples[dip..dip + RATE as usize * 20 / 1_000].fill(0.03);
+        let end = samples.len() - RATE as usize * 10 / 1_000;
+        samples[end..].fill(0.02);
+        let cut = quietest_cut(&samples, RATE);
+        assert!(
+            (dip..=dip + RATE as usize * 20 / 1_000).contains(&cut),
+            "cut at {cut}, not in the dip at {dip}"
+        );
     }
 
     #[test]
