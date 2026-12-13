@@ -66,6 +66,9 @@ What was written is kept in the failed recordings folder (`failed/`); when the s
 The stop runs with the audio service's lock held, so its length is the longest anything waiting for that lock can wait.
 After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
+Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
+The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s); a writer that stops moving fails the stop a second after the 10 s.
+`recording_file::tests::a_finish_that_keeps_moving_outlasts_the_limit` checks that such a finish is saved, byte for byte the same, and `a_finish_past_the_limit_ends_once_the_writer_stops_moving` that a still writer is not waited for.
 The stop gives up sooner when the writer makes no progress for 5 s.
 When it gives up, it reports the recording error, and the writer, when it gets there, writes what was queued and moves the file into `failed/` instead of finishing it under its name: the recording is never lost and never reported saved.
 `audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk four times slower than the microphone, and that the file kept holds all of it.

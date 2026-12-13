@@ -22,6 +22,7 @@ pub(crate) const SIMULATE_SPOOL_BREAKS_ONCE: &str = "simulate-spool-breaks-once"
 pub(crate) const SIMULATE_SLOW_DISK: &str = "simulate-slow-disk";
 pub(crate) const SLOW_DISK_PACE: Duration = Duration::from_millis(40);
 pub(crate) const SLOW_DISK_FINISH_LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const SLOW_DISK_FINISH_CAP: Duration = Duration::from_secs(3);
 /// A folder with this in its name: the writer stops before each buffer
 /// while a file named [`FREEZE_SWITCH`] is in the folder (a disk that
 /// stopped answering).
@@ -584,9 +585,16 @@ pub(crate) struct Hooks {
     pub(crate) backlog_steps: Option<Arc<std::sync::atomic::AtomicUsize>>,
     /// The writer waits before each message while this file exists.
     pub(crate) freeze: Option<PathBuf>,
+    /// A slow disk at the stop: this long for each slice of released audio
+    /// the finish writes.
+    pub(crate) slice_pace: Duration,
 }
 
 impl Hooks {
+    pub(crate) fn before_slice(&self) {
+        thread::sleep(self.slice_pace);
+    }
+
     pub(crate) fn before_message(&self, backlog: bool) {
         if backlog {
             if let Some(steps) = &self.backlog_steps {
@@ -637,6 +645,8 @@ fn quick() -> Timing {
     Timing {
         stall: Duration::from_millis(300),
         finish: Duration::from_secs(2),
+        finish_cap: Duration::from_secs(4),
+        moving: Duration::from_millis(300),
         queue_wait: Duration::from_millis(100),
         backlog: BACKLOG_LIMIT,
         discard_wait: Duration::from_millis(300),
@@ -867,17 +877,18 @@ fn a_stop_that_gives_up_leaves_the_recording_with_the_failed_ones() {
     assert!(kept.duration() >= 16_000, "{}", kept.duration());
 }
 
-/// The longest a stop waits is [`FINISH_LIMIT`] (here 0.5 s), even while
-/// the writer makes progress: it never answers before the limit, and
-/// answers while the writer is still far from done (it needs 10 s for
-/// what is queued). The writer then keeps the recording with the failed
-/// ones.
+/// The longest a stop waits for a writer that keeps moving is
+/// [`FINISH_CAP`] (here 1 s, past a 0.2 s limit): it answers with the cap's
+/// error while the writer is still far from done (it needs 10 s for what
+/// is queued). The writer then keeps the recording with the failed ones.
 #[test]
-fn a_stop_waits_no_longer_than_the_limit() {
+fn a_stop_waits_no_longer_than_the_cap() {
     let bench = Bench::new("recordings");
     let timing = Timing {
         stall: Duration::from_secs(60),
-        finish: Duration::from_millis(500),
+        finish: Duration::from_millis(200),
+        finish_cap: Duration::from_secs(1),
+        moving: Duration::from_secs(60),
         ..quick()
     };
     // A slow disk that keeps moving: a buffer every 100 ms.
@@ -890,16 +901,112 @@ fn a_stop_waits_no_longer_than_the_limit() {
         writer.push_now(part.to_vec());
     }
     let shared = writer.shared.clone();
-    let asked = Instant::now();
     let error = writer.finish().unwrap_err();
-    let waited = asked.elapsed();
     let done = shared.progress.load(Ordering::SeqCst);
-    assert!(error.message.contains("longer than"), "{}", error.message);
-    assert!(waited >= Duration::from_millis(500), "{waited:?}");
+    assert!(
+        error.message.contains("longer than 1 s"),
+        "{}",
+        error.message
+    );
     assert!(done > 0, "the writer was moving");
     assert!(done < 100, "the stop waited for the writer ({done} of 100)");
     wait_until("the recording kept", Duration::from_secs(20), || {
         bench.failed("limit").exists() && files_in(&bench.temp).is_empty()
+    });
+}
+
+/// Speech after a long pause, then a quick stop, on a slow disk: the
+/// finish releases the whole pause from the spool file (59 slices, 20 ms
+/// each here, about 1.2 s), far past the stop's limit (here 0.3 s). The
+/// writer keeps moving, so the stop waits for it, and the recording is
+/// saved, byte for byte the same, instead of going to the failed ones.
+#[test]
+fn a_finish_that_keeps_moving_outlasts_the_limit() {
+    let rate = 48_000;
+    let bench = Bench::new("recordings");
+    let before = joined(vec![tone(rate, 1_000, 0.3), room(rate, 20_000, 130)]);
+    let speech = tone(rate, 500, 0.3);
+    let samples = joined(vec![before.clone(), speech.clone()]);
+    let expected = whole_buffer(&bench.data, &samples, rate, true);
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        finish: Duration::from_millis(300),
+        finish_cap: Duration::from_secs(60),
+        moving: Duration::from_secs(2),
+        ..quick()
+    };
+    let gate = Arc::new(Mutex::new(()));
+    let slow = Hooks {
+        gate: Some(gate.clone()),
+        slice_pace: Duration::from_millis(20),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("slow-finish", rate, true, timing, slow);
+    for part in before.chunks(480) {
+        writer.push_now(part.to_vec());
+    }
+    wait_until("the pause held back", Duration::from_secs(20), || {
+        backlog_of(&writer) == (0, 0)
+    });
+    // The speech that releases the pause and the stop reach the writer
+    // together, so the whole release falls to the finish.
+    let held = gate.lock().unwrap();
+    for part in speech.chunks(480) {
+        writer.push_now(part.to_vec());
+    }
+    let queue = writer.queue.clone().unwrap();
+    let stop = thread::spawn(move || writer.finish());
+    // The first buffer of speech is at the gate; the rest and the stop's
+    // message are queued behind it.
+    wait_until("the stop asked", Duration::from_secs(20), || {
+        queue.len() == speech.len() / 480
+    });
+    drop(queue);
+    drop(held);
+    let saved = stop.join().unwrap().unwrap();
+    assert!(
+        fs::read(&saved.path).unwrap() == expected,
+        "the slow finish saved a different file"
+    );
+}
+
+/// Past the stop's limit only a writer that keeps moving is waited for:
+/// one that stops (here held still) fails the stop once it made no
+/// progress for [`FINISH_MOVING`] (here 0.3 s), with the limit's error, not
+/// at the cap (60 s) or the stall rule (60 s).
+#[test]
+fn a_finish_past_the_limit_ends_once_the_writer_stops_moving() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        finish: Duration::from_millis(200),
+        finish_cap: Duration::from_secs(60),
+        moving: Duration::from_millis(300),
+        ..quick()
+    };
+    let gate = Arc::new(Mutex::new(()));
+    let gated = Hooks {
+        gate: Some(gate.clone()),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("still", 16_000, false, timing, gated);
+    for part in tone(16_000, 1_000, 0.3).chunks(160) {
+        writer.push_now(part.to_vec());
+    }
+    wait_until("the first second written", Duration::from_secs(20), || {
+        backlog_of(&writer) == (0, 0)
+    });
+    let held = gate.lock().unwrap();
+    writer.push_now(tone(16_000, 10, 0.3));
+    let error = writer.finish().unwrap_err();
+    assert!(
+        error.message.contains("longer than 0.2 s"),
+        "{}",
+        error.message
+    );
+    drop(held);
+    wait_until("the recording kept", Duration::from_secs(20), || {
+        bench.failed("still").exists() && files_in(&bench.temp).is_empty()
     });
 }
 

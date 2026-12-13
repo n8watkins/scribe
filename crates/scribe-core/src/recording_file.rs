@@ -48,9 +48,10 @@
 //! all of it when the disk comes back, and keeps the file with the failed
 //! recordings.
 //! The stop starts a [`StopClock`] when it asks the recording to end; the
-//! finish of the file has [`FINISH_LIMIT`] from then, less when the writer
-//! makes no progress for [`DISK_STALL_LIMIT`] (each wait looks every 50 ms,
-//! so it may run over by that much). When the stop gives up it fails with the
+//! finish of the file has [`FINISH_LIMIT`] from then, longer while the
+//! writer keeps moving (up to [`FINISH_CAP`]), less when it makes no
+//! progress for [`DISK_STALL_LIMIT`] (each wait looks every 50 ms, so it may
+//! run over by that much). When the stop gives up it fails with the
 //! recording error, and the writer, when it gets there, writes what was
 //! queued and keeps the file with the failed recordings: it is never lost,
 //! and never reported saved.
@@ -131,10 +132,27 @@ pub(crate) const BACKLOG_LIMIT: Duration = Duration::from_secs(120);
 /// How long the writer may make no progress at all, while the stop waits
 /// for it, before the stop gives up.
 pub(crate) const DISK_STALL_LIMIT: Duration = Duration::from_secs(5);
-/// The longest the stop waits, in all, from the moment it asks the
-/// recording to end: the rest of the writer's queue, the held audio speech
-/// released, the resampler's tail and the rename.
+/// How long the stop waits, from the moment it asks the recording to end,
+/// for the finish: the rest of the writer's queue, the held audio speech
+/// released, the resampler's tail and the rename. Past it the stop keeps
+/// waiting only while the writer keeps moving ([`FINISH_MOVING`]), up to
+/// [`FINISH_CAP`].
 pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
+/// The longest the stop waits for a writer that keeps moving. The longest
+/// finish is a pause of nearly the whole recording that speech released
+/// just before the stop: at the 60-minute ceiling and 192 kHz, 2.8 GB read
+/// back from the spool file (about 28 s at 100 MB/s) and converted (about
+/// 5 s), plus whatever a disk that had stopped answering left queued (up
+/// to [`BACKLOG_LIMIT`] of audio, well under a second of work once the
+/// disk answers). A disk slower than about 50 MB/s at that extreme fails
+/// the stop, its recording kept with the failed ones. The audio service's
+/// lock is held for the whole wait.
+pub(crate) const FINISH_CAP: Duration = Duration::from_secs(60);
+/// Past [`FINISH_LIMIT`], the stop keeps waiting only while the writer made
+/// progress within this long; a writer that stops moving fails the stop
+/// then. Each step of the writer (a buffer, or a slice of released audio,
+/// at most 256 KB read from the spool file) takes far less.
+pub(crate) const FINISH_MOVING: Duration = Duration::from_secs(1);
 /// How often a wait on the writer looks at its progress.
 const POLL: Duration = Duration::from_millis(50);
 /// How long a discard waits for the writer to stop, after deleting the
@@ -1425,6 +1443,8 @@ impl<'a> Progress<'a> {
 pub(crate) struct Timing {
     stall: Duration,
     finish: Duration,
+    finish_cap: Duration,
+    moving: Duration,
     queue_wait: Duration,
     backlog: Duration,
     discard_wait: Duration,
@@ -1435,6 +1455,8 @@ impl Default for Timing {
         Self {
             stall: DISK_STALL_LIMIT,
             finish: FINISH_LIMIT,
+            finish_cap: FINISH_CAP,
+            moving: FINISH_MOVING,
             queue_wait: QUEUE_WAIT,
             backlog: BACKLOG_LIMIT,
             discard_wait: DISCARD_WAIT,
@@ -1526,6 +1548,7 @@ impl RecordingWriter {
         #[cfg(test)]
         if slow {
             timing.finish = tests::SLOW_DISK_FINISH_LIMIT;
+            timing.finish_cap = tests::SLOW_DISK_FINISH_CAP;
         }
         // Tests: a disk that stops answering while a file named
         // `tests::FREEZE_SWITCH` is in the folder.
@@ -1676,17 +1699,19 @@ impl RecordingWriter {
         ))
     }
 
-    fn too_slow(&self) -> CommandError {
+    fn too_slow(&self, limit: Duration) -> CommandError {
         failed_write(format!(
             "Saving it took longer than {} s.",
-            self.timing.finish.as_secs_f32()
+            limit.as_secs_f32()
         ))
     }
 
     /// Finishes the file: `<session>.wav`, or the error that stopped it.
-    /// Waits until [`FINISH_LIMIT`] after the stop started, less when the
-    /// writer makes no progress for [`DISK_STALL_LIMIT`]; then the writer
-    /// keeps the file with the failed recordings when it gets there.
+    /// Waits until [`FINISH_LIMIT`] after the stop started, and past it
+    /// while the writer keeps moving ([`FINISH_MOVING`]) up to
+    /// [`FINISH_CAP`]; less when the writer makes no progress for
+    /// [`DISK_STALL_LIMIT`]. Then the writer keeps the file with the failed
+    /// recordings when it gets there.
     pub(crate) fn finish(mut self) -> Reply {
         self.stop_clock.start();
         if let Some(error) = self.error.clone() {
@@ -1702,6 +1727,7 @@ impl RecordingWriter {
         if !sent {
             return self.give_up(writer_stopped());
         }
+        let cap = started + self.timing.finish_cap;
         let mut progress = Progress::new(&self.shared, self.timing.stall);
         loop {
             match self.replies.recv_timeout(POLL) {
@@ -1715,8 +1741,15 @@ impl RecordingWriter {
                         let error = self.stalled();
                         return self.give_up(error);
                     }
-                    if Instant::now() >= deadline {
-                        let error = self.too_slow();
+                    let now = Instant::now();
+                    if now >= cap {
+                        let error = self.too_slow(self.timing.finish_cap);
+                        return self.give_up(error);
+                    }
+                    // Past the limit, only a writer that keeps moving (one
+                    // releasing a long pause from a slow disk) is waited for.
+                    if now >= deadline && progress.since.elapsed() >= self.timing.moving {
+                        let error = self.too_slow(self.timing.finish);
                         return self.give_up(error);
                     }
                 }
@@ -1988,6 +2021,8 @@ fn finish_file(
     };
     // What speech released, a slice at a time, so the stop sees progress.
     while file.has_backlog() {
+        #[cfg(test)]
+        job.hooks.before_slice();
         if let Err(cause) = file.release_slice() {
             let error = write_failed(job, cause);
             keep(Some(file.close()), "writing the recording failed");
