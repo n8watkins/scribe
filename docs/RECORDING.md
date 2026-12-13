@@ -128,13 +128,34 @@ A kill after the transcript was saved but before its marker was cleared gives a 
 With "Save audio clips" on, the clip is saved only after the transcript is: the transcript points at `clips/<id>.wav` when it is saved, and only then is the recording moved there.
 Until that move the recording stays in the temp folder with its marker, so a kill before the save, or after it but before the move, leaves it for the next start to keep in `failed/`; after the move, the saved row keeps the clip from the orphaned-clip sweep, which deletes only clips nothing points at.
 A clip is never on disk without a saved row pointing at it, so the sweep can never take the only copy of a dictation's audio.
-A kill between the save and the move leaves the row pointing at a clip that is not there (the app shows its audio as missing) and the audio in `failed/`.
+When the temp folder and the data folder are on different volumes, the move is a copy to `clips/<id>.copying.wav`, renamed to `<id>.wav` only once whole, then the delete of the recording.
+So a copy that fails or a crash halfway through never leaves a truncated file under the clip's name.
+A copy that fails is deleted at once; one a crash broke off ends in `.wav` and no row points at it, so the orphaned-clip sweep deletes it once its hour of grace has passed.
+A kill between the save and the move leaves the row pointing at a clip that is not there and the audio in `failed/`.
+The start that keeps that recording in `failed/` then removes the reference (from History and the Last Transcript Buffer), so the app no longer offers audio that is not there (`dictation::forget_clips_never_moved`).
+It runs only at a start that kept an interrupted recording, since that kill always leaves one for a start to keep: a normal start never looks at History.
+When it runs it checks every clip reference of a transcript made before this run started, one file check each, since the start that keeps the recording can come long after the kill; transcripts of this run, or of another Scribe sharing the folder whose clip may be moving at that moment, are left alone.
+It removes only a reference to a file in `clips/` that is not there: never one whose file exists or can't be checked, and it deletes no file.
+When `clips/` itself is not there or can't be read (a data drive unplugged or unreachable), it checks nothing, since every clip would look missing.
+The files are checked without the database: it is taken once to list the references and once per missing clip to forget it, so a slow or synced disk never holds up a dictation reading its settings meanwhile.
 If the move fails, the row stops pointing at the clip and the recording is removed as it is with clips off; the dictation stays saved.
-`dictation::voice_wait_tests::with_clips_on_a_kill_at_any_point_keeps_the_audio` and `a_finished_dictation_leaves_one_referenced_clip_only_with_clips_on`, and `dictation::engine_tests::a_clip_that_could_not_be_moved_is_forgotten_and_the_text_stays_saved` check this.
+`dictation::voice_wait_tests::with_clips_on_a_kill_at_any_point_keeps_the_audio` (a kill before the save, after it, halfway through a copy across volumes and before the clear), `a_reference_to_a_clip_never_moved_is_cleared_only_at_a_start_that_kept_one`, `the_repair_checks_the_files_with_the_database_free`, `the_repair_skips_a_clips_folder_it_cannot_reach` and `a_finished_dictation_leaves_one_referenced_clip_only_with_clips_on`; `dictation::engine_tests::a_clip_that_could_not_be_moved_is_forgotten_and_the_text_stays_saved`, `a_clip_copied_across_volumes_appears_only_whole` and `a_broken_off_clip_copy_is_swept`; and `db::tests::clip_references_before_lists_only_older_clips_in_the_folder` check this.
 The failed recordings are never written over: a second `<session>.wav` becomes `<session>-1.wav`.
 `recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_dictation_s_finished_recording_is_marked_and_a_test_clip_s_is_not`, `a_crash_between_the_marker_and_the_rename_keeps_the_recording`, `unmarked_files_never_crowd_out_failed_recordings` and `a_failed_recording_is_never_written_over` check this.
 So do `dictation::tests::the_marker_follows_the_result`; `dictation::voice_wait_tests::a_dictation_that_finished_leaves_nothing_for_the_next_start`, `a_kill_after_the_save_before_the_clear_keeps_one_copy` and `a_note_killed_before_its_save_is_kept`; and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `what_older_versions_leave_is_swept_as_before_not_kept`.
 The log line names the folder only by kind when the shell asks for that (`LogPaths::ByKind`, the native shell), and no new log line names a file.
+
+## When the save fails
+
+A dictation whose transcript can't be saved (a database error, a full disk) stays in memory for Paste last (Copy last for a note) until Scribe closes, and the user is told.
+When the text was pasted into the person's app, that is all, and the recording is removed as before.
+When it was not (a note, a disconnect salvage, the "Save only" and "Copy" output modes, or a paste that was skipped or failed), the recording is moved into `failed/`, so the words outlive the run, and the notice adds "and its recording is kept in Failed recordings."
+Only a paste counts: text only on the clipboard is gone at the next copy, as Paste last is at the close.
+"Transcribe anyway" is the exception: it works on a copy of the kept "Nothing heard" recording, and when its save fails the copy is deleted and the original stays kept as it was (for this run only, or with the app's data), for another try; it is forgotten only once the text is saved.
+A copy in `failed/` would outlive a recording kept for this run only.
+History switched off is not a failed save: the Last Transcript Buffer is saved and nothing changes.
+`dictation::voice_wait_tests::a_failed_save_of_a_text_not_pasted_keeps_the_recording` (a note and a "Save only" dictation, byte for byte) and `with_history_off_a_dictation_is_saved_and_nothing_is_kept`, `dictation::kept_recording_tests::transcribe_anyway_that_cannot_be_saved_keeps_the_original_and_nothing_in_failed` (kept with the app's data and for this run only), and `dictation::engine_tests::a_dictation_that_could_not_be_saved_says_so_and_stays_for_paste_last` (pasted), `an_unsaved_text_that_was_not_pasted_keeps_its_recording` and `only_a_paste_counts_as_delivered` check this.
+The log line names the session and transcript ids only, never a file.
 
 ## Quitting
 
