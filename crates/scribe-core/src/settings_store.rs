@@ -355,6 +355,11 @@ fn enforce_retention_change(
     {
         crate::nothing_heard::follow_settings(state.dirs(), settings);
     }
+    // History turned off: the backup from before the native switch holds
+    // dictated history, so it goes too (`before_native`).
+    if previous.history_enabled && !settings.history_enabled {
+        crate::before_native::remove_after_history_change(&state.dirs().data_dir);
+    }
     if previous.history_retention_days != settings.history_retention_days {
         crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
     }
@@ -938,6 +943,48 @@ mod tests {
 
         let (audio, _) = last(state.dirs()).expect("still there for this run");
         assert!(audio.starts_with(&state.dirs().cache_dir), "{audio:?}");
+    }
+
+    /// Turning History off removes the backup from before the native
+    /// switch, which holds dictated history; changing anything else keeps it.
+    #[test]
+    fn turning_history_off_removes_the_backup_from_before_the_native_switch() {
+        use crate::before_native::{FOLDER, STATE_FILE};
+        let root = tempfile::tempdir().unwrap();
+        let host = host_in(root.path());
+        let state = state_in(root.path());
+        let previous = AppSettings::default();
+        state.db().unwrap().save_settings(&previous).unwrap();
+        let copy = state.dirs().data_dir.join(FOLDER).join("scribe.sqlite3");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"a copy").unwrap();
+
+        let other = AppSettings {
+            history_retention_days: Some(365),
+            ..previous.clone()
+        };
+        apply_settings_change_in(
+            &state,
+            &host,
+            &FakeEffects::default(),
+            &previous,
+            other.clone(),
+        )
+        .unwrap();
+        assert!(copy.exists());
+
+        let off = AppSettings {
+            history_enabled: false,
+            ..other.clone()
+        };
+        apply_settings_change_in(&state, &host, &FakeEffects::default(), &other, off).unwrap();
+        assert!(!copy.exists());
+        assert!(!state.dirs().data_dir.join(FOLDER).exists());
+        assert!(
+            std::fs::read_to_string(state.dirs().data_dir.join(STATE_FILE))
+                .unwrap()
+                .contains("removed")
+        );
     }
 
     fn keep_saved(state: &BackendState, root: &Path, days_old: i64) {

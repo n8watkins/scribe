@@ -164,6 +164,9 @@ impl Core {
         // tool is stopped and the recording's temp copy removed.
         self.dictation_worker().late_checks().stop_all();
         crate::nothing_heard::forget_this_run(self.backend().dirs());
+        // A trim of the backup from before the native switch still running
+        // finishes, so the window's old rows never stay in it.
+        crate::before_native::settle();
         shutdown_in_order(
             self.0.host.as_ref(),
             self.0

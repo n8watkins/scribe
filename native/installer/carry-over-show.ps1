@@ -40,6 +40,19 @@ $report = [ordered]@{
 }
 . (Join-Path $PSScriptRoot "..\scripts\proof-kit.ps1")
 $coPlan = Get-Content -Raw $Plan | ConvertFrom-Json
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class HeldKeys {
+  [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
+  // 0 when no program holds the combination (it is given back at once), else
+  // RegisterHotKey's error: 1409 when another program has registered it.
+  public static int Probe(uint modifiers, uint key) {
+    if (RegisterHotKey(IntPtr.Zero, 0x5C01, modifiers | 0x4000, key)) { UnregisterHotKey(IntPtr.Zero, 0x5C01); return 0; }
+    return Marshal.GetLastWin32Error();
+  }
+}
+"@
 
 # ---- reading the window ----------------------------------------------------------
 function Co-Click($e) { if (-not $e) { throw "nothing to click" }; $c = Center $e; Click-At $c[0] $c[1] }
@@ -198,6 +211,22 @@ try {
   }
   Try-Check "S" "developer" "The sidebar has Developer (Developer settings on)" {
     Check "S" "developer" "The sidebar has Developer (Developer settings on)" (Verdict ([bool](Entry $h "Developer"))) "sidebar: $(@(Find-All $h 'TabItem' | ForEach-Object { $_.Current.Name }) -join ', ')"
+  }
+
+  # The installed copy takes the global hotkeys with no flag
+  # (native/src/this_copy.rs), the user's own: Windows refuses another
+  # program's RegisterHotKey for the seeded Paste last transcript and the
+  # default Open Scribe, and gives the replaced default Paste key to anyone.
+  # Nothing is pressed.
+  Try-Check "S" "hotkeys" "Scribe holds the seeded global hotkeys" {
+    $held = @{ "Ctrl+Alt+B (Paste last transcript, seeded)" = @(0x42, $true); "Ctrl+Alt+F (Open Scribe)" = @(0x46, $true); "Ctrl+Alt+V (the Paste default the seed replaced)" = @(0x56, $false) }
+    foreach ($k in $held.Keys) {
+      $code = [HeldKeys]::Probe(3, [uint32]$held[$k][0])
+      $want = $held[$k][1]
+      $title = if ($want) { "Windows says $k is held by Scribe" } else { "Windows says $k is free" }
+      $ok = if ($want) { $code -eq 1409 } else { $code -eq 0 }
+      Check "S" ("hotkeys-" + ($k -split ' ')[0]) $title (Verdict $ok) "RegisterHotKey from the check: $(if ($code -eq 0) { 'succeeded, so nobody holds it' } elseif ($code -eq 1409) { 'refused, another program holds it' } else { "error $code" })"
+    }
   }
 
   $i = 0

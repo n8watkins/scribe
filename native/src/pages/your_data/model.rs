@@ -9,7 +9,7 @@ use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
 
 use super::engine::{
-    Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, Retention,
+    BackupInfo, Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, Retention,
 };
 use crate::pages::settings_sync::SettingsSync;
 
@@ -69,6 +69,45 @@ pub fn report_text(report: &ImportReport) -> String {
     parts.join(" ")
 }
 
+/// A size as people read it: "820 bytes", "14 KB", "2.4 MB", "1.1 GB".
+pub fn size_text(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} bytes")
+    } else if b < KB * KB {
+        format!("{:.0} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
+}
+
+/// What "On this device"'s "Backup from the update" row says of the backup
+/// from before the native switch: when it was taken (a date in this computer's
+/// time zone), its size, and that it goes by itself after 30 days.
+pub fn switch_backup_note(info: &BackupInfo) -> String {
+    let size = size_text(info.bytes);
+    let taken = info
+        .taken_at
+        .and_then(|secs| chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0))
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%b %-d, %Y")
+                .to_string()
+        });
+    match taken {
+        Some(day) => format!("{day}, {size}; removed after 30 days"),
+        None => format!("{size}; removed after 30 days"),
+    }
+}
+
+/// The words of the "Remove now" confirm dialog.
+pub const REMOVE_BACKUP_TITLE: &str = "Remove the backup from the update?";
+pub const REMOVE_BACKUP_MESSAGE: &str = "This permanently deletes the copy of your history and settings Scribe kept when it updated to the new Windows app. Your history and settings themselves are not changed. This can't be undone.";
+pub const REMOVE_BACKUP_CONFIRM: &str = "Remove backup";
+
 /// The words of the "All history" confirm dialog.
 pub const CLEAR_TITLE: &str = "Clear transcript history?";
 pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes are kept. This can't be undone.";
@@ -110,6 +149,11 @@ pub struct YourDataModel {
     /// How many times each folder's path went to the clipboard, in
     /// [`Folder::ALL`]'s order: each new one shows the copy button's check.
     pub copies: [u32; 4],
+    /// The backup from before the native switch, while one is kept: "On
+    /// this device" names it with "Remove now" (`scribe_core::before_native`).
+    pub switch_backup: Option<BackupInfo>,
+    /// "Remove now" is running.
+    pub removing_backup: bool,
     /// The settings events heard (`pages::settings_sync`): an older answer
     /// or read does not undo another window's save.
     sync: SettingsSync<DataSettings>,
