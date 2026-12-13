@@ -2900,8 +2900,8 @@ class Run:
     def check_corners_show(self, pill: int) -> None:
         """The pill's rounded shape is see-through around it: a pixel just
         inside each corner of its window shows the same as the screen just
-        outside that corner (the app under it: the game's background, or its
-        text box near the bottom), not black or another solid color (a
+        outside it on the same row (the app under it: the game's background,
+        or its text box near the bottom), not black or another solid color (a
         layered window that lost its per-pixel alpha)."""
         left, top, right, bottom = self.pill_rect(pill)
         pad = 3
@@ -2914,11 +2914,12 @@ class Run:
 
         inner_right, inner_bottom = width - pad - 2, height - pad - 2
         corners = {
-            # (inside the pill's window, just outside it, diagonally)
-            "top left": (rgb(pad + 1, pad + 1), rgb(0, 0)),
-            "top right": (rgb(inner_right, pad + 1), rgb(width - 1, 0)),
-            "bottom left": (rgb(pad + 1, inner_bottom), rgb(0, height - 1)),
-            "bottom right": (rgb(inner_right, inner_bottom), rgb(width - 1, height - 1)),
+            # (inside the pill's window, just outside it on the same row: a
+            # pixel below the pill may be the taskbar's)
+            "top left": (rgb(pad + 1, pad + 1), rgb(0, pad + 1)),
+            "top right": (rgb(inner_right, pad + 1), rgb(width - 1, pad + 1)),
+            "bottom left": (rgb(pad + 1, inner_bottom), rgb(0, inner_bottom)),
+            "bottom right": (rgb(inner_right, inner_bottom), rgb(width - 1, inner_bottom)),
         }
         print(f"The pill's corners (inside, outside): {corners}")
         wrong = {

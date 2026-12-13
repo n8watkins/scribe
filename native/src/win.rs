@@ -312,6 +312,17 @@ fn set_click_through(window: HWND, show: bool) {
     use windows_sys::Win32::Graphics::Gdi::{RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
     let click_through = full_screen_in_front();
+    // SAFETY: takes no arguments.
+    let front = unsafe { GetForegroundWindow() };
+    log::debug!(
+        "The pill decided for the window in front {:#x}: {}",
+        front as isize,
+        if click_through {
+            "full screen, click-through"
+        } else {
+            "not full screen, takes clicks"
+        }
+    );
     let flipped = CLICK_THROUGH.swap(click_through, Ordering::Relaxed) != click_through;
     if flipped {
         // The same words as today's app: the end-to-end run reads them.
@@ -392,6 +403,23 @@ unsafe extern "system" fn on_foreground_change(
     // one only makes the call fail.
     if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
         set_click_through(pill, false);
+        // A window is brought to the front before it has its final size and
+        // style: a game just started, or one restored from the taskbar,
+        // goes full screen a moment after it is activated. So the pill
+        // decides again shortly after, once.
+        slint::Timer::single_shot(SETTLE, decide_again);
+    }
+}
+
+/// How long after a foreground change the pill decides again.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Decides again, for the app in front now, while the pill is shown.
+fn decide_again() {
+    let pill = PILL.load(Ordering::Relaxed) as HWND;
+    // SAFETY: as `on_foreground_change`; this runs on the UI thread.
+    if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
+        set_click_through(pill, false);
     }
 }
 
@@ -428,7 +456,7 @@ fn watch_foreground(window: HWND) {
 /// the app in front: over a full-screen app it lets every click and drag
 /// through to the app (the hotkey stops the dictation there); over any
 /// other window it takes them. Decided again at each foreground change
-/// while it is shown.
+/// while it is shown, and once more a moment after it (`SETTLE`).
 ///
 /// The whole style is set again before every show, in case anything changed
 /// it while the pill was hidden; `style_pill` gave it its subclass and

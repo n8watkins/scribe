@@ -823,6 +823,7 @@ Differs between systems:
 
 Differs between today's window and the native Windows shell (Stage 6 of `docs/NATIVE-PHASE3.md`):
 
+- The native pill decides again 400 ms after each foreground change, as a window brought to the front (a game just started or restored) can take its full-screen size a moment after it is activated; today's pill decides only at the change.
 - While the pill lets clicks through over a full-screen app, the native pill's screen reader description says to stop with the hotkey ("Stop with your hotkey - clicks go to the full-screen app"); today's pill keeps its "Click to stop - drag to move" there.
 - Headings: today's window has each page's title as a level-1 heading and each card's title as a level-2 one (`App.tsx`, `components/layout.tsx`); the native shell has none, as Slint 1.19's accessible roles have no heading, so a screen reader cannot jump between them (NVDA's H). It waits on Slint; `native/scripts/stage6.ps1` lists it as a known fault, with no positive control (no element can have a heading role, so a broken reader would look the same).
 - A closed dialog or page overlay gives the focus back to the control that had it as it opened, in the native shell (`FocusReturn` in `native/ui/kit/buttons.slint`), if that control is still there and enabled; if not, the focus stays on the window.
