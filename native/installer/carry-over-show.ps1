@@ -82,13 +82,20 @@ function Co-Holding($h, [string]$coText) {
 # Slint leaves what a scroll area hides out of the tree (native/README.md,
 # lesson 6): look, then scroll the page up to its top a notch at a time,
 # then down, looking after each notch.
-function Co-Find($h, [scriptblock]$coLook) {
+# The wheel goes over the setting's own row when it is in view (its group,
+# named as the setting), so it scrolls the page and not a list inside it
+# (Models & language has a scrolling list of models in the middle).
+function Co-Find($h, [scriptblock]$coLook, [string]$coRow = "") {
   $found = & $coLook
   if ($found) { return $found }
   $c = Client $h
   foreach ($coDelta in @(360, -360)) {
     for ($i = 0; $i -lt 8; $i++) {
-      [K]::MouseTo($c.x + [int]($c.w * 0.6), $c.y + [int]($c.h * 0.6)); Start-Sleep -Milliseconds 80
+      $row = if ($coRow) { Find-El $h $coRow "Group" } else { $null }
+      $at = if ($row) { Center $row } else { @(($c.x + [int]($c.w * 0.6)), ($c.y + [int]($c.h * 0.6))) }
+      # Inside the window: a row cut off at the bottom has its middle below it.
+      $y = [math]::Max($c.y + 80, [math]::Min($at[1], $c.y + $c.h - 12))
+      [K]::MouseTo($at[0], $y); Start-Sleep -Milliseconds 80
       [K]::Wheel($coDelta); Start-Sleep -Milliseconds 400
       $found = & $coLook
       if ($found) { return $found }
@@ -105,7 +112,7 @@ function Co-Near($coBox, [string]$coHex, [int]$coTol) {
 function Co-Expect($h, $coPage, $x) {
   switch ($x.kind) {
     "toggle" {
-      $e = Co-Find $h { Co-Named $h $x.name @("Button", "CheckBox") }
+      $e = Co-Find $h { Co-Named $h $x.name @("Button", "CheckBox") } $x.name
       $state = Co-Toggle $e
       $title = "$($coPage): '$($x.name)' is $(if ($x.want) { 'on' } else { 'off' })"
       $ok = ($null -ne $state) -and ($state -eq [bool]$x.want)
@@ -119,7 +126,7 @@ function Co-Expect($h, $coPage, $x) {
       $said = if (-not $e) { "no $($x.type) named so" } else { "selected: $sel" }
     }
     "value" {
-      $e = Co-Find $h { Co-Named $h $x.name @("Edit", "ComboBox", "Text", "Button") }
+      $e = Co-Find $h { Co-Named $h $x.name @("Edit", "ComboBox", "Text", "Button") } $x.name
       $v = Co-Value $e
       if ($null -eq $v -and $e) { $v = (Describe $e).name }
       $title = "$($coPage): '$($x.name)' shows '$($x.want)'"

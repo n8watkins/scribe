@@ -51,6 +51,63 @@ The draft adds the switch the installer proof needs, off by default: built with 
 At the switch it becomes the rule, with one more condition from Traybay's D47: the real folders are the installed exe's alone (`autostart::is_installed_copy`, added by the launch-at-startup lane, #265); any other copy still refuses unless it is given a folder.
 The feature then goes away.
 
+## What a user keeps at the switch
+
+The owner asked that the native version get his old settings and replacements, for a seamless transition.
+Everything the Tauri app keeps on Windows is listed below, with what the installed native copy does with it.
+Settings, history and replacements are read and written by the same engine code in both apps (`crates/scribe-core`), in the same folders (`Paths::resolve`, `crates/scribe-core/src/paths.rs:51`; the native shell's `installed`, `native/src/data_folder.rs:140`), so the risk is in what lives outside the engine.
+
+The proof is the carry-over scenario of the native installer job (`native/installer/carry-over.ps1`, the plan in `native/installer/carry-over-plan.json`).
+It gives the newest release (v0.20.0) a rich, invented, non-default state, proves the release reads it back, updates it with the native setup, starts the native app as a person does, reads every page through UI Automation and the screen, quits it from its window, compares the data with what the release left, and then puts the release back over the data the native app left (the Rollback below).
+The state is written into the release's own files in the release's own format (`native/installer/carry_over.py`): only named fields of the `app_settings` JSON the release wrote at its first start are changed, history rows go into its own `transcripts` table, replacements are appended to its own `replacements.txt`, and the GitHub sign-in goes into the credential store under the entry the release uses.
+That is faithful because the release is then started on it and must keep every value: a field it could not read would be reset by the engine's lenient settings load (`crates/scribe-core/src/db.rs:61`) and the check after it would fail.
+The released app has no interface to set these from a script (no remote command sets a setting, and its WebView2 has no debugging port in a release build).
+
+| What | Where the Tauri app keeps it | The installed native copy | Verdict | Proved |
+| --- | --- | --- | --- | --- |
+| Every setting (66 keys) | One JSON row, `app_settings`, in `%APPDATA%\com.natkins.scribe\scribe.sqlite3` (`db.rs:20`, `:127`) | Same file, same engine code | Carried | 47 changed values kept in the data; the window shows 40 of them |
+| A settings key no build knows | The same row | Kept unless a settings save happens; a save drops it in both apps (serde ignores unknown fields) | Same as today | Kept through both apps in the run (no save happened) |
+| History, notes, their analysis | `transcripts` table | Same table | Carried | Four entries and a note shown on History and its Notes tab; rows identical |
+| Saved clips | `%APPDATA%\...\clips\<id>.wav`, absolute path in the row (`dictation.rs:1080`) | Same folder | Carried | Clip and its link byte for byte |
+| Failed recordings ("nothing heard") | `nothing-heard` folder in the data or cache folder (`nothing_heard.rs:89`) | Same folders | Carried (by construction) | Not seeded; the data folders are compared byte for byte by the other scenarios |
+| Replacements | `%APPDATA%\...\replacements.txt` (`replacements_file.rs:25`) | Same file | Carried | Three replacements shown on Words; file byte for byte |
+| Custom words, filler words | Settings | Same | Carried | Shown on Words |
+| Downloaded models | `%APPDATA%\...\models\`, the `models` table | Same | Carried (by construction) | Not downloaded on the runner |
+| Chosen model, language, translate, GPU | Settings | Same | Carried | Language, translate and GPU shown on Models & language; the model id kept in the data |
+| Hotkey bindings | `settings.hotkeys` | Shown and kept | Carried, but not active until the hotkeys lane: the installed copy registers no global key without `--hotkeys` (`native/README.md`, "What it leaves out") | Two changed bindings shown on Hotkeys |
+| Theme, custom colors, pill colors, pill style, pill position | Settings | Same (`window.rs:315`, `pill.rs:89`) | Carried | Custom theme chosen and the window drawn in it, the swatches in their colors, the pill style shown; the pill position kept in the data (the pill shows only while dictating) |
+| Window size | Settings `windowWidth`, `windowHeight`, `windowSizeLogical` | Same (`placement::first_size`) | Carried | The window opens at the saved Large size; the position is not saved by either app |
+| Microphone choice | `selectedMicId` | Same | Carried | Kept in the data; the runner has no microphone to show; no levels are stored by either app |
+| Sounds, notifications, minimize to tray, developer settings | Settings | Same | Carried | Shown on General; the Developer page is in the sidebar |
+| Local AI | Settings (`notesAnalysis*`) | Same | Carried | Switch, address, model and prompt shown |
+| GitHub backup settings | Settings (`github*`) | Same | Carried | Repository, account and both switches shown |
+| GitHub sign-in token | Credential Manager, target `github-access-token.com.natkins.scribe` (keyring's `<user>.<service>`; the service is the identifier, `crates/scribe-core/src/host.rs:85`) | The same entry when it is the installed copy run plainly (`native/src/host.rs:312`); `<identifier>.native` for every other copy | Carried | "Connected" and the account shown; the entry unchanged and no `.native` entry made |
+| Launch at startup | `HKCU\...\CurrentVersion\Run`, value `Scribe` = `"<exe>" --minimized`, and `StartupApproved\Run` | Reads and writes the same value (`host.rs:258`, `autostart::is_installed_copy`) | Carried | The switch shown on; the Run and StartupApproved values unchanged |
+| Update channel, automatic checks and installs | Settings (`betaUpdates`, `autoUpdateCheckEnabled`, `autoInstallUpdates`) | Shown and kept | Carried, but the native copy checks and installs only with `--updates` until the start-and-updates lane | Shown on General |
+| Skipped versions | None: Scribe has no "skip this version" | - | - | - |
+| "What's new" seen | Settings table row `whats_new_seen_version` (`db.rs:29`) | Same engine code | Carried | The row is compared |
+| First-run and dismissed flags | `modelSuggestionDismissed`, `devHotkeysSeeded` (settings); no other first-run state | Same | Carried | Kept in the data |
+| WebView2 storage | `localStorage["scribe.theme"]` only (`app/src/App.tsx:272`, read by `app/index.html:13`): a copy of the theme setting for the first paint; no `sessionStorage` or IndexedDB | The setup deletes the WebView2 folder; the native app reads the theme from the settings | Nothing lost | The folder is gone and the custom theme is shown |
+| Start menu and desktop shortcuts | Created by the setup | Kept, pointing at the native `Scribe.exe` | Carried | The NSIS scenarios |
+| Taskbar pin | A copy of the Start menu shortcut, to the same `Scribe.exe` | Same path; neither app sets a process AppUserModelID of its own | Carried (expected) | Not checked: a runner cannot pin |
+| Notifications' identity | Toasts as the installed app (AppUserModelID `com.natkins.scribe`) | Sent as `<identifier>.native`, no AppUserModelID (`native/src/host.rs:206`): they show as PowerShell's and the user's Windows notification settings for Scribe do not apply | Different until the toasts lane | Not checked |
+| Pre-rebrand data (`com.natkins.localdictate`) | Migrated at start | Migrated only with `--updates` (`native/src/main.rs:257`) | Lost until the pre-rebrand lane, for a user who never ran a post-rebrand Tauri build | Not checked |
+| Install folder record, log, dictation-state file | `HKCU\Software\n8builds.dev\Scribe`, `%LOCALAPPDATA%\...\logs\Scribe.log`, `~\.scribe\control.json` | Same | Carried | The NSIS scenarios |
+| A data folder chosen in Your data | `dataDir` setting, `data_hygiene::effective_data_dir` | Same engine code | Carried (by construction) | Not seeded |
+
+Going back (the Rollback below) was run the way the runner can: the native copy uninstalled with the data kept and v0.20.0 installed again (a real rollback is an update to a later Tauri patch; the data path is the same).
+v0.20.0 read everything the native app left: every value kept, no settings reset, no newer schema, the sign-in still there.
+The schema version is 4 on both sides and no migration was added since v0.20.0.
+
+### A one-time backup at the switch (recommended, not built)
+
+The native app's first start on Tauri data could copy the database and `replacements.txt` once, so a bad surprise can be undone.
+
+- Where: `%APPDATA%\com.natkins.scribe\before-native\` (`scribe.sqlite3` made with SQLite's backup API, so the write-ahead log is folded in, and `replacements.txt`), made only when that folder is absent and the WebView2 folder or a Tauri-written log line shows Tauri was there.
+- Size: the database's (history text and settings; a few MB for a heavy user); clips and models are not copied.
+- Removed: by the first start of the second stable release after the switch, or after 30 days, whichever is later; Your data can name it while it exists.
+- Where it belongs: the start-up path in `native/src/main.rs`, which the start-and-updates lane owns; so it is a recommendation for that lane, not this pull request.
+
 ## The release pipeline at the switch
 
 `release.yml` is not edited by any draft.
