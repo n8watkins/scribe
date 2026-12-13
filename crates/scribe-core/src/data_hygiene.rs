@@ -1253,9 +1253,10 @@ mod tests {
         for index in 0..8_000 {
             writer.write_sample((index % 100) as i16).unwrap();
         }
-        writer.flush().unwrap();
+        // Closed, as a crash closes it: a handle left open would mean a
+        // running Scribe still owns the file, and the start leaves those.
+        writer.finalize().unwrap();
         // Killed: the header was never updated for these.
-        std::mem::forget(writer);
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&partial)
