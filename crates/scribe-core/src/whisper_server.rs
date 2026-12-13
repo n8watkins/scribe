@@ -2039,6 +2039,76 @@ mod tests {
         );
     }
 
+    /// Real whisper-server v1.9.1 output (small.en-q5_1, CPU) for a 28 s
+    /// synthesized-speech clip, as `verbose_json` without `split_on_word`:
+    /// its `words` are tokens. Trimmed to the fields Scribe reads.
+    const REAL_VERBOSE_JSON: &str = include_str!("whisper_server_verbose_json.json");
+
+    /// The text Scribe makes of it, with and without the token join: the
+    /// filler path used to give exactly the split words seen in dictations.
+    #[test]
+    fn real_server_tokens_give_whole_words() {
+        let words = parse_server_words(REAL_VERBOSE_JSON);
+        let config = crate::filler::FillerConfig {
+            words: vec!["um".into(), "uh".into()],
+            pause_threshold_ms: 300,
+        };
+        let text = config.apply(&words);
+        assert_eq!(
+            text,
+            "The orchestration of pre-recorded announcements kept inquiring travelers \
+             remarkably well-informed about unexpected cancellations. They're convinced that \
+             America's transportation infrastructure is extraordinarily sophisticated, \
+             notwithstanding the unaccountably inconsistent scheduling of electric scooter \
+             rentals. Meanwhile, the Municipal Administration's Communications Department \
+             kept reconsidering its responsibilities, its accountability and its \
+             extraordinarily complicated interdepartmental coordination procedures."
+        );
+
+        // Before: each token taken for a word, as the parse did.
+        let value: serde_json::Value = serde_json::from_str(REAL_VERBOSE_JSON).unwrap();
+        let tokens: Vec<crate::filler::TimedWord> = value["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|segment| segment["words"].as_array().unwrap().iter())
+            .map(|word| crate::filler::TimedWord::new(word["word"].as_str().unwrap().trim(), 0, 0))
+            .collect();
+        let before = config.apply(&tokens);
+        for split in [
+            "orche stration",
+            "inqu iring",
+            "They 're",
+            "America 's",
+            "sc ooter",
+            "pre - recorded",
+        ] {
+            assert!(before.contains(split), "{split:?} not in {before:?}");
+            assert!(!text.contains(split));
+        }
+    }
+
+    /// The same clip as plain `json`, before and after `split_on_word`:
+    /// whisper-server wrapped its 60-character line inside "inquiring",
+    /// and the lines are joined with a space.
+    #[test]
+    fn real_server_lines_wrapped_between_words_keep_words_whole() {
+        let before = " The orchestration of pre-recorded announcements kept inqu\niring \
+                      travelers remarkably well-informed\n about unexpected cancellations.\n";
+        let after = " The orchestration of pre-recorded announcements kept inquiring\n \
+                     travelers remarkably well-informed\n about unexpected cancellations.\n";
+        assert_eq!(
+            whisper::normalize_transcript_text(before),
+            "The orchestration of pre-recorded announcements kept inqu iring travelers \
+             remarkably well-informed about unexpected cancellations."
+        );
+        assert_eq!(
+            whisper::normalize_transcript_text(after),
+            "The orchestration of pre-recorded announcements kept inquiring travelers \
+             remarkably well-informed about unexpected cancellations."
+        );
+    }
+
     /// Every request, plain or with word timings, asks whisper-server to
     /// wrap its lines only between words.
     #[test]
