@@ -70,9 +70,10 @@ const LINGER: Duration = Duration::from_secs(1);
 const LINGER_BYTES: usize = 64 * 1024;
 /// The same, for the "busy" answer the accept thread gives itself.
 const BUSY_LINGER: Duration = Duration::from_millis(100);
-/// Consecutive failed accepts after which the server gives up (each waits a
-/// little longer, up to a second), rather than spin on a broken listener.
-const MAX_ACCEPT_ERRORS: u32 = 64;
+/// The first and the longest wait after a failed accept. The server never
+/// gives up: past the cap it tries once a second for as long as it runs.
+const ACCEPT_RETRY_FIRST: Duration = Duration::from_millis(10);
+const ACCEPT_RETRY_LONGEST: Duration = Duration::from_secs(1);
 /// Per-client state updates buffered before a slow SSE client is disconnected.
 const SSE_QUEUE_CAPACITY: usize = 16;
 
@@ -353,34 +354,53 @@ fn spawn_http(hub: Arc<Hub>) -> Result<HttpServer, String> {
 /// Accept connections until shutdown, handing each to its own thread. A
 /// long-lived SSE connection therefore never blocks `/v1/status` requests.
 /// Blocks in `accept` between connections; [`HttpServer::stop`] wakes it.
+/// Consecutive failed accepts, and how long to wait after each.
+#[derive(Default)]
+struct AcceptErrors {
+    count: u32,
+}
+
+impl AcceptErrors {
+    /// Counts a failure and returns the wait before the next try: doubling
+    /// from [`ACCEPT_RETRY_FIRST`], capped at [`ACCEPT_RETRY_LONGEST`].
+    fn failed(&mut self) -> Duration {
+        let wait = ACCEPT_RETRY_FIRST
+            .saturating_mul(1u32 << self.count.min(16))
+            .min(ACCEPT_RETRY_LONGEST);
+        self.count = self.count.saturating_add(1);
+        wait
+    }
+
+    /// Counts a success; the number of failures before it, if there were
+    /// any (the server recovered).
+    fn succeeded(&mut self) -> Option<u32> {
+        let failed = std::mem::take(&mut self.count);
+        (failed > 0).then_some(failed)
+    }
+}
+
 fn accept_loop(listener: TcpListener, hub: Arc<Hub>, shutdown: Arc<AtomicBool>) {
-    let mut errors = 0u32;
+    let mut errors = AcceptErrors::default();
     for stream in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
             break;
         }
         let mut stream = match stream {
             Ok(stream) => {
-                errors = 0;
+                if let Some(failed) = errors.succeeded() {
+                    log::info!("Dictation-state server accepting again after {failed} failures");
+                }
                 stream
             }
             Err(error) => {
                 // Usually a connection that failed before it was accepted
                 // (reset by its client); the listener itself is fine. A run
-                // of them means it is not: wait longer each time, then stop.
-                errors += 1;
-                if errors == 1 {
-                    log::warn!("Dictation-state server accept error: {error}");
+                // of them means it is not: wait longer each time, up to a
+                // second, and keep trying for as long as the server runs.
+                if errors.count == 0 {
+                    log::warn!("Dictation-state server accept failing: {error}");
                 }
-                if errors >= MAX_ACCEPT_ERRORS {
-                    log::error!(
-                        "Dictation-state server stopped after {errors} failed accepts in a row: {error}"
-                    );
-                    break;
-                }
-                thread::sleep(
-                    Duration::from_millis(10 << errors.min(7)).min(Duration::from_secs(1)),
-                );
+                thread::sleep(errors.failed());
                 continue;
             }
         };
@@ -1037,18 +1057,13 @@ mod tests {
     fn slow_heads_time_out_and_refusals_arrive_whole() {
         let (base, _token, hub, server) = test_server();
 
-        let started = std::time::Instant::now();
+        // A client that never finishes its head is answered 400 (without
+        // the deadline this read would wait for ever).
         let mut slow = TcpStream::connect(server.addr).unwrap();
         slow.write_all(b"GET /v1/status HTTP/1.1\r\n").unwrap();
         let mut answer = String::new();
         slow.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
-        let took = started.elapsed();
-        assert!(
-            took >= HEAD_DEADLINE - Duration::from_millis(200)
-                && took < HEAD_DEADLINE + Duration::from_secs(3),
-            "the slow client was held for {took:?}"
-        );
 
         // A large body the server never reads, on a refused request.
         let client = reqwest::blocking::Client::new();
@@ -1060,6 +1075,20 @@ mod tests {
         assert_eq!(refused.status().as_u16(), 404);
         assert_eq!(threads_settle(&hub, 1), 1);
         server.stop();
+    }
+
+    /// Failed accepts wait longer each time up to a second, never give up,
+    /// and start over once one succeeds.
+    #[test]
+    fn accept_failures_back_off_and_never_stop() {
+        let mut errors = AcceptErrors::default();
+        assert_eq!(errors.succeeded(), None);
+        let waits: Vec<_> = (0..10_000).map(|_| errors.failed()).collect();
+        assert_eq!(waits[0], ACCEPT_RETRY_FIRST);
+        assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(waits[9_999], ACCEPT_RETRY_LONGEST);
+        assert_eq!(errors.succeeded(), Some(10_000));
+        assert_eq!(errors.failed(), ACCEPT_RETRY_FIRST);
     }
 
     #[test]

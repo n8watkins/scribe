@@ -327,10 +327,6 @@ struct Shared {
     /// Whether a background load first runs the GPU probe
     /// ([`PROBE_GPU_BEFORE_LOAD`]; tests turn it on everywhere).
     probe_gpu_before_load: bool,
-    /// A page asked for the graphics cards while a model was loaded: the
-    /// watchdog probes at its first tick with no model loaded and the engine
-    /// idle ([`WarmTranscriber::probe_gpu_when_idle`]).
-    gpu_probe_wanted: AtomicBool,
 }
 
 /// Only Windows runs the GPU probe (the bundled whisper-cli loads a model to
@@ -439,7 +435,6 @@ impl WarmTranscriber {
                 shutting_down: AtomicBool::new(false),
                 processes: Mutex::new(Vec::new()),
                 probe_gpu_before_load,
-                gpu_probe_wanted: AtomicBool::new(false),
             }),
         };
         transcriber.start_watchdog();
@@ -658,17 +653,6 @@ impl WarmTranscriber {
             return None;
         }
         Some(work())
-    }
-
-    /// A page asked for the graphics cards while the engine could not probe
-    /// (a model loaded, or busy): the watchdog runs the probe at its first
-    /// tick with no model loaded, no dictation and the engine idle, so the
-    /// page shows the cards the next time it opens. It never unloads a model
-    /// for it. Only where the probe runs (`probe_gpu_before_load`).
-    pub(crate) fn probe_gpu_when_idle(&self) {
-        if self.shared.probe_gpu_before_load {
-            self.shared.gpu_probe_wanted.store(true, Ordering::SeqCst);
-        }
     }
 
     fn unload_locked(&self, inner: &mut Inner) {
@@ -1030,7 +1014,6 @@ impl WarmTranscriber {
             let (Some(inner), Some(shared)) = (weak_inner.upgrade(), weak_shared.upgrade()) else {
                 return;
             };
-            deferred_gpu_probe(&shared, &inner);
             // Busy (a transcription or a load): look again next time.
             let Some((pid, last_used)) = try_lock(&inner).and_then(|mut guard| {
                 let pid = watchdog_tick(&shared, &mut guard)?;
@@ -1144,29 +1127,6 @@ fn unload_on_settings_change(
         return false;
     };
     !resident_ok || switched_off || desired != Some(loaded)
-}
-
-/// The probe a page asked for while a model was loaded
-/// ([`WarmTranscriber::probe_gpu_when_idle`]): run now if the engine is idle
-/// with no model loaded and no dictation under way, holding the engine so no
-/// load starts meanwhile; otherwise left for a later tick. Its answer is kept
-/// on disk by the probe, for the page's next visit.
-fn deferred_gpu_probe(shared: &Shared, inner: &Mutex<Inner>) {
-    if !shared.gpu_probe_wanted.load(Ordering::SeqCst) || shared.quitting() {
-        return;
-    }
-    let Some(host) = shared.host.as_deref() else {
-        return;
-    };
-    let Some(guard) = try_lock(inner) else {
-        return;
-    };
-    if guard.slot.is_loaded() || dictation_in_progress(shared) {
-        return;
-    }
-    shared.gpu_probe_wanted.store(false, Ordering::SeqCst);
-    let _ = crate::gpu::probe_using(host, crate::gpu::ProbeAsker::Page, |probe| Some(probe()));
-    drop(guard);
 }
 
 /// Stops an engine that exited, unloads an idle one, and otherwise returns
@@ -2818,9 +2778,45 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A background load's probe that hangs holds the engine only until its
+    /// limit: a transcription that begins meanwhile gets the engine as soon
+    /// as the probe is stopped, and the load then goes ahead.
+    #[test]
+    fn a_hung_probe_holds_up_a_dictation_only_until_its_limit() {
+        let root = std::env::temp_dir().join(format!("scribe-warm-hung-{}", std::process::id()));
+        let host = recording_host(&root);
+        let warm = parakeet_engine(&root, host.clone(), true);
+        let fake = crate::gpu::fake::working_probe(&root.join("data"));
+        let limit = Duration::from_secs(2);
+        fake.will_hang(limit);
+
+        warm.prewarm();
+        // Wait until the background load is in its probe, holding the engine.
+        let waited = Instant::now();
+        while fake.runs() == 0 {
+            assert!(waited.elapsed() < Duration::from_secs(30), "no probe ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = Instant::now();
+        // What a transcription does first: take the engine.
+        drop(lock(&warm.inner));
+        let held = asked.elapsed();
+        assert!(
+            held <= limit + Duration::from_secs(10),
+            "a dictation waited {held:?} behind a probe limited to {limit:?}"
+        );
+        // The load went ahead after the stopped probe.
+        assert_eq!(settled_loads(&host, 1), 1);
+        assert_eq!(fake.runs(), 1);
+
+        warm.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A page asking for the GPUs while a model is loaded never unloads it
-    /// to probe: with no kept answer it hears "not probed", and the engine
-    /// process keeps running.
+    /// to probe: with no kept answer it hears "not probed", the engine
+    /// process keeps running, and nothing probes later on its behalf (the
+    /// card is never used at a moment nobody asked for).
     #[test]
     fn a_page_never_unloads_a_loaded_model_to_probe() {
         let root =
@@ -2845,30 +2841,24 @@ mod tests {
             assert_eq!(resident.pid(), stand_in.pid);
             assert!(!resident.has_exited(), "the engine process was stopped");
         }
-        // The page's ask waits for a moment with no model: the watchdog's
-        // step does nothing while one is loaded.
-        assert!(warm.shared.gpu_probe_wanted.load(Ordering::SeqCst));
-        deferred_gpu_probe(&warm.shared, &warm.inner);
-        assert_eq!(fake.runs(), 0, "the deferred probe ran next to the model");
-        assert!(lock(&warm.inner).slot.is_loaded());
+        // Nothing probes later on the page's behalf, even once the model is
+        // gone and the watchdog has ticked.
+        drop(stand_in);
+        std::thread::sleep(WATCHDOG_INTERVAL + Duration::from_secs(1));
+        assert_eq!(fake.runs(), 0, "a probe ran once the model went away");
 
-        // Once nothing is loaded, the watchdog's step probes once, starts no
-        // load, and keeps the answer: the next visit reads it, with a model
-        // loaded again, and runs nothing.
-        lock(&warm.inner).slot.unload();
-        deferred_gpu_probe(&warm.shared, &warm.inner);
+        // With nothing loaded the next page visit probes, starts no load,
+        // and keeps the answer: a visit with a model loaded again reads it.
+        let probed = page();
+        assert!(probed.probed && probed.available);
         assert_eq!(fake.runs(), 1);
-        assert!(!warm.shared.gpu_probe_wanted.load(Ordering::SeqCst));
-        deferred_gpu_probe(&warm.shared, &warm.inner);
-        assert_eq!(fake.runs(), 1, "the deferred probe ran twice");
         assert_eq!(
             settled_loads(&host, 0),
             0,
-            "the deferred probe started a load"
+            "the page's probe started a load"
         );
         let _again = load_stand_in(&warm, &config);
-        let probed = page();
-        assert!(probed.probed && probed.available);
+        assert_eq!(page(), probed);
         assert_eq!(fake.runs(), 1);
         assert!(lock(&warm.inner).slot.is_loaded());
 

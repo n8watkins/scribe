@@ -26,6 +26,7 @@
 //! A run that gave no clear answer (see `ProbeRun`) is never kept.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -199,9 +200,9 @@ pub(crate) enum ProbeAsker {
     BackgroundLoad,
     /// A page showing the graphics cards (the person opening Models, Audio
     /// or Home). Answered from the file when its key still holds. Otherwise
-    /// its `run` probes now while no model is loaded, or, with one loaded,
-    /// asks the engine to probe at its next moment with none ([`probe`]).
-    /// It ignores the background's memory: it always tries.
+    /// its `run` probes now while no model is loaded; with one loaded it
+    /// answers "not probed" and nothing probes later on its behalf
+    /// ([`probe`]). It ignores the background's memory: it always tries.
     Page,
 }
 
@@ -465,20 +466,14 @@ fn probe_inputs(host: &dyn Host) -> Option<ProbeInputs> {
 /// with the resources and models of `host`: the kept answer when its key
 /// still holds. Otherwise the probe runs now if `warm` (when given) has no
 /// model loaded and is not busy, and never unloads one. With a model loaded
-/// the answer is "not probed" for now, and `warm` probes at its next moment
-/// with no model loaded (an idle unload, a model change, the next start's
-/// background load), so the page shows the cards the next time it opens.
-/// Blocking (may load a model in whisper-cli); callers should run it off the
+/// the answer is "not probed"; nothing probes later on the page's behalf
+/// (the card is never used at a moment nobody asked for), and the next
+/// start's own probe fills the answer in. Blocking (may load a model in
+/// whisper-cli, for at most [`PROBE_LIMIT`]); callers should run it off the
 /// main thread. Callers pass `warm` only where the probe really runs.
 pub fn probe(host: &dyn Host, warm: Option<&crate::whisper_server::WarmTranscriber>) -> GpuProbe {
     probe_using(host, ProbeAsker::Page, |probe| match warm {
-        Some(warm) => {
-            let ran = warm.run_if_idle(&mut *probe);
-            if ran.is_none() {
-                warm.probe_gpu_when_idle();
-            }
-            ran
-        }
+        Some(warm) => warm.run_if_idle(probe),
         None => Some(probe()),
     })
 }
@@ -574,6 +569,7 @@ pub(crate) mod fake {
             atomic::{AtomicUsize, Ordering},
             Arc, Mutex,
         },
+        time::Duration,
     };
 
     use super::{ProbeInputs, ProbeRun};
@@ -587,6 +583,9 @@ pub(crate) mod fake {
         outcome: Mutex<ProbeRun>,
         /// The adapters and OS build the key reads.
         pub system: Mutex<(Vec<String>, String)>,
+        /// The next runs start a process that never ends, stopped after
+        /// this long (a hung driver or a stalled whisper-cli).
+        hang: Mutex<Option<Duration>>,
     }
 
     impl FakeProbe {
@@ -603,7 +602,26 @@ pub(crate) mod fake {
         /// The next runs end as whisper-cli did with `stderr`, exiting
         /// cleanly or not.
         pub fn will_output(&self, stderr: &str, succeeded: bool) {
+            *self.hang.lock().unwrap() = None;
             *self.outcome.lock().unwrap() = super::run_from_output(stderr, succeeded);
+        }
+
+        /// The next runs hang, and are stopped after `limit`.
+        pub fn will_hang(&self, limit: Duration) {
+            *self.hang.lock().unwrap() = Some(limit);
+        }
+    }
+
+    /// A process that runs for ten minutes unless it is stopped.
+    pub(crate) fn hanging_command() -> std::process::Command {
+        if cfg!(windows) {
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "600", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("600");
+            command
         }
     }
 
@@ -617,6 +635,7 @@ pub(crate) mod fake {
             data_dir: data_dir.to_path_buf(),
             runs: Arc::new(AtomicUsize::new(0)),
             outcome: Mutex::new(outcome),
+            hang: Mutex::new(None),
             system: Mutex::new((
                 vec!["10de:2684 Test GPU 32.0.15.6094".into()],
                 "26100.1".into(),
@@ -666,6 +685,10 @@ pub(crate) mod fake {
     pub(super) fn run(inputs: &ProbeInputs) -> Option<ProbeRun> {
         let fake = find(inputs.model.parent()?)?;
         fake.runs.fetch_add(1, Ordering::SeqCst);
+        let hang = *fake.hang.lock().unwrap();
+        if let Some(limit) = hang {
+            return Some(super::run_within(hanging_command(), limit));
+        }
         let outcome = fake.outcome.lock().unwrap().clone();
         Some(outcome)
     }
@@ -699,15 +722,41 @@ fn probe_uncached(inputs: &ProbeInputs) -> ProbeRun {
     command.args(&args);
     crate::whisper::suppress_console_window(&mut command);
 
-    let output = crate::child_guard::output(command);
+    let run = run_within(command, PROBE_LIMIT);
     let _ = std::fs::remove_file(&wav_path);
+    run
+}
 
-    match output {
-        Ok(output) => run_from_output(
+/// The most one probe run may take. The probe runs with the speech engine
+/// held (nothing else is loaded meanwhile), so this is also the longest a
+/// dictation that begins during a probe can wait for it. A normal run
+/// (load the smallest model, start Vulkan, transcribe a sliver of silence)
+/// takes a few seconds; a first run that compiles Vulkan shaders, longer.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(20);
+
+/// Runs a probe's whisper-cli for at most `limit`. One that takes longer (a
+/// hung driver, a stalled whisper-cli) is killed and gives no answer: shown
+/// as "not probed", never kept.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn run_within(command: std::process::Command, limit: Duration) -> ProbeRun {
+    match crate::child_guard::output_within(command, limit) {
+        Ok(Some(output)) => run_from_output(
             &String::from_utf8_lossy(&output.stderr),
             output.status.success(),
         ),
-        Err(_) => run_from_output("", false),
+        Ok(None) => {
+            log::warn!(
+                "The GPU probe took longer than {}s and was stopped; the graphics cards show as \
+                 not checked",
+                limit.as_secs_f32()
+            );
+            run_from_output("", false)
+        }
+        Err(error) => {
+            log::warn!("The GPU probe could not run: {error}");
+            run_from_output("", false)
+        }
     }
 }
 
@@ -954,6 +1003,54 @@ mod tests {
         assert_eq!(fake.runs(), 4);
         assert!(start(&host).available);
         assert_eq!(fake.runs(), 4);
+    }
+
+    /// A probe that hangs (a stalled driver or whisper-cli) is stopped at its
+    /// limit and gives no answer: "not probed", never kept, so the next start
+    /// asks again.
+    #[test]
+    fn a_hung_probe_is_stopped_and_never_kept() {
+        let (root, host, fake) = kept_probe_host();
+        fake.will_hang(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let hung = start(&host);
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the hung probe was never stopped"
+        );
+        assert!(!hung.probed, "a stopped probe read as an answer: {hung:?}");
+        assert!(!root.path().join("cache").join(CACHE_FILE).exists());
+        assert_eq!(fake.runs(), 1);
+        // A page (nothing loaded) asks again, and a clear answer is kept.
+        fake.will_output(fake::ONE_CARD, true);
+        assert!(page(&host).available);
+        assert!(root.path().join("cache").join(CACHE_FILE).exists());
+    }
+
+    /// The time limit kills the process itself, not only the wait for it.
+    #[test]
+    fn a_process_past_its_limit_is_killed() {
+        let started = std::time::Instant::now();
+        let output =
+            crate::child_guard::output_within(fake::hanging_command(), Duration::from_millis(200))
+                .unwrap();
+        assert!(output.is_none());
+        assert!(started.elapsed() < Duration::from_secs(60));
+        // A process that ends in time gives its output.
+        let quick = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "echo ggml_vulkan: hello 1>&2"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "echo ggml_vulkan: hello >&2"]);
+            command
+        };
+        let output = crate::child_guard::output_within(quick, Duration::from_secs(60))
+            .unwrap()
+            .expect("a quick process ran past the limit");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ggml_vulkan: hello"));
     }
 
     /// ggml saying outright that there is no Vulkan device is an answer, and
