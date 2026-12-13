@@ -1,0 +1,150 @@
+{
+  "about": "The invented state the carry-over scenario (native/installer/bridge.ps1) gives the newest Tauri release before the native update, and what the native app must show of it. Every text is invented and harmless. carry_over.py seeds and checks the data; carry-over-show.ps1 checks the native window.",
+  "settings": {
+    "launchAtStartup": true,
+    "minimizeToTray": false,
+    "dashboardHotkeyToggles": false,
+    "notificationsEnabled": false,
+    "soundsEnabled": false,
+    "developerSettingsEnabled": true,
+    "theme": "custom",
+    "customTheme": {
+      "background": "#1a1410",
+      "surface": "#2a2018",
+      "accent": "#e0a030",
+      "text": "#f5ecd9",
+      "textMuted": "#b8a888"
+    },
+    "autoUpdateCheckEnabled": false,
+    "autoInstallUpdates": false,
+    "betaUpdates": true,
+    "silenceTrimEnabled": false,
+    "silenceAutoStopMs": 2600,
+    "incrementalTranscriptionEnabled": false,
+    "selectedMicId": "invented-carry-over-microphone",
+    "language": "de",
+    "translateToEnglish": true,
+    "gpuAcceleration": "off",
+    "keepWhisperLoaded": false,
+    "unloadModelAfterMinutes": 15,
+    "vocabularyPrompt": "Zephyrine, Quillfeather, Brambleton",
+    "outputMode": "auto_paste",
+    "pasteMethod": "direct_insert",
+    "historyRetentionDays": 365,
+    "notesRetentionDays": 90,
+    "notesAnalysisEnabled": true,
+    "notesAnalysisEndpoint": "http://127.0.0.1:5999/v1",
+    "notesAnalysisModel": "invented-carry-over-7b",
+    "notesAnalysisPrompt": "Carry-over prompt: list the invented tasks in this note.",
+    "fillerSuppressionEnabled": true,
+    "fillerWords": ["um", "hmm", "zorp"],
+    "fillerPauseThresholdMs": 450,
+    "githubSyncEnabled": true,
+    "githubRepo": "invented-user/carry-over-notes",
+    "githubSyncAllTranscripts": true,
+    "githubAccountLogin": "invented-user",
+    "pillX": 400,
+    "pillY": 300,
+    "pillDisplayMode": "dot",
+    "pillColorNormal": "#fb923c",
+    "pillColorNote": "#a78bfa",
+    "pillColorBackground": "#101820",
+    "windowWidth": 1320,
+    "windowHeight": 880,
+    "windowSizeLogical": true,
+    "modelSuggestionDismissed": true,
+    "hotkeys": {
+      "toggleDictation": "Ctrl+Alt+J",
+      "pasteLastTranscript": "Ctrl+Alt+B"
+    }
+  },
+  "unknownSettings": {
+    "carryOverProbe": "a key no Scribe build knows"
+  },
+  "history": [
+    { "id": "c0a1e000-0000-4000-8000-000000000001", "minutesAgo": 50, "text": "Carry-over check one: the heron reads the ledger at dawn." },
+    { "id": "c0a1e000-0000-4000-8000-000000000002", "minutesAgo": 40, "text": "Carry-over check two: seven lanterns line the quiet pier.", "clip": true },
+    { "id": "c0a1e000-0000-4000-8000-000000000003", "minutesAgo": 30, "text": "Carry-over check three: the orchard keeps its copper bell." },
+    { "id": "c0a1e000-0000-4000-8000-000000000004", "minutesAgo": 20, "text": "Carry-over check four: a teal kite drifts over the mill." },
+    { "id": "c0a1e000-0000-4000-8000-000000000005", "minutesAgo": 10, "text": "Carry-over note: water the invented ferns on Thursday.", "note": true }
+  ],
+  "replacements": [
+    ["zeffy reen", "Zephyrine"],
+    ["quill feather", "Quillfeather"],
+    ["bramble ton", "Brambleton"]
+  ],
+  "ui": {
+    "windowSize": [1320, 880],
+    "pages": [
+      { "page": "General", "expect": [
+        { "kind": "toggle", "name": "Launch at startup", "want": true },
+        { "kind": "toggle", "name": "Minimize to tray", "want": false },
+        { "kind": "toggle", "name": "Open Scribe hotkey hides it", "want": false },
+        { "kind": "toggle", "name": "Notifications", "want": false },
+        { "kind": "toggle", "name": "Sounds", "want": false },
+        { "kind": "toggle", "name": "Developer settings", "want": true },
+        { "kind": "toggle", "name": "Automatically check for updates", "want": false },
+        { "kind": "toggle", "name": "Install updates automatically", "want": false },
+        { "kind": "toggle", "name": "Get beta versions", "want": true }
+      ] },
+      { "page": "Appearance", "expect": [
+        { "kind": "selected", "name": "Custom", "type": "RadioButton" },
+        { "kind": "background", "want": "#1a1410" },
+        { "kind": "swatch", "name": "Accent color: choose a color", "want": "#e0a030" },
+        { "kind": "swatch", "name": "Text color: choose a color", "want": "#f5ecd9" },
+        { "kind": "swatch", "name": "Pill color: choose a color", "want": "#fb923c" },
+        { "kind": "swatch", "name": "Note pill color: choose a color", "want": "#a78bfa" },
+        { "kind": "selected", "name": "Large 1320 x 880", "type": "RadioButton" }
+      ] },
+      { "page": "Dictation", "expect": [
+        { "kind": "selected", "name": "Insert at cursor", "type": "TabItem" },
+        { "kind": "value", "name": "Insert method", "want": "Type it out" },
+        { "kind": "value", "name": "Pill style", "want": "Dot" }
+      ] },
+      { "page": "Words", "expect": [
+        { "kind": "value", "name": "Custom words", "want": "Zephyrine, Quillfeather, Brambleton" },
+        { "kind": "text", "want": "zeffy reen" },
+        { "kind": "text", "want": "bramble ton" },
+        { "kind": "toggle", "name": "Remove filler words", "want": true },
+        { "kind": "value", "name": "Filler words, comma-separated", "want": "um, hmm, zorp" }
+      ] },
+      { "page": "Microphone", "expect": [
+        { "kind": "toggle", "name": "Silence trim", "want": false },
+        { "kind": "toggle", "name": "Live transcription", "want": false }
+      ] },
+      { "page": "Models & language", "expect": [
+        { "kind": "value", "name": "Language", "want": "German" },
+        { "kind": "toggle", "name": "Translate to English", "want": true },
+        { "kind": "toggle", "name": "Use GPU acceleration", "want": false },
+        { "kind": "toggle", "name": "Keep the speech model loaded", "want": false }
+      ] },
+      { "page": "Hotkeys", "expect": [
+        { "kind": "text", "want": "Toggle dictation: Ctrl + Alt + J" },
+        { "kind": "text", "want": "Paste last transcript: Ctrl + Alt + B" }
+      ] },
+      { "page": "Local AI", "expect": [
+        { "kind": "toggle", "name": "Use local AI", "want": true },
+        { "kind": "value", "name": "Local AI server address", "want": "http://127.0.0.1:5999/v1" },
+        { "kind": "value", "name": "Local AI model", "want": "invented-carry-over-7b" },
+        { "kind": "value", "name": "Notes analysis prompt", "want": "Carry-over prompt: list the invented tasks in this note." }
+      ] },
+      { "page": "GitHub backup", "expect": [
+        { "kind": "text", "want": "Connected" },
+        { "kind": "text", "want": "invented-user" },
+        { "kind": "value", "name": "GitHub repository", "want": "invented-user/carry-over-notes" },
+        { "kind": "toggle", "name": "Back up notes", "want": true },
+        { "kind": "toggle", "name": "Back up all transcripts", "want": true }
+      ] },
+      { "page": "History", "expect": [
+        { "kind": "text", "want": "the heron reads the ledger at dawn" },
+        { "kind": "text", "want": "seven lanterns line the quiet pier" },
+        { "kind": "text", "want": "the orchard keeps its copper bell" },
+        { "kind": "text", "want": "a teal kite drifts over the mill" }
+      ] },
+      { "page": "History", "tab": "Notes", "expect": [
+        { "kind": "text", "want": "water the invented ferns on Thursday" }
+      ] },
+      { "page": "Developer", "expect": [] }
+    ]
+  }
+}

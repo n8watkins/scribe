@@ -120,6 +120,8 @@ export component PillWindow inherits Window {
     in property <color> bg: #0f1e38;
     // Off while the pill is hidden, so nothing animates out of sight.
     in property <bool> animate: true;
+    // Bumped to draw the whole window again (the see-through rectangle below).
+    in property <int> repaint;
     // .pill-text's line-height 1.45 at 12 px: each line of the live text and
     // the transcript is this tall, as in CSS, in any font.
     in property <length> text-line-height: 12px * 1.45;
@@ -160,6 +162,15 @@ export component PillWindow inherits Window {
 
     default-font-family: Theme.font-family;
     default-font-size: 12px;
+
+    // Rust bumps it to have the whole window drawn again (`restyled` in
+    // src/pill_window.rs): a window made layered or not again loses what was
+    // drawn, and the renderer draws only what changed. This see-through
+    // rectangle covers the window and reads it, so the whole window counts
+    // as changed; it draws nothing either way.
+    Rectangle {
+        background: mod(root.repaint, 2) == 0 ? transparent : #00000000;
+    }
 
     shell := Rectangle {
         x: 5px;

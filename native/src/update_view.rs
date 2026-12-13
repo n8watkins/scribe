@@ -1122,12 +1122,18 @@ pub struct CoreUpdates {
 }
 
 impl CoreUpdates {
-    /// `installs` is `--updates`: without it, Install is refused before
-    /// anything is downloaded, so a test copy never fetches a setup, never
-    /// writes an install record and never exits for a setup. Checks still
-    /// run (they read the feed and write nothing).
+    /// `installs` is on in the installed copy, and in a test copy with
+    /// `--updates` (`ThisCopy::updates`): without it, Install is refused
+    /// before anything is downloaded, so a test copy never fetches a setup,
+    /// never writes an install record and never exits for a setup. Checks
+    /// still run (they read the feed and write nothing).
     pub fn new(core: Core, installs: bool) -> Self {
         Self { core, installs }
+    }
+
+    /// Whether Install acts (it is not refused with [`INSTALLS_OFF`]).
+    pub fn installs(&self) -> bool {
+        self.installs
     }
 }
 
@@ -1489,16 +1495,24 @@ fn note_words(text: &str, uppercase: bool, links: &mut i32) -> ModelRc<NoteWord>
                         .map(|run| note_run(run, &mut -1))
                         .collect()
                 };
+                let text = word.text().into();
+                let mut runs = word.runs.into_iter().map(|run| note_run(run, links));
+                let first = runs.next().unwrap_or_default();
+                let rest = runs.collect::<Vec<_>>();
+                // An empty list is no list at all, not one made per word.
+                let list = |runs: Vec<NoteRun>| {
+                    if runs.is_empty() {
+                        ModelRc::default()
+                    } else {
+                        ModelRc::new(VecModel::from(runs))
+                    }
+                };
                 NoteWord {
-                    text: word.text().into(),
+                    text,
                     link,
-                    chars: ModelRc::new(VecModel::from(characters)),
-                    runs: ModelRc::new(VecModel::from(
-                        word.runs
-                            .into_iter()
-                            .map(|run| note_run(run, links))
-                            .collect::<Vec<_>>(),
-                    )),
+                    chars: list(characters),
+                    first,
+                    rest: list(rest),
                     last: i + 1 == count,
                 }
             })

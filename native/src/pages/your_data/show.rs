@@ -12,7 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS};
 use super::fixtures::{Dialogs, FixtureYourData};
 use super::model::{
-    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, YourDataModel, import_message, retention_index,
+    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM, REMOVE_BACKUP_MESSAGE,
+    REMOVE_BACKUP_TITLE, YourDataModel, import_message, retention_index, switch_backup_note,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -38,6 +39,15 @@ pub fn clear_confirm() -> Confirm {
     }
 }
 
+/// What the "Remove now" dialog says.
+pub fn remove_backup_confirm() -> Confirm {
+    Confirm {
+        title: REMOVE_BACKUP_TITLE.into(),
+        message: REMOVE_BACKUP_MESSAGE.into(),
+        confirm: REMOVE_BACKUP_CONFIRM.into(),
+    }
+}
+
 /// Draws `model`.
 pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     let data = ui.global::<YourDataData>();
@@ -56,6 +66,15 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     data.set_paths(ModelRc::new(VecModel::from(paths)));
     let copies: Vec<i32> = model.copies.iter().map(|n| *n as i32).collect();
     data.set_copies(ModelRc::new(VecModel::from(copies)));
+    data.set_backup_note(
+        model
+            .switch_backup
+            .as_ref()
+            .map(switch_backup_note)
+            .unwrap_or_default()
+            .into(),
+    );
+    data.set_removing_backup(model.removing_backup);
     data.set_clearing_last(model.clearing_last);
     data.set_clearing_history(model.clearing_history);
     data.set_export_format(index_of(&ExportFormat::ALL, &model.export_format));
@@ -186,6 +205,24 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
         if let (Some(c), Some(f)) = (with(&w), folder(i)) {
             c.copy(f);
         }
+    });
+    // "Remove now": the danger dialog first, as "All history"; "Working…"
+    // while it removes, closed when done.
+    let w = controller.downgrade();
+    let backup_shell = shell.clone();
+    data.on_remove_backup(move || {
+        if with(&w).is_none() {
+            return;
+        }
+        let w = w.clone();
+        backup_shell.confirm(
+            remove_backup_confirm(),
+            true,
+            Box::new(move |done| match w.upgrade() {
+                Some(c) => c.remove_backup(done),
+                None => done(),
+            }),
+        );
     });
     let w = controller.downgrade();
     data.on_clear_last(move || {

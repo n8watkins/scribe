@@ -3,24 +3,26 @@
 //! test; `docs/CORE-SPLIT.md`, "Startup and shutdown"). No window and no
 //! toolkit here, so a test starts the same engine headless.
 //!
-//! What the Tauri setup does and this one leaves out before the switch, each
-//! because it would act on the installed Scribe or the user's system rather
-//! than on this copy's own folder:
+//! In the installed copy (`this_copy`) it does what the Tauri setup does. A
+//! test copy leaves out what would act on the installed Scribe or the
+//! user's system rather than on its own folder:
 //!
 //! - the sign-in entry (`autostart::reconcile_at_launch`), which only the
 //!   installed copy keeps (`host::sign_in_for_this_copy`);
 //! - the updater (`updates::spawn`, the start counter and safe mode);
-//!   `main.rs` runs those around this, the updater's network and setups only
-//!   with `--updates`;
-//! - the global hotkeys, unless the shell was started with `--hotkeys`.
+//!   `main.rs` runs those around this, the updater's network and setups in a
+//!   test copy only with `--updates`;
+//! - the global hotkeys, in a test copy unless it was started with
+//!   `--hotkeys`.
 //!
 //! The pre-rebrand data migration (`scribe_core::rebrand`) and the clean-up
 //! that then deletes the old folder (`data_hygiene::repair_rebrand_paths`)
-//! run only with `--updates` ([`StartOptions::pre_rebrand_migration`]), so
-//! no copy deletes a folder by default. They look for the old folder next to
-//! this copy's data folder, which before the switch is inside the folder the
-//! shell was given (`data_folder` refuses one that holds a real pre-rebrand
-//! folder), and their log lines name the folders by kind, never by path.
+//! run when [`StartOptions::pre_rebrand_migration`] says so: always in the
+//! installed copy, in a test copy only with `--updates`. They look for the
+//! old folder next to this copy's data folder (for a test copy, inside the
+//! folder the shell was given: `data_folder` refuses one that holds a real
+//! pre-rebrand folder), and their log lines name the folders by kind, never
+//! by path.
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -90,9 +92,16 @@ fn keep_com_loaded() {}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StartOptions {
     /// Carry a pre-rebrand folder's data forward and let the clean-up
-    /// thread delete that folder once nothing points into it: `--updates`
-    /// (off by default, like everything that replaces or deletes files).
+    /// thread delete that folder once nothing points into it: on in the
+    /// installed copy, and in a test copy with `--updates`
+    /// (`ThisCopy::start_options`; off by default).
     pub pre_rebrand_migration: bool,
+    /// Record, before the engine touches the data (the migration and
+    /// `Database::open`), that the native engine has opened this data
+    /// (`before_native::record_native_opened`), so no backup from before
+    /// the native switch is ever taken of data it wrote: on in the
+    /// installed copy.
+    pub record_native_opened: bool,
 }
 
 /// [`start_with`] with every option off.
@@ -139,9 +148,15 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     let audio_temp_dir = cache_dir.join("recordings");
     std::fs::create_dir_all(&data_dir).map_err(|e| failed("The data folder", e))?;
     std::fs::create_dir_all(&audio_temp_dir).map_err(|e| failed("The recordings folder", e))?;
+    // Before the engine touches the data (the migration below, and
+    // `Database::open`, which migrates the schema): from here on no backup
+    // from before the native switch is ever taken of it.
+    if options.record_native_opened {
+        scribe_core::before_native::record_native_opened(&data_dir);
+    }
     // Carry forward a pre-rebrand install's data, as the Tauri setup does,
     // before the database opens. Best-effort; never blocks the start. Only
-    // with `--updates`: its clean-up deletes the old folder.
+    // when the options say so: its clean-up deletes the old folder.
     let identifier = host.flavor().identifier();
     let pre_rebrand_dir = rebrand::pre_rebrand_data_dir(identifier, &data_dir);
     if options.pre_rebrand_migration {

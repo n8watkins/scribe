@@ -2865,7 +2865,9 @@ class Run:
     # window styles say, so over a full-screen app the pill lets every click
     # through to the app (app/src-tauri/src/pill_window.rs): there it only
     # shows the dictation, and the hotkey stops it. Over any other window the
-    # pill keeps its click to stop and its drag.
+    # pill keeps its click to stop and its drag. The native pill does the same
+    # (native/src/win.rs, `show_pill`): it is never activated, yet a click on
+    # it still minimized a game in exclusive full screen.
 
     def pill_rect(self, pill: int) -> tuple[int, int, int, int]:
         rect = wintypes.RECT()
@@ -2894,6 +2896,38 @@ class Run:
         )
         print(f"{differ} of {len(pixels) // 4} pixels of the pill differ from the app below it")
         return differ > len(pixels) // 4 // 50
+
+    def check_corners_show(self, pill: int) -> None:
+        """The pill's rounded shape is see-through around it: a pixel just
+        inside each corner of its window shows the same as the screen just
+        outside it on the same row (the app under it: the game's background,
+        or its text box near the bottom), not black or another solid color (a
+        layered window that lost its per-pixel alpha)."""
+        left, top, right, bottom = self.pill_rect(pill)
+        pad = 3
+        width, height = right - left + 2 * pad, bottom - top + 2 * pad
+        pixels = screen_region(left - pad, top - pad, width, height)
+
+        def rgb(x: int, y: int) -> tuple[int, int, int]:
+            offset = (y * width + x) * 4
+            return pixels[offset + 2], pixels[offset + 1], pixels[offset]
+
+        inner_right, inner_bottom = width - pad - 2, height - pad - 2
+        corners = {
+            # (inside the pill's window, just outside it on the same row: a
+            # pixel below the pill may be the taskbar's)
+            "top left": (rgb(pad + 1, pad + 1), rgb(0, pad + 1)),
+            "top right": (rgb(inner_right, pad + 1), rgb(width - 1, pad + 1)),
+            "bottom left": (rgb(pad + 1, inner_bottom), rgb(0, inner_bottom)),
+            "bottom right": (rgb(inner_right, inner_bottom), rgb(width - 1, inner_bottom)),
+        }
+        print(f"The pill's corners (inside, outside): {corners}")
+        wrong = {
+            name: pair
+            for name, pair in corners.items()
+            if max(abs(pair[0][i] - pair[1][i]) for i in range(3)) > 12
+        }
+        check(not wrong, f"The pill's corners do not show the app below it (inside, outside): {wrong}")
 
     def drag(self, x: int, y: int) -> None:
         """Presses the left button at (x, y), moves 120 px left and 60 px up
@@ -2924,40 +2958,30 @@ class Run:
             active = thread_active_window(self.scribe_thread())
             check(active != pill, "Precondition: the pill was already Scribe's active window, which would hide an activation")
             style = ex_style(pill)
-            if NATIVE:
-                # The native pill is a window that is never activated, so it
-                # keeps its mouse over a full-screen app (docs/PARITY.md): a
-                # click stops the dictation, a drag moves it, and the game
-                # keeps the foreground (in_front_of_a_game).
-                check(
-                    style & WS_EX_NOACTIVATE and not style & WS_EX_TRANSPARENT,
-                    f"The native pill can be activated or lets clicks through (its styles: {ex_style_names(style)})",
-                )
-                check(self.pill_draws_over(pill, GAME_BACKGROUND), "The pill is not drawn over the game")
-                where = self.pill_rect(pill)
-                clicks = game.activation_events().count("mouse down")
-                x, y = self.pill_center(pill)
-                self.mark(f"the runner: {describe}")
-                use_mouse(x, y)
-                self.mark("the runner's mouse is done")
-                check(
-                    game.activation_events().count("mouse down") == clicks,
-                    "The game got the mouse that was meant for the pill",
-                )
-                if use_mouse is click:
-                    wait_until("the click on the pill to stop the dictation", lambda: status() != "Recording", 10)
-                else:
-                    wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
-                    stays("the dictation to keep recording", lambda: status() == "Recording", 1.0)
-                    press("toggleDictation")
-                return
             check(
                 style & WS_EX_TRANSPARENT and style & WS_EX_LAYERED,
                 f"The pill takes clicks over a full-screen app (its styles: {ex_style_names(style)})",
             )
+            if NATIVE:
+                # The native pill is the same (docs/PARITY.md): a no-activate
+                # window that lets the mouse through over a full-screen app.
+                # The see-through layered pill must still be drawn, with its
+                # rounded corners showing the game and not black.
+                check(style & WS_EX_NOACTIVATE, f"The native pill can be activated ({ex_style_names(style)})")
+                # The pill logs only a change of mode, and the game scenarios
+                # before this one left it click-through, so this dictation may
+                # log none: the last change logged must be to click-through.
+                wait_until(
+                    "the native pill's last mode change logged to be that it lets clicks through",
+                    lambda: (modes := log_lines(*PILL_MODE_LOG)) and PILL_MODE_LOG[0] in modes[-1],
+                    5,
+                )
+                self.check_corners_show(pill)
+                pill_mouse = len(log_lines("The pill was clicked", "The pill was dragged"))
             check(self.pill_draws_over(pill, GAME_BACKGROUND), "The click-through pill is not drawn over the game")
             where = self.pill_rect(pill)
             clicks = game.activation_events().count("mouse down")
+            releases = game.activation_events().count("mouse up")
             x, y = self.pill_center(pill)
             self.mark(f"the runner: {describe}")
             use_mouse(x, y)
@@ -2967,6 +2991,18 @@ class Run:
                 lambda: game.activation_events().count("mouse down") > clicks,
                 5,
             )
+            if NATIVE:
+                # The whole click or drag reached the game, its release too
+                # (WinForms keeps the mouse captured from the press).
+                wait_until(
+                    "the game to get the release of the mouse too",
+                    lambda: game.activation_events().count("mouse up") > releases,
+                    5,
+                )
+                check(
+                    len(log_lines("The pill was clicked", "The pill was dragged")) == pill_mouse,
+                    "The native pill got the mouse that was meant for the game",
+                )
             stays(
                 "the dictation to keep recording and the pill to stay put",
                 lambda: status() == "Recording" and self.pill_rect(pill) == where,
@@ -2996,6 +3032,10 @@ class Run:
         pill = wait_until("the pill to show", self.pill_window, 10)
         style = ex_style(pill)
         check(not style & WS_EX_TRANSPARENT, f"The pill lets clicks through over a normal window ({ex_style_names(style)})")
+        if NATIVE:
+            # After the game scenarios the native pill was made layered and
+            # back: it must still be drawn whole, not blank but clickable.
+            self.check_pill_drawn(pill, "over a normal window", target)
         click(*self.pill_center(pill))
         wait_until("the click to stop the dictation", lambda: nothing_heard_count() > empties, 15)
         wait_idle()
@@ -3009,13 +3049,140 @@ class Run:
         press("toggleDictation")
         wait_recording()
         pill = wait_until("the pill to show", self.pill_window, 10)
+        if NATIVE:
+            self.check_pill_drawn(pill, "over a normal window", target)
         where = self.pill_rect(pill)
         self.drag(*self.pill_center(pill))
         wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
         print(f"The pill moved from {where[:2]} to {self.pill_rect(pill)[:2]}")
         check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
+        if NATIVE:
+            self.check_pill_drawn(pill, "after a drag", target)
         press("toggleDictation")
         wait_idle()
+
+    def check_pill_drawn(self, pill: int, where: str, target: Target) -> None:
+        """The pill is drawn whole where it is. `target`'s white text box is
+        moved under it first (the target keeps the focus and its place in
+        the z-order), so a pill that is not drawn fails both ways: one that
+        shows what is under it leaves only white (`pill_draws_over`), and a
+        black or otherwise solid one has corners that are not white
+        (`check_corners_show`). The target goes back where it was after."""
+        swp_nosize, swp_nozorder, swp_noactivate = 0x0001, 0x0004, 0x0010
+        before = wintypes.RECT()
+        user32.GetWindowRect(target.form, ctypes.byref(before))
+        box = wintypes.RECT()
+        user32.GetWindowRect(target.box, ctypes.byref(box))
+        left, top, right, bottom = self.pill_rect(pill)
+        # The box's center on the pill's center.
+        dx = (left + right) // 2 - (box.left + box.right) // 2
+        dy = (top + bottom) // 2 - (box.top + box.bottom) // 2
+        flags = swp_nosize | swp_nozorder | swp_noactivate
+        user32.SetWindowPos(target.form, None, before.left + dx, before.top + dy, 0, 0, flags)
+        try:
+            user32.GetWindowRect(target.box, ctypes.byref(box))
+            check(
+                box.left < left - 4 and box.right > right + 4 and box.top < top and box.bottom > bottom,
+                f"The target's text box ({box.left},{box.top},{box.right},{box.bottom}) does not cover the pill "
+                f"({left},{top},{right},{bottom}) {where}",
+            )
+            white = (255, 255, 255)
+
+            def drawn() -> bool:
+                beside = screen_region(left - 4, (top + bottom) // 2, 1, 1)
+                under = (beside[2], beside[1], beside[0])
+                return under == white and self.pill_draws_over(pill, white)
+
+            wait_until(f"the pill to be drawn {where}, over the target's white text box", drawn, 3)
+            self.check_corners_show(pill)
+        finally:
+            user32.SetWindowPos(target.form, None, before.left, before.top, 0, 0, flags)
+
+    def pill_follows_a_game_brought_to_the_front(self) -> None:
+        """The pill decides again at each foreground change while it shows
+        (native/src/win.rs, the foreground hook), not only as it shows: a
+        dictation starts over a normal window (the pill takes clicks), the
+        runner brings a stand-in game to the front (the pill lets clicks
+        through, and a click on it reaches the game, which keeps the
+        foreground), then the runner closes the game and focuses the normal
+        window (the pill takes clicks again and can be dragged). The runner,
+        never Scribe, changes the foreground. The pill must be drawn whole
+        after each change of mode."""
+        target = self.targets["A"]
+        self.prepare(target, "clipboard before a game comes to the front")
+        shutil.copyfile(self.faint_noise_clip(), self.clip_path)
+        press("toggleDictation")
+        wait_recording()
+        game = None
+        try:
+            pill = wait_until("the pill to show", self.pill_window, 10)
+            style = ex_style(pill)
+            check(not style & WS_EX_TRANSPARENT, f"The pill lets clicks through over a normal window ({ex_style_names(style)})")
+            modes = len(log_lines(*PILL_MODE_LOG))
+            self.games = getattr(self, "games", 0) + 1
+            game = Target(f"Game{self.games}", self.work, 0, 0, game=True)
+            user32.SetForegroundWindow(game.form)
+            wait_until("the game in front", lambda: user32.GetForegroundWindow() == game.form, 10)
+            wait_until(
+                "the pill to let clicks through once the game is in front",
+                lambda: ex_style(pill) & WS_EX_TRANSPARENT and ex_style(pill) & WS_EX_LAYERED,
+                5,
+            )
+            wait_until(
+                "the pill to log that it lets clicks through",
+                lambda: any(PILL_MODE_LOG[0] in line for line in log_lines(*PILL_MODE_LOG)[modes:]),
+                5,
+            )
+            check(self.pill_draws_over(pill, GAME_BACKGROUND), "The pill is not drawn over the game it now lets clicks through to")
+            self.check_corners_show(pill)
+            events = len(game.activation_events())
+            clicks = game.activation_events().count("mouse down")
+            where = self.pill_rect(pill)
+            click(*self.pill_center(pill))
+            wait_until(
+                "the game to get the click on the pill",
+                lambda: game.activation_events().count("mouse down") > clicks,
+                5,
+            )
+            stays(
+                "the dictation to keep recording, the pill to stay put and the game in front",
+                lambda: status() == "Recording"
+                and self.pill_rect(pill) == where
+                and user32.GetForegroundWindow() == game.form,
+                1.0,
+            )
+            after = game.activation_events()[events:]
+            check("deactivated" not in after, f"The game lost activation after the click (its events: {after})")
+            check(
+                thread_active_window(self.scribe_thread()) != pill,
+                "The click over the game made the pill Scribe's active window",
+            )
+            modes = len(log_lines(*PILL_MODE_LOG))
+            game.close()
+            game = None
+            target.focus()
+            wait_until(
+                "the pill to take clicks again once the game is gone",
+                lambda: not ex_style(pill) & (WS_EX_TRANSPARENT | WS_EX_LAYERED),
+                5,
+            )
+            wait_until(
+                "the pill to log that it takes clicks again",
+                lambda: any(PILL_MODE_LOG[1] in line for line in log_lines(*PILL_MODE_LOG)[modes:]),
+                5,
+            )
+            self.check_pill_drawn(pill, "once it takes clicks again", target)
+            where = self.pill_rect(pill)
+            self.drag(*self.pill_center(pill))
+            wait_until("the pill to move with the drag", lambda: self.pill_rect(pill) != where, 5)
+            check(status() == "Recording", f"Dragging the pill stopped the dictation (status {status()})")
+            press("toggleDictation")
+            wait_idle()
+        finally:
+            if game:
+                game.close()
+            if status() in BUSY:
+                press("discardDictation")
 
     def bare_toggle_keeps_the_game_in_front(self) -> None:
         """The owner's own binding: the shipped bare toggle key on Release
@@ -4102,6 +4269,19 @@ class Run:
                     # has, and would leave it Scribe's active window.
                     ("Over a normal window: a click on the pill stops the dictation", self.pill_click_over_a_window_stops),
                     ("Over a normal window: a drag moves the pill and the dictation goes on", self.pill_drag_over_a_window_moves_it),
+                    # Native only: it proves the native pill's foreground
+                    # hook; today's app runs the same logic, checked by the
+                    # scenarios above.
+                    *(
+                        [
+                            (
+                                "A game brought to the front while the pill shows: it lets clicks through, then takes them again",
+                                self.pill_follows_a_game_brought_to_the_front,
+                            )
+                        ]
+                        if NATIVE
+                        else []
+                    ),
                     (
                         "Hotkeys: a rebind in Settings holds the new key, which dictates; a key another app holds is refused alone",
                         self.rebind_and_taken_key,

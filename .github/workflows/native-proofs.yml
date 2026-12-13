@@ -1207,21 +1207,29 @@ jobs:
             if [ "$attempt" = 3 ]; then exit 1; fi
             sleep 20
           done
-          wanted=$("$pw" install-deps --dry-run chromium | grep -o 'no-install-recommends [^"]*' | head -1 | cut -d' ' -f2-)
-          if [ -z "$wanted" ]; then
-            echo "Could not read Playwright's package list; installing it all"
-            "$pw" install-deps chromium
-          else
+          # Playwright's dry run asks apt which of its packages the image
+          # lacks: "All system dependencies are installed." or "Missing
+          # system dependencies (N):" and one indented name per line (exit 1).
+          report=$("$pw" install-deps --dry-run chromium 2>&1) || true
+          if grep -q '^All system dependencies are installed' <<<"$report"; then
             missing=""
-            for p in $wanted; do
-              dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"
-            done
-            echo "Packages Playwright's browser needs that the image lacks:${missing:- none}"
-            if [ -n "$missing" ]; then
-              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
-              # shellcheck disable=SC2086
-              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends $missing
-            fi
+          elif grep -q '^Missing system dependencies' <<<"$report"; then
+            missing=$(sed -n 's/^  \([^ ]\+\)$/\1/p' <<<"$report" | tr '\n' ' ')
+          else
+            echo "$report"
+            echo "::error::Could not read Playwright's dry run of its system packages"
+            exit 1
+          fi
+          echo "Packages Playwright's browser needs that the image lacks: ${missing:-none}"
+          if [ -n "$missing" ]; then
+            # A source of the image's own (packages.microsoft.com) answers 403
+            # now and then, which fails the whole update; the packages come
+            # from Ubuntu's archive, whose lists it still fetched, and the
+            # install below fails by itself if one is not there.
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
+              || echo "::warning::apt-get update reported an error; installing from the lists it fetched"
+            # shellcheck disable=SC2086
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends $missing
           fi
           echo "PLAYWRIGHT=$RUNNER_TEMP/playwright/node_modules/playwright" >> "$GITHUB_ENV"
 

@@ -11,6 +11,7 @@ pub mod app_state;
 pub mod audio;
 pub mod autostart;
 pub mod backend;
+pub mod before_native;
 pub mod child_guard;
 pub mod core;
 pub mod data_hygiene;
@@ -45,6 +46,7 @@ pub mod platform;
 pub mod process_info;
 pub mod prompt_budget;
 pub mod rebrand;
+pub(crate) mod recording_file;
 pub mod release_notes;
 pub mod remote_command;
 pub mod replacements_file;
@@ -61,6 +63,12 @@ pub mod status_file;
 pub mod sync_history;
 #[cfg(any(test, feature = "e2e-audio"))]
 pub mod test_audio;
+#[cfg(test)]
+mod test_heap;
+/// The test binary counts its allocations, for the recording memory proof.
+#[cfg(test)]
+#[global_allocator]
+static TEST_HEAP: test_heap::Counting = test_heap::Counting;
 pub mod text_replace;
 pub mod transcript;
 pub mod updates;

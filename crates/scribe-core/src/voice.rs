@@ -37,6 +37,11 @@
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -89,6 +94,16 @@ impl Verdict {
             Verdict::NoVoiceHeard => is_silence_phrase(text, true),
         }
     }
+
+    /// Whether any verdict the detector could still give, with the loudness
+    /// gate at `gate`, would hold `text` back ([`Verdict::holds_back`]).
+    /// When it is false, the detector's answer cannot change what happens to
+    /// `text`, so nothing needs to wait for it.
+    pub fn may_hold_back(gate: bool, text: &str) -> bool {
+        [Some(true), Some(false), None]
+            .into_iter()
+            .any(|detector| Verdict::from_signals(detector, gate).holds_back(text))
+    }
 }
 
 /// Finds speech in a 16 kHz mono WAV.
@@ -114,10 +129,75 @@ const MIN_SPEECH_MS: u32 = 60;
 /// took up to 8 s for a 12 s dictation (`docs/VOICE-CHECK.md`, "Cost").
 pub(crate) const DETECTOR_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Why a detector stopped through its cancel flag counts as not run.
+pub(crate) const STOPPED: &str = "the voice detector was stopped";
+
+/// Voice checks whose answer is no longer needed (the text went out without
+/// it). Each finishes on a reaper thread of its own, which then removes the
+/// recording's temp WAV if the dictation could not (on Windows the tool opens
+/// it with read sharing only, so a move or delete fails while it reads).
+/// Bounded: each ends within [`DETECTOR_TIMEOUT`], and [`LateChecks::stop_all`]
+/// ends them at once (before an update's setup and at shutdown).
+#[derive(Default)]
+pub struct LateChecks {
+    running: Mutex<Vec<LateCheck>>,
+}
+
+struct LateCheck {
+    cancel: Arc<AtomicBool>,
+    reaper: JoinHandle<()>,
+}
+
+impl LateChecks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<LateCheck>> {
+        self.running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Tracks a late check: `cancel` stops its tool, `reaper` is the thread
+    /// that waits for it and tidies up. Reapers already done are joined here,
+    /// so the list holds only the ones still running.
+    pub(crate) fn add(&self, cancel: Arc<AtomicBool>, reaper: JoinHandle<()>) {
+        let mut running = self.lock();
+        let (done, still): (Vec<_>, Vec<_>) = std::mem::take(&mut *running)
+            .into_iter()
+            .partition(|check| check.reaper.is_finished());
+        for check in done {
+            let _ = check.reaper.join();
+        }
+        *running = still;
+        running.push(LateCheck { cancel, reaper });
+    }
+
+    /// How many late checks are still tracked.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Stops every late check (its tool killed and waited for) and waits
+    /// until each reaper has tidied up. Returns at once when none runs.
+    pub fn stop_all(&self) {
+        let checks = std::mem::take(&mut *self.lock());
+        for check in &checks {
+            check.cancel.store(true, Ordering::SeqCst);
+        }
+        for check in checks {
+            let _ = check.reaper.join();
+        }
+    }
+}
+
 /// Silero VAD through the bundled tool.
 pub struct SileroVad {
     executable: PathBuf,
     model: PathBuf,
+    /// Set to stop the tool at once (it then counts as not run).
+    cancel: Arc<AtomicBool>,
 }
 
 impl SileroVad {
@@ -137,11 +217,21 @@ impl SileroVad {
                     ),
                 )
             })?;
-        Ok(Self { executable, model })
+        Ok(Self::new(executable, model))
     }
 
     pub fn new(executable: PathBuf, model: PathBuf) -> Self {
-        Self { executable, model }
+        Self {
+            executable,
+            model,
+            cancel: Arc::default(),
+        }
+    }
+
+    /// Stops the tool as soon as `cancel` is set.
+    pub fn stopped_by(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
     }
 }
 
@@ -157,7 +247,7 @@ impl VoiceDetector for SileroVad {
             .args(["--threads", "2", "--no-prints"])
             .args(["--vad-min-speech-duration-ms", &MIN_SPEECH_MS.to_string()]);
         crate::whisper::suppress_console_window(&mut command);
-        let output = run_with_timeout(command, DETECTOR_TIMEOUT)?;
+        let output = run_with_timeout(command, DETECTOR_TIMEOUT, &self.cancel)?;
         if !output.status.success() {
             return Err(format!(
                 "the voice detector failed ({}): {}",
@@ -175,21 +265,23 @@ impl VoiceDetector for SileroVad {
     }
 }
 
-/// Runs `command` to the end, or kills it after `timeout`. Its output is read
-/// on its own threads while it runs: a pipe holds only a few KB (about 4 KB on
-/// Windows), so a tool that prints more than that before exiting (a long
-/// dictation's segment lines) would otherwise block on a full pipe until the
-/// time limit killed it.
+/// Runs `command` to the end, or kills it after `timeout` or once `cancel`
+/// is set. It is started through [`crate::child_guard`], so it never outlives
+/// Scribe. Its output is read on its own threads while it runs: a pipe holds
+/// only a few KB (about 4 KB on Windows), so a tool that prints more than
+/// that before exiting (a long dictation's segment lines) would otherwise
+/// block on a full pipe until the time limit killed it.
 fn run_with_timeout(
     mut command: Command,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> Result<std::process::Output, String> {
     use std::{io::Read, process::Stdio};
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = crate::child_guard::spawn(command)
         .map_err(|error| format!("could not start the voice detector: {error}"))?;
     fn drain(pipe: Option<impl Read + Send + 'static>) -> Option<std::thread::JoinHandle<Vec<u8>>> {
         let mut pipe = pipe?;
@@ -213,13 +305,17 @@ fn run_with_timeout(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 // The readers are not waited for: a process the tool started
                 // could still hold the pipes open. They end when it does.
                 drop((stdout, stderr));
-                return Err(format!("the voice detector took longer than {timeout:?}"));
+                return Err(if cancel.load(Ordering::SeqCst) {
+                    STOPPED.to_string()
+                } else {
+                    format!("the voice detector took longer than {timeout:?}")
+                });
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(error) => {
@@ -389,6 +485,7 @@ mod tests {
         let output = run_with_timeout(
             printing_tool(dir.path(), 512 * 1024),
             Duration::from_secs(10),
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert!(output.status.success());
@@ -421,7 +518,8 @@ mod tests {
         };
         command.current_dir(dir.path());
         let started = Instant::now();
-        let error = run_with_timeout(command, Duration::from_millis(300)).unwrap_err();
+        let error = run_with_timeout(command, Duration::from_millis(300), &AtomicBool::new(false))
+            .unwrap_err();
         assert!(error.contains("took longer than"), "{error}");
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -432,11 +530,135 @@ mod tests {
         assert!(!marker.exists(), "the tool was killed before it finished");
     }
 
+    /// A tool that runs a minute and writes its pid to `pid_file` first.
+    fn long_tool(pid_file: &Path) -> Command {
+        if cfg!(windows) {
+            let mut command = Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$PID | Out-File -Encoding ascii '{}'; Start-Sleep -Seconds 60",
+                    pid_file.display()
+                ),
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("echo $$ > '{}'; exec sleep 60", pid_file.display()));
+            command
+        }
+    }
+
+    fn read_pid(pid_file: &Path, within: Duration) -> u32 {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(pid) = std::fs::read_to_string(pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "the tool never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A late check is stopped at once (before an update's setup, at
+    /// shutdown): its tool is killed, and it counts as not run.
+    #[test]
+    fn a_stopped_tool_is_killed_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let file = pid_file.clone();
+        let stopper = std::thread::spawn(move || {
+            let pid = read_pid(&file, Duration::from_secs(20));
+            stop.store(true, Ordering::SeqCst);
+            pid
+        });
+        let started = Instant::now();
+        let error =
+            run_with_timeout(long_tool(&pid_file), Duration::from_secs(60), &cancel).unwrap_err();
+        assert_eq!(error, STOPPED);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let pid = stopper.join().unwrap();
+        assert!(
+            crate::process_info::identity(pid).is_none(),
+            "the tool was killed and waited for"
+        );
+    }
+
+    const MIDDLE_ENV: &str = "SCRIBE_VOICE_DETECTOR_MIDDLE";
+
+    /// Run as a separate test process by
+    /// `the_voice_detector_dies_with_scribe`: runs a long tool the way the
+    /// detector runs, until it is killed.
+    #[test]
+    fn voice_detector_middle_process() {
+        let Some(pid_file) = std::env::var_os(MIDDLE_ENV) else {
+            return;
+        };
+        let _ = run_with_timeout(
+            long_tool(Path::new(&pid_file)),
+            Duration::from_secs(120),
+            &AtomicBool::new(false),
+        );
+    }
+
+    /// The detector is started through `child_guard`: when Scribe dies hard
+    /// (no clean-up runs), the tool goes with it, so it never runs on from
+    /// Scribe's folder while an installer replaces it. macOS has no such
+    /// kernel feature, so the check is skipped there.
+    #[test]
+    fn the_voice_detector_dies_with_scribe() {
+        if cfg!(not(any(windows, target_os = "linux"))) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut middle = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "voice::tests::voice_detector_middle_process",
+                "--test-threads=1",
+            ])
+            .env(MIDDLE_ENV, &pid_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start the middle process");
+        let pid = read_pid(&pid_file, Duration::from_secs(30));
+        let identity = crate::process_info::identity(pid).expect("the tool is running");
+
+        middle.kill().unwrap();
+        middle.wait().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while crate::process_info::is_same_process_running(&identity) {
+            if Instant::now() >= deadline {
+                // Do not leave it behind for the next test run.
+                #[cfg(unix)]
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+                #[cfg(windows)]
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .status();
+                panic!("the voice detector outlived Scribe");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn a_tool_that_cannot_start_or_fails_is_an_error() {
         let error = run_with_timeout(
             Command::new("scribe-no-such-voice-tool"),
             Duration::from_secs(1),
+            &AtomicBool::new(false),
         )
         .unwrap_err();
         assert!(error.contains("could not start"), "{error}");
@@ -467,6 +689,33 @@ mod tests {
         );
         assert!(Verdict::NoVoiceHeard.holds_back("♪♪"));
         assert!(!Verdict::NoVoiceHeard.holds_back("Turn left at the light."));
+    }
+
+    /// Text no verdict holds back needs no detector answer; text some verdict
+    /// holds back does. The rule is `holds_back` itself, neither wider nor
+    /// narrower.
+    #[test]
+    fn only_text_some_verdict_holds_back_waits_for_the_detector() {
+        for text in [
+            "Turn left at the light.",
+            "Thank you for the update.",
+            "Yes.",
+            "Hello there.",
+        ] {
+            assert!(!Verdict::may_hold_back(true, text), "{text:?}");
+            assert!(!Verdict::may_hold_back(false, text), "{text:?}");
+        }
+        // Classic silence phrases: held back whatever the detector says,
+        // unless it hears a voice, so the answer is needed.
+        for text in ["", "you", "Thank you.", "Thanks for watching!", "♪♪"] {
+            assert!(Verdict::may_hold_back(true, text), "{text:?}");
+        }
+        // Noise words: held back only when the detector hears no voice.
+        for text in ["Okay.", "So", "Oh.", "Bye."] {
+            assert!(Verdict::may_hold_back(true, text), "{text:?}");
+            assert!(!Verdict::Speech.holds_back(text));
+            assert!(!Verdict::Unchecked.holds_back(text));
+        }
     }
 
     /// The measured model (`docs/VOICE-CHECK.md`) and no other is bundled.
