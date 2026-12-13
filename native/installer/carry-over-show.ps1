@@ -80,18 +80,27 @@ function Co-Holding($h, [string]$coText) {
   $null
 }
 # Slint leaves what a scroll area hides out of the tree (native/README.md,
-# lesson 6): look, then scroll the page down a few notches and look again.
+# lesson 6): look, then scroll the page up to its top a notch at a time,
+# then down, looking after each notch.
 function Co-Find($h, [scriptblock]$coLook) {
   $found = & $coLook
   if ($found) { return $found }
   $c = Client $h
-  for ($i = 0; $i -lt 8; $i++) {
-    [K]::MouseTo($c.x + [int]($c.w * 0.6), $c.y + [int]($c.h * 0.6)); Start-Sleep -Milliseconds 80
-    [K]::Wheel(-360); Start-Sleep -Milliseconds 400
-    $found = & $coLook
-    if ($found) { return $found }
+  foreach ($coDelta in @(360, -360)) {
+    for ($i = 0; $i -lt 8; $i++) {
+      [K]::MouseTo($c.x + [int]($c.w * 0.6), $c.y + [int]($c.h * 0.6)); Start-Sleep -Milliseconds 80
+      [K]::Wheel($coDelta); Start-Sleep -Milliseconds 400
+      $found = & $coLook
+      if ($found) { return $found }
+    }
   }
   $null
+}
+# How many pixels of a screen box are within `$coTol` of a "#rrggbb" color.
+function Co-Near($coBox, [string]$coHex, [int]$coTol) {
+  $r = [Convert]::ToInt32($coHex.Substring(1, 2), 16); $g = [Convert]::ToInt32($coHex.Substring(3, 2), 16); $b = [Convert]::ToInt32($coHex.Substring(5, 2), 16)
+  $bmp = [Px]::Grab($coBox.x, $coBox.y, $coBox.w, $coBox.h)
+  try { [Px]::CountNear($bmp, $r, $g, $b, $coTol) } finally { $bmp.Dispose() }
 }
 function Co-Expect($h, $coPage, $x) {
   switch ($x.kind) {
@@ -123,6 +132,27 @@ function Co-Expect($h, $coPage, $x) {
       $ok = [bool]$e
       $said = if ($e) { "in $(Type-Name $e) '$($e.Current.Name)'" } else { "nowhere in the page's accessibility tree" }
     }
+    # A color field's swatch, drawn in the stored color (its hex is drawn
+    # beside it but is no text in the accessibility tree): the button's
+    # box on the screen has enough pixels of that color.
+    "swatch" {
+      $e = Co-Find $h { Co-Named $h $x.name @("Button") }
+      Mouse-Away; Start-Sleep -Milliseconds 300
+      $n = if ($e) { Co-Near (Rect-Of $e) $x.want 10 } else { 0 }
+      $title = "$($coPage): '$($x.name)' shows the color $($x.want)"
+      $ok = $n -ge 40
+      $said = if (-not $e) { "no such button" } else { "$n pixels of $($x.want) in its box $(Rect-Text (Rect-Of $e))" }
+    }
+    # The window drawn in a stored color: a share of its client area.
+    "background" {
+      $c = Client $h
+      Mouse-Away; Start-Sleep -Milliseconds 300
+      $n = Co-Near $c $x.want 6
+      $share = [math]::Round(100.0 * $n / ($c.w * $c.h), 1)
+      $title = "$($coPage): the window is drawn on the background $($x.want)"
+      $ok = $share -ge 20
+      $said = "$share percent of the window's pixels are $($x.want)"
+    }
     default { throw "unknown kind $($x.kind)" }
   }
   Check "S" ("{0}-{1}" -f $coPage, $x.kind) $title (Verdict ([bool]$ok)) $said
@@ -138,6 +168,12 @@ function Co-Open($h, [string]$coName) {
 
 # ---- the run -----------------------------------------------------------------------
 try {
+  # A hosted runner's screen is 1024 x 768, too small for the Large window
+  # the plan saves (the window then fits the work area, as today's does):
+  # the screen a person with that setting has, as the page proofs set it.
+  try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Start-Sleep -Seconds 2 } catch { Note "the display resolution could not be set: $($_.Exception.Message)" }
+  $wa = [W]::WorkArea()
+  Note "work area $($wa.R - $wa.L) x $($wa.B - $wa.T)"
   $psi = New-Object Diagnostics.ProcessStartInfo $exePath
   $psi.UseShellExecute = $false
   $script:proc = [Diagnostics.Process]::Start($psi)

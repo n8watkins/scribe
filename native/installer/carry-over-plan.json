@@ -89,8 +89,11 @@
       ] },
       { "page": "Appearance", "expect": [
         { "kind": "selected", "name": "Custom", "type": "RadioButton" },
-        { "kind": "text", "want": "#e0a030" },
-        { "kind": "text", "want": "#fb923c" },
+        { "kind": "background", "want": "#1a1410" },
+        { "kind": "swatch", "name": "Accent color: choose a color", "want": "#e0a030" },
+        { "kind": "swatch", "name": "Text color: choose a color", "want": "#f5ecd9" },
+        { "kind": "swatch", "name": "Pill color: choose a color", "want": "#fb923c" },
+        { "kind": "swatch", "name": "Note pill color: choose a color", "want": "#a78bfa" },
         { "kind": "selected", "name": "Large 1320 x 880", "type": "RadioButton" }
       ] },
       { "page": "Dictation", "expect": [
