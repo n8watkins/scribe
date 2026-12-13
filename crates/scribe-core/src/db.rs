@@ -1810,7 +1810,7 @@ mod tests {
         assert!(copy_holds(dir.path(), &old.text));
         db.enforce_history_retention(Some(30)).unwrap();
         crate::before_native::settle();
-        assert_eq!(copy_texts(dir.path()), [new.text.clone()]);
+        assert_eq!(copy_texts(dir.path()), std::slice::from_ref(&new.text));
         assert!(!copy_holds(dir.path(), &old.text));
         assert!(crate::before_native::info(dir.path()).is_some());
         // A trim that removes nothing more leaves the file as it is.
@@ -1834,7 +1834,7 @@ mod tests {
         crate::before_native::at_start(dir.path(), "0.21.0", std::time::SystemTime::now());
         db.enforce_notes_retention(Some(30)).unwrap();
         crate::before_native::settle();
-        assert_eq!(copy_texts(dir.path()), [new.text.clone()]);
+        assert_eq!(copy_texts(dir.path()), std::slice::from_ref(&new.text));
         assert!(!copy_holds(dir.path(), &old.text));
     }
 
@@ -1846,13 +1846,13 @@ mod tests {
         // Delete.
         let (dir, db, old, new) = switched();
         db.delete_transcript(&new.id).unwrap();
-        assert_eq!(copy_texts(dir.path()), [old.text.clone()]);
+        assert_eq!(copy_texts(dir.path()), std::slice::from_ref(&old.text));
         assert!(!copy_holds(dir.path(), &new.text));
 
         // Edit: the old text goes, and the new text is never added.
         let (dir, db, old, new) = switched();
         db.update_transcript(&old.id, "edited words").unwrap();
-        assert_eq!(copy_texts(dir.path()), [new.text.clone()]);
+        assert_eq!(copy_texts(dir.path()), std::slice::from_ref(&new.text));
         assert!(!copy_holds(dir.path(), &old.text));
         assert!(!copy_holds(dir.path(), "edited words"));
 
@@ -1862,7 +1862,7 @@ mod tests {
         restored.text = "restored words".into();
         let report = db.restore_transcripts(&[restored], true).unwrap();
         assert_eq!(report.replaced, 1);
-        assert_eq!(copy_texts(dir.path()), [old.text.clone()]);
+        assert_eq!(copy_texts(dir.path()), std::slice::from_ref(&old.text));
         assert!(!copy_holds(dir.path(), &new.text));
         // One that only adds leaves the backup as it is.
         let before = std::fs::read(copy_of(dir.path())).unwrap();
