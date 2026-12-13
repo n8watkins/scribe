@@ -546,17 +546,29 @@ impl WarmTranscriber {
             if shared.quitting() {
                 return;
             }
-            // The GPU probe loads a model of its own, so it runs (once per
-            // session, then cached) before this load rather than later next
-            // to the loaded model, when the Models page asks for it.
+            // The GPU probe loads a model of its own, so it runs before this
+            // load rather than later next to the loaded model, when a page
+            // asks for it. Its answer is kept on disk, so it runs once per
+            // set of binaries, drivers and settings, not on every start; and
+            // never when the wanted model is already loaded.
             if shared.probe_gpu_before_load {
-                if let Some(host) = shared.host.as_deref() {
+                if let (Some(host), Some(settings)) =
+                    (shared.host.as_deref(), current_settings(&shared))
+                {
+                    let wanted = desired_config(&shared, &settings);
                     let _ = crate::gpu::probe_using(
                         host,
                         crate::gpu::ProbeAsker::BackgroundLoad,
+                        settings.gpu_acceleration,
                         |probe| {
+                            let loaded = lock(&inner)
+                                .slot
+                                .resident()
+                                .map(|resident| resident.config().clone());
+                            if wanted.is_some() && loaded == wanted {
+                                return None;
+                            }
                             warm.run_unloaded(probe)
-                                .unwrap_or_else(crate::gpu::not_probed)
                         },
                     );
                 }
@@ -628,6 +640,19 @@ impl WarmTranscriber {
             return None;
         }
         self.unload_locked(&mut inner);
+        Some(work())
+    }
+
+    /// Runs `work` (a page's GPU probe) only while no model is loaded and the
+    /// engine is not busy, holding the engine so no load starts meanwhile.
+    /// None, without running `work`, when a model is loaded, a load or a
+    /// transcription is under way, or Scribe is quitting. Unloads nothing and
+    /// loads nothing afterwards.
+    pub(crate) fn run_if_idle<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let inner = self.inner.try_lock().ok()?;
+        if self.shared.quitting() || inner.slot.is_loaded() {
+            return None;
+        }
         Some(work())
     }
 
@@ -1369,6 +1394,15 @@ fn load(
             Ok(())
         }
         Err(error) => {
+            // A Whisper engine that fails to start on the GPU may mean the
+            // cards or drivers changed in a way the probe's key cannot see:
+            // the next start probes again. The dictation itself falls back
+            // to whisper-cli (and then the processor) as before.
+            if config.engine == EngineKind::Whisper && !config.gpu.is_off() && !shared.quitting() {
+                if let Some(host) = shared.host.as_deref() {
+                    crate::gpu::forget(host);
+                }
+            }
             shared.publish(None);
             Err(error)
         }
@@ -2717,11 +2751,11 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// The Audio page's probe ignores the background failure memory, so it
-    /// can still try; each try loads the kept model again once (as any
-    /// one-off run does) and then the engine settles.
+    /// A page's probe ignores the background failure memory, so with no
+    /// model loaded it can still try; a try loads nothing afterwards, so the
+    /// engine stays as it was.
     #[test]
-    fn the_person_can_probe_again_and_the_engine_still_settles() {
+    fn a_page_can_probe_again_while_nothing_is_loaded_and_loads_nothing() {
         let root = std::env::temp_dir().join(format!("scribe-warm-uiprobe-{}", std::process::id()));
         let host = recording_host(&root);
         let warm = parakeet_engine(&root, host.clone(), true);
@@ -2731,13 +2765,190 @@ mod tests {
         assert_eq!(probe_runs.load(Ordering::SeqCst), 1);
 
         for click in 1..=2 {
-            let result = crate::gpu::probe(host.as_ref(), Some(&warm));
+            let result = crate::gpu::probe(
+                host.as_ref(),
+                Some(&warm),
+                crate::settings::GpuAcceleration::Auto,
+            );
             assert!(!result.probed);
-            assert_eq!(settled_loads(&host, 1 + click), 1 + click, "click {click}");
-            assert_eq!(settled_loads(&host, 1 + click), 1 + click, "click {click}");
+            assert_eq!(settled_loads(&host, 1), 1, "click {click} started a load");
         }
-        // Each click ran the probe; the background loads it caused did not.
+        // Each page visit ran the probe (nothing was loaded).
         assert_eq!(probe_runs.load(Ordering::SeqCst), 3);
+
+        warm.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A page asking for the GPUs while a model is loaded never unloads it
+    /// to probe: with no kept answer it hears "not probed", and the engine
+    /// process keeps running.
+    #[test]
+    fn a_page_never_unloads_a_loaded_model_to_probe() {
+        let root =
+            std::env::temp_dir().join(format!("scribe-warm-pageprobe-{}", std::process::id()));
+        let host = recording_host(&root);
+        let warm = parakeet_engine(&root, host.clone(), false);
+        let fake = crate::gpu::fake::working_probe(&root.join("data"));
+        let config = desired_config(&warm.shared, &current_settings(&warm.shared).unwrap())
+            .expect("the Parakeet model is on disk");
+        let pid = load_stand_in(&warm, &config);
+        let page = || {
+            crate::gpu::probe(
+                host.as_ref(),
+                Some(&warm),
+                crate::settings::GpuAcceleration::Auto,
+            )
+        };
+
+        let answer = page();
+        assert!(!answer.probed, "a page probed next to a loaded model");
+        assert_eq!(fake.runs(), 0);
+        {
+            let mut inner = lock(&warm.inner);
+            let resident = inner
+                .slot
+                .resident_mut()
+                .expect("the page unloaded the model");
+            assert_eq!(resident.pid(), pid);
+            assert!(!resident.has_exited(), "the engine process was stopped");
+        }
+
+        // With nothing loaded the same page probes, starts no load, and its
+        // answer is kept: the next visit reads it with a model loaded again.
+        lock(&warm.inner).slot.unload();
+        let probed = page();
+        assert!(probed.probed && probed.available);
+        assert_eq!(fake.runs(), 1);
+        assert_eq!(
+            settled_loads(&host, 0),
+            0,
+            "the page's probe started a load"
+        );
+        load_stand_in(&warm, &config);
+        assert_eq!(page(), probed);
+        assert_eq!(fake.runs(), 1);
+        assert!(lock(&warm.inner).slot.is_loaded());
+
+        warm.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A Whisper engine that fails to start on the GPU drops the kept probe
+    /// answer, so the next start probes again; one started on the processor
+    /// leaves it alone.
+    #[test]
+    fn a_failed_gpu_start_drops_the_kept_probe_answer() {
+        let root = std::env::temp_dir().join(format!("scribe-warm-gpufail-{}", std::process::id()));
+        let host = recording_host(&root);
+        let warm = parakeet_engine(&root, host.clone(), false);
+        let fake = crate::gpu::fake::working_probe(&root.join("data"));
+        let kept = root.join("cache").join("gpu-probe.json");
+        let auto = crate::settings::GpuAcceleration::Auto;
+        assert!(crate::gpu::probe(host.as_ref(), Some(&warm), auto).probed);
+        assert!(kept.exists());
+
+        let model = root.join("data").join("models").join("ggml-tiny.en.bin");
+        fs::write(&model, b"not really a model").unwrap();
+        let whisper = |gpu| EngineConfig {
+            engine: EngineKind::Whisper,
+            model_id: "tiny.en".into(),
+            model_path: model.clone(),
+            language: "en".into(),
+            translate: false,
+            gpu,
+            gpu_device_index: None,
+        };
+        let start = |config: &EngineConfig| {
+            let mut inner = lock(&warm.inner);
+            let client = http_client(&mut inner).unwrap();
+            // No whisper-server here, so the start fails.
+            load(&warm.shared, &mut inner, config, &client)
+        };
+
+        assert!(start(&whisper(crate::settings::GpuAcceleration::Off)).is_err());
+        assert!(kept.exists(), "a processor start dropped the answer");
+        assert!(start(&whisper(auto)).is_err());
+        assert!(!kept.exists(), "a failed GPU start kept the answer");
+
+        assert!(crate::gpu::probe(host.as_ref(), Some(&warm), auto).probed);
+        assert_eq!(fake.runs(), 2, "the next probe read a dropped answer");
+
+        warm.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Puts a resident engine for `config` in `warm`'s slot: a process that
+    /// runs for ten minutes standing in for the server, owned (and stopped)
+    /// by the slot like a real one. Returns its pid.
+    fn load_stand_in(warm: &WarmTranscriber, config: &EngineConfig) -> u32 {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "600", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("600");
+            command
+        };
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut inner = lock(&warm.inner);
+        inner
+            .slot
+            .ensure(config, |config| {
+                Ok::<_, String>(EngineProcess::Whisper(ServerProcess {
+                    child,
+                    port: 0,
+                    request_path: new_request_path(),
+                    config: config.clone(),
+                }))
+            })
+            .unwrap();
+        inner.last_used = Some(Instant::now());
+        pid
+    }
+
+    /// A background load whose wanted model is already loaded runs no probe
+    /// (it would unload the model to do it), and remembers no failure.
+    #[test]
+    fn a_background_load_never_probes_next_to_the_wanted_model() {
+        let root =
+            std::env::temp_dir().join(format!("scribe-warm-bgloaded-{}", std::process::id()));
+        let host = recording_host(&root);
+        let warm = parakeet_engine(&root, host.clone(), true);
+        let fake = crate::gpu::fake::working_probe(&root.join("data"));
+        let config = desired_config(&warm.shared, &current_settings(&warm.shared).unwrap())
+            .expect("the Parakeet model is on disk");
+        let pid = load_stand_in(&warm, &config);
+
+        warm.prewarm();
+        // Waits out the background load (it starts no new one).
+        assert_eq!(settled_loads(&host, 1), 0);
+        assert_eq!(
+            fake.runs(),
+            0,
+            "the background load probed next to the model"
+        );
+        assert_eq!(
+            lock(&warm.inner)
+                .slot
+                .resident()
+                .map(|resident| resident.pid()),
+            Some(pid)
+        );
+
+        // Once nothing is loaded, the next background load does probe: the
+        // skip above was not remembered as a failure.
+        lock(&warm.inner).slot.unload();
+        warm.prewarm();
+        settled_loads(&host, 1);
+        assert_eq!(fake.runs(), 1);
 
         warm.shutdown();
         let _ = fs::remove_dir_all(&root);
