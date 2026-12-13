@@ -15,6 +15,7 @@ Nothing below changes what today's release produces.
 | --- | --- | --- |
 | #267 (merged) | The native exe gets today's version information, icon, an application manifest and the Visual C++ runtime linked in (`native/build.rs`, `native/windows/scribe.exe.manifest`; the names read from the Tauri configs), checked in the Windows build job (`native/scripts/exe-resources.ps1`). | The build job reads the built Dev exe; the installer job reads the stable exe it installs. |
 | #269 `build/native-installer` | The native hooks (`native/installer/hooks.nsh`), the staging of the exe for `tauri bundle` (`native/installer/stage.ps1`), the `installed-data` switch (`native/src/data_folder.rs`, off by default), the job `.github/workflows/native-installer.yml` with its scenarios (`native/installer/bridge.ps1`), and this plan. | Install over the newest release, NSIS and MSI, and in a folder shared with another tool; see the pull request. |
+| #296 `proof/native-carry-over` | The carry-over scenario (`native/installer/carry-over.ps1`, `carry-over-plan.json`, `carry_over.py`, `carry-over-show.ps1`) and "What a user keeps at the switch" below. | A user's invented state in v0.20.0, shown by the native app page by page, the data unchanged, and v0.20.0 again over it. |
 
 ## The installer
 
@@ -65,7 +66,7 @@ The released app has no interface to set these from a script (no remote command 
 
 | What | Where the Tauri app keeps it | The installed native copy | Verdict | Proved |
 | --- | --- | --- | --- | --- |
-| Every setting (66 keys) | One JSON row, `app_settings`, in `%APPDATA%\com.natkins.scribe\scribe.sqlite3` (`db.rs:20`, `:127`) | Same file, same engine code | Carried | 47 changed values kept in the data; the window shows 40 of them |
+| Every setting (66 keys) | One JSON row, `app_settings`, in `%APPDATA%\com.natkins.scribe\scribe.sqlite3` (`db.rs:20`, `:127`) | Same file, same engine code | Carried | 47 changed values kept in the data; 50 checks of the native window, every page with a changed setting, show them |
 | A settings key no build knows | The same row | Kept unless a settings save happens; a save drops it in both apps (serde ignores unknown fields) | Same as today | Kept through both apps in the run (no save happened) |
 | History, notes, their analysis | `transcripts` table | Same table | Carried | Four entries and a note shown on History and its Notes tab; rows identical |
 | Saved clips | `%APPDATA%\...\clips\<id>.wav`, absolute path in the row (`dictation.rs:1080`) | Same folder | Carried | Clip and its link byte for byte |
@@ -98,6 +99,11 @@ The released app has no interface to set these from a script (no remote command 
 Going back (the Rollback below) was run the way the runner can: the native copy uninstalled with the data kept and v0.20.0 installed again (a real rollback is an update to a later Tauri patch; the data path is the same).
 v0.20.0 read everything the native app left: every value kept, no settings reset, no newer schema, the sign-in still there.
 The schema version is 4 on both sides and no migration was added since v0.20.0.
+
+The job builds the native exe with the GitHub App's client id (the public repository variable `release.yml` builds with), so its GitHub backup page is a release's and can show the sign-in.
+The runner's screen is set to 1920 x 1080 for the window checks: at the runner's 1024 x 768 the saved Large size is shrunk to the work area, as today's app does.
+Seen on the way, outside the switch: v0.20.0 does not quit when its window is closed with Minimize to tray off (in both of its runs it was still running 45 s later and was stopped); its close handler only lets the main window close (`app/src-tauri/src/lib.rs:717`), and the pill window most likely keeps the app running.
+The native app quits there, with exit code 0.
 
 ### A one-time backup at the switch (recommended, not built)
 
