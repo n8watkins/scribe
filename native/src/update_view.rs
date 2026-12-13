@@ -1122,12 +1122,18 @@ pub struct CoreUpdates {
 }
 
 impl CoreUpdates {
-    /// `installs` is `--updates`: without it, Install is refused before
-    /// anything is downloaded, so a test copy never fetches a setup, never
-    /// writes an install record and never exits for a setup. Checks still
-    /// run (they read the feed and write nothing).
+    /// `installs` is on in the installed copy, and in a test copy with
+    /// `--updates` (`ThisCopy::updates`): without it, Install is refused
+    /// before anything is downloaded, so a test copy never fetches a setup,
+    /// never writes an install record and never exits for a setup. Checks
+    /// still run (they read the feed and write nothing).
     pub fn new(core: Core, installs: bool) -> Self {
         Self { core, installs }
+    }
+
+    /// Whether Install acts (it is not refused with [`INSTALLS_OFF`]).
+    pub fn installs(&self) -> bool {
+        self.installs
     }
 }
 

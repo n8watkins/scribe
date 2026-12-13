@@ -52,7 +52,7 @@ fn the_start_is_counted_right_after_the_single_copy_guard() {
             "start_logging(",
             "instance::acquire(",
             "Acquired::Forwarded",
-            "count_start_and_run_safe_mode(&args, &paths);",
+            "count_start_and_run_safe_mode(&args, copy, &paths);",
             "updates::test_fail_start(",
             "run(&args, copy, &folders, paths)",
             "drop(single_copy);",
@@ -62,7 +62,7 @@ fn the_start_is_counted_right_after_the_single_copy_guard() {
 }
 
 #[test]
-fn safe_mode_acts_only_with_updates_on() {
+fn safe_mode_acts_only_when_updates_are_on() {
     let count = body("count_start_and_run_safe_mode");
     in_order(
         count,
@@ -77,7 +77,7 @@ fn safe_mode_acts_only_with_updates_on() {
             "Some(host) => {",
             "SESSION_ENDING.store(true, Ordering::SeqCst);",
             "host.exit(0)",
-            "if !args.updates {",
+            "if !copy.updates(args) {",
             "SafeModeUpdatesByFileName(SafeModeUpdates {",
             "START.run_safe_mode(",
             "BeforeStart::ExitForSetup",
@@ -101,6 +101,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
         run,
         "run",
         &[
+            "let updates_on = copy.updates(args);",
             "NativeHost::new(paths, flavor, state, port, copy.hotkeys(args))",
             "sign_in_for_this_copy(flavor, copy)",
             "let _ = HOST.set(",
@@ -108,9 +109,9 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "engine::start_with(host.clone(), options)",
             "EngineShutdown::new(",
             "pill_window::start_on(",
-            "window.start_updates(core.clone(), args.updates);",
+            "window.start_updates(core.clone(), updates_on);",
             "open_without_focus()",
-            "if args.updates {",
+            "if updates_on {",
             "updates::spawn(&core);",
             "START.setup_done();",
             "SECOND_LAUNCHES.open()",
@@ -131,7 +132,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "shutdown.run_after(",
             "&quit_work,",
             "quit_wait(SESSION_ENDING.load(Ordering::SeqCst)),",
-            "after_engine_stopped(end, pending, args.updates, &START, launch_setup)",
+            "after_engine_stopped(end, pending, updates_on, &START, launch_setup)",
         ],
     );
     // The setup is logged by file name only.
@@ -142,7 +143,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
     // The launch check is the only `updates::spawn`, and it is inside the
     // `--updates` branch.
     let spawned = run.find("updates::spawn(&core);").unwrap();
-    let branch = run.find("if args.updates {").unwrap();
+    let branch = run.find("if updates_on {").unwrap();
     assert!(run[branch..spawned].lines().count() <= 2);
     // No plugin fallback in this shell.
     assert!(!MAIN.contains("set_fallback("));

@@ -71,3 +71,57 @@ fn the_installed_copy_always_takes_hotkeys_and_home_never_says_otherwise() {
     assert_ne!(home.hotkey_note(), HOTKEYS_OFF);
     assert!(!home.hotkey_note().contains("--hotkeys"));
 }
+
+/// The installed copy's updater acts without `--updates`: the Updates
+/// card's Install is not refused, and `main` runs the launch check, the
+/// six-hourly check, safe mode and the setup at exit on the same switch
+/// (pinned in `start_and_exit.rs`). The engine behind it is the one the
+/// Tauri app runs (`scribe_core::updates`: its feeds, its key, its
+/// "Install updates automatically" and "Get beta versions" settings), so
+/// nothing here reads a feed: a test copy without `--updates` keeps Install
+/// refused, as before.
+#[test]
+fn the_installed_copys_updater_acts_without_a_flag() {
+    use scribe_native::{engine, update_view::CoreUpdates};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(
+        NativeHost::new(
+            Folders::under(dir.path()).paths(),
+            Flavor::Stable,
+            Arc::new(ShellState::new()),
+            Box::new(NoWindow),
+            false,
+        )
+        .unwrap(),
+    );
+    let core = engine::start(host).expect("the engine starts");
+    for line in ["Scribe.exe", "Scribe.exe --minimized", "Scribe.exe toggle"] {
+        let started = args(line);
+        assert!(!started.updates, "{line}");
+        let copy = ThisCopy::decide(&started, || true);
+        assert!(copy.updates(&started), "{line}");
+        assert!(
+            CoreUpdates::new(core.clone(), copy.updates(&started)).installs(),
+            "{line}"
+        );
+    }
+    for (line, on) in [
+        (r"Scribe.exe --data-dir C:\trial", false),
+        (
+            r"Scribe.exe --data-dir C:\trial --hotkeys --minimized",
+            false,
+        ),
+        (r"Scribe.exe --data-dir C:\trial --updates", true),
+    ] {
+        let started = args(line);
+        let copy = ThisCopy::decide(&started, || true);
+        assert_eq!(copy, ThisCopy::Test, "{line}");
+        assert_eq!(
+            CoreUpdates::new(core.clone(), copy.updates(&started)).installs(),
+            on,
+            "{line}"
+        );
+    }
+    core.shutdown();
+}

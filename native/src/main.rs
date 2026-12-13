@@ -114,7 +114,7 @@ fn main() {
     // Right after the single-copy guard (a launch that only hands its
     // command line to the running copy never counts) and before anything is
     // built, as in the Tauri shell.
-    count_start_and_run_safe_mode(&args, &paths);
+    count_start_and_run_safe_mode(&args, copy, &paths);
     // Test builds only (`test-updates`): the update test job makes a start
     // crash here to test safe mode (`updates::test_fail_start`).
     if updates::test_fail_start(APP_VERSION, START.failed_before()) {
@@ -140,10 +140,11 @@ fn main() {
 /// where Scribe installs updates itself: this start is counted until it is
 /// healthy, in this copy's cache folder, and the end of the Windows session
 /// is watched from here on. After two starts in a row that never got there,
-/// this one installs a newer version and exits for its setup, but only with
-/// `--updates`: a test copy never runs a real setup over the installed
-/// Scribe.
-fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
+/// this one installs a newer version and exits for its setup: always in the
+/// installed copy, as the Tauri app does, and in a test copy only with
+/// `--updates`, so a test copy never runs a real setup over the installed
+/// Scribe unasked.
+fn count_start_and_run_safe_mode(args: &Args, copy: ThisCopy, paths: &Paths) {
     if !cfg!(windows) {
         return;
     }
@@ -165,7 +166,7 @@ fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
     }) {
         log::warn!("The end of the Windows session cannot be watched");
     }
-    if !args.updates {
+    if !copy.updates(args) {
         if failed_before >= updates::SAFE_MODE_AFTER {
             log::warn!("Safe mode: off in this copy (start it with --updates); starting normally");
         }
@@ -228,6 +229,12 @@ enum Screen {
 /// and stays counted by the start guard.
 fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterStop {
     let flavor = built_flavor();
+    // The updater acts on this computer (the launch check and its install,
+    // the six-hourly check, the Updates card's Install, an update's setup at
+    // exit): always in the installed copy, with the Tauri app's feeds, key
+    // and settings ("Install updates automatically", "Get beta versions"),
+    // and in a test copy only with `--updates`.
+    let updates_on = copy.updates(args);
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
         return AfterStop::Exit(1);
@@ -295,8 +302,9 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     if let Screen::Main(window) = &screen {
         window.refresh_settings();
         // The update screens in the window's frame (Stage 5's screens).
-        // Install downloads and runs a setup, so only with `--updates`.
-        window.start_updates(core.clone(), args.updates);
+        // Install downloads and runs a setup: the installed copy, or a test
+        // copy with `--updates`.
+        window.start_updates(core.clone(), updates_on);
         let host = host.clone();
         window.on_quit(move || host.exit(0));
     }
@@ -334,12 +342,24 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         APP_VERSION,
         folders.root().display()
     );
+    // What this copy is and does, for the log and the installer proofs.
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    log::info!(
+        "This is {}: global hotkeys {}, updates {}",
+        match copy {
+            ThisCopy::Installed => "the installed copy",
+            ThisCopy::Test => "a test copy",
+        },
+        on_off(host.hotkeys_enabled()),
+        on_off(updates_on),
+    );
 
     // The launch check (and install when "Install updates automatically" is
     // on), then a check every six hours, as the Tauri setup's
-    // `updates::spawn`. Only with `--updates`: the install is a real setup
-    // run over the installed Scribe. No plugin fallback in this shell.
-    if args.updates {
+    // `updates::spawn`. In the installed copy always; in a test copy only
+    // with `--updates`, since the install is a real setup run over the
+    // installed Scribe. No plugin fallback in this shell.
+    if updates_on {
         updates::spawn(&core);
     } else {
         log::info!("Update checks at launch are off in this copy (start it with --updates)");
@@ -443,7 +463,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         },
     );
     // The setup is logged by file name only (no path, no parameters).
-    after_engine_stopped(end, pending, args.updates, &START, launch_setup)
+    after_engine_stopped(end, pending, updates_on, &START, launch_setup)
 }
 
 /// Starts an update's setup at exit (`updates::launch_pending`), its log
