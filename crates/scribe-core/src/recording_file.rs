@@ -190,6 +190,10 @@ pub(crate) const PARTIAL_SUFFIX: &str = ".partial.wav";
 /// The suffix of the file a long pause is held in.
 pub(crate) const SPOOL_SUFFIX: &str = ".partial.spool";
 
+/// The suffix of the marker of a dictation's finished recording whose
+/// result has not reached the person yet ([`pending_marker`]).
+pub(crate) const PENDING_SUFFIX: &str = ".pending";
+
 /// Where a session's files are.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordingPaths {
@@ -197,6 +201,7 @@ pub(crate) struct RecordingPaths {
     pub(crate) partial: PathBuf,
     pub(crate) spool: PathBuf,
     pub(crate) saved: PathBuf,
+    pub(crate) pending: PathBuf,
 }
 
 impl RecordingPaths {
@@ -206,8 +211,38 @@ impl RecordingPaths {
             partial: temp_dir.join(format!("{session_id}{PARTIAL_SUFFIX}")),
             spool: temp_dir.join(format!("{session_id}{SPOOL_SUFFIX}")),
             saved: temp_dir.join(format!("{session_id}.wav")),
+            pending: pending_marker(temp_dir, session_id),
         }
     }
+}
+
+/// `<session>.pending` in `dir`: written beside a dictation's recording
+/// before it gets its final name `<session>.wav`, and removed once the
+/// dictation's result has reached the person (or the recording went to the
+/// failed recordings, or was deleted). A `<session>.wav` with its marker
+/// at a later start is an orphan ([`keep_interrupted_recordings`]); a WAV
+/// without one is left to the sweep of old temp files.
+pub(crate) fn pending_marker(dir: &Path, session_id: &str) -> PathBuf {
+    dir.join(format!("{session_id}{PENDING_SUFFIX}"))
+}
+
+/// Removes the marker of the recording at `recording` (in the same
+/// folder), if any.
+pub(crate) fn clear_pending(recording: &Path, session_id: &str) {
+    let marker = recording.with_file_name(format!("{session_id}{PENDING_SUFFIX}"));
+    match fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            log::warn!("Session {session_id}: could not remove the recording's marker: {error}")
+        }
+    }
+}
+
+/// Writes `pending` and makes it durable before the recording it marks
+/// gets its final name, so no finished recording exists without it.
+fn mark_pending(pending: &Path) -> io::Result<()> {
+    File::create(pending)?.sync_all()
 }
 
 /// The finished recording.
@@ -1299,7 +1334,7 @@ fn rename_once(from: &Path, to: &Path, attempt: usize) -> io::Result<()> {
 }
 
 fn remove_recording_files(paths: &RecordingPaths, session_id: &str) {
-    for path in [&paths.partial, &paths.spool] {
+    for path in [&paths.partial, &paths.spool, &paths.pending] {
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1333,7 +1368,10 @@ fn keep_recording(
         .map(|metadata| metadata.len().saturating_sub(WAV_HEADER_BYTES))
         .unwrap_or(0);
     if audio_bytes < 2 {
-        let _ = fs::remove_file(path);
+        drop(file);
+        if fs::remove_file(path).is_ok() {
+            clear_pending(path, session_id);
+        }
         return false;
     }
     if let Err(error) = repair_header(&mut file) {
@@ -1539,6 +1577,9 @@ struct WriterJob {
     session_id: String,
     source_rate: u32,
     trim_silence: bool,
+    /// A dictation's recording: marked [`pending_marker`] when finished.
+    /// Not a test clip, which has no result to wait for.
+    mark_pending: bool,
     limits: HeldLimits,
     shared: Arc<Shared>,
     #[cfg(test)]
@@ -1579,13 +1620,16 @@ impl RecordingWriter {
     /// Starts the writer thread for a session. The file is created on that
     /// thread; a failure there fails the recording like any write.
     /// `data_dir` holds the failed recordings folder; the stop starts
-    /// `stop_clock`.
+    /// `stop_clock`. A `dictation`'s finished recording is marked
+    /// [`pending_marker`] until its result reaches the person; a test
+    /// clip's is not.
     pub(crate) fn start(
         temp_dir: &Path,
         data_dir: &Path,
         session_id: &str,
         source_rate: u32,
         trim_silence: bool,
+        dictation: bool,
         stop_clock: StopClock,
     ) -> Self {
         #[allow(unused_mut)]
@@ -1615,6 +1659,7 @@ impl RecordingWriter {
                 session_id: session_id.to_string(),
                 source_rate,
                 trim_silence,
+                mark_pending: dictation,
                 limits: HeldLimits::for_rate(source_rate),
                 shared: Shared::new(),
                 #[cfg(test)]
@@ -2198,6 +2243,20 @@ fn finish_file(
         );
         return;
     }
+    // The marker first, made durable, then the final name: whatever stops
+    // Scribe in between, a finished `<session>.wav` of a dictation always
+    // has its marker (a marker beside a `.partial.wav` goes with it when
+    // that is kept at the next start). Failing to write it does not fail
+    // a recording that is saved: logged, and the WAV, unmarked, is left
+    // to the sweep if Scribe also stops before its result.
+    if job.mark_pending {
+        if let Err(cause) = mark_pending(&completed.paths.pending) {
+            log::warn!(
+                "Session {}: could not mark the finished recording as waiting for its transcript: {cause}",
+                job.session_id
+            );
+        }
+    }
     if let Err(cause) = rename_with_retries(&completed.paths.partial, &completed.paths.saved) {
         log::error!(
             "Session {}: the finished recording could not be renamed: {cause}",
@@ -2243,26 +2302,27 @@ fn finish_file(
 /// it is making now, [`open_owned`]) and `active`, a recording this run is
 /// making, are left alone.
 ///
-/// A finished recording (`<session>.wav`) whose dictation never delivered
-/// a result is an orphan: Scribe quit or crashed between the stop and the
-/// transcription's result, which moves or deletes it. It is moved into the
-/// failed recordings (never overwriting one there, never deleted), so the
-/// sweep of old temp files never deletes it. Only when all of these hold:
+/// A finished recording (`<session>.wav`) of a dictation whose result
+/// never reached the person is an orphan: Scribe quit or crashed between
+/// the stop and the result. It is moved into the failed recordings (never
+/// overwriting one there, never deleted), so the sweep of old temp files
+/// never deletes it. Only when both hold:
 ///
-/// - no `<session>.delivered` marker ([`delivered_marker`]): the dictation
-///   writes it the moment its result exists (pasted, kept or decided), so a
-///   leftover the dictation could not remove (a voice check still reading
-///   it, a kill before the removal) stays for the sweep as before;
-/// - not a derived file: test clips ([`TEST_CLIP_PREFIX`]), "Transcribe
-///   anyway" copies ([`COPY_PREFIX`]) and live segment files;
-/// - created and last modified more than [`ORPHAN_MARGIN`] before
+/// - its `<session>.pending` marker ([`pending_marker`]) is there: written
+///   before the recording got its final name, removed once the result
+///   reached the person. Every other WAV (a test clip, a "Transcribe
+///   anyway" copy, a leftover the dictation could not remove, any file an
+///   older Scribe left, which marks nothing) stays for the sweep exactly as
+///   before;
+/// - it was created and last modified more than [`ORPHAN_MARGIN`] before
 ///   `started` (this run's start): never a file of this run, whatever its
 ///   modified time, nor one another Scribe sharing the folder is still
 ///   transcribing.
 ///
 /// A younger orphan is left for a later start; it can't be swept first,
 /// since the sweep only takes files a day old and runs after this, in the
-/// same pass. Returns how many were kept.
+/// same pass. A marker whose recording is gone is left to that sweep.
+/// Returns how many were kept.
 pub(crate) fn keep_interrupted_recordings(
     temp_dir: &Path,
     data_dir: &Path,
@@ -2294,7 +2354,9 @@ pub(crate) fn keep_interrupted_recordings(
             continue;
         }
         if kind == Left::Finished {
-            if is_orphan(&path, session, finished_before) && keep_orphan(&path, data_dir, session) {
+            if is_orphan(temp_dir, &path, session, finished_before)
+                && keep_orphan(&path, data_dir, session)
+            {
                 kept += 1;
             }
             continue;
@@ -2324,12 +2386,8 @@ pub(crate) fn keep_interrupted_recordings(
 
 /// Whether the finished `<session>.wav` at `path` is an orphan (see
 /// [`keep_interrupted_recordings`]).
-fn is_orphan(path: &Path, session: &str, finished_before: SystemTime) -> bool {
-    if session.starts_with(TEST_CLIP_PREFIX)
-        || session.starts_with(COPY_PREFIX)
-        || session.contains("-segment-")
-        || delivered_marker(path).exists()
-    {
+fn is_orphan(temp_dir: &Path, path: &Path, session: &str, finished_before: SystemTime) -> bool {
+    if !pending_marker(temp_dir, session).exists() {
         return false;
     }
     let Ok(metadata) = fs::metadata(path) else {
@@ -2376,17 +2434,10 @@ fn keep_orphan(path: &Path, data_dir: &Path, session: &str) -> bool {
 /// the day after which the sweep deletes temp files.
 pub(crate) const ORPHAN_MARGIN: Duration = Duration::from_secs(30 * 60);
 
-/// Session ids of "Transcribe anyway" copies start with this: a copy of a
-/// recording kept elsewhere, never an orphan.
+/// Session ids of "Transcribe anyway" copies start with this, so they are
+/// told apart from recordings in the temp folder. A copy is never marked
+/// [`pending_marker`] (the original is kept elsewhere).
 pub(crate) const COPY_PREFIX: &str = "copy-";
-
-/// The marker a dictation leaves beside its recording once its result
-/// exists: `<session>.delivered` for `<session>.wav`. Removed with the
-/// recording; one left beside a leftover recording goes with the sweep of
-/// old temp files.
-pub(crate) fn delivered_marker(wav: &Path) -> PathBuf {
-    wav.with_extension("delivered")
-}
 
 /// What [`keep_interrupted_recordings`] found in the temp folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

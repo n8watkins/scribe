@@ -226,7 +226,11 @@ fn transcribe_recording_checked(
         &cleanup,
     );
     match &result {
-        Ok(_) => cleanup.remove(),
+        Ok(_) => {
+            #[cfg(test)]
+            killed_at(core.backend(), KillAt::BeforeClear);
+            cleanup.remove()
+        }
         // "Transcribe anyway" works on a temp copy of the kept recording,
         // which stays kept: the copy goes, and nothing lands in `failed/`
         // (which would outlive a recording kept for this run only).
@@ -296,6 +300,8 @@ fn quarantine_failed_recording(
         false
     };
     if preserved {
+        // Kept: no longer waiting for a result.
+        recording_file::clear_pending(wav_path, session_id);
         log::warn!(
             "Transcription failed ({}); kept the recording at {} so the audio is not lost (recoverable from disk).",
             reason,
@@ -336,6 +342,8 @@ pub(crate) fn move_to_failed_recordings(
         fs::copy(wav_path, &target)?;
         let _ = fs::remove_file(wav_path);
     }
+    // Kept: no longer waiting for a result.
+    recording_file::clear_pending(wav_path, session_id);
     prune_failed_recordings(&dir, MAX_FAILED_RECORDINGS);
     Ok(target)
 }
@@ -535,9 +543,11 @@ fn transcribe_recording_inner(
         }
         settle_output(&transcript, outcome);
     }
-    // The text is out (or, for a note, about to be saved): a WAV left here
-    // from now on is a leftover, never an orphan to keep at the next start.
-    cleanup.delivered();
+    // The recording's marker stays until the caller's `cleanup.remove()`,
+    // after the save: a kill before it gives a copy in the failed
+    // recordings at the next start, never a note or salvage lost.
+    #[cfg(test)]
+    killed_at(state, KillAt::BeforeSave);
 
     Ok(Some(save_and_announce(
         state,
@@ -1073,6 +1083,25 @@ fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, Strin
     None
 }
 
+/// Tests: where a dictation stops dead, as a kill would stop it
+/// (`BackendState::test_kill_at`): a panic, which leaves its files as they
+/// are.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KillAt {
+    /// After the paste, before the transcript is saved.
+    BeforeSave,
+    /// After the save, before the recording's marker is cleared.
+    BeforeClear,
+}
+
+#[cfg(test)]
+fn killed_at(state: &BackendState, at: KillAt) {
+    if *state.test_kill_at.lock().unwrap() == Some(at) {
+        panic!("killed {at:?} (test)");
+    }
+}
+
 /// Tests: a voice check that waits for `release` before it answers, then
 /// sends its verdict on `answered` (`BackendState::test_voice_detector_hold`).
 #[cfg(test)]
@@ -1325,40 +1354,44 @@ impl WavCleanup {
         }
     }
 
-    /// From now on `remove` leaves the WAV alone, and it is not marked
-    /// delivered: it is the only copy, for the next start to keep.
+    /// From now on `remove` leaves the WAV alone, and its marker
+    /// (`recording_file::pending_marker`) stays: it is the only copy, for
+    /// the next start to keep.
     fn spare(&self) {
         self.spared.set(true);
-        let _ = fs::remove_file(recording_file::delivered_marker(&self.path));
     }
 
-    /// The dictation's result exists (pasted or saved, kept as "Nothing
-    /// heard", or decided as silence): a WAV still here after this is a
-    /// leftover, not an orphan the next start should keep
-    /// (`recording_file::keep_interrupted_recordings`). The marker goes
-    /// with the WAV; written only while the WAV is here.
-    fn delivered(&self) {
-        if !self.spared.get() && self.path.exists() {
-            let _ = fs::write(recording_file::delivered_marker(&self.path), b"");
-        }
+    /// The recording's session: its file is `<session>.wav`.
+    fn session(&self) -> Option<&str> {
+        self.path.file_stem().and_then(|stem| stem.to_str())
     }
 
-    /// Removes the WAV the dictation is done with, its result delivered.
+    /// The dictation's result has reached the person (pasted and saved,
+    /// kept as "Nothing heard", or decided as silence): removes the WAV and
+    /// its marker. A WAV that could not be removed (a voice check still
+    /// reading it) stays unmarked, a leftover for the sweep, never kept
+    /// again at the next start.
     fn remove(&self) {
         if self.spared.get() {
             return;
         }
-        self.delivered();
-        if fs::remove_file(&self.path).is_ok() || !self.path.exists() {
-            let _ = fs::remove_file(recording_file::delivered_marker(&self.path));
+        let _ = fs::remove_file(&self.path);
+        if let Some(session) = self.session() {
+            recording_file::clear_pending(&self.path, session);
         }
     }
 
-    /// Removes the WAV without a result delivered (a failed transcription
-    /// whose WAV could not be kept): if it stays, the next start keeps it.
+    /// Deletes the WAV of a failed transcription that could not be kept;
+    /// its marker goes only with it, so a WAV that stays is kept at the
+    /// next start.
     fn discard(&self) {
-        if !self.spared.get() {
-            let _ = fs::remove_file(&self.path);
+        if self.spared.get() {
+            return;
+        }
+        if fs::remove_file(&self.path).is_ok() || !self.path.exists() {
+            if let Some(session) = self.session() {
+                recording_file::clear_pending(&self.path, session);
+            }
         }
     }
 
@@ -1414,12 +1447,9 @@ impl LateCheck {
             let _ = handle.join();
             if remove && wav.exists() {
                 match fs::remove_file(&wav) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(recording_file::delivered_marker(&wav));
-                        log::info!(
-                            "Session {session_id}: removed the recording's temp copy once the voice detector let it go"
-                        )
-                    }
+                    Ok(()) => log::info!(
+                        "Session {session_id}: removed the recording's temp copy once the voice detector let it go"
+                    ),
                     Err(error) => log::warn!(
                         "Session {session_id}: could not remove the recording's temp copy ({error}); the startup sweep will"
                     ),
@@ -1515,38 +1545,53 @@ mod tests {
         )
     }
 
-    /// The text went out and Scribe was killed before the WAV's removal:
-    /// the WAV is a leftover (its result delivered), and a later start
-    /// leaves it for the sweep instead of keeping it as a failed recording.
-    /// A WAV removed normally takes its marker with it.
+    /// A marked recording `<name>.wav` in `temp`.
+    fn marked(temp: &Path, name: &str) -> PathBuf {
+        let wav = temp.join(format!("{name}.wav"));
+        fs::write(&wav, b"RIFF....WAVE").unwrap();
+        fs::write(crate::recording_file::pending_marker(temp, name), b"").unwrap();
+        wav
+    }
+
+    /// The marker follows what became of the result: removed with the WAV
+    /// once the result reached the person, even when the WAV itself could
+    /// not be removed (a leftover for the sweep, never kept again); kept
+    /// with a WAV left in place unkept (spared), so the next start keeps
+    /// it; moved away with a WAV quarantined after a failure.
     #[test]
-    fn a_delivered_dictation_s_leftover_is_not_kept_at_the_next_start() {
-        let dir = unique_temp_dir("delivered");
+    fn the_marker_follows_the_result() {
+        let dir = unique_temp_dir("pending");
         let (temp, data) = (dir.join("temp"), dir.join("data"));
         fs::create_dir_all(&temp).unwrap();
-        let wav = temp.join("pasted.wav");
-        fs::write(&wav, b"RIFF....WAVE").unwrap();
-        let cleanup = super::WavCleanup::new(wav.clone());
-        cleanup.delivered();
-        // Killed here: the cleanup never runs its removal.
-        std::mem::forget(cleanup);
 
-        assert_eq!(kept_at_a_later_start(&temp, &data), 0);
-        assert!(wav.exists());
-
-        // Removed normally: nothing is left, the marker included.
-        let cleanup = super::WavCleanup::new(wav.clone());
-        cleanup.remove();
+        let delivered = marked(&temp, "delivered");
+        super::WavCleanup::new(delivered).remove();
         assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
 
-        // A WAV left in place because it could be neither kept nor
-        // quarantined (spared) is not delivered: the next start keeps it.
-        fs::write(&wav, b"RIFF....WAVE").unwrap();
-        let cleanup = super::WavCleanup::new(wav.clone());
+        // Delivered, but the WAV stays (held by another program): only the
+        // marker goes.
+        let held = marked(&temp, "held");
+        let cleanup = super::WavCleanup::new(held.clone());
+        fs::remove_file(&held).unwrap();
+        fs::create_dir(&held).unwrap();
+        cleanup.remove();
+        assert!(held.exists());
+        assert!(!temp.join("held.pending").exists());
+        fs::remove_dir(&held).unwrap();
+
+        let spared = marked(&temp, "spared");
+        let cleanup = super::WavCleanup::new(spared.clone());
         cleanup.spare();
+        cleanup.remove();
         cleanup.discard();
-        assert!(!crate::recording_file::delivered_marker(&wav).exists());
+        assert!(spared.exists() && temp.join("spared.pending").exists());
         assert_eq!(kept_at_a_later_start(&temp, &data), 1);
+
+        let failed = marked(&temp, "failed");
+        assert!(super::quarantine_failed_recording(
+            &data, &failed, "failed", "a test"
+        ));
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -2151,7 +2196,20 @@ mod voice_wait_tests {
     /// [`dictate_with_held_detector`] with "Save audio clips" at `clips`,
     /// and the WAV held open by the detector when `held_open`.
     fn dictate(text: &str, detector: Duration, clips: bool, held_open: bool) -> Held {
+        dictate_as(text, detector, clips, held_open, false, None)
+    }
+
+    /// [`dictate`] of a note when `note`, stopped dead at `kill`.
+    fn dictate_as(
+        text: &str,
+        detector: Duration,
+        clips: bool,
+        held_open: bool,
+        note: bool,
+        kill: Option<KillAt>,
+    ) -> Held {
         let test = TestCore::new();
+        *test.core.backend().test_kill_at.lock().unwrap() = kill;
         let core = test.core.clone();
         {
             let db = core.backend().db().unwrap();
@@ -2186,6 +2244,12 @@ mod voice_wait_tests {
                 .unwrap();
         }
         writer.finalize().unwrap();
+        // Marked as the recording writer marks a dictation's recording.
+        fs::write(
+            crate::recording_file::pending_marker(&recordings, "recording"),
+            b"",
+        )
+        .unwrap();
 
         let session_id = uuid::Uuid::new_v4().to_string();
         core.backend()
@@ -2211,7 +2275,7 @@ mod voice_wait_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
-            is_note: false,
+            is_note: note,
             is_transform: false,
             disconnected: false,
             digital_silence: false,
@@ -2427,6 +2491,99 @@ mod voice_wait_tests {
             }
             held.test.core.shutdown();
         }
+    }
+
+    /// What a start an hour after the dictation keeps from `recordings`,
+    /// into a failed recordings folder of its own: the names kept.
+    fn kept_at_the_next_start(held: &Held) -> Vec<String> {
+        let data = held.test.dir.path().join("next-start");
+        crate::recording_file::keep_interrupted_recordings(
+            held.wav.parent().unwrap(),
+            &data,
+            None,
+            std::time::SystemTime::now() + Duration::from_secs(60 * 60),
+        );
+        let mut names: Vec<String> = fs::read_dir(data.join("failed"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Lets the held voice check finish, so the dictation's files settle.
+    fn settle(held: &Held) {
+        let _ = held.release.send(());
+        let _ = held.answered.recv_timeout(Duration::from_secs(5));
+        let _ = held.result.recv_timeout(Duration::from_secs(5));
+    }
+
+    /// A dictation whose result reached the person leaves nothing for the
+    /// next start: its recording and its marker are gone.
+    #[test]
+    fn a_dictation_that_finished_leaves_nothing_for_the_next_start() {
+        let held = dictate("Turn left at the light.", Duration::ZERO, false, false);
+        output_at_once(&held);
+        settle(&held);
+        assert!(!held.wav.exists());
+        assert!(!held.wav.with_extension("pending").exists());
+        assert!(kept_at_the_next_start(&held).is_empty());
+        held.test.core.shutdown();
+    }
+
+    /// Saved, then killed before its marker was cleared: the next start
+    /// keeps the recording once with the failed recordings, a duplicate of
+    /// what was saved, which is the error allowed (never a loss).
+    #[test]
+    fn a_kill_after_the_save_before_the_clear_keeps_one_copy() {
+        let held = dictate_as(
+            "Turn left at the light.",
+            Duration::ZERO,
+            false,
+            false,
+            false,
+            Some(KillAt::BeforeClear),
+        );
+        settle(&held);
+        let saved = held.test.core.backend().last_transcript().unwrap();
+        assert_eq!(
+            saved.map(|last| last.text),
+            Some("Turn left at the light.".to_string())
+        );
+        assert_eq!(kept_at_the_next_start(&held), ["recording.wav"]);
+        assert!(!held.wav.with_extension("pending").exists());
+        held.test.core.shutdown();
+    }
+
+    /// A note killed before its save: the next start keeps its recording,
+    /// byte for byte, so the words are never lost to the sweep.
+    #[test]
+    fn a_note_killed_before_its_save_is_kept() {
+        let held = dictate_as(
+            "Buy milk.",
+            Duration::ZERO,
+            false,
+            false,
+            true,
+            Some(KillAt::BeforeSave),
+        );
+        let bytes = fs::read(&held.wav).unwrap();
+        settle(&held);
+        assert!(held.wav.exists(), "the kill left the recording");
+        assert_eq!(kept_at_the_next_start(&held), ["recording.wav"]);
+        let kept = held
+            .test
+            .dir
+            .path()
+            .join("next-start")
+            .join("failed")
+            .join("recording.wav");
+        assert_eq!(fs::read(kept).unwrap(), bytes);
+        held.test.core.shutdown();
     }
 
     /// A dictation that panics after handing its check over never decided

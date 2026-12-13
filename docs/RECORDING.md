@@ -107,17 +107,24 @@ The installed native app and the Tauri app can share the temp folder, so the sta
 The header of the file being written is brought up to date after each second of saved audio, and when a pause starts being held back, so a file left by a crash or a kill is a valid WAV that ends at most a second before the crash, or, during a pause, with the phrase before it (all but the resampler's last block, under 0.1 s at 48 kHz).
 At the next start (`data_hygiene::run_startup_maintenance`), each `<session>.partial.wav` that no running Scribe owns has its header set to everything the file holds and moves into the failed recordings folder (`failed/`), where recordings whose transcription failed are kept, pruned to the newest 20, aged out with the History retention and cleared with the History.
 Spool files and files with no audio in them are deleted.
-A finished `<session>.wav` whose dictation never delivered a result is an orphan: Scribe quit or crashed between the stop and the result, which moves or deletes it.
-It is moved into `failed/` as it is, in the same pass and before the sweep of temp files older than a day, so it is never deleted.
-Only when all of these hold:
+A dictation's finished recording is marked: the writer writes `<session>.pending` (`recording_file::pending_marker`), synced to disk, before it renames `<session>.partial.wav` to `<session>.wav`, so no finished recording of a dictation exists without its marker.
+A crash between the two leaves the marker beside the `.partial.wav`, which the next start keeps as above, removing the marker with it.
+If the marker cannot be written, the recording goes on unmarked, with a warning: a recording that was saved is never failed for its marker.
+Test clips are never marked, and neither are "Transcribe anyway" copies.
+The marker is removed once the dictation's result has reached the person: after the transcript is saved (and pasted), or once "Nothing heard" or silence was decided.
+It is also removed when the recording goes to `failed/` or is deleted.
+A WAV the dictation could not remove after its result (a voice check still reading it) stays unmarked, a leftover for the sweep.
 
-- No `<session>.delivered` marker beside it. The dictation writes the marker the moment its result exists (the text pasted or about to be saved, "Nothing heard" kept, silence decided) and removes it with the WAV. A WAV still there with its marker (a voice check held it, or Scribe was killed before the removal) is a leftover and stays for the sweep, as before.
-- Not a derived file: test clips (session ids starting `test-clip-`), "Transcribe anyway" copies (`copy-`, dated when made) and live phrase files.
-- Created and last modified more than 30 minutes before this run's start (`recording_file::ORPHAN_MARGIN`): never a file of this run, whatever its modified time, nor one a Scribe running beside this one (the native and Tauri apps share the folder) is still transcribing; 30 minutes is longer than any transcription and its retry.
-
+At the next start, a `<session>.wav` with its marker is an orphan: Scribe quit or crashed between the stop and the result.
+It is moved into `failed/` as it is, in the same pass and before the sweep of temp files older than a day, and its marker goes; it is never deleted, even when empty.
+Only when it was created and last modified more than 30 minutes before this run's start (`recording_file::ORPHAN_MARGIN`): never a file of this run, whatever its modified time, nor one a Scribe running beside this one (the native and Tauri apps share the folder) is still transcribing; 30 minutes is longer than any transcription and its retry.
 A younger orphan is left for a later start; the sweep only takes day-old files, so it can't be swept first.
+Every WAV without a marker, including everything older versions leave (`<uuid>.wav` test clips, copies and leftovers, which they never mark), stays with the 24 h sweep exactly as before, so none of it can push a real failed recording out of the newest 20.
+A marker whose recording is gone is removed by the same sweep.
+A kill after the transcript was saved but before its marker was cleared gives a copy in `failed/` at the next start: a duplicate, the error allowed, where the other way round a note killed before its save would be lost.
 The failed recordings are never written over: a second `<session>.wav` becomes `<session>-1.wav`.
-`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_failed_recording_is_never_written_over`, `dictation::tests::a_delivered_dictation_s_leftover_is_not_kept_at_the_next_start`, and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `leftovers_of_delivered_dictations_and_copies_are_not_kept` check this.
+`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_dictation_s_finished_recording_is_marked_and_a_test_clip_s_is_not`, `a_crash_between_the_marker_and_the_rename_keeps_the_recording`, `unmarked_files_never_crowd_out_failed_recordings` and `a_failed_recording_is_never_written_over` check this.
+So do `dictation::tests::the_marker_follows_the_result`; `dictation::voice_wait_tests::a_dictation_that_finished_leaves_nothing_for_the_next_start`, `a_kill_after_the_save_before_the_clear_keeps_one_copy` and `a_note_killed_before_its_save_is_kept`; and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `what_older_versions_leave_is_swept_as_before_not_kept`.
 The log line names the folder only by kind when the shell asks for that (`LogPaths::ByKind`, the native shell), and no new log line names a file.
 
 ## Quitting

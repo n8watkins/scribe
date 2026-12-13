@@ -80,6 +80,9 @@ pub struct Backend {
     /// message, then sends its verdict on the second (`dictation`).
     #[cfg(test)]
     pub(crate) test_voice_detector_hold: Mutex<Option<crate::dictation::DetectorHold>>,
+    /// Tests: the dictation stops dead there, as a kill would stop it.
+    #[cfg(test)]
+    pub(crate) test_kill_at: Mutex<Option<crate::dictation::KillAt>>,
 }
 
 impl BackendState {
@@ -103,6 +106,8 @@ impl BackendState {
             test_voice_detector: Mutex::new(None),
             #[cfg(test)]
             test_voice_detector_hold: Mutex::new(None),
+            #[cfg(test)]
+            test_kill_at: Mutex::new(None),
             dirs,
             started: std::time::SystemTime::now(),
             #[cfg(test)]

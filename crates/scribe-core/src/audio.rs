@@ -1090,6 +1090,7 @@ fn recording_worker(
         &info.session_id,
         source_sample_rate,
         silence_trim_enabled,
+        !info.is_test_clip,
         stop_clock,
     ));
     let mut last_level_emit = Instant::now()
@@ -2471,6 +2472,7 @@ mod tests {
             &info.session_id,
             rate,
             trim,
+            !info.is_test_clip,
             StopClock::default(),
         ));
         for part in samples.chunks(buffer.max(1)) {
@@ -2544,14 +2546,20 @@ mod tests {
             assert_eq!(result.status, status, "{reason:?} after {ms} ms");
             assert_eq!(result.disconnected, reason == StopReason::Disconnected);
             assert_eq!(result.duration_ms, (lead + ms) as u64);
-            let files: Vec<String> = fs::read_dir(dir.path())
+            let mut files: Vec<String> = fs::read_dir(dir.path())
                 .unwrap()
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect();
+            files.sort();
             if saved {
                 let wav = format!("{session}.wav");
-                assert_eq!(files, std::slice::from_ref(&wav), "{reason:?}");
+                // With its marker, until the dictation's result is out.
+                assert_eq!(
+                    files,
+                    [format!("{session}.pending"), wav.clone()],
+                    "{reason:?}"
+                );
                 assert_eq!(
                     result.wav_path,
                     Some(dir.path().join(&wav).to_string_lossy().into_owned())
@@ -4691,8 +4699,9 @@ mod live_check_end_to_end {
         // This start is an hour after the files were made.
         let started = now + Duration::from_secs(60 * 60);
         test.core.backend().set_started(started);
+        // A dictation's recording, marked as the writer marks it.
         let made = |name: &str, at: std::time::SystemTime| {
-            let wav = temp.join(name);
+            let wav = temp.join(format!("{name}.wav"));
             write_wav(&wav, &[0.2_f32; 16_000]);
             std::fs::File::options()
                 .write(true)
@@ -4700,12 +4709,13 @@ mod live_check_end_to_end {
                 .unwrap()
                 .set_modified(at)
                 .unwrap();
+            std::fs::write(crate::recording_file::pending_marker(&temp, name), b"").unwrap();
             (wav.clone(), std::fs::read(&wav).unwrap())
         };
         // Two days old: the sweep would delete it, were it not taken first.
-        let (old, bytes) = made("left.wav", now - Duration::from_secs(2 * 24 * 60 * 60));
+        let (old, bytes) = made("left", now - Duration::from_secs(2 * 24 * 60 * 60));
         // Finished 10 minutes before this start.
-        let (young, _) = made("young.wav", started - Duration::from_secs(10 * 60));
+        let (young, _) = made("young", started - Duration::from_secs(10 * 60));
 
         crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
 
@@ -4729,44 +4739,50 @@ mod live_check_end_to_end {
         assert!(!young.exists());
     }
 
-    /// A dictation that pasted its text, whose WAV could not be removed
-    /// (a voice check still reading it, a kill before the removal), leaves
-    /// a leftover, not an orphan: the next start leaves it for the sweep.
-    /// A "Transcribe anyway" copy made while the start's pass runs is left
-    /// alone too, by its name, whatever its file times.
+    /// What older versions leave in the temp folder (test clips, "Transcribe
+    /// anyway" copies and pasted leftovers, all `<uuid>.wav` with no
+    /// marker) is never taken for an orphan: the start sweeps the two-day
+    /// old ones exactly as before and leaves the younger ones, and the
+    /// failed recordings stay as they were, their limit of 20 never
+    /// reached by them.
     #[test]
-    fn leftovers_of_delivered_dictations_and_copies_are_not_kept() {
+    fn what_older_versions_leave_is_swept_as_before_not_kept() {
         let test = TestCore::new();
         let dirs = test.core.backend().dirs().clone();
         let temp = dirs.temp_recordings();
         std::fs::create_dir_all(&temp).unwrap();
-        let long_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let failed = dirs.failed_recordings();
+        std::fs::create_dir_all(&failed).unwrap();
+        std::fs::write(failed.join("real.wav"), b"RIFF-real").unwrap();
+        let now = std::time::SystemTime::now();
         test.core
             .backend()
-            .set_started(std::time::SystemTime::now() + Duration::from_secs(60 * 60));
-        let made = |name: &str| {
+            .set_started(now + Duration::from_secs(60 * 60));
+        let made = |name: String, at: std::time::SystemTime| {
             let wav = temp.join(name);
             write_wav(&wav, &[0.2_f32; 16_000]);
             std::fs::File::options()
                 .write(true)
                 .open(&wav)
                 .unwrap()
-                .set_modified(long_ago)
+                .set_modified(at)
                 .unwrap();
             wav
         };
-        let pasted = made("pasted.wav");
-        std::fs::write(crate::recording_file::delivered_marker(&pasted), b"").unwrap();
-        let copy = made(&format!("{}anyway.wav", crate::recording_file::COPY_PREFIX));
+        let two_days_ago = now - Duration::from_secs(2 * 24 * 60 * 60);
+        let old: Vec<_> = (0..25)
+            .map(|_| made(format!("{}.wav", uuid::Uuid::new_v4()), two_days_ago))
+            .collect();
+        let recent = made(
+            format!("{}.wav", uuid::Uuid::new_v4()),
+            now - Duration::from_secs(2 * 60 * 60),
+        );
 
         crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
 
-        assert!(pasted.exists());
-        assert!(copy.exists());
-        assert!(
-            !dirs.failed_recordings().exists()
-                || recording_files(&dirs.failed_recordings()).is_empty()
-        );
+        assert!(old.iter().all(|wav| !wav.exists()), "swept as before");
+        assert!(recent.exists(), "left as before");
+        assert_eq!(recording_files(&failed), ["real.wav"]);
     }
 
     #[test]

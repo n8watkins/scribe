@@ -652,6 +652,7 @@ fn start_writer(
         session_id,
         source_rate,
         trim_silence,
+        true,
         StopClock::default(),
     )
 }
@@ -714,6 +715,7 @@ impl Bench {
                 session_id: session.to_string(),
                 source_rate: rate,
                 trim_silence: trim,
+                mark_pending: true,
                 limits: HeldLimits::for_rate(rate),
                 shared: Shared::new(),
                 hooks,
@@ -740,7 +742,8 @@ fn the_writer_thread_saves_the_same_wav() {
     let saved = writer.finish().unwrap();
     assert_eq!(saved.path, bench.temp.join("threaded.wav"));
     assert!(fs::read(&saved.path).unwrap() == expected);
-    assert_eq!(files_in(&bench.temp), ["threaded.wav"]);
+    // With its marker, until its dictation's result reaches the person.
+    assert_eq!(files_in(&bench.temp), ["threaded.pending", "threaded.wav"]);
 }
 
 /// A pause longer than [`HELD_IN_MEMORY_MS`] after speech goes to the
@@ -1459,7 +1462,7 @@ fn a_rename_that_is_busy_for_a_moment_is_tried_again() {
     writer.push_now(tone(16_000, 1_000, 0.3));
     let saved = writer.finish().unwrap();
     assert_eq!(saved.path, bench.temp.join("busy.wav"));
-    assert_eq!(files_in(&bench.temp), ["busy.wav"]);
+    assert_eq!(files_in(&bench.temp), ["busy.pending", "busy.wav"]);
 }
 
 /// The rename fails for good: the stop gets an error, and the recording is
@@ -1509,15 +1512,23 @@ fn set_modified(path: &Path, at: SystemTime) {
         .unwrap();
 }
 
-/// A finished recording whose dictation never delivered a result (Scribe
-/// quit or crashed between the stop and the result), older than the
+/// Marks `<name>.wav` in `temp` as a dictation's recording waiting for its
+/// result, as the writer does before the final name.
+fn mark(temp: &Path, name: &str) {
+    fs::write(pending_marker(temp, name), b"").unwrap();
+}
+
+/// A dictation's finished recording whose result never reached the person
+/// (Scribe quit or crashed between the stop and the result), older than the
 /// margin: the next start keeps it with the failed recordings, byte for
-/// byte, so the sweep of old temp files never deletes it. Left alone, and
-/// never deleted: a leftover of a dictation that delivered (its marker
-/// beside it), a "Transcribe anyway" copy, a test clip, a live segment
-/// file, a recording finished within the margin (another Scribe may still
-/// be transcribing it), and an empty one. Here the next start is an hour
-/// after these files were made.
+/// byte, so the sweep of old temp files never deletes it, and its marker
+/// goes. Even an empty one is kept, not deleted. Left alone: every WAV
+/// without a marker (what older versions leave, `<uuid>.wav` test clips,
+/// copies and leftovers alike, a leftover of a dictation that delivered, a
+/// "Transcribe anyway" copy, a test clip, a live segment file), and a
+/// marked one finished within the margin (another Scribe may still be
+/// transcribing it). Here the next start is an hour after these files were
+/// made.
 #[test]
 fn a_finished_recording_never_transcribed_is_kept_at_the_next_start() {
     let bench = Bench::new("recordings");
@@ -1525,10 +1536,12 @@ fn a_finished_recording_never_transcribed_is_kept_at_the_next_start() {
     let started = SystemTime::now() + Duration::from_secs(60 * 60);
     let long_ago = started - ORPHAN_MARGIN - Duration::from_secs(60);
     let orphan = finished_wav(temp, "orphan", long_ago);
-    // Pasted, but the WAV could not be removed (a voice check held it, or
-    // Scribe was killed before the removal).
+    mark(temp, "orphan");
+    // Unmarked: an older version's file, a pasted leftover, a copy, a test
+    // clip and a segment.
+    let old_version = "0b9f4c1e-7a51-4c55-9d43-1f0e6f2a8c11";
+    finished_wav(temp, old_version, long_ago);
     finished_wav(temp, "pasted", long_ago);
-    fs::write(delivered_marker(&temp.join("pasted.wav")), b"").unwrap();
     let copy = format!("{COPY_PREFIX}anyway");
     finished_wav(temp, &copy, long_ago);
     let test_clip = format!("{TEST_CLIP_PREFIX}clip");
@@ -1536,11 +1549,14 @@ fn a_finished_recording_never_transcribed_is_kept_at_the_next_start() {
     let segment = temp.join("orphan-segment-0.wav");
     fs::write(&segment, b"RIFF-segment").unwrap();
     set_modified(&segment, long_ago);
-    // Finished 10 minutes before the start: maybe still being transcribed.
+    // Marked, finished 10 minutes before the start: maybe still being
+    // transcribed.
     finished_wav(temp, "young", started - Duration::from_secs(10 * 60));
+    mark(temp, "young");
     let empty = temp.join("empty.wav");
     fs::write(&empty, b"").unwrap();
     set_modified(&empty, long_ago);
+    mark(temp, "empty");
 
     let kept = keep_interrupted_recordings(temp, data, None, started);
 
@@ -1550,22 +1566,30 @@ fn a_finished_recording_never_transcribed_is_kept_at_the_next_start() {
         bench.failed("empty").exists(),
         "an empty one is kept, not deleted"
     );
+    assert_eq!(files_in(&data.join("failed")), ["empty.wav", "orphan.wav"]);
     assert_eq!(
         files_in(temp),
         [
+            format!("{old_version}.wav"),
             format!("{copy}.wav"),
             "orphan-segment-0.wav".to_string(),
-            "pasted.delivered".to_string(),
             "pasted.wav".to_string(),
             format!("{test_clip}.wav"),
+            "young.pending".to_string(),
             "young.wav".to_string(),
         ]
     );
+
+    // A later start, past the margin: the young one is kept too.
+    let later = started + ORPHAN_MARGIN;
+    assert_eq!(keep_interrupted_recordings(temp, data, None, later), 1);
+    assert!(bench.failed("young").exists());
+    assert!(!temp.join("young.pending").exists());
 }
 
-/// A file made during this run is never taken, whatever its modified time
-/// says (`fs::copy` keeps the original's on Windows): its creation time is
-/// after the start. Checked where the file system keeps creation times.
+/// A marked file made during this run is never taken, whatever its
+/// modified time says: its creation time is after the start. Checked where
+/// the file system keeps creation times.
 #[test]
 fn a_file_made_during_this_run_is_never_taken() {
     let bench = Bench::new("recordings");
@@ -1576,6 +1600,7 @@ fn a_file_made_during_this_run_is_never_taken() {
         "copied",
         started - Duration::from_secs(2 * 24 * 60 * 60),
     );
+    mark(temp, "copied");
     if fs::metadata(temp.join("copied.wav"))
         .unwrap()
         .created()
@@ -1585,7 +1610,83 @@ fn a_file_made_during_this_run_is_never_taken() {
     }
 
     assert_eq!(keep_interrupted_recordings(temp, data, None, started), 0);
-    assert_eq!(files_in(temp), ["copied.wav"]);
+    assert_eq!(files_in(temp), ["copied.pending", "copied.wav"]);
+}
+
+/// The writer marks a dictation's recording before its final name: a
+/// finished `<session>.wav` never exists without its marker. A test clip's
+/// is never marked. A discard removes the marker with the files.
+#[test]
+fn a_dictation_s_finished_recording_is_marked_and_a_test_clip_s_is_not() {
+    let bench = Bench::new("recordings");
+    let (temp, data) = (&bench.temp, &bench.data);
+    for (session, dictation) in [("dictation", true), ("clip", false)] {
+        let mut writer = RecordingWriter::start(
+            temp,
+            data,
+            session,
+            16_000,
+            false,
+            dictation,
+            StopClock::default(),
+        );
+        writer.push_now(tone(16_000, 1_000, 0.3));
+        writer.finish().unwrap();
+    }
+    assert_eq!(
+        files_in(temp),
+        ["clip.wav", "dictation.pending", "dictation.wav"]
+    );
+
+    let mut writer = start_writer(temp, data, "cancelled", 16_000, false);
+    writer.push_now(tone(16_000, 1_000, 0.3));
+    writer.discard();
+    assert_eq!(
+        files_in(temp),
+        ["clip.wav", "dictation.pending", "dictation.wav"]
+    );
+}
+
+/// A crash after the marker but before the final name leaves the marker
+/// beside the `.partial.wav`: the next start keeps the partial file and
+/// removes the marker with it.
+#[test]
+fn a_crash_between_the_marker_and_the_rename_keeps_the_recording() {
+    let bench = Bench::new("recordings");
+    let (temp, data) = (&bench.temp, &bench.data);
+    let mut file =
+        RecordingFile::create(RecordingPaths::new(temp, "between"), 16_000, false).unwrap();
+    file.push(&tone(16_000, 1_000, 0.3)).unwrap();
+    let completed = file.complete().map_err(|(error, _)| error).unwrap();
+    mark_pending(&completed.paths.pending).unwrap();
+    drop(completed);
+
+    assert_eq!(
+        keep_interrupted_recordings(temp, data, None, SystemTime::now()),
+        1
+    );
+    assert!(bench.failed("between").exists());
+    assert!(files_in(temp).is_empty());
+}
+
+/// Nothing unmarked reaches the failed recordings, so their limit of 20
+/// never drops a real failed recording for files older versions left.
+#[test]
+fn unmarked_files_never_crowd_out_failed_recordings() {
+    let bench = Bench::new("recordings");
+    let (temp, data) = (&bench.temp, &bench.data);
+    let failed = data.join("failed");
+    fs::create_dir_all(&failed).unwrap();
+    fs::write(failed.join("real.wav"), b"RIFF-real").unwrap();
+    let started = SystemTime::now() + Duration::from_secs(60 * 60);
+    let long_ago = started - Duration::from_secs(2 * 24 * 60 * 60);
+    for n in 0..25 {
+        finished_wav(temp, &format!("old-{n}"), long_ago);
+    }
+
+    assert_eq!(keep_interrupted_recordings(temp, data, None, started), 0);
+    assert_eq!(files_in(&failed), ["real.wav"]);
+    assert_eq!(files_in(temp).len(), 25);
 }
 
 /// The failed recordings are never written over: a session kept twice
