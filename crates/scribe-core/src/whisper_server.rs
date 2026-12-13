@@ -940,34 +940,15 @@ impl WarmTranscriber {
         }
         .map_err(|error| format!("Could not read recording WAV. {}", error))?;
 
-        let mut form = reqwest::blocking::multipart::Form::new()
-            .part(
-                "file",
-                reqwest::blocking::multipart::Part::bytes(wav_bytes)
-                    .file_name("audio.wav")
-                    .mime_str("audio/wav")
-                    .map_err(|error| format!("Could not build multipart request. {}", error))?,
-            )
-            // FILLER: verbose_json carries per-word timings; plain json otherwise.
-            .text(
-                "response_format",
-                if request.filler.is_some() {
-                    "verbose_json"
-                } else {
-                    "json"
-                },
-            );
-
-        // Trimmed to what whisper.cpp reads, keeping the front, and carried
-        // into every 30 s window of a long recording (as in whisper_args).
-        let vocabulary_prompt = crate::prompt_budget::fit_front(
-            &request.vocabulary_prompt,
-            crate::prompt_budget::PROMPT_TOKEN_LIMIT,
+        let mut form = reqwest::blocking::multipart::Form::new().part(
+            "file",
+            reqwest::blocking::multipart::Part::bytes(wav_bytes)
+                .file_name("audio.wav")
+                .mime_str("audio/wav")
+                .map_err(|error| format!("Could not build multipart request. {}", error))?,
         );
-        if !vocabulary_prompt.is_empty() {
-            form = form
-                .text("prompt", vocabulary_prompt.to_string())
-                .text("carry_initial_prompt", "true");
+        for (name, value) in inference_fields(request) {
+            form = form.text(name, value);
         }
 
         let response = client
@@ -1472,7 +1453,6 @@ struct InferenceResponse {
 /// seconds). Returns empty on any parse problem, so the caller falls back to the
 /// plain-text `text` field — a hiccup never loses the dictation.
 fn parse_server_words(body: &str) -> Vec<crate::filler::TimedWord> {
-    use crate::filler::TimedWord;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
@@ -1484,22 +1464,18 @@ fn parse_server_words(body: &str) -> Vec<crate::filler::TimedWord> {
         let Some(arr) = segment.get("words").and_then(|w| w.as_array()) else {
             continue;
         };
+        // Despite the name, each entry is one Whisper token ("orche",
+        // "stration", "'re"), so they are joined back into words here.
         for word in arr {
-            let text = word
-                .get("word")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if text.is_empty() {
-                continue;
-            }
+            let raw = word.get("word").and_then(|v| v.as_str()).unwrap_or("");
             let start = word.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let end = word.get("end").and_then(|v| v.as_f64()).unwrap_or(start);
-            words.push(TimedWord::new(
-                text.to_string(),
+            crate::whisper::push_token(
+                &mut words,
+                raw,
                 (start * 1000.0).round() as i64,
                 (end * 1000.0).round() as i64,
-            ));
+            );
         }
     }
     words
@@ -1704,6 +1680,39 @@ fn new_request_path() -> String {
 
 fn health_url(port: u16, request_path: &str) -> String {
     format!("http://{}:{}{}/health", SERVER_HOST, port, request_path)
+}
+
+/// The form fields of an inference request, past the audio file.
+fn inference_fields(request: &WhisperRequest) -> Vec<(&'static str, String)> {
+    let mut fields = vec![
+        // FILLER: verbose_json carries per-word timings; plain json otherwise.
+        (
+            "response_format",
+            if request.filler.is_some() {
+                "verbose_json"
+            } else {
+                "json"
+            }
+            .to_string(),
+        ),
+        // whisper-server wraps its text into lines of at most 60 characters
+        // (its `max_len` whenever token timestamps are on, its default), and
+        // without this it wraps between any two tokens, inside a word:
+        // "orche" / "stration" on two lines, which the normalizer joins with
+        // a space. With it, a line only ever ends before a word.
+        ("split_on_word", "true".to_string()),
+    ];
+    // Trimmed to what whisper.cpp reads, keeping the front, and carried
+    // into every 30 s window of a long recording (as in whisper_args).
+    let vocabulary_prompt = crate::prompt_budget::fit_front(
+        &request.vocabulary_prompt,
+        crate::prompt_budget::PROMPT_TOKEN_LIMIT,
+    );
+    if !vocabulary_prompt.is_empty() {
+        fields.push(("prompt", vocabulary_prompt.to_string()));
+        fields.push(("carry_initial_prompt", "true".to_string()));
+    }
+    fields
 }
 
 fn inference_url(port: u16, request_path: &str) -> String {
@@ -1992,6 +2001,81 @@ mod tests {
         assert_eq!((words[0].start_ms, words[0].end_ms), (3470, 3520)); // s -> ms
         assert_eq!(words[2].text, "stack");
         assert_eq!((words[2].start_ms, words[2].end_ms), (3600, 3900));
+    }
+
+    /// whisper-server's `words` are Whisper's tokens: a word made of
+    /// several ("orche" + "stration", "they" + "'re") is one word again,
+    /// with the first token's start and the last one's end, so the filler
+    /// path's text has no space inside a word.
+    #[test]
+    fn server_tokens_are_joined_back_into_words() {
+        let body = r#"{"text":" the orchestration they're pre-recorded.","segments":[
+            {"text":" the orchestration they're","words":[
+                {"word":" the","start":0.10,"end":0.20},
+                {"word":" orche","start":0.20,"end":0.40},
+                {"word":"stration","start":0.40,"end":0.80},
+                {"word":" they","start":0.90,"end":1.00},
+                {"word":"'re","start":1.00,"end":1.10}
+            ]},
+            {"text":" pre-recorded.","words":[
+                {"word":" pre","start":1.20,"end":1.30},
+                {"word":"-","start":1.30,"end":1.35},
+                {"word":"rec","start":1.35,"end":1.50},
+                {"word":"orded","start":1.50,"end":1.70},
+                {"word":".","start":1.70,"end":1.70}
+            ]}
+        ]}"#;
+        let words = parse_server_words(body);
+        let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(texts, ["the", "orchestration", "they're", "pre-recorded."]);
+        assert_eq!((words[1].start_ms, words[1].end_ms), (200, 800));
+        let config = crate::filler::FillerConfig {
+            words: vec!["um".into()],
+            pause_threshold_ms: 300,
+        };
+        assert_eq!(
+            config.apply(&words),
+            "the orchestration they're pre-recorded."
+        );
+    }
+
+    /// Every request, plain or with word timings, asks whisper-server to
+    /// wrap its lines only between words.
+    #[test]
+    fn every_request_asks_for_lines_wrapped_between_words() {
+        for filler in [
+            None,
+            Some(crate::filler::FillerConfig {
+                words: vec!["um".into()],
+                pause_threshold_ms: 300,
+            }),
+        ] {
+            let request = WhisperRequest {
+                engine: crate::models::EngineKind::Whisper,
+                model_id: "small.en-q5_1".into(),
+                model_path: "model.bin".into(),
+                wav_path: "clip.wav".into(),
+                wav: None,
+                language: "en".into(),
+                translate: false,
+                vocabulary_prompt: "Scribe".into(),
+                filler: filler.clone(),
+                gpu: crate::settings::GpuAcceleration::Off,
+                gpu_device_index: None,
+            };
+            let fields = inference_fields(&request);
+            assert!(
+                fields.contains(&("split_on_word", "true".to_string())),
+                "{fields:?}"
+            );
+            let format = if filler.is_some() {
+                "verbose_json"
+            } else {
+                "json"
+            };
+            assert!(fields.contains(&("response_format", format.to_string())));
+            assert!(fields.contains(&("prompt", "Scribe".to_string())));
+        }
     }
 
     #[test]

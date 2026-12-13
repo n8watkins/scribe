@@ -94,6 +94,13 @@ Live phrases wait in memory, 2 at most (`incremental::SEGMENTS_IN_MEMORY`); when
 When that thread is 2 phrases behind as well (`SPILL_QUEUE`), the live transcript is given up and the whole recording is transcribed from its WAV at the stop, as when a phrase fails: nothing is lost, and at most 5 phrases (about 4 MB) are ever in memory.
 A phrase file whose phrase was dropped before it was written (the session ended) is deleted once written.
 `incremental::tests::segments_past_the_memory_bound_go_to_files` and `a_frozen_disk_never_holds_the_recording_worker_up` check this.
+
+A phrase ends at a pause, or at the length cap (25 s) when the speaker does not pause.
+At the cap it is cut at the quietest point of its last 3 s, the gap between two words, never at the cap itself, which can fall inside a word and hand each phrase half of it; the audio after the cut starts the next phrase.
+`incremental::tests::the_cap_cuts_in_the_gap_between_words_not_inside_one` checks this.
+The phrases' texts are joined with a space, except that a phrase's leading punctuation (", and then") is dropped, a contraction it starts with ("'re") is attached to the word before, and a phrase that only repeats the words the text ends with (Whisper echoing its prompt on near-silence) is dropped; `segment_joins_repair_what_a_cut_leaves` shows each case before and after.
+Inside one phrase, whisper-server is asked to wrap its lines only between words (`split_on_word`): it wraps every 60 characters, and a wrap inside a word left "orche stration" in the text.
+
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
 
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.

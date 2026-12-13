@@ -159,7 +159,7 @@ impl Segmenter {
 
         if audio::duration_ms(self.samples.len(), self.sample_rate) >= self.max_ms {
             if self.speech_detected {
-                return Some(self.take_segment());
+                return Some(self.take_segment_at_quietest_point());
             }
             // Speech never showed up: keep only a short tail so the buffer
             // stays bounded. Everything dropped is below the speech
@@ -190,16 +190,132 @@ impl Segmenter {
         self.trailing_silence_samples = 0;
         std::mem::take(&mut self.samples)
     }
+
+    /// The length cap was reached in speech with no qualifying pause. Cutting
+    /// exactly at the cap can land inside a word, and each side is then
+    /// transcribed as half a word ("inqu" + "iring"). So the cut goes at the
+    /// quietest point of the last [`CAP_CUT_SEARCH_MS`] (the gap between two
+    /// words), and the audio after it stays as the start of the next segment.
+    /// Audio with no quieter point (a constant tone) is cut at the cap, as
+    /// before.
+    fn take_segment_at_quietest_point(&mut self) -> Vec<f32> {
+        let cut = quietest_cut(&self.samples, self.sample_rate);
+        let rest = self.samples.split_off(cut);
+        let segment = std::mem::replace(&mut self.samples, rest);
+        let window = window_samples(self.sample_rate);
+        self.speech_detected = self
+            .samples
+            .chunks(window)
+            .any(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS);
+        self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
+        segment
+    }
 }
 
-/// Joins per-segment transcripts with single spaces, dropping empty ones.
+/// How far back from the length cap to look for a quiet point to cut at.
+/// Gaps between words come every fraction of a second in speech, so 3 s
+/// always holds several, and a segment stays at least 22 s at the 25 s cap.
+const CAP_CUT_SEARCH_MS: u64 = 3_000;
+/// The window whose loudness is measured at each candidate cut point.
+const CUT_WINDOW_MS: u64 = 20;
+
+fn window_samples(sample_rate: u32) -> usize {
+    ((sample_rate as u64 * CUT_WINDOW_MS / 1_000) as usize).max(1)
+}
+
+/// The index to cut `samples` at: the centre of the quietest window in the
+/// last [`CAP_CUT_SEARCH_MS`], tried every half window from the end back.
+/// A tie keeps the latest point, so audio with nothing quieter is cut at
+/// its end. Costs one pass over 3 s of samples per cap cut.
+fn quietest_cut(samples: &[f32], sample_rate: u32) -> usize {
+    let half = (window_samples(sample_rate) / 2).max(1);
+    let search = (sample_rate as u64 * CAP_CUT_SEARCH_MS / 1_000) as usize;
+    let earliest = samples.len().saturating_sub(search).max(1);
+    let mut best = (f32::INFINITY, samples.len());
+    let mut point = samples.len();
+    while point >= earliest {
+        let around = &samples[point.saturating_sub(half)..(point + half).min(samples.len())];
+        let rms = audio::chunk_rms(around);
+        if rms < best.0 {
+            best = (rms, point);
+        }
+        match point.checked_sub(half) {
+            Some(next) => point = next,
+            None => break,
+        }
+    }
+    best.1
+}
+
+/// Joins per-segment transcripts into one text. Each segment is transcribed
+/// on its own, so its text can start with what only makes sense attached to
+/// the one before; the join repairs that:
+/// - punctuation a segment starts with (", J. Dyer.") is dropped, and a
+///   segment of punctuation alone (".") adds nothing;
+/// - a contraction a segment starts with ("'re", "n't") is attached to the
+///   word before it with no space ("they're");
+/// - a segment that only repeats the words the text already ends with is
+///   dropped: Whisper given near-silence tends to echo its prompt, which is
+///   the text so far. A phrase said twice in a row across a long pause is
+///   kept only once, a rare cost against a visible repeated tail.
 fn join_segments(texts: &[String]) -> String {
-    texts
+    let mut joined = String::new();
+    for text in texts {
+        append_segment(&mut joined, text);
+    }
+    joined
+}
+
+fn append_segment(joined: &mut String, text: &str) {
+    let piece = text.trim().trim_start_matches(|c: char| {
+        matches!(c, ',' | '.' | ';' | ':' | '!' | '?') || c.is_whitespace()
+    });
+    if piece.is_empty() {
+        return;
+    }
+    let words = comparable_words(piece);
+    if words.is_empty() {
+        // Nothing but symbols: keep it as said ("-", "&"), it is not an echo.
+    } else {
+        let before = comparable_words(joined);
+        if before.ends_with(&words) {
+            return;
+        }
+    }
+    if joined.is_empty() {
+        joined.push_str(piece);
+    } else if starts_with_contraction(piece) {
+        joined.push_str(piece);
+    } else {
+        joined.push(' ');
+        joined.push_str(piece);
+    }
+}
+
+/// Lowercased words with punctuation removed, for comparing texts.
+fn comparable_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether `piece` starts with an English contraction ending ("'s", "'re",
+/// "n't", "'ll", "'ve", "'d", "'m"), straight or curly apostrophe.
+fn starts_with_contraction(piece: &str) -> bool {
+    let lower = piece.to_lowercase().replace('\u{2019}', "'");
+    ["'s", "'re", "'t", "'ll", "'ve", "'d", "'m", "n't"]
         .iter()
-        .map(|text| text.trim())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+        .any(|ending| {
+            lower
+                .strip_prefix(ending)
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+        })
 }
 
 /// A segment's WAV: held in memory (`wav`), or written to `path` when
@@ -943,6 +1059,151 @@ mod tests {
 
         assert_eq!(join_segments(&texts), "Hello there. Second phrase.");
         assert_eq!(join_segments(&[]), "");
+    }
+
+    /// How segments were joined before: trimmed, with one space between.
+    fn old_join(texts: &[&str]) -> String {
+        texts
+            .iter()
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn join(texts: &[&str]) -> String {
+        join_segments(
+            &texts
+                .iter()
+                .map(|text| text.to_string())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Each pattern a segment boundary produced, before and after, on the
+    /// same segment texts.
+    #[test]
+    fn segment_joins_repair_what_a_cut_leaves() {
+        let cases: [(&[&str], &str, &str); 6] = [
+            // A segment starting with a contraction.
+            (
+                &["I think they", "'re right."],
+                "I think they 're right.",
+                "I think they're right.",
+            ),
+            (
+                &["The best in America", "'s history."],
+                "The best in America 's history.",
+                "The best in America's history.",
+            ),
+            (
+                &["It just doesn", "\u{2019}t work."],
+                "It just doesn \u{2019}t work.",
+                "It just doesn\u{2019}t work.",
+            ),
+            // Punctuation alone, or leading a segment.
+            (
+                &["That was the first part.", ".", "Then the second."],
+                "That was the first part. . Then the second.",
+                "That was the first part. Then the second.",
+            ),
+            (
+                &["We met on Monday.", ", and then we left."],
+                "We met on Monday. , and then we left.",
+                "We met on Monday. and then we left.",
+            ),
+            // A near-silent tail echoing the text before it.
+            (
+                &["Best regards, J. Dyer.", ", J. Dyer.", "J. Dyer."],
+                "Best regards, J. Dyer. , J. Dyer. J. Dyer.",
+                "Best regards, J. Dyer.",
+            ),
+        ];
+        for (texts, before, after) in cases {
+            assert_eq!(old_join(texts), before);
+            assert_eq!(join(texts), after, "{texts:?}");
+        }
+    }
+
+    /// The join leaves ordinary segments alone: a repeated word that is not
+    /// the whole segment, a segment that only starts like the text's end,
+    /// and words that start with an apostrophe-like ending but are words.
+    #[test]
+    fn segment_joins_keep_ordinary_text() {
+        assert_eq!(
+            join(&["I said no.", "No, I really mean it."]),
+            "I said no. No, I really mean it."
+        );
+        // The known cost: a segment that is only the text's last words
+        // again is taken for an echo.
+        assert_eq!(
+            join(&["Go to the store.", "The store."]),
+            "Go to the store."
+        );
+        assert_eq!(
+            join(&["Go to the store.", "The store is closed today."]),
+            "Go to the store. The store is closed today."
+        );
+        assert_eq!(join(&["Tom said", "'sup to me."]), "Tom said 'sup to me.");
+        assert_eq!(join(&["We", "don't know."]), "We don't know.");
+    }
+
+    /// Speech that runs past the cap with a short gap between words just
+    /// before it: the segment is cut in that gap, not at the cap in the
+    /// middle of the next word, and the word goes whole to the next
+    /// segment. Before, the cut was at exactly 25 s.
+    #[test]
+    fn the_cap_cuts_in_the_gap_between_words_not_inside_one() {
+        let mut segmenter = new_segmenter();
+        // 24.5 s of speech, a 60 ms gap between two words, then a word
+        // running across the 25 s cap to 26 s.
+        let mut audio = speech(24_500);
+        audio.extend(silence(60));
+        let word_starts = audio.len();
+        audio.extend(speech(1_440));
+
+        let segments = feed(&mut segmenter, &audio);
+
+        assert_eq!(segments.len(), 1);
+        let cut = segments[0].len();
+        assert!(
+            (RATE as usize * 24_500 / 1_000..=word_starts).contains(&cut),
+            "cut at sample {cut}, not in the gap"
+        );
+        assert!(cut < RATE as usize * 25, "cut at the cap, inside the word");
+        // The whole word is the next segment's start, which knows it
+        // holds speech.
+        let tail = segmenter.take_tail().expect("tail contains speech");
+        assert_eq!(cut + tail.len(), audio.len());
+        assert!(tail[word_starts - cut..].iter().all(|&s| s == 0.5));
+    }
+
+    /// The quiet point is searched for only in the last 3 s: a gap earlier
+    /// than that is never chosen, so a segment stays near the cap.
+    #[test]
+    fn the_cap_cut_looks_back_only_three_seconds() {
+        let mut segmenter = Segmenter::new(RATE, None, TEST_MAX_MS);
+        let mut audio = speech(20_000);
+        audio.extend(silence(100));
+        audio.extend(speech(6_000));
+
+        let segments = feed(&mut segmenter, &audio);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].len(), RATE as usize * 25);
+    }
+
+    #[test]
+    fn quietest_cut_finds_the_gap_and_ties_keep_the_end() {
+        let rate = 48_000;
+        let mut samples = vec![0.4; rate as usize * 10];
+        let gap = rate as usize * 9;
+        samples[gap..gap + rate as usize / 20].fill(0.0);
+        let cut = quietest_cut(&samples, rate);
+        assert!((gap..gap + rate as usize / 20).contains(&cut), "{cut}");
+
+        let flat = vec![0.4; rate as usize * 10];
+        assert_eq!(quietest_cut(&flat, rate), flat.len());
     }
 
     #[test]
