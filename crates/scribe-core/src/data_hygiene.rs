@@ -6,7 +6,9 @@
 //!   once nothing refers to it.
 //! - [`sweep_orphan_clips`] deletes clips no transcript points at.
 //! - Temp recordings, "open in editor" copies and failed recordings are
-//!   cleaned up by age, at startup and when the user clears history.
+//!   cleaned up by age, at startup and when the user clears history. A
+//!   recording left half-written by a crash joins the failed recordings at
+//!   startup (`recording_file::keep_interrupted_recordings`).
 //! - The last "Nothing heard" recording goes at startup when it was kept for
 //!   the last run only or is past the History retention window
 //!   ([`sweep_nothing_heard`], called in each shell's setup, not on the
@@ -318,6 +320,24 @@ pub fn run_startup_maintenance_logged(
         Err(error) => log::warn!("Skipping the orphaned-clip sweep: {}", error.message),
     }
 
+    // A recording that was being made when Scribe crashed or was killed:
+    // kept with the failed recordings (and pruned with them), before the
+    // stale temp files go.
+    let active = state
+        .audio()
+        .ok()
+        .and_then(|audio| audio.active_session_id().map(str::to_owned));
+    let interrupted = crate::recording_file::keep_interrupted_recordings(
+        &dirs.temp_recordings(),
+        &dirs.data_dir,
+        active.as_deref(),
+    );
+    if interrupted > 0 {
+        log::warn!(
+            "Kept {interrupted} recording(s) interrupted by a crash in {}",
+            dirs.failed_recordings().display()
+        );
+    }
     removed.add(remove_files_older_than(
         &dirs.temp_recordings(),
         now - STALE_TEMP_AGE,
@@ -1194,6 +1214,46 @@ mod tests {
         assert!(!dirs.editor_copy("t1").exists());
         assert!(!stale.exists());
         assert!(fresh.exists());
+    }
+
+    /// A recording Scribe was making when it was killed joins the failed
+    /// recordings, readable; its spool file goes.
+    #[test]
+    fn startup_maintenance_keeps_a_recording_interrupted_by_a_crash() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        let temp = dirs.temp_recordings();
+        std::fs::create_dir_all(&temp).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let partial = temp.join("s1.partial.wav");
+        let mut writer = hound::WavWriter::create(&partial, spec).unwrap();
+        for index in 0..8_000 {
+            writer.write_sample((index % 100) as i16).unwrap();
+        }
+        writer.flush().unwrap();
+        // Killed: the header was never updated for these.
+        std::mem::forget(writer);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&partial)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &[1, 0, 2, 0]).unwrap();
+        drop(file);
+        write(&temp.join("s1.partial.spool"), b"held back");
+
+        run_startup_maintenance(&state, None, false);
+
+        let kept = dirs.failed_recordings().join("s1.wav");
+        let reader = hound::WavReader::open(&kept).unwrap();
+        assert_eq!(reader.duration(), 8_002, "every written sample is kept");
+        assert!(!partial.exists());
+        assert!(!temp.join("s1.partial.spool").exists());
     }
 
     /// Failed recordings past the history retention window and clips no

@@ -45,6 +45,7 @@ pub mod platform;
 pub mod process_info;
 pub mod prompt_budget;
 pub mod rebrand;
+pub(crate) mod recording_file;
 pub mod release_notes;
 pub mod remote_command;
 pub mod replacements_file;
