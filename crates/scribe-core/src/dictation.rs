@@ -305,6 +305,27 @@ fn quarantine_failed_recording(
     preserved
 }
 
+/// Moves a recording into the same `failed/` folder (renamed, or copied and
+/// then deleted across volumes) and prunes the folder the same way, logging
+/// nothing: the caller says what happened, naming the folder as its
+/// `LogPaths` allow. For a recording that could not be finished or was left
+/// by a crash (`recording_file`). Returns where it went.
+pub(crate) fn move_to_failed_recordings(
+    data_dir: &Path,
+    wav_path: &Path,
+    session_id: &str,
+) -> std::io::Result<PathBuf> {
+    let dir = data_dir.join("failed");
+    fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{session_id}.wav"));
+    if fs::rename(wav_path, &target).is_err() {
+        fs::copy(wav_path, &target)?;
+        let _ = fs::remove_file(wav_path);
+    }
+    prune_failed_recordings(&dir, MAX_FAILED_RECORDINGS);
+    Ok(target)
+}
+
 /// Best-effort: keeps only the newest `keep` WAVs in `dir`, deleting older ones
 /// by modified time. Silent on any error.
 fn prune_failed_recordings(dir: &Path, keep: usize) {
@@ -516,15 +537,14 @@ fn transcribe_recording_inner(
 /// Logs how long the user waited for the text: from the stop key press (the
 /// stop grace, the end of the recording, transcription, the speech check when
 /// it was waited for, and the paste with its clipboard settle) to the text
-/// being pasted or copied. Silence auto-stop is queued like a key press, so
-/// it is measured from its stop too (the worker cannot tell them apart); the
-/// time limit and a lost microphone are measured from when the recording
-/// ended. Never logs the text.
+/// being pasted or copied. A dictation that stopped on its own (silence
+/// auto-stop, the time limit, a lost microphone) is measured from when its
+/// recording ended. Never logs the text.
 fn log_stop_to_paste(session_id: &str, stops: Stops) {
     let ms = |since: Instant| since.elapsed().as_millis();
     match stops.requested {
         Some(requested) => log::info!(
-            "Session {session_id}: {} ms stop-to-paste (from the stop: a key press, the tray or silence auto-stop; {} ms after the recording ended)",
+            "Session {session_id}: {} ms stop-to-paste (from the stop request; {} ms after the recording ended)",
             ms(requested),
             ms(stops.recording_ended)
         ),
@@ -1302,10 +1322,14 @@ impl WavCleanup {
 impl Drop for WavCleanup {
     /// The dictation is done with the recording: a speech check it went out
     /// without is left to finish, then removes the WAV the dictation could
-    /// not, unless it is spared.
+    /// not, unless it is spared. A dictation that panicked never decided
+    /// what happens to its recording, so the WAV is kept then.
     fn drop(&mut self) {
         if let Some(check) = self.late.get_mut().take() {
-            check.reap(self.path.clone(), !self.spared.get());
+            check.reap(
+                self.path.clone(),
+                !self.spared.get() && !std::thread::panicking(),
+            );
         }
     }
 }
@@ -2293,18 +2317,55 @@ mod voice_wait_tests {
             held.answered
                 .recv_timeout(Duration::from_secs(5))
                 .expect("the speech check finishes");
-            let late = held.test.core.dictation_worker().late_checks().clone();
+            // The reaper alone removes it: nothing here stops the check.
             let deadline = Instant::now() + Duration::from_secs(5);
-            while held.wav.exists() || !late.is_empty() {
+            while held.wav.exists() {
                 assert!(
                     Instant::now() < deadline,
                     "the temp WAV stayed after the detector let it go (clips {clips})"
                 );
-                late.stop_all();
                 thread::sleep(Duration::from_millis(5));
             }
             held.test.core.shutdown();
         }
+    }
+
+    /// A dictation that panics after handing its check over never decided
+    /// what happens to the recording: the reaper keeps the WAV.
+    #[test]
+    fn a_dictation_that_panics_keeps_its_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("recording.wav");
+        fs::write(&wav, b"RIFF").unwrap();
+        let late = Arc::new(crate::voice::LateChecks::default());
+        let (release, released) = channel::<()>();
+        let detector = thread::spawn(move || {
+            let _ = released.recv();
+            Verdict::NoVoiceHeard
+        });
+        let check = RunningCheck {
+            handle: detector,
+            cancel: Arc::default(),
+            unused: Arc::default(),
+            late: late.clone(),
+        };
+        let path = wav.clone();
+        let dictation = thread::spawn(move || {
+            let cleanup = WavCleanup::new(path);
+            cleanup.after_late_check(LateCheck {
+                check,
+                session_id: "session-panic".to_string(),
+            });
+            panic!("the dictation failed halfway");
+        });
+        assert!(dictation.join().is_err());
+        release.send(()).unwrap();
+        // Waits for the reaper, which has nothing left to stop.
+        late.stop_all();
+        assert!(
+            wav.exists(),
+            "the reaper kept the WAV of a panicked dictation"
+        );
     }
 
     /// Shutdown stops a detector still running after its dictation went

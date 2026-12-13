@@ -221,12 +221,12 @@ pub(crate) trait Executor: Send + 'static {
     /// Runs one admitted command.
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError>;
     /// Runs one admitted command that was asked for at `requested` (when it
-    /// was queued: the key press, for a stop), so a stop's latency can be
-    /// measured from the press.
+    /// was queued: the key press, for a stop; `None` when Scribe acted on its
+    /// own), so a stop's latency can be measured from the press.
     fn execute_requested(
         &self,
         command: DictationCommand,
-        _requested: Instant,
+        _requested: Option<Instant>,
     ) -> Result<Outcome, CommandError> {
         self.execute(command)
     }
@@ -258,8 +258,9 @@ impl Reply {
 struct Job {
     command: DictationCommand,
     reply: Option<Reply>,
-    /// When the command was queued.
-    queued_at: Instant,
+    /// When the command was asked for (queued); `None` when Scribe acted on
+    /// its own (silence auto-stop).
+    requested: Option<Instant>,
 }
 
 /// The state an [`AsyncReply`] and its [`ReplyFuture`] share.
@@ -454,6 +455,17 @@ impl DictationWorker {
         intent: Intent,
         status: impl FnOnce() -> Result<AppStatus, CommandError>,
     ) -> Result<(), CommandError> {
+        self.submit_intent_requested(intent, status, Some(Instant::now()))
+    }
+
+    /// [`Self::submit_intent`] for an intent asked for at `requested`
+    /// (`None`: Scribe acts on its own, as silence auto-stop does).
+    fn submit_intent_requested(
+        &self,
+        intent: Intent,
+        status: impl FnOnce() -> Result<AppStatus, CommandError>,
+        requested: Option<Instant>,
+    ) -> Result<(), CommandError> {
         // Read the pending count before the status: a start that finishes in
         // between has already moved the status to Recording.
         let start_pending = self.pending_starts.load(Ordering::SeqCst) > 0;
@@ -461,7 +473,7 @@ impl DictationWorker {
         match resolve(&status, start_pending, intent) {
             // A refusal (Scribe is closing for an update) goes back to the
             // caller, which shows it.
-            Some(command) => self.enqueue(command, None),
+            Some(command) => self.enqueue_requested(command, None, requested),
             None => {
                 log::debug!("Ignored {:?} while {:?}", intent, status);
                 Ok(())
@@ -499,6 +511,17 @@ impl DictationWorker {
     /// closing for an update (a waiting caller hears it through `reply`
     /// too).
     fn enqueue(&self, command: DictationCommand, reply: Option<Reply>) -> Result<(), CommandError> {
+        self.enqueue_requested(command, reply, Some(Instant::now()))
+    }
+
+    /// [`Self::enqueue`] for a command asked for at `requested` (`None`:
+    /// nobody asked; Scribe acts on its own).
+    fn enqueue_requested(
+        &self,
+        command: DictationCommand,
+        reply: Option<Reply>,
+        requested: Option<Instant>,
+    ) -> Result<(), CommandError> {
         let start = is_start(&command);
         // Counted as work first, then checked against the latch (see
         // close_for_update).
@@ -520,7 +543,7 @@ impl DictationWorker {
         if let Err(error) = self.sender.send(Job {
             command,
             reply,
-            queued_at: Instant::now(),
+            requested,
         }) {
             self.jobs.fetch_sub(1, Ordering::SeqCst);
             if start {
@@ -654,7 +677,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
     let Job {
         command,
         reply,
-        queued_at,
+        requested,
     } = job;
     let result = match executor.status() {
         Ok(status) if admits(&status, &command) => {
@@ -662,7 +685,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
             // every hotkey) down for the rest of the session. The panic hook
             // has already logged it.
             catch_unwind(AssertUnwindSafe(|| {
-                executor.execute_requested(command, queued_at)
+                executor.execute_requested(command, requested)
             }))
             .unwrap_or_else(|_| {
                 Err(CommandError::new(
@@ -695,6 +718,19 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 pub fn submit(core: &Core, intent: Intent) {
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
+        audio::emit_recording_error(core.host().as_ref(), error);
+    }
+}
+
+/// [`submit`] for an intent Scribe acts on by itself, which nobody asked for
+/// (silence auto-stop): a stop it makes is timed from when its recording
+/// ended, not as a stop request.
+pub fn submit_on_its_own(core: &Core, intent: Intent) {
+    let status = || Ok(core.backend().app_state()?.status().clone());
+    if let Err(error) = core
+        .dictation_worker()
+        .submit_intent_requested(intent, status, None)
+    {
         audio::emit_recording_error(core.host().as_ref(), error);
     }
 }
@@ -744,13 +780,13 @@ impl Executor for AppExecutor {
     }
 
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError> {
-        execute(&self.core, command, Instant::now())
+        execute(&self.core, command, Some(Instant::now()))
     }
 
     fn execute_requested(
         &self,
         command: DictationCommand,
-        requested: Instant,
+        requested: Option<Instant>,
     ) -> Result<Outcome, CommandError> {
         execute(&self.core, command, requested)
     }
@@ -767,11 +803,12 @@ impl Executor for AppExecutor {
     }
 }
 
-/// Runs one admitted command, asked for at `requested`.
+/// Runs one admitted command, asked for at `requested` (`None`: Scribe acted
+/// on its own).
 fn execute(
     core: &Core,
     command: DictationCommand,
-    requested: Instant,
+    requested: Option<Instant>,
 ) -> Result<Outcome, CommandError> {
     let outcome = match command {
         DictationCommand::Start {
@@ -848,8 +885,9 @@ fn refresh_tray(core: &Core) {
 /// Stops the active recording and finishes it: a too-short tap is reported as
 /// "nothing heard"; anything else is transcribed and output. `requested`:
 /// when the stop was asked for (the key press), the start of the logged
-/// stop-to-paste time.
-fn stop_and_transcribe(core: &Core, requested: Instant) -> Result<(), CommandError> {
+/// stop-to-paste time; `None` for silence auto-stop, timed from the end of
+/// the recording instead.
+fn stop_and_transcribe(core: &Core, requested: Option<Instant>) -> Result<(), CommandError> {
     let result = audio::stop_recording(core)?;
     refresh_tray(core);
 
@@ -861,7 +899,10 @@ fn stop_and_transcribe(core: &Core, requested: Instant) -> Result<(), CommandErr
         return Ok(());
     }
 
-    dictation::transcribe_requested_recording(core, result, requested)?;
+    match requested {
+        Some(requested) => dictation::transcribe_requested_recording(core, result, requested)?,
+        None => dictation::transcribe_recording(core, result)?,
+    };
     Ok(())
 }
 
@@ -1688,5 +1729,46 @@ mod tests {
         };
         let error = worker.call(DictationCommand::Stop).unwrap_err();
         assert_eq!(error.code, "dictation_worker_unavailable");
+    }
+
+    /// Notes whether each stop it runs was asked for.
+    #[derive(Clone, Default)]
+    struct StopTimes(Arc<Mutex<Vec<bool>>>);
+
+    impl Executor for StopTimes {
+        fn status(&self) -> Result<AppStatus, CommandError> {
+            Ok(AppStatus::Recording)
+        }
+
+        fn execute(&self, _command: DictationCommand) -> Result<Outcome, CommandError> {
+            unreachable!("the worker passes when each command was asked for")
+        }
+
+        fn execute_requested(
+            &self,
+            _command: DictationCommand,
+            requested: Option<Instant>,
+        ) -> Result<Outcome, CommandError> {
+            self.0.lock().unwrap().push(requested.is_some());
+            Ok(Outcome::Done)
+        }
+
+        fn report(&self, _error: CommandError) {}
+    }
+
+    /// A stop the user asks for is timed from the request; silence
+    /// auto-stop, which nobody asked for, is not (its dictation is timed
+    /// from the end of its recording).
+    #[test]
+    fn only_a_stop_someone_asked_for_carries_its_request_time() {
+        let times = StopTimes::default();
+        let worker = DictationWorker::spawn_with_executor(times.clone()).unwrap();
+        let recording = || Ok(AppStatus::Recording);
+        worker.submit_intent(Intent::Stop, recording).unwrap();
+        worker
+            .submit_intent_requested(Intent::Stop, recording, None)
+            .unwrap();
+        wait_until("both stops ran", || times.0.lock().unwrap().len() == 2);
+        assert_eq!(*times.0.lock().unwrap(), [true, false]);
     }
 }

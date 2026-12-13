@@ -283,6 +283,12 @@ impl Registry {
         self.register(session_id.to_string(), SessionHandle { msg_tx, result_rx });
     }
 
+    /// Tests: whether the session is still registered.
+    #[cfg(test)]
+    pub(crate) fn contains(&self, session_id: &str) -> bool {
+        self.lock().contains_key(session_id)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SessionHandle>> {
         self.sessions
             .lock()
