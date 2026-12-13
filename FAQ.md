@@ -17,13 +17,13 @@ Turning **Auto-stop on silence** off leaves only the hard stop.
 
 ## Is there a Mac or Linux version?
 
-Yes, as betas: a universal macOS app (Apple Silicon and Intel, macOS 13.3 or later) and a Linux `.deb` and AppImage (x86_64), on every release next to the Windows installers.
+They are paused for now: Scribe continues on Windows, and the macOS and Linux versions may come back later.
+The last version, a universal macOS app (Apple Silicon and Intel, macOS 13.3 or later) and a Linux `.deb` and AppImage (x86_64), keeps working as it is, and the first time you open it it tells you the platform is paused.
 Each platform has a guide with install steps, permissions, what works there and known limits: [Windows](docs/install/windows.md), [macOS](docs/install/macos.md), [Linux](docs/install/linux.md).
 
 - **macOS:** the app is not notarized (Scribe has no Apple Developer ID), so the first open needs **Open Anyway** in System Settings → Privacy & Security; the [macOS guide](docs/install/macos.md#the-first-open-scribe-is-not-notarized) has every step.
 - **Linux:** hotkeys and pasting work on X11 and on Wayland; on Wayland your desktop asks once for permission, and desktops without the portals get a copy fallback or a command to bind ([details](docs/install/linux.md#x11-and-wayland)).
-- **Updates:** the Mac and Linux builds don't update themselves yet; About tells you when a new version is out, and you install it from the latest release.
-- Testing a beta? Follow the [testing checklist](docs/install/testing-checklist.md) and send back what you find.
+- **Updates:** there are none for macOS and Linux for now, and those builds no longer check for them.
 
 ## Why is the taskbar or Task Manager icon wrong or old?
 
@@ -34,7 +34,7 @@ The app icon **is** the Scribe mic logo in every build. If the **window** icon l
 ## How do updates work? Can I install one from the app, or dismiss it?
 
 Yes to both, on Windows.
-The macOS and Linux builds only tell you about a new version for now; install it from the [latest release](https://github.com/n8watkins/scribe/releases/latest).
+Scribe for macOS and Linux is paused, so those builds get no updates and no longer check for them.
 
 - **Notification:** Scribe checks for new releases shortly after launch, every six hours, and whenever you refocus the window. When one is found you get an **OS notification** (even when minimized) plus an **"Update available"** chip in the top-right.
 - **Install from the app:** **About → "Check for updates"**, then click the **"Install update"** button that appears; *that* one downloads, installs, and restarts. ("Check for updates" alone only checks.)

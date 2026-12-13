@@ -1545,6 +1545,21 @@ mod tests {
         .unwrap()
     }
 
+    /// The macOS and Linux paused notice remembers the version it was
+    /// closed in, under its own key, so saving settings never clears it.
+    #[test]
+    fn platform_paused_notice_is_remembered_apart_from_settings() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(db.platform_paused_notice_seen_version().unwrap(), None);
+        db.set_platform_paused_notice_seen_version("0.20.1").unwrap();
+        db.save_settings(&AppSettings::default()).unwrap();
+        assert_eq!(
+            db.platform_paused_notice_seen_version().unwrap().as_deref(),
+            Some("0.20.1")
+        );
+        assert_eq!(db.whats_new_seen_version().unwrap(), None);
+    }
+
     #[test]
     fn github_sync_activity_round_trips_and_corruption_is_non_fatal() {
         let db = Database::in_memory().unwrap();

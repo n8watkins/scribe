@@ -1,4 +1,9 @@
-# Scribe on Linux (beta)
+# Scribe on Linux (paused)
+
+**Paused:** Scribe for macOS and Linux is paused (December 2026).
+The last version keeps working as it is, with no updates for now, and it no longer checks for them.
+Scribe continues on Windows, and the macOS and Linux versions may come back later.
+Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 x86_64 desktops with glibc 2.35 or later: Ubuntu 22.04 and later, Debian 12 and later, and other current distributions through the AppImage.
 Scribe works in **X11 and Wayland sessions**; see [X11 and Wayland](#x11-and-wayland) for what your desktop gives it.

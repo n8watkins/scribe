@@ -1,6 +1,7 @@
 # Scribe
 
-Private, local-first dictation for Windows, with beta builds for macOS and Linux.
+Private, local-first dictation for Windows.
+Scribe for macOS and Linux is paused (December 2026): Scribe continues on Windows, and the macOS and Linux versions may come back later.
 Hold a hotkey, talk, and release to transcribe on your own machine with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and insert the result wherever your cursor is.
 Your audio never leaves your PC, and no account is required.
 Optional GitHub backup is off by default and uploads text only to a private repository you control: notes by default and, if enabled, every transcript, but never audio.
@@ -47,22 +48,22 @@ Scribe is free and open source under the MIT license.
 - **Parakeet v3:** a second speech engine next to Whisper, fast on a CPU, with punctuation and capitals built in. It understands 25 European languages and detects which one you speak; it has no context hint and no translate task, so Whisper (99 languages) stays the choice for those.
 - **Keep the speech model loaded:** on by default, so dictation starts instantly. Turn it off to give the model's memory back between dictations; the Models page shows how much that saves and how much longer the first dictation after a pause takes, measured on your machine. Home, the Models page and the tray show which model is active and whether it is loaded. Only one model is ever in memory, and a loaded model never outlives Scribe, even if Scribe crashes.
 - **Auto-updates (Windows):** Scribe checks GitHub for new releases shortly after launch, on refocus, and every six hours, fires an OS notification when one is found, and installs it in-app. The updater artifact is cryptographically signed. Automatic checks can be turned off.
-  The macOS and Linux builds, still in testing, don't update themselves yet: install the new version from the latest release.
+  The last macOS and Linux version keeps working as it is but gets no updates, and no longer checks for them.
 - **Beta versions (Windows, opt-in):** turn on "Get beta versions" in General, Updates to get release candidates of the next version before they are final; turn it off to go back to regular releases at the next one that is newer. See [docs/BETA.md](docs/BETA.md).
 - **Tray app:** closing the window minimizes to the tray; dictation hotkeys keep working. Quit from the tray icon.
 
 Scribe is built for Windows 10/11 x64 first.
-The macOS and Linux builds are betas: every release builds, installs, launches and test-transcribes them automatically, but they have had little hands-on use on real Macs and Linux desktops yet, so please report what you find in [Issues](https://github.com/n8watkins/scribe/issues).
+The macOS and Linux builds are paused: their last version keeps working as it is, with no updates for now, and it tells you so the first time you open it.
 
 ## Where Scribe runs
 
 | Windows | macOS | Linux |
 |---|---|---|
-| Native app coming (built with Slint); today's app until then | Today's app (Tauri), works now | Today's app (Tauri), works now |
+| Native app coming (built with Slint); today's app until then | Paused: the last version (Tauri) keeps working, no updates | Paused: the last version (Tauri) keeps working, no updates |
 
 On Windows the native build uses much less memory.
 Today's Scribe window uses about 200 MB, most of it the built-in browser that draws it; the same change took N8 Tray's window from 66 MB to about 5 MB.
-On macOS and Linux the apps use the cross-platform (Tauri) version, and new features usually reach Windows first.
+On macOS and Linux the last version is the cross-platform (Tauri) app; its code stays in this repository so the two systems can come back.
 
 ## Install (for users)
 
@@ -72,8 +73,8 @@ Each platform has a full guide: install, update and uninstall, permissions, what
 | Platform | Download | Guide |
 |---|---|---|
 | Windows 10/11 x64 | `Scribe_<version>_x64-setup.exe` (or the `.msi`) | [Windows](docs/install/windows.md) |
-| macOS 13.3+, Apple Silicon and Intel (beta) | [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-macos-universal.dmg) | [macOS](docs/install/macos.md) |
-| Linux x86_64 (beta) | [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-amd64.deb) or [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-x86_64.AppImage) | [Linux](docs/install/linux.md) |
+| macOS 13.3+, Apple Silicon and Intel (paused) | [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-macos-universal.dmg) | [macOS](docs/install/macos.md) |
+| Linux x86_64 (paused) | [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-amd64.deb) or [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-x86_64.AppImage) | [Linux](docs/install/linux.md) |
 
 - **Windows:** Scribe is not code-signed, so SmartScreen warns on first install: click **More info → Run anyway**.
 - **macOS:** Scribe has no Apple Developer ID, so the app is ad-hoc signed and **not notarized**, and macOS blocks the first open.
@@ -82,7 +83,7 @@ Each platform has a full guide: install, update and uninstall, permissions, what
   Then allow the **Microphone** and turn on **Accessibility** so Scribe can paste.
 - **Linux:** `sudo apt install ./Scribe-linux-amd64.deb`, or make the AppImage executable (it needs FUSE 2: `libfuse2t64` on Ubuntu 24.04).
   Hotkeys and pasting work on X11 and on Wayland, where the desktop asks once for permission ([details](docs/install/linux.md#x11-and-wayland)).
-- Trying a beta on a real Mac or Linux machine? The [testing checklist](docs/install/testing-checklist.md) says what to check and what to send back.
+- The macOS and Linux files are on the last release that has them; once a Windows-only release is the latest, find them on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 ### First run (all platforms)
 
@@ -249,4 +250,4 @@ The macOS app and its bundled whisper.cpp binaries are ad-hoc signed but not not
 The Linux AppImage and `.deb` are not signed.
 Release automation also publishes SHA-256 checksums for every file and a software bill of materials.
 Before anything is published it installs every build on a fresh runner, launches it and transcribes a speech clip with the bundled whisper.cpp: the NSIS and MSI installers on Windows, the `.dmg` on macOS (Apple Silicon, and Intel under Rosetta), and the `.deb` and AppImage on Linux.
-Updates that install themselves are Windows only for now.
+Updates are Windows only: macOS and Linux are paused.

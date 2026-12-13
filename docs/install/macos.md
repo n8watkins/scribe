@@ -1,4 +1,9 @@
-# Scribe on macOS (beta)
+# Scribe on macOS (paused)
+
+**Paused:** Scribe for macOS and Linux is paused (December 2026).
+The last version keeps working as it is, with no updates for now, and it no longer checks for them.
+Scribe continues on Windows, and the macOS and Linux versions may come back later.
+Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 macOS 13.3 (Ventura) or later.
 One universal app runs natively on Apple Silicon and on Intel Macs.
