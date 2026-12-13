@@ -29,6 +29,7 @@ use scribe_native::{
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     state::ShellState,
+    this_copy::ThisCopy,
     window::{self, MainWindow},
 };
 
@@ -60,28 +61,36 @@ fn main() {
     if args.data_dir.is_none() {
         args.data_dir = std::env::var_os(args::DATA_DIR_ENV);
     }
-    // Before anything is written, the log included: the folder must be this
-    // copy's own (`data_folder`).
-    let folders =
-        match data_folder::choose(args.data_dir.as_deref(), data_folder::installed_folders()) {
-            Ok(folders) => folders,
-            Err(refusal) => {
-                eprintln!("scribe-native: {refusal}");
-                // A release build has no console on Windows, so somebody who
-                // started the exe by hand is told in a message box (which
-                // writes nothing). Never when nobody is there to close it.
-                #[cfg(windows)]
-                if args.may_show_dialog(|name| std::env::var_os(name)) {
-                    let mut text = refusal.to_string();
-                    if let Some(first) = text.get_mut(0..1) {
-                        first.make_ascii_uppercase();
-                    }
-                    scribe_native::win::warn_box("Scribe (native shell)", &format!("{text}."));
-                }
-                std::process::exit(EXIT_REFUSED);
-            }
-        };
     let flavor = built_flavor();
+    // Which copy this is, decided once (`this_copy`): the installed Scribe
+    // (the exe an installer put in place, run plainly), or a test copy.
+    let copy = ThisCopy::of_this_exe(flavor, &args);
+    // Before anything is written, the log included: the installed copy runs
+    // in the installed Scribe's folders, any other in a folder of its own
+    // (`data_folder`).
+    let folders = match data_folder::for_copy(
+        copy,
+        flavor,
+        args.data_dir.as_deref(),
+        data_folder::installed_folders,
+    ) {
+        Ok(folders) => folders,
+        Err(refusal) => {
+            eprintln!("scribe-native: {refusal}");
+            // A release build has no console on Windows, so somebody who
+            // started the exe by hand is told in a message box (which
+            // writes nothing). Never when nobody is there to close it.
+            #[cfg(windows)]
+            if args.may_show_dialog(|name| std::env::var_os(name)) {
+                let mut text = refusal.to_string();
+                if let Some(first) = text.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                scribe_native::win::warn_box("Scribe (native shell)", &format!("{text}."));
+            }
+            std::process::exit(EXIT_REFUSED);
+        }
+    };
     let paths = folders.paths();
     let log = start_logging(&paths, flavor.product_name());
     install_panic_logger();
@@ -114,7 +123,7 @@ fn main() {
         std::process::exit(EXIT_PANIC);
     }
 
-    let after = run(&args, &folders, paths);
+    let after = run(&args, copy, &folders, paths);
     // Released before a restart, so the copy started next is the first one.
     drop(single_copy);
     let code = match after {
@@ -217,7 +226,7 @@ enum Screen {
 /// tells the main thread by its name, `docs/CORE-SPLIT.md`), and the exit
 /// path, which always stops the engine. A start that fails returns code 1
 /// and stays counted by the start guard.
-fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
+fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterStop {
     let flavor = built_flavor();
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
@@ -240,10 +249,9 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
     // The sign-in entry is this copy's to keep only when it is the
-    // installed Scribe run plainly (no data folder of its own, no proof);
-    // any other copy gets a refused one.
+    // installed Scribe; any other copy gets a refused one.
     let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
-        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, args))),
+        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, copy))),
         Err(error) => {
             log::error!("The host could not start: {error}");
             return AfterStop::Exit(1);

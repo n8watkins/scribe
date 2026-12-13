@@ -42,10 +42,27 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
 | `scripts/stage6.ps1` | CI's Stage 6 checks over every page (`$STAGE6_PAGES`, one line a page): the whole Tab round and back, the focus drawn, Escape and dialogs, names, live regions and their announcements, headings, High Contrast, and the lost-keys sequence. The end-to-end half is `app/e2e/windows/run.py --native-data-dir`. See `docs/NATIVE-PHASE3.md`, "Stage 6 results". |
 
-## It runs only in a data folder of its own
+## The installed copy, and every other copy
 
-Until the switch, the shell refuses to start in an installed Scribe's folders.
-There it would open the user's real database, clips and models beside the shipping app.
+One rule decides, once at start and before anything is written, whether this copy is Scribe (`src/this_copy.rs`, `ThisCopy`):
+
+- **The installed copy** is the exe an installer put in place, run plainly.
+  Its folder is one an installer recorded for the product (`scribe_core::autostart::is_installed_copy`: the NSIS or MSI install folder in the registry, Windows only), and the run has no data folder of its own and is no proof: no `--data-dir`, no `SCRIBE_NATIVE_DATA_DIR`, no `--proof-screen`, no `--frame-proof`.
+  It is the rule the sign-in entry and the GitHub sign-in already used (`host::sign_in_for`), now shared by every switch-time gate.
+- **Every other copy is a test copy**: a development build, a copied or portable exe, a CI runner's artifact, and any run with a data folder of its own or a proof, even of the installed exe.
+  A run that names a data folder or a proof is a test copy before the registry is read.
+
+No build feature takes part: a release build and a development build follow the same rule.
+`src/this_copy.rs` and `src/data_folder.rs` test it both ways.
+
+The installed copy runs in the installed Scribe's own folders for its flavor, exactly as the Tauri app resolves them (`Paths::resolve`), and is Scribe in every way listed in "What only the installed copy does" below.
+A test copy behaves as every copy did before the switch: the rest of this section, and its flags (`--hotkeys`, `--updates`).
+So a developer's build and the owner's trial copy (started with `--hotkeys --minimized` on a data folder of its own) are unaffected.
+
+## A test copy runs only in a data folder of its own
+
+A test copy refuses to start in an installed Scribe's folders.
+There it would open the user's real database, clips and models beside the installed app.
 
 - It needs `--data-dir <folder>` (or `SCRIBE_NATIVE_DATA_DIR`).
   Without one it exits with code 3 and the reason on stderr.
