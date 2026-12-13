@@ -152,10 +152,10 @@ describe("the demo in a browser", () => {
     await until({ dictation: "recording", pill: "shown" }, "the dictation starts with the pill");
     await page.waitForTimeout(1600);
     await picture("dictating-live-words");
-    await until({ dictation: "transcribing" }, "the recording ends", 10_000);
-    await until({ dictation: "ready", dictations: "1", history: "13" }, "the transcript is saved", 5_000);
+    // Transcribing lasts under a second: wait for the transcript itself.
+    await until({ dictation: "ready", dictations: "1", history: "13" }, "the transcript is saved", 20_000);
     await picture("dictation-done");
-    await until({ dictation: "idle" }, "back to idle", 5_000);
+    await until({ dictation: "idle" }, "back to idle", 15_000);
     await call("set_scene", "history");
     await until({ page: "History", scene: "history" }, "History");
     await picture("history-with-the-new-transcript");
@@ -225,7 +225,7 @@ describe("the demo in a browser", () => {
     await until({ dictation: "recording", pill: "shown" }, "the dictation at phone width");
     await page.waitForTimeout(1500);
     if (PICTURES) await page.screenshot({ path: `${PICTURES}/phone-dictating.png`, fullPage: true });
-    await until({ dictation: "idle" }, "back to idle at phone width", 15_000);
+    await until({ dictation: "idle" }, "back to idle at phone width", 30_000);
     await call("set_scene", "history");
     if (PICTURES) await page.screenshot({ path: `${PICTURES}/phone-history.png`, fullPage: true });
     await page.setViewportSize({ width: 1280, height: 900 });

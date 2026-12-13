@@ -28,6 +28,7 @@ use scribe_core::transcript::Transcript;
 use slint::{ComponentHandle, Timer, TimerMode};
 use wasm_bindgen::prelude::*;
 
+use crate::clock::Instant;
 use crate::frame::{self, Frame};
 use crate::nav::Page;
 use crate::pages::{
@@ -109,8 +110,8 @@ pub struct Demo {
     /// The settings the window and the pill show (theme, pill).
     settings: RefCell<AppSettings>,
     phase: Cell<Phase>,
-    /// Time in the current phase.
-    elapsed: Cell<Duration>,
+    /// When the current phase began.
+    since: Cell<Instant>,
     /// Stop the script halfway through its live words (the `live` scene).
     hold_live: Cell<bool>,
     /// The live words sent so far.
@@ -219,7 +220,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         pill,
         settings: RefCell::new(settings),
         phase: Cell::new(Phase::Idle),
-        elapsed: Cell::new(Duration::ZERO),
+        since: Cell::new(Instant::now()),
         hold_live: Cell::new(false),
         words_shown: Cell::new(0),
         voice_ms: Cell::new(0),
@@ -284,8 +285,7 @@ impl Demo {
 
     /// A scene of the build page's story; unknown ids show Home.
     pub fn set_scene(&self, id: &str) {
-        self.stop_script();
-        self.hold_live.set(false);
+        self.cancel();
         *self.scene.borrow_mut() = id.to_string();
         match id {
             "dictate" => {
@@ -313,11 +313,21 @@ impl Demo {
         self.report();
     }
 
-    /// Everything as the page first showed it.
-    pub fn reset(&self) {
+    /// A dictation under way ends without a transcript, as Discard ends
+    /// it, and the pill's confirmation goes: a scene starts from Idle.
+    fn cancel(&self) {
+        let busy = self.phase.get() != Phase::Idle;
         self.stop_script();
         self.hold_live.set(false);
+        if busy {
+            self.dictation_state(AppStatus::Idle);
+        }
         self.pill.reset();
+    }
+
+    /// Everything as the page first showed it.
+    pub fn reset(&self) {
+        self.cancel();
         self.frame.reset();
         *self.scene.borrow_mut() = "home".into();
         self.set_theme("midnight");
@@ -345,7 +355,7 @@ impl Demo {
         }
         self.stop_script();
         self.phase.set(Phase::Recording);
-        self.elapsed.set(Duration::ZERO);
+        self.since.set(Instant::now());
         self.words_shown.set(0);
         self.dictation_state(AppStatus::Recording);
         self.on_event(&CoreEvent::RecordingStarted(RecordingSessionInfo {
@@ -384,8 +394,9 @@ impl Demo {
     }
 
     fn tick(&self) {
-        let elapsed = self.elapsed.get() + LEVEL_EVERY;
-        self.elapsed.set(elapsed);
+        // The page's clock, not a count of ticks: a busy or background tab
+        // runs timers late, and the script keeps its pace anyway.
+        let elapsed = self.since.get().elapsed();
         match self.phase.get() {
             Phase::Recording => self.recording_tick(elapsed),
             Phase::Transcribing if elapsed >= TRANSCRIBE_FOR => self.transcribed(),
@@ -419,7 +430,13 @@ impl Demo {
         let words: Vec<&str> = SAMPLE_TEXT.split_whitespace().collect();
         let steps = (RECORD_FOR.as_millis() / 700) as usize;
         let step = (elapsed.as_millis() / 700) as usize;
-        let count = (words.len() * step / steps).min(words.len());
+        let most = if self.hold_live.get() {
+            // The `live` scene: held mid-sentence, the waveform still moving.
+            words.len().div_ceil(2)
+        } else {
+            words.len()
+        };
+        let count = (words.len() * step / steps).min(most);
         if count > self.words_shown.get() {
             self.words_shown.set(count);
             self.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
@@ -429,22 +446,14 @@ impl Demo {
                 finalized: false,
             }));
         }
-        if self.hold_live.get() {
-            if self.words_shown.get() * 2 >= words.len() {
-                // The `live` scene: held mid-sentence, the waveform still
-                // moving.
-                self.elapsed.set(elapsed - LEVEL_EVERY);
-            }
-            return;
-        }
-        if elapsed >= RECORD_FOR {
+        if !self.hold_live.get() && elapsed >= RECORD_FOR {
             self.to_transcribing();
         }
     }
 
     fn to_transcribing(&self) {
         self.phase.set(Phase::Transcribing);
-        self.elapsed.set(Duration::ZERO);
+        self.since.set(Instant::now());
         self.dictation_state(AppStatus::Transcribing);
         self.report();
     }
@@ -498,7 +507,7 @@ impl Demo {
             transcription_latency_ms: TRANSCRIBE_FOR.as_millis() as u32,
         }));
         self.phase.set(Phase::Ready);
-        self.elapsed.set(Duration::ZERO);
+        self.since.set(Instant::now());
         self.dictation_state(AppStatus::Ready);
         self.report();
     }
@@ -506,7 +515,7 @@ impl Demo {
     fn stop_script(&self) {
         self.ticker.stop();
         self.phase.set(Phase::Idle);
-        self.elapsed.set(Duration::ZERO);
+        self.since.set(Instant::now());
     }
 
     /// The engine's state, as `scribe:app-state` sends it; Home's sample
