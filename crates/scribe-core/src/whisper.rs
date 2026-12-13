@@ -79,14 +79,13 @@ impl WhisperRequest {
     /// memory to `wav_path` (its caller deletes it, as it would have).
     fn ensure_wav_file(&self) -> Result<(), CommandError> {
         match &self.wav {
-            Some(wav) if !self.wav_path.is_file() => {
-                fs::write(&self.wav_path, &wav.0).map_err(|error| {
+            Some(wav) if !self.wav_path.is_file() => fs::write(&self.wav_path, wav.0.as_slice())
+                .map_err(|error| {
                     CommandError::new(
                         "recording_failed",
                         format!("Could not write the recording WAV. {}", error),
                     )
-                })
-            }
+                }),
             _ => Ok(()),
         }
     }
@@ -94,7 +93,7 @@ impl WhisperRequest {
 
 /// A WAV held in memory, shared without copying; shown by its size only.
 #[derive(Clone)]
-pub struct WavBytes(pub std::sync::Arc<[u8]>);
+pub struct WavBytes(pub std::sync::Arc<Vec<u8>>);
 
 impl std::fmt::Debug for WavBytes {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

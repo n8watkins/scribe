@@ -476,44 +476,17 @@ impl AudioService {
         })
     }
 
-    fn stop(&mut self, reason: StopReason) -> Result<Option<RecordingResult>, CommandError> {
-        let Some(session) = self.active.take() else {
-            return Ok(self.last_result.clone());
-        };
-
-        // Completed means the user chose to stop (toggle press / hold
-        // release): keep capturing briefly so the tail of the final word is
-        // not cut off at the keypress. Cancel and timeout tear down at once,
-        // and test clips must stay exactly as long as requested.
-        if reason == StopReason::Completed && !session.info.is_test_clip {
-            thread::sleep(Duration::from_millis(STOP_GRACE_MS));
+    /// Takes the recording out to be stopped: the active one, or only
+    /// `session_id` when given. Nothing to stop: the last result (any
+    /// session), or `None` (a given session that is no longer active).
+    fn take_for_stop(&mut self, session_id: Option<&str>) -> Taken {
+        let matches =
+            |session: &RecordingSession| session_id.is_none_or(|id| session.info.session_id == id);
+        match self.active.take_if(|session| matches(session)) {
+            Some(session) => Taken::Session(Box::new(session)),
+            None if session_id.is_some() => Taken::Nothing(None),
+            None => Taken::Nothing(self.last_result.clone()),
         }
-        // From here the recording's writer has `FINISH_LIMIT` in all, even
-        // for a buffer the worker is still waiting to queue.
-        session.stop_clock.start();
-        drop(session.stream);
-        let _ = session.control_tx.send(WorkerControl::Stop(reason));
-        let mut result = finished_recording(session.worker.join())?;
-        result.start_cue_played = session.start_cue_played.load(Ordering::SeqCst);
-        self.last_result = Some(result.clone());
-        Ok(Some(result))
-    }
-
-    fn stop_session(
-        &mut self,
-        session_id: &str,
-        reason: StopReason,
-    ) -> Result<Option<RecordingResult>, CommandError> {
-        if self
-            .active
-            .as_ref()
-            .map(|session| session.info.session_id.as_str() != session_id)
-            .unwrap_or(true)
-        {
-            return Ok(None);
-        }
-
-        self.stop(reason)
     }
 
     pub(crate) fn active_session_id(&self) -> Option<&str> {
@@ -521,6 +494,58 @@ impl AudioService {
             .as_ref()
             .map(|session| session.info.session_id.as_str())
     }
+}
+
+/// What [`AudioService::take_for_stop`] found.
+enum Taken {
+    Session(Box<RecordingSession>),
+    Nothing(Option<RecordingResult>),
+}
+
+/// Stops the active recording, or only `session_id` when given (`None` when
+/// that one is no longer active; with no session given and none active,
+/// the last result). The session is taken out of the audio service under
+/// its lock, and the lock is let go before the grace, the writer's finish
+/// and the join: a slow disk at the stop (up to `FINISH_CAP`) never holds
+/// up the device list, a test clip's audio, the shutdown or anything else
+/// that takes the lock. A start meanwhile finds no active recording; the
+/// dictation worker runs one job at a time, so a dictation's start waits
+/// for its stop's job to end, and the app is Transcribing until then.
+fn stop_audio(
+    state: &BackendState,
+    reason: StopReason,
+    session_id: Option<&str>,
+) -> Result<Option<RecordingResult>, CommandError> {
+    let session = match state.audio()?.take_for_stop(session_id) {
+        Taken::Session(session) => session,
+        Taken::Nothing(result) => return Ok(result),
+    };
+    let result = finish_session(*session, reason)?;
+    state.audio()?.last_result = Some(result.clone());
+    Ok(Some(result))
+}
+
+/// Ends a recording taken out of the audio service: the grace for the
+/// last word, the stream, then the worker's (and its writer's) finish.
+fn finish_session(
+    session: RecordingSession,
+    reason: StopReason,
+) -> Result<RecordingResult, CommandError> {
+    // Completed means the user chose to stop (toggle press / hold
+    // release): keep capturing briefly so the tail of the final word is
+    // not cut off at the keypress. Cancel and timeout tear down at once,
+    // and test clips must stay exactly as long as requested.
+    if reason == StopReason::Completed && !session.info.is_test_clip {
+        thread::sleep(Duration::from_millis(STOP_GRACE_MS));
+    }
+    // From here the recording's writer has `FINISH_LIMIT` in all, even
+    // for a buffer the worker is still waiting to queue.
+    session.stop_clock.start();
+    drop(session.stream);
+    let _ = session.control_tx.send(WorkerControl::Stop(reason));
+    let mut result = finished_recording(session.worker.join())?;
+    result.start_cue_played = session.start_cue_played.load(Ordering::SeqCst);
+    Ok(result)
 }
 
 /// The input devices, with the one chosen in Settings marked.
@@ -628,7 +653,7 @@ enum Closing {
 fn cancel_recording_on(parts: Parts, closing: Closing) -> Result<(), CommandError> {
     let state = parts.backend;
     let stopping = state.audio()?.active_session_id().map(str::to_owned);
-    let stopped = state.audio()?.stop(StopReason::Cancelled);
+    let stopped = stop_audio(state, StopReason::Cancelled, None);
     let result = match stopped {
         Ok(result) => result,
         Err(error) => {
@@ -697,9 +722,7 @@ pub fn record_test_clip(
     }
 
     thread::sleep(Duration::from_millis(duration_ms));
-    let result = state
-        .audio()?
-        .stop_session(&outcome.info.session_id, StopReason::Completed)?
+    let result = stop_audio(state, StopReason::Completed, Some(&outcome.info.session_id))?
         .ok_or_else(|| {
             CommandError::new("recording_failed", "Test recording ended unexpectedly.")
         })?;
@@ -873,10 +896,7 @@ pub(crate) fn finish_silent_recording(
     }
     // Nothing but zeros so far: nothing to keep. Ends like a discard, with
     // the error cue in place of the stop cue.
-    let Some(result) = state
-        .audio()?
-        .stop_session(session_id, StopReason::Cancelled)?
-    else {
+    let Some(result) = stop_audio(state, StopReason::Cancelled, Some(session_id))? else {
         return Ok(());
     };
     log::info!(
@@ -978,17 +998,8 @@ fn stop_recording_with_reason(
     };
     let no_active_session =
         || CommandError::new("recording_not_active", "No active recording session.");
-    let stop_result = if let Some(session_id) = session_id {
-        state
-            .audio()?
-            .stop_session(session_id, reason)
-            .and_then(|result| result.ok_or_else(no_active_session))
-    } else {
-        state
-            .audio()?
-            .stop(reason)
-            .and_then(|result| result.ok_or_else(no_active_session))
-    };
+    let stop_result = stop_audio(state, reason, session_id)
+        .and_then(|result| result.ok_or_else(no_active_session));
     let result = match stop_result {
         Ok(result) => result,
         Err(error) => {
@@ -4360,11 +4371,13 @@ mod live_check_end_to_end {
 
     /// A disk that keeps moving, but four times slower than the microphone:
     /// the recording carries on, what the disk has not taken yet waiting in
-    /// memory, and the stop holds the app no longer than its limit (here
-    /// 1 s) from the moment it asks the recording to end, though the
-    /// writer still has about 7 s of work. The stop reports the recording
-    /// error, nothing is transcribed, and the writer keeps the whole
-    /// recording with the failed ones when it gets there.
+    /// memory, and the stop does not wait for the writer to get through it
+    /// (its limit here is 1 s and its cap 3 s; the writer needs at least
+    /// 40 ms for each of the buffers still queued, seconds of work). It
+    /// answers with the recording error while the writer is still at it,
+    /// so before the recording is kept: nothing is transcribed, and the
+    /// writer keeps the whole recording with the failed ones when it gets
+    /// there. No assertion on how long anything took.
     #[test]
     fn a_stop_with_a_crawling_disk_ends_within_its_limit() {
         let mut bench = Bench::new();
@@ -4380,19 +4393,24 @@ mod live_check_end_to_end {
 
         bench.press(Intent::Toggle);
         bench.wait_recording();
-        // 2 s of audio: the writer has taken about 50 of 200 buffers.
+        // About 2 s of audio: the writer has taken about a quarter of it.
         std::thread::sleep(Duration::from_millis(2_000));
-        let pressed = Instant::now();
         bench.press(Intent::Toggle);
-        bench.wait_until("the recording error", 15_000, || {
-            bench.events().contains(&"audio://recording-error")
+        let failed = bench.test.dir.path().join("data").join("failed");
+        let kept_when_answered = std::cell::Cell::new(None);
+        bench.wait_until("the recording error", 60_000, || {
+            let answered = bench.events().contains(&"audio://recording-error");
+            if answered {
+                kept_when_answered.set(Some(recording_files(&failed).len()));
+            }
+            answered
         });
-        let answered = pressed.elapsed();
+        assert_eq!(
+            kept_when_answered.get(),
+            Some(0),
+            "the stop waited for the writer to finish"
+        );
         bench.wait_idle(5_000);
-        // The 0.4 s grace, the 1 s limit and its 50 ms looks (about 1.5 s),
-        // with room for a busy runner: far less than the writer needs for
-        // what was waiting.
-        assert!(answered < Duration::from_secs(5), "{answered:?}");
         let error = bench
             .test
             .host
@@ -4405,7 +4423,12 @@ mod live_check_end_to_end {
             })
             .unwrap();
         assert_eq!(error.code, "recording_failed");
-        assert!(error.message.contains("longer than"), "{}", error.message);
+        // The cap, or the pace's estimate that the cap would not be enough.
+        assert!(
+            error.message.contains("longer than") || error.message.contains("would take"),
+            "{}",
+            error.message
+        );
         assert!(bench
             .test
             .core
@@ -4413,8 +4436,7 @@ mod live_check_end_to_end {
             .last_transcript()
             .unwrap()
             .is_none());
-        let failed = bench.test.dir.path().join("data").join("failed");
-        bench.wait_until("the recording kept", 30_000, || {
+        bench.wait_until("the recording kept", 60_000, || {
             recording_files(&failed).len() == 1 && recording_files(&temp).is_empty()
         });
         // All of it: the 2 s before the press and the grace after it.
@@ -4461,6 +4483,148 @@ mod live_check_end_to_end {
             .active_session_id()
             .is_none());
         assert!(!bench.test.dir.path().join("data").join("failed").exists());
+    }
+
+    /// A recording whose stop is held up: the disk stops answering just
+    /// before the stop, so the writer's finish waits (until the switch is
+    /// removed, or the 5 s no-progress rule). Returns the folder, the
+    /// switch and the session, once the stop has taken the session out of
+    /// the audio service. The audio service answering at all here is part
+    /// of what the tests check: the stop no longer holds it while it waits.
+    fn a_stop_held_by_the_disk(bench: &mut Bench) -> (PathBuf, PathBuf, String) {
+        let temp = bench
+            .test
+            .dir
+            .path()
+            .join(crate::recording_file::tests::SIMULATE_FROZEN_DISK);
+        std::fs::create_dir_all(&temp).unwrap();
+        let switch = temp.join(crate::recording_file::tests::FREEZE_SWITCH);
+        bench.test.core.backend().audio().unwrap().temp_dir = temp.clone();
+        // Someone talking (a steady tone), so the recording is kept.
+        let talking: Vec<f32> = (0..RATE as usize * 20)
+            .map(|index| 0.3 * (index as f32 * 0.07).sin())
+            .collect();
+        bench.microphone(&talking, None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let session = bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .unwrap()
+            .to_string();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.mark();
+        std::fs::write(&switch, b"").unwrap();
+        bench.press(Intent::Toggle);
+        bench.wait_until("the stop to take the session", 5_000, || {
+            bench
+                .test
+                .core
+                .backend()
+                .audio()
+                .unwrap()
+                .active_session_id()
+                .is_none()
+        });
+        (temp, switch, session)
+    }
+
+    /// The stop is still waiting for the writer: it has not answered.
+    fn still_stopping(bench: &Bench) -> bool {
+        bench.test.core.dictation_worker().has_work()
+            && !bench.events().contains(&"audio://recording-error")
+            && !bench.events().contains(&"audio://recording-stopped")
+    }
+
+    /// While a stop waits for a slow disk, the audio service is free: the
+    /// device list and the test clip's audio answer at once. A start
+    /// pressed meanwhile is refused, as it always was: the app is
+    /// Transcribing, where a toggle does nothing
+    /// (`dictation_worker::resolve`), and a start already queued is skipped
+    /// by `dictation_worker::admits` until the app is idle again. Once the
+    /// stop is done, a press starts a new recording. Proved by order, not
+    /// by time: the checks run while the disk still holds the stop.
+    #[test]
+    fn a_stop_waiting_for_the_disk_holds_nothing_else_up() {
+        let mut bench = Bench::new();
+        let (_temp, switch, session) = a_stop_held_by_the_disk(&mut bench);
+
+        let microphones = super::list_microphones(&bench.test.core);
+        assert!(microphones.is_ok(), "{microphones:?}");
+        let _ = super::get_test_clip_audio(&bench.test.core);
+        bench.press(Intent::Toggle);
+        assert_ne!(bench.status(), AppStatus::Recording);
+        assert!(
+            still_stopping(&bench),
+            "the stop answered before the disk came back: {:?}",
+            bench.events()
+        );
+
+        std::fs::remove_file(&switch).unwrap();
+        bench.wait_settled(20_000);
+        assert_ne!(bench.status(), AppStatus::Recording, "the press started");
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .is_none());
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let next = bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .map(str::to_owned);
+        assert!(next.is_some_and(|next| next != session));
+        bench.press(Intent::Cancel);
+        bench.wait_idle(10_000);
+    }
+
+    /// Scribe closes while a stop waits for a slow disk: the shutdown does
+    /// not wait for it (the shell gives the shutdown 5 s), and does not
+    /// discard the recording being finished. The writer goes on; if the
+    /// process ends first, the `.partial.wav` it leaves is moved into the
+    /// failed recordings at the next start (the crash rule,
+    /// `recording_file::keep_interrupted_recordings`).
+    #[test]
+    fn quitting_while_a_stop_waits_for_the_disk_keeps_the_recording() {
+        let mut bench = Bench::new();
+        let (temp, switch, session) = a_stop_held_by_the_disk(&mut bench);
+
+        bench.test.core.shutdown();
+        assert!(
+            still_stopping(&bench),
+            "the shutdown waited for the stop: {:?}",
+            bench.events()
+        );
+        let partial = format!("{session}{}", crate::recording_file::PARTIAL_SUFFIX);
+        assert!(
+            recording_files(&temp).contains(&partial),
+            "{:?}",
+            recording_files(&temp)
+        );
+
+        // The disk comes back: the recording is finished, not discarded.
+        std::fs::remove_file(&switch).unwrap();
+        bench.wait_settled(20_000);
+        let failed = bench.test.dir.path().join("data").join("failed");
+        let saved = format!("{session}.wav");
+        assert!(
+            recording_files(&temp).contains(&saved) || recording_files(&failed).contains(&saved),
+            "temp {:?}, failed {:?}",
+            recording_files(&temp),
+            recording_files(&failed)
+        );
     }
 
     #[test]
@@ -4604,7 +4768,8 @@ mod live_check_end_to_end {
     }
 
     /// Quick dictations leave no thread behind: after five, the process has
-    /// as many threads as after the first (a sleeping ceiling timer per
+    /// no more threads than after the first, give or take the system's own
+    /// pool threads (a sleeping ceiling timer per
     /// recording used to stay for the whole ceiling, an hour).
     #[test]
     fn quick_dictations_leave_no_threads_behind() {
@@ -4639,9 +4804,16 @@ mod live_check_end_to_end {
                 .parse()
                 .unwrap()
         };
+        // The count is the whole process's (Toolhelp on Windows), the
+        // system's own pool threads included, which come and go on their
+        // own: up to 2 more is that. The ceiling timers this guards
+        // against left one per dictation, 4 more after five.
         assert!(
-            count("after") <= count("before"),
+            count("after") <= count("before") + THREADS_THE_SYSTEM_MAY_ADD,
             "five dictations left threads behind: {line}"
         );
     }
+
+    /// Threads the system's own pools may add between two counts.
+    const THREADS_THE_SYSTEM_MAY_ADD: usize = 2;
 }

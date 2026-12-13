@@ -16,7 +16,16 @@
 //!   waits (bounded) for the assembled text. Any failure anywhere degrades
 //!   gracefully to the existing full-clip transcription path.
 
-use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use serde::Serialize;
@@ -25,6 +34,7 @@ use crate::{
     audio::{self, AUTO_STOP_SPEECH_RMS, SILENCE_RMS_THRESHOLD},
     backend::BackendState,
     core::Core,
+    error::CommandError,
     events::CoreEvent,
     host::Host,
     model_manager,
@@ -192,14 +202,22 @@ fn join_segments(texts: &[String]) -> String {
         .join(" ")
 }
 
-/// A segment's WAV, held in memory. The warm Whisper server is sent the
-/// bytes; `path` is where it goes only for a path that reads a file (the
-/// whisper-cli fallback, Parakeet), deleted once the segment is done.
+/// A segment's WAV: held in memory (`wav`), or written to `path` when
+/// [`SEGMENTS_IN_MEMORY`] were already held. The warm Whisper server is
+/// sent bytes in memory as they are; a path that reads a file (the
+/// whisper-cli fallback, Parakeet) gets them written to `path`. The file
+/// is deleted once the segment is done.
 #[derive(Debug)]
 struct Segment {
     path: PathBuf,
-    wav: WavBytes,
+    wav: Option<WavBytes>,
 }
+
+/// Live segments held in memory at once, queued or being transcribed: 2,
+/// about 1.6 MB at the 25 s segment cap (16 kHz, 16-bit). When speech
+/// outruns transcription (a slow CPU), later segments go to files as
+/// before, so memory stays flat however far transcription falls behind.
+const SEGMENTS_IN_MEMORY: usize = 2;
 
 #[derive(Debug)]
 enum Msg {
@@ -309,6 +327,8 @@ pub struct WorkerLink {
     segmenter: Segmenter,
     next_segment: u32,
     failed: bool,
+    /// Segments in memory, not yet done by the coordinator.
+    in_memory: Arc<AtomicUsize>,
 }
 
 impl WorkerLink {
@@ -349,16 +369,29 @@ impl WorkerLink {
         ));
         self.next_segment += 1;
 
-        match audio::wav_bytes(&normalized) {
-            Ok(wav) => {
-                let _ = self.msg_tx.send(Msg::Segment(Segment {
+        let segment = audio::wav_bytes(&normalized).and_then(|wav| {
+            if self.in_memory.load(Ordering::SeqCst) < SEGMENTS_IN_MEMORY {
+                self.in_memory.fetch_add(1, Ordering::SeqCst);
+                return Ok(Segment {
                     path,
-                    wav: WavBytes(wav.into()),
-                }));
+                    wav: Some(WavBytes(Arc::new(wav))),
+                });
+            }
+            fs::write(&path, &wav).map_err(|error| {
+                CommandError::new(
+                    "recording_failed",
+                    format!("Could not write the segment WAV. {error}"),
+                )
+            })?;
+            Ok(Segment { path, wav: None })
+        });
+        match segment {
+            Ok(segment) => {
+                let _ = self.msg_tx.send(Msg::Segment(segment));
             }
             Err(error) => {
                 log::warn!(
-                    "Could not build incremental segment WAV for session {}; falling back to full-clip transcription. {}",
+                    "Could not make incremental segment WAV for session {}; falling back to full-clip transcription. {}",
                     self.session_id,
                     error.message
                 );
@@ -394,9 +427,21 @@ pub fn start_session(
 
     let coordinator_core = core.clone();
     let coordinator_session = session_id.to_string();
+    let in_memory = Arc::new(AtomicUsize::new(0));
     let spawned = std::thread::Builder::new()
         .name("incremental-transcribe".to_string())
-        .spawn(move || run_coordinator(coordinator_core, coordinator_session, msg_rx, result_tx));
+        .spawn({
+            let in_memory = in_memory.clone();
+            move || {
+                run_coordinator(
+                    coordinator_core,
+                    coordinator_session,
+                    msg_rx,
+                    result_tx,
+                    in_memory,
+                )
+            }
+        });
 
     if let Err(error) = spawned {
         log::warn!(
@@ -424,6 +469,7 @@ pub fn start_session(
         segmenter: Segmenter::new(source_sample_rate, pause_ms, max_ms),
         next_segment: 0,
         failed: false,
+        in_memory,
     })
 }
 
@@ -448,7 +494,15 @@ fn run_coordinator(
     session_id: String,
     msg_rx: Receiver<Msg>,
     result_tx: Sender<Result<AssembledTranscript, ()>>,
+    in_memory: Arc<AtomicUsize>,
 ) {
+    // A segment is done: its file goes, and one held in memory makes room.
+    let done = |segment: Segment| {
+        let _ = fs::remove_file(&segment.path);
+        if segment.wav.is_some() {
+            in_memory.fetch_sub(1, Ordering::SeqCst);
+        }
+    };
     let mut texts: Vec<String> = Vec::new();
     let mut segments: u32 = 0;
     let mut failed = false;
@@ -489,8 +543,7 @@ fn run_coordinator(
                         }
                     }
                 }
-                // Written only if a path that reads a file needed it.
-                let _ = fs::remove_file(&segment.path);
+                done(segment);
             }
             Ok(Msg::Fail) => failed = true,
             Ok(Msg::Finish) => {
@@ -508,7 +561,14 @@ fn run_coordinator(
             Ok(Msg::Cancel) | Err(_) => break,
         }
     }
-    // Segments still queued are only in memory: nothing on disk to delete.
+
+    // Session over (finish, cancel, or all senders gone): delete any segment
+    // files still queued so nothing is left behind in the temp dir.
+    while let Ok(message) = msg_rx.try_recv() {
+        if let Msg::Segment(segment) = message {
+            done(segment);
+        }
+    }
 }
 
 fn transcribe_segment(
@@ -528,12 +588,14 @@ fn transcribe_segment(
     let context = context.as_ref().expect("segment context resolved above");
     // Parakeet's sidecar reads a file; Whisper's warm server is sent the
     // bytes (and its whisper-cli fallback writes them out if it runs).
-    let wav = if context.engine == crate::models::EngineKind::Parakeet {
-        fs::write(&segment.path, &segment.wav.0)
-            .map_err(|error| format!("Could not write the segment WAV. {error}"))?;
-        None
-    } else {
-        Some(segment.wav.clone())
+    let wav = match &segment.wav {
+        Some(wav) if context.engine == crate::models::EngineKind::Parakeet => {
+            fs::write(&segment.path, wav.0.as_slice())
+                .map_err(|error| format!("Could not write the segment WAV. {error}"))?;
+            None
+        }
+        // In memory, or already a file (`None`).
+        wav => wav.clone(),
     };
 
     let transcription = core
@@ -829,6 +891,7 @@ mod tests {
             segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
             next_segment: 0,
             failed: false,
+            in_memory: Arc::new(AtomicUsize::new(0)),
         };
         let samples: Vec<f32> = (0..rate as usize * 2)
             .map(|index| 0.5 * (index as f32 * 0.05).sin())
@@ -848,10 +911,87 @@ mod tests {
         let file = dir.path().join("expected.wav");
         audio::write_wav(&file, &expected).unwrap();
         assert!(
-            *segment.wav.0 == *fs::read(&file).unwrap(),
+            *segment.wav.unwrap().0 == fs::read(&file).unwrap(),
             "the segment's bytes differ from its file's"
         );
         assert_eq!(segment.path, dir.path().join("memory-segment-0.wav"));
+    }
+
+    /// Transcription slower than speech: at most `SEGMENTS_IN_MEMORY`
+    /// segments are held in memory at once; the next ones go to files with
+    /// the same bytes, and a segment the coordinator is done with makes
+    /// room in memory again. No segment is lost, and none is left on disk
+    /// when the session ends with segments still queued.
+    #[test]
+    fn segments_past_the_memory_bound_go_to_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 16_000;
+        let (msg_tx, msg_rx) = unbounded::<Msg>();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let mut link = WorkerLink {
+            session_id: "bound".into(),
+            temp_dir: dir.path().to_path_buf(),
+            msg_tx,
+            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
+            next_segment: 0,
+            failed: false,
+            in_memory: in_memory.clone(),
+        };
+        let samples: Vec<f32> = (0..rate as usize)
+            .map(|index| 0.5 * (index as f32 * 0.05).sin())
+            .collect();
+        // Five segments while none is transcribed.
+        for _ in 0..5 {
+            link.send_segment(samples.clone());
+        }
+        let segments: Vec<Segment> = msg_rx
+            .try_iter()
+            .map(|message| match message {
+                Msg::Segment(segment) => segment,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(segments.len(), 5);
+        let held = segments.iter().filter(|s| s.wav.is_some()).count();
+        assert_eq!(held, SEGMENTS_IN_MEMORY);
+        assert_eq!(in_memory.load(Ordering::SeqCst), SEGMENTS_IN_MEMORY);
+        let in_memory_bytes = segments[0].wav.clone().unwrap().0;
+        for (index, segment) in segments.iter().enumerate() {
+            match &segment.wav {
+                Some(_) => assert!(index < SEGMENTS_IN_MEMORY, "segment {index}"),
+                None => assert_eq!(
+                    fs::read(&segment.path).unwrap(),
+                    *in_memory_bytes,
+                    "segment {index}'s file"
+                ),
+            }
+        }
+
+        // The session is cancelled with them all still queued: the
+        // coordinator gives the count back and deletes every file.
+        let (queue_tx, queue_rx) = unbounded::<Msg>();
+        queue_tx.send(Msg::Cancel).unwrap();
+        for segment in segments {
+            queue_tx.send(Msg::Segment(segment)).unwrap();
+        }
+        let core = crate::core::test_core::TestCore::new();
+        let (result_tx, _result_rx) = bounded(1);
+        run_coordinator(
+            core.core.clone(),
+            "bound".into(),
+            queue_rx,
+            result_tx,
+            in_memory.clone(),
+        );
+        assert_eq!(in_memory.load(Ordering::SeqCst), 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // Room again: the next segment is held in memory.
+        link.send_segment(samples);
+        let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
+            panic!("no segment sent");
+        };
+        assert!(segment.wav.is_some());
     }
 
     /// A request with the WAV in memory and no file: whisper-cli, which
