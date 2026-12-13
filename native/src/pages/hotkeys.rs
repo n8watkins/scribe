@@ -118,13 +118,9 @@ impl HotkeysController {
     pub fn new(engine: Arc<dyn HotkeysEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("hotkeys".into())
-            .spawn(move || {
-                for job in receive {
-                    contained("a queued job", job);
-                }
-            });
+        let spawned = crate::jobs::serve("hotkeys", receive, |job| {
+            contained("a queued job", job);
+        });
         if let Err(error) = spawned {
             log::warn!("The Hotkeys page's thread could not start: {error}");
         }

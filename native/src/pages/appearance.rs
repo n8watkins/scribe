@@ -69,13 +69,7 @@ impl AppearanceController {
     pub fn new(engine: Arc<dyn AppearanceEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("appearance".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
+        let spawned = crate::jobs::serve("appearance", receive, |job| job());
         if let Err(error) = spawned {
             log::warn!("The Appearance page's thread could not start: {error}");
         }

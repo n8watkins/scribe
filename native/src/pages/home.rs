@@ -210,13 +210,7 @@ impl HomeController {
         // The page's one engine thread; it ends when the controller goes.
         // Each job is contained (`contained`), so a panic in one never ends
         // the thread and the jobs after it still run.
-        let spawned = std::thread::Builder::new()
-            .name("home".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
+        let spawned = crate::jobs::serve("home", receive, |job| job());
         if let Err(error) = spawned {
             log::warn!("The Home page's thread could not start: {error}");
         }
@@ -317,13 +311,11 @@ impl HomeController {
         *lock(&running.0) += 1;
         let done = running.clone();
         let what = name.to_string();
-        let spawned = std::thread::Builder::new()
-            .name(format!("home-{name}"))
-            .spawn(move || {
-                contained(&what, &page, || job(engine.as_ref(), &page));
-                *lock(&done.0) -= 1;
-                done.1.notify_all();
-            });
+        let spawned = crate::jobs::spawn(&format!("home-{name}"), move || {
+            contained(&what, &page, || job(engine.as_ref(), &page));
+            *lock(&done.0) -= 1;
+            done.1.notify_all();
+        });
         if let Err(error) = spawned {
             *lock(&running.0) -= 1;
             log::warn!("The Home page could not start its {name} thread: {error}");

@@ -198,6 +198,8 @@ pub fn gpu_of(probe: &scribe_core::gpu::GpuProbe) -> Gpu {
 /// paste_last`, `data_hygiene::clear_last_transcript` and the rest).
 pub struct CoreHome(pub Core);
 
+// Not in the web demo (`native/web-demo`), which has no engine.
+#[cfg(not(target_arch = "wasm32"))]
 impl HomeEngine for CoreHome {
     fn dashboard(&self) -> Result<Dashboard, CommandError> {
         // Today's `getDashboardData`: four commands, each taking the

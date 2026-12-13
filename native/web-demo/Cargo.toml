@@ -1,0 +1,62 @@
+# Scribe's real native window in the browser (WebAssembly), on sample data
+# with a scripted dictation: the demo on Scribe's build page at
+# n8builds.dev, built from this repository at every release so it cannot go
+# stale. Scribe itself is a desktop app; this is a demo, never a product
+# (docs/WEB-DEMO.md).
+#
+# A workspace of its own with its own lock file, like the native shell's:
+# nothing here changes what the Windows app or the Tauri app resolves, and
+# FemtoVG is linked only here. Its Slint must be the version native/Cargo.lock
+# has (scripts/package-demo.mjs refuses a pack otherwise).
+[workspace]
+members = [".", "engine"]
+
+[package]
+name = "scribe-web-demo"
+description = "Scribe's real native window in the browser (WebAssembly), on sample data. Not a product."
+version = "0.0.0"
+# The native shell's edition: its files are compiled here as they are.
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Everything is for wasm32 only: on any other target this crate is empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The engine's types, from the engine's own source (engine/).
+scribe_core = { package = "scribe-web-engine", path = "engine" }
+log = "0.4"
+serde_json = "1"
+chrono = "0.4"
+cpal = "0.15"
+hound = "3.5"
+unicode-segmentation = "1.13"
+# The shell's Slint, drawn with FemtoVG on WebGL: the software renderer the
+# shell ships does not run in a browser (Pulse and Traybay found the same).
+# FemtoVG is linked only here.
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "compat-1-2",
+    "unstable-winit-030",
+] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "CustomEvent", "CustomEventInit", "EventTarget", "Performance"] }
+js-sys = "0.3"
+# The browser's clock (`native/src/clock.rs`).
+web-time = "1.1"
+console_error_panic_hook = "0.1"
+console_log = "1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

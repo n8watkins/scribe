@@ -66,13 +66,7 @@ impl GeneralController {
     pub fn new(engine: Arc<dyn GeneralEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("general".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
+        let spawned = crate::jobs::serve("general", receive, |job| job());
         if let Err(error) = spawned {
             log::warn!("The General page's thread could not start: {error}");
         }

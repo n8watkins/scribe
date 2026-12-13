@@ -198,6 +198,12 @@ impl FixtureHistory {
         lock(&self.transcripts).len()
     }
 
+    /// A transcript the engine just saved (the web demo's scripted
+    /// dictation, `native/web-demo`).
+    pub fn add(&self, transcript: Transcript) {
+        lock(&self.transcripts).insert(0, transcript);
+    }
+
     fn record(&self, call: String) -> Result<(), CommandError> {
         log::info!("Fixture history engine: {call}");
         write_journal(self.journal.as_ref(), &call);

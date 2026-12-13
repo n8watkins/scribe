@@ -69,13 +69,7 @@ impl DictationController {
     pub fn new(engine: Arc<dyn DictationEngine>) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("dictation-page".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
+        let spawned = crate::jobs::serve("dictation-page", receive, |job| job());
         if let Err(error) = spawned {
             log::warn!("The Dictation page's thread could not start: {error}");
         }

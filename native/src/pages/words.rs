@@ -148,17 +148,13 @@ fn save_patch(
 
 fn start_worker() -> Option<mpsc::Sender<Job>> {
     let (send, receive) = mpsc::channel::<Job>();
-    let spawned = std::thread::Builder::new()
-        .name("words".into())
-        .spawn(move || {
-            // A job that panics ends only itself: the jobs queued behind it
-            // (an earlier opening's close-save among them) still run here.
-            for job in receive {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                    log::error!("A job on the Words page's thread panicked");
-                }
-            }
-        });
+    // A job that panics ends only itself: the jobs queued behind it (an
+    // earlier opening's close-save among them) still run here.
+    let spawned = crate::jobs::serve("words", receive, |job| {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+            log::error!("A job on the Words page's thread panicked");
+        }
+    });
     match spawned {
         Ok(_) => Some(send),
         Err(error) => {
@@ -296,15 +292,13 @@ impl WordsController {
         let running = self.inner.aside.clone();
         running.fetch_add(1, Ordering::SeqCst);
         let counted = running.clone();
-        let spawned = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let answer = call(engine.as_ref());
-                if let Some(inner) = weak.upgrade() {
-                    then(&WordsController { inner }, answer);
-                }
-                counted.fetch_sub(1, Ordering::SeqCst);
-            });
+        let spawned = crate::jobs::spawn(name, move || {
+            let answer = call(engine.as_ref());
+            if let Some(inner) = weak.upgrade() {
+                then(&WordsController { inner }, answer);
+            }
+            counted.fetch_sub(1, Ordering::SeqCst);
+        });
         match spawned {
             Ok(_) => true,
             Err(error) => {
