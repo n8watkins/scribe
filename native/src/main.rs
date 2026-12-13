@@ -8,16 +8,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use scribe_core::{
-    autostart, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
+    autostart, before_native, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
     remote_command::RemoteCommand, updates,
 };
 use scribe_desktop::{
     instance::{self, Acquired, LaunchGate, SecondLaunch},
     logging::{self, LogConfig, LogGuard},
-    notify::Sender,
     start::{BeforeStart, START, SafeModeToasts, SafeModeUpdates, SafeModeUpdatesByFileName},
 };
 use scribe_native::{
@@ -25,10 +24,11 @@ use scribe_native::{
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
-    instance_identifier, pill_window,
+    pill_window,
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     state::ShellState,
+    this_copy::{EnvDataDir, ThisCopy},
     window::{self, MainWindow},
 };
 
@@ -57,42 +57,60 @@ static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let mut args = args::parse(std::env::args_os());
-    if args.data_dir.is_none() {
-        args.data_dir = std::env::var_os(args::DATA_DIR_ENV);
-    }
-    // Before anything is written, the log included: the folder must be this
-    // copy's own (`data_folder`).
-    let folders =
-        match data_folder::choose(args.data_dir.as_deref(), data_folder::installed_folders()) {
-            Ok(folders) => folders,
-            Err(refusal) => {
-                eprintln!("scribe-native: {refusal}");
-                // A release build has no console on Windows, so somebody who
-                // started the exe by hand is told in a message box (which
-                // writes nothing). Never when nobody is there to close it.
-                #[cfg(windows)]
-                if args.may_show_dialog(|name| std::env::var_os(name)) {
-                    let mut text = refusal.to_string();
-                    if let Some(first) = text.get_mut(0..1) {
-                        first.make_ascii_uppercase();
-                    }
-                    scribe_native::win::warn_box("Scribe (native shell)", &format!("{text}."));
-                }
-                std::process::exit(EXIT_REFUSED);
-            }
-        };
     let flavor = built_flavor();
+    // Which copy this is, decided once (`this_copy`): the installed Scribe
+    // (the exe an installer put in place, run plainly), or a test copy. The
+    // environment's data folder names a test copy's folder, never the
+    // installed exe's.
+    let (copy, env_data_dir) =
+        ThisCopy::with_environment(&mut args, std::env::var_os(args::DATA_DIR_ENV), || {
+            cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor)
+        });
+    // Before anything is written, the log included: the installed copy runs
+    // in the installed Scribe's folders, any other in a folder of its own
+    // (`data_folder`).
+    let folders = match data_folder::for_copy(
+        copy,
+        flavor,
+        args.data_dir.as_deref(),
+        data_folder::installed_folders,
+    ) {
+        Ok(folders) => folders,
+        Err(refusal) => {
+            eprintln!("scribe-native: {refusal}");
+            // A release build has no console on Windows, so somebody who
+            // started the exe by hand is told in a message box (which
+            // writes nothing). Never when nobody is there to close it.
+            #[cfg(windows)]
+            if args.may_show_dialog(|name| std::env::var_os(name)) {
+                let mut text = refusal.to_string();
+                if let Some(first) = text.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                scribe_native::win::warn_box("Scribe", &format!("{text}."));
+            }
+            std::process::exit(EXIT_REFUSED);
+        }
+    };
     let paths = folders.paths();
     let log = start_logging(&paths, flavor.product_name());
     install_panic_logger();
+    if env_data_dir == EnvDataDir::IgnoredForTheInstalledCopy {
+        log::warn!(
+            "{} is set but ignored: this is the installed Scribe, which only --data-dir on the command line makes a test copy",
+            args::DATA_DIR_ENV
+        );
+    }
 
+    // The installed copy shares the Tauri app's guard, so the two never run
+    // at once on the user's data; a test copy has its data folder's own.
     let single_copy = match instance::acquire(
-        &instance_identifier(flavor, folders.root()),
+        &copy.single_copy_name(flavor, folders.root()),
         handle_second_launch,
     ) {
         Acquired::First(guard) => guard,
         Acquired::Forwarded => {
-            log::info!("This data folder's copy is already running; handed this launch to it");
+            log::info!("Scribe is already running; handed this launch to it");
             return;
         }
         Acquired::ForwardFailed(reason) => {
@@ -105,7 +123,7 @@ fn main() {
     // Right after the single-copy guard (a launch that only hands its
     // command line to the running copy never counts) and before anything is
     // built, as in the Tauri shell.
-    count_start_and_run_safe_mode(&args, &paths);
+    count_start_and_run_safe_mode(&args, copy, &paths);
     // Test builds only (`test-updates`): the update test job makes a start
     // crash here to test safe mode (`updates::test_fail_start`).
     if updates::test_fail_start(APP_VERSION, START.failed_before()) {
@@ -114,7 +132,15 @@ fn main() {
         std::process::exit(EXIT_PANIC);
     }
 
-    let after = run(&args, &folders, paths);
+    // The installed copy's first start on data the Tauri app wrote backs up
+    // the database and the replacements, once, before the engine opens
+    // anything; a later start removes that backup when its time has come.
+    // Never stops the start (`scribe_core::before_native`).
+    if copy.is_installed() {
+        before_native::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());
+    }
+
+    let after = run(&args, copy, &folders, paths);
     // Released before a restart, so the copy started next is the first one.
     drop(single_copy);
     let code = match after {
@@ -131,10 +157,11 @@ fn main() {
 /// where Scribe installs updates itself: this start is counted until it is
 /// healthy, in this copy's cache folder, and the end of the Windows session
 /// is watched from here on. After two starts in a row that never got there,
-/// this one installs a newer version and exits for its setup, but only with
-/// `--updates`: a test copy never runs a real setup over the installed
-/// Scribe.
-fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
+/// this one installs a newer version and exits for its setup: always in the
+/// installed copy, as the Tauri app does, and in a test copy only with
+/// `--updates`, so a test copy never runs a real setup over the installed
+/// Scribe unasked.
+fn count_start_and_run_safe_mode(args: &Args, copy: ThisCopy, paths: &Paths) {
     if !cfg!(windows) {
         return;
     }
@@ -156,7 +183,7 @@ fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
     }) {
         log::warn!("The end of the Windows session cannot be watched");
     }
-    if !args.updates {
+    if !copy.updates(args) {
         if failed_before >= updates::SAFE_MODE_AFTER {
             log::warn!("Safe mode: off in this copy (start it with --updates); starting normally");
         }
@@ -169,10 +196,10 @@ fn count_start_and_run_safe_mode(args: &Args, paths: &Paths) {
         app_version: APP_VERSION,
         cache_dir,
     });
-    // This shell's own sender, as `NativeHost::notification_sender`: the
-    // host does not exist yet.
+    // This copy's sender, as `NativeHost::notification_sender` (Scribe's in
+    // the installed copy): the host does not exist yet.
     let toasts = SafeModeToasts {
-        sender: Sender::new(&format!("{}.native", flavor.identifier()), false),
+        sender: copy.notification_sender(flavor),
         name: flavor.display_name(),
     };
     if START.run_safe_mode(&updater, &toasts) == BeforeStart::ExitForSetup {
@@ -217,8 +244,14 @@ enum Screen {
 /// tells the main thread by its name, `docs/CORE-SPLIT.md`), and the exit
 /// path, which always stops the engine. A start that fails returns code 1
 /// and stays counted by the start guard.
-fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
+fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterStop {
     let flavor = built_flavor();
+    // The updater acts on this computer (the launch check and its install,
+    // the six-hourly check, the Updates card's Install, an update's setup at
+    // exit): always in the installed copy, with the Tauri app's feeds, key
+    // and settings ("Install updates automatically", "Get beta versions"),
+    // and in a test copy only with `--updates`.
+    let updates_on = copy.updates(args);
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
         return AfterStop::Exit(1);
@@ -239,11 +272,16 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         Screen::Main(window) => Box::new(window.port()),
         Screen::Proofs(proofs) => Box::new(proofs.port()),
     };
-    // The sign-in entry is this copy's to keep only when it is the
-    // installed Scribe run plainly (no data folder of its own, no proof);
-    // any other copy gets a refused one.
-    let host = match NativeHost::new(paths, flavor, state, port, args.hotkeys) {
-        Ok(host) => Arc::new(host.with_sign_in(sign_in_for_this_copy(flavor, args))),
+    // The installed copy always takes the global hotkeys (no flag; a hotkey
+    // service that cannot start fails the start, as with `--hotkeys`); a
+    // test copy only with `--hotkeys`. The sign-in entry is this copy's to
+    // keep only when it is the installed Scribe; any other copy gets a
+    // refused one.
+    let host = match NativeHost::new(paths, flavor, state, port, copy.hotkeys(args)) {
+        Ok(host) => Arc::new(
+            host.for_copy(copy)
+                .with_sign_in(sign_in_for_this_copy(flavor, copy)),
+        ),
         Err(error) => {
             log::error!("The host could not start: {error}");
             return AfterStop::Exit(1);
@@ -254,10 +292,10 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         window.attach(host.cell().clone());
     }
 
-    // The pre-rebrand migration's clean-up deletes a folder: `--updates` only.
-    let options = engine::StartOptions {
-        pre_rebrand_migration: args.updates,
-    };
+    // The pre-rebrand migration, once, as the Tauri setup runs it: always in
+    // the installed copy; in a test copy, whose clean-up would delete a
+    // folder beside its own, only with `--updates`.
+    let options = copy.start_options(args);
     let core = match engine::start_with(host.clone(), options) {
         Ok(core) => core,
         Err(error) => {
@@ -284,8 +322,9 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
     if let Screen::Main(window) = &screen {
         window.refresh_settings();
         // The update screens in the window's frame (Stage 5's screens).
-        // Install downloads and runs a setup, so only with `--updates`.
-        window.start_updates(core.clone(), args.updates);
+        // Install downloads and runs a setup: the installed copy, or a test
+        // copy with `--updates`.
+        window.start_updates(core.clone(), updates_on);
         let host = host.clone();
         window.on_quit(move || host.exit(0));
     }
@@ -323,12 +362,25 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         APP_VERSION,
         folders.root().display()
     );
+    // What this copy is and does, for the log and the installer proofs.
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    log::info!(
+        "This is {}: global hotkeys {}, updates {}, notifications as {}",
+        match copy {
+            ThisCopy::Installed => "the installed copy",
+            ThisCopy::Test => "a test copy",
+        },
+        on_off(host.hotkeys_enabled()),
+        on_off(updates_on),
+        host.notification_sender().name(),
+    );
 
     // The launch check (and install when "Install updates automatically" is
     // on), then a check every six hours, as the Tauri setup's
-    // `updates::spawn`. Only with `--updates`: the install is a real setup
-    // run over the installed Scribe. No plugin fallback in this shell.
-    if args.updates {
+    // `updates::spawn`. In the installed copy always; in a test copy only
+    // with `--updates`, since the install is a real setup run over the
+    // installed Scribe. No plugin fallback in this shell.
+    if updates_on {
         updates::spawn(&core);
     } else {
         log::info!("Update checks at launch are off in this copy (start it with --updates)");
@@ -432,7 +484,7 @@ fn run(args: &Args, folders: &Folders, paths: Paths) -> AfterStop {
         },
     );
     // The setup is logged by file name only (no path, no parameters).
-    after_engine_stopped(end, pending, args.updates, &START, launch_setup)
+    after_engine_stopped(end, pending, updates_on, &START, launch_setup)
 }
 
 /// Starts an update's setup at exit (`updates::launch_pending`), its log

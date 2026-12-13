@@ -3,9 +3,13 @@
 # app, not the bundle bridge spike's stub: the published Tauri Scribe is
 # installed and started (so it makes its real data and its WebView2 folder),
 # then the native setup or MSI updates it the way the updater plugin runs an
-# update, and the native exe (built with the installed-data switch) must
-# start from the install folder on the real data and answer on its
-# dictation-state interface.
+# update, and the native exe (a plain release build: the copy the installer
+# put in place, run plainly, is the installed copy, native/src/this_copy.rs)
+# must start from the install folder on the real data, answer on its
+# dictation-state interface, and be Scribe: the global hotkeys held, the
+# updater on, notifications sent as the identifier the Start menu shortcut
+# carries, and the release's data backed up once in before-native
+# (Check-Is-Scribe).
 #
 # Scenarios:
 #   reference      today's footprint: the Tauri release installed, started,
@@ -209,7 +213,105 @@ function Check-Answers([string] $exe, [bool] $minimized) {
   if ($oldPanics.Count) { Note "before the native exe started, the log has: $($oldPanics -join ' | ')" }
   $panics = @($text.Substring($at) -split "`n" | Where-Object { $_.Contains("PANIC") } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
   Check "its log has no panic" ($panics.Count -eq 0) "($($panics -join ' | '))"
+  Check-Is-Scribe $log $at $defaultHotkeys $proc.ProcessId
   Keep-Log
+}
+
+# The default hotkeys a release seeds that Scribe registers with Windows
+# (crates/scribe-core/src/settings.rs: Paste last transcript Ctrl+Alt+V,
+# Open Scribe Ctrl+Alt+F; the dictation binds are key watchers, not
+# registrations), as RegisterHotKey's modifiers and virtual key.
+$defaultHotkeys = [ordered]@{ "Ctrl+Alt+V" = @(3, 0x56); "Ctrl+Alt+F" = @(3, 0x46) }
+
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class HeldKeys {
+  [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
+  // 0 when no program holds the combination (it is given back at once), else
+  // RegisterHotKey's error: 1409 when another program has registered it.
+  // Presses nothing.
+  public static int Probe(uint modifiers, uint key) {
+    if (RegisterHotKey(IntPtr.Zero, 0x5C01, modifiers | 0x4000, key)) { UnregisterHotKey(IntPtr.Zero, 0x5C01); return 0; }
+    return Marshal.GetLastWin32Error();
+  }
+}
+"@
+
+# The installed native app, run plainly, is Scribe (native/src/this_copy.rs):
+# its log says so, with the hotkeys and the updater on and its notifications
+# sent as the identifier; Windows says the hotkeys are taken (another
+# program's RegisterHotKey for each is refused: nothing is pressed); and its
+# first start on the release's data backed that data up (carry_over.py
+# backup). `$from` is where its own part of the shared log starts; the line
+# saying what it is follows its start line, so it is waited for.
+function Check-Is-Scribe([string] $log, [int] $from, $hotkeys, [int] $appPid) {
+  $own = Wait-Until { $t = Read-Log $log; if ($t.Length -gt $from -and $t.Substring($from) -match 'This is (the installed|a test) copy[^\r\n]*') { $t.Substring($from) } } 30
+  if (-not $own) { $t = Read-Log $log; $own = if ($t.Length -gt $from) { $t.Substring($from) } else { "" } }
+  $want = "This is the installed copy: global hotkeys on, updates on, notifications as $identifier"
+  $said = [regex]::Match($own, 'This is [^\r\n]*').Value.Trim()
+  Check "its log says it is the installed copy, hotkeys and updates on, notifications as $identifier" ($said -eq $want) "('$said')"
+  Check "its log has no hotkeys-off or updates-off line" (-not ($own.Contains("Global hotkeys are off in this copy") -or $own.Contains("Update checks at launch are off in this copy")))
+  foreach ($k in $hotkeys.Keys) {
+    $code = [HeldKeys]::Probe([uint32]$hotkeys[$k][0], [uint32]$hotkeys[$k][1])
+    $alive = [bool](Get-Process -Id $appPid -ErrorAction SilentlyContinue)
+    Check "Windows says $k is registered by another program (Scribe's hotkey)" ($code -eq 1409 -and $alive) "(RegisterHotKey from the check: $(if ($code -eq 0) { 'succeeded, so nobody holds it' } else { "error $code" }); Scribe pid $appPid $(if ($alive) { 'running' } else { 'gone' }))"
+  }
+  Co-Results @("backup", "--data", $roamingData, "--label", "the first native start's backup")
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class ShortcutId {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+  [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPersistFile {
+    void GetClassID(out Guid classId);
+    [PreserveSig] int IsDirty();
+    void Load([MarshalAs(UnmanagedType.LPWStr)] string fileName, int mode);
+    void Save([MarshalAs(UnmanagedType.LPWStr)] string fileName, [MarshalAs(UnmanagedType.Bool)] bool remember);
+    void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string fileName);
+    void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string fileName);
+  }
+  [StructLayout(LayoutKind.Sequential, Pack = 4)]
+  struct PropertyKey { public Guid FormatId; public uint PropertyId; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PropVariant { public ushort Type; public ushort Reserved1; public ushort Reserved2; public ushort Reserved3; public IntPtr Value; public IntPtr Extra; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    void GetCount(out uint count);
+    void GetAt(uint index, out PropertyKey key);
+    void GetValue(ref PropertyKey key, out PropVariant value);
+    void SetValue(ref PropertyKey key, ref PropVariant value);
+    void Commit();
+  }
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant value);
+  // System.AppUserModel.ID of a shortcut, or a note of why there is none
+  // (.github/scripts/installer-upgrade.ps1 reads it the same way).
+  public static string AppUserModelId(string path) {
+    object link = new ShellLink();
+    ((IPersistFile)link).Load(path, 0);
+    PropertyKey key = new PropertyKey();
+    key.FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+    key.PropertyId = 5;
+    PropVariant value;
+    ((IPropertyStore)link).GetValue(ref key, out value);
+    try { return (value.Type == 31 || value.Type == 8) ? Marshal.PtrToStringUni(value.Value) : "<no ID, variant type " + value.Type + ">"; }
+    finally { PropVariantClear(ref value); }
+  }
+}
+"@
+
+# A toast from the installed copy is sent as the identifier (its log line
+# above); Windows shows it with Scribe's name and icon, under Scribe's
+# notification settings, only because the Start menu shortcut carries that
+# same AppUserModelID. No toast is shown here: what a person would see on a
+# real desktop is not checked.
+function Check-Toast-Identity([string] $menu) {
+  $links = @(Get-ChildItem -LiteralPath $menu -Recurse -Filter "Scribe.lnk" -ErrorAction SilentlyContinue)
+  $id = if ($links.Count -eq 1) { [ShortcutId]::AppUserModelId($links[0].FullName) } else { "<$($links.Count) shortcuts named Scribe.lnk under $menu>" }
+  Check "the Start menu shortcut carries the AppUserModelID notifications are sent as ($identifier)" ($id -eq $identifier) "(was '$id')"
 }
 
 # The shared log file as it is now (the running shell keeps it open).
@@ -395,7 +497,9 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   # Started here (no /R): with --exit-after-ms, so it also proves its own
   # clean exit on the real data.
   $started = $null
-  $exitAfterMs = 20000
+  # Long enough for every check of Check-Answers while it runs (the hotkeys
+  # are probed while it holds them).
+  $exitAfterMs = 45000
   if ($arguments -notmatch '(^|\s)/R(\s|$)') {
     Check "the setup started no Scribe without /R" (@(Get-Process Scribe -ErrorAction SilentlyContinue).Count -eq 0)
     $startArgs = @("--exit-after-ms", "$exitAfterMs")
@@ -407,6 +511,7 @@ function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bo
   Check "no Tauri Scribe process is left" (@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "Scribe.exe" -and $_.ExecutablePath -and (Get-FileHash $_.ExecutablePath).Hash -ne $nativeHash }).Count -eq 0)
 
   Check-Answers $exe $minimized
+  Check-Toast-Identity $userStartMenu
   if ($started) { Check-CleanExit $started $exitAfterMs $defaultDir }
 
   Uninstall-Nsis $defaultDir
@@ -485,6 +590,7 @@ Check-NativeInstall $programDir @("Uninstall Scribe.lnk")
 Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $programDir "bin\windows\README.md")))
 Note "the MSI has no hooks: the WebView2 folder is $(if (Test-Path $webView) { 'left' } else { 'gone' }) after the upgrade"
 Check-Answers $exe $true
+Check-Toast-Identity $machineStartMenu
 Stop-All
 $dataBefore = Data-Print
 $entry = (Installed-Entries) | Select-Object -First 1
