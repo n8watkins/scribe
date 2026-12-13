@@ -56,7 +56,7 @@ No build feature takes part: a release build and a development build follow the 
 `src/this_copy.rs` and `src/data_folder.rs` test it both ways.
 
 The installed copy runs in the installed Scribe's own folders for its flavor, exactly as the Tauri app resolves them (`Paths::resolve`), and is Scribe in every way listed in "What only the installed copy does" below.
-A test copy behaves as every copy did before the switch: the rest of this section, and its flags (`--hotkeys`, `--updates`).
+A test copy behaves as every copy did before the switch: the next section, and its flags (`--hotkeys`, `--updates`).
 So a developer's build and the owner's trial copy (started with `--hotkeys --minimized` on a data folder of its own) are unaffected.
 
 ## A test copy runs only in a data folder of its own
@@ -78,36 +78,42 @@ There it would open the user's real database, clips and models beside the instal
 
 `src/data_folder.rs` tests the rule, and `tests/refusal.rs` runs the built program against it.
 
-## What it leaves out before the switch
+## What only the installed copy does
 
-Each of these would act on the installed Scribe or the user's system instead of this copy's folder.
+Each of these acts on the user's system or as the installed Scribe, so the installed copy does it with no flag, and a test copy only when asked or never.
+The installed copy logs which it is right after its start line: "This is the installed copy: global hotkeys on, updates on, notifications as com.natkins.scribe" (a test copy says "This is a test copy" and what its flags turned on).
 
-- **Global hotkeys** are off unless the shell is started with `--hotkeys`.
+- **Global hotkeys**: the installed copy always registers them, as the Tauri app does (`ThisCopy::hotkeys`); it can never be in the hotkeys-off state, so Home's "Started without --hotkeys" line never shows there (`tests/installed_copy.rs`).
+  A test copy registers them only with `--hotkeys`.
   With them on, a test copy would take or answer the keys of the installed Scribe, and on Windows the engine's key watchers would start real dictations.
-- **The sign-in entry** is never written, unless this exe is the installed copy of its flavor (an installer recorded its folder: `scribe_core::autostart::is_installed_copy`) and the run has no data folder of its own and is no proof (`--data-dir`, `SCRIBE_NATIVE_DATA_DIR`, `--proof-screen`, `--frame-proof`; `host::sign_in_for`, decided once at start).
-  Every run before the switch has a data folder of its own, so none can write it.
-  Such a copy also never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
-  The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
-  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
-- **Updates** act on the computer only when the shell is started with `--updates` (turned on at the switch): the launch check and its install when "Install updates automatically" is on, the check every six hours (`updates::spawn`), safe mode after two starts in a row that never got healthy (a check, a download and a setup before any window, `scribe_desktop::start::StartRecord::run_safe_mode`), and starting an update's setup at exit (`updates::launch_pending_logged`, then a restart in place if it does not start).
-  A test copy must never run a real signed setup over the real install.
-  Without `--updates`, the Updates card's Install button is refused before anything is downloaded, and the card says "Installing updates is off in this copy. Start it with --updates to install." (`update_view::CoreUpdates::new`).
+- **Updates**: the installed copy's updater acts as the Tauri app's does, with the same settings (beta channel, automatic checks, automatic installs) and the same feeds (`scribe_core::updates`, shared): the launch check and its install when "Install updates automatically" is on, the check every six hours (`updates::spawn`), safe mode after two starts in a row that never got healthy (a check, a download and a setup before any window, `scribe_desktop::start::StartRecord::run_safe_mode`), the Updates card's Install, and starting an update's setup at exit (`updates::launch_pending_logged`, then a restart in place if it does not start).
+  A test copy does all that only with `--updates`: it must never run a real signed setup over the real install.
+  Without it, the Updates card's Install button is refused before anything is downloaded, and the card says "Installing updates is off in this copy. Start it with --updates to install." (`update_view::CoreUpdates::new`).
   A setup handed over anyway at exit is never started: the shell logs it and exits with a failure.
   The card's own checks (its button and the check when the window comes to the front, as today's) read the feed either way; they install nothing.
-  The start counter itself always runs on Windows (`cache/start-count`, in this copy's folder), as does the watch for the end of the Windows session; with too many failed starts and no `--updates` the shell logs that safe mode is off and starts normally.
+  The start counter itself always runs on Windows (`cache/start-count`, in this copy's folder), as does the watch for the end of the Windows session; with too many failed starts in a test copy without `--updates`, the shell logs that safe mode is off and starts normally.
   The Tauri app's plugin fallback for a failed native install is not in this shell.
-
-The pre-rebrand data migration runs as in the Tauri app (`scribe_core::rebrand`, shared), but only with `--updates`, because its clean-up deletes a folder (`engine::StartOptions`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, which is inside the folder this copy was given (the rule above refuses a folder that holds a real one), copies it in and the clean-up thread then removes it.
-Without `--updates` that folder is neither read nor deleted.
-Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
-At the switch this gate should become "the installed copy, run plainly" (the rule `sign_in_for` uses), not `--updates`.
+- **The pre-rebrand data migration** runs in the installed copy as in the Tauri app (`scribe_core::rebrand`, shared; `ThisCopy::start_options`): it looks for `com.natkins.localdictate` (or `.dev`) next to the data folder, copies it in once (the migration's own marker keeps it from running again) and the clean-up thread then removes the old folder.
+  A test copy runs it only with `--updates`, because its clean-up deletes a folder; there the old folder is looked for inside the folder this copy was given (the rule above refuses a folder that holds a real one).
+  Its log lines name the folders by kind ("the old data folder"), never by path, and an update's setup (at exit or in safe mode) is logged by its file name only; the Tauri app's lines keep the full paths.
+- **Notifications** go out as the installed Scribe: the AppUserModelID is the bundle identifier (`com.natkins.scribe`, or `.dev`), the one the Tauri app sends as and the installer's Start menu shortcut carries, so Windows shows them with Scribe's name and icon under Scribe's notification settings (`ThisCopy::notification_sender`).
+  A test copy sends under a name of its own (`<identifier>.native`), never as an installed Scribe, so on Windows its toasts show as PowerShell's.
+- **The sign-in entry** (Launch at startup) is written only by the installed copy (`host::sign_in_for`).
+  A test copy never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
+  The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
+  The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
+- **The backup at the switch** (`src/switch_backup.rs`): the installed copy's first start on data the Tauri app last wrote copies the database (through SQLite's online backup, from a read-only connection, checked with `PRAGMA quick_check`, one self-contained file) and `replacements.txt` to `before-native\` in the data folder (`%APPDATA%\com.natkins.scribe\before-native\`), once, before the engine opens anything.
+  `native-switch.json` beside it records what happened: taken (with the version and the time), nothing to keep (no database yet), failed (with the number of attempts) or given up.
+  A failed backup never stops the start: it is logged by kind (never a path or file contents) and tried again at the next start, at most three times in all.
+  The backup is removed at the first start that is both at least 30 days after it was taken and on a later version, never earlier (a clock set back keeps it); only its own named files go, and the folder only once it is empty.
+  A test copy never takes or removes it.
 
 A test copy of this shell never reads, refreshes or deletes the installed Scribe's GitHub sign-in.
 The engine keeps the token in the system's credential store under `Host::credential_service`: the plain identifier (the Tauri app's entry) in the installed copy, which is meant to use the app's own entry, and `<identifier>.native`, an entry of its own, in every other copy (see "Switching over: the GitHub sign-in" below).
 Sharing one entry between two running apps would break both: GitHub's refresh tokens are single-use, so each app's refresh would sign the other out.
 
 Still shared with an installed Scribe: the microphone.
-A dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
+In a test copy a dictation starts from the tray menu's "Start Dictation", `--hotkeys`, or a remote command (`toggle`) sent to the running copy; it records the microphone, as an installed Scribe's does.
 
 ## The 20 `Host` calls
 
@@ -129,15 +135,15 @@ Stub means a clearly named function that does nothing or refuses.
 | 11 | `exit` | Real | Asks the event loop to end; the exit path then runs `Core::shutdown`. Callable from any thread. |
 | 12 | `open_path` | Real | `scribe_desktop::open::path`. |
 | 13 | `open_url` | Real | `scribe_desktop::open::link` (`https` only). |
-| 14 | `notify` | Real | `scribe_desktop::notify::show`, under this shell's own name (`<identifier>.native`), never an installed Scribe's. |
-| 15 | `register_shortcut` | Real with `--hotkeys` | `scribe_desktop::hotkeys`. Without `--hotkeys` it refuses with the reason. |
-| 16 | `unregister_shortcut` | Real with `--hotkeys` | As 15. |
-| 17 | `is_shortcut_registered` | Real with `--hotkeys` | As 15; `false` without it. |
+| 14 | `notify` | Real | `scribe_desktop::notify::show`: as Scribe (the bundle identifier, the AppUserModelID of the Start menu shortcut) in the installed copy; under this shell's own name (`<identifier>.native`) in a test copy, never an installed Scribe's. |
+| 15 | `register_shortcut` | Real in the installed copy, and in a test copy with `--hotkeys` | `scribe_desktop::hotkeys`. A test copy without `--hotkeys` refuses with the reason. |
+| 16 | `unregister_shortcut` | As 15 | As 15. |
+| 17 | `is_shortcut_registered` | As 15 | As 15; `false` in a test copy without `--hotkeys`. |
 | 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
 | 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
 | 20 | `credential_service` | Real | The plain identifier in the installed copy (the sign-in entry is allowed: the exe is the installed Scribe and the run is not a test copy's, `sign_in_for`); `<identifier>.native` in every other copy, the GitHub sign-in's own entry, never the installed Scribe's. |
 
-All twenty are real; three only with `--hotkeys`, and two only in the installed copy.
+All twenty are real; three in a test copy only with `--hotkeys`, and two only in the installed copy.
 
 ### Switching over: the GitHub sign-in
 
@@ -158,8 +164,12 @@ Switch checklist for this entry (not built yet, to do at the switch):
   That folder is known only from the installed app's database, and the shell does not open that database, not even to read it: opening a live SQLite file can create files beside it, and the installed app's data is exactly what this copy must not touch.
   So do not pass such a folder as `--data-dir`.
 - **The GPU probe writes a fixed file in the system's temporary folder**, `scribe-gpu-probe.wav` (`crates/scribe-core/src/gpu.rs`), outside the data folder and shared with an installed Scribe that probes at the same moment.
-- Notifications are sent under a name of this shell's own and never as an installed copy, so on Windows they show as PowerShell's, without Scribe's name and icon.
-  That is on purpose until the switch.
+- A test copy's notifications are sent under a name of its own and never as an installed Scribe, so on Windows they show as PowerShell's, without Scribe's name and icon.
+  That is on purpose; the installed copy's go out as Scribe, but no real toast from it has been seen by a person (the installer scenarios check the identifier it sends as and the shortcut's, not the toast on a screen).
+- **The backup at the switch is taken once.**
+  A user who goes back to the Tauri app and then updates to the native one again gets no second backup (the state file says it was taken); and "Clear history" or deleting a transcript does not reach the copy in `before-native\`, which keeps it until the backup is removed (30 days and a later version).
+  A user whose only data is a pre-rebrand folder has no database at the first start, so nothing is backed up; the migration copies the old folder rather than moving it.
+  If an attempt fails and the engine then starts, a later attempt backs up data the native app has already written.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
 - History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
@@ -531,9 +541,9 @@ Two independent code reviews of the seven pages found these faults more than onc
 
 | Option | What it does |
 |---|---|
-| `--data-dir <folder>` | The folder this copy keeps everything in. Required. |
-| `--hotkeys` | Registers the global hotkeys. |
-| `--updates` | The updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, the Updates card's Install, and starting an update's setup at exit; also the pre-rebrand migration, whose clean-up deletes the old folder. Off unless given; turned on at the switch. See "What it leaves out before the switch". |
+| `--data-dir <folder>` | The folder this copy keeps everything in, which makes it a test copy. Required by every copy but the installed one (see "The installed copy, and every other copy"). |
+| `--hotkeys` | A test copy registers the global hotkeys. The installed copy always does, with or without it. |
+| `--updates` | A test copy's updater acts on this computer, as the Tauri app's does: the launch check and install, the six-hourly check, safe mode, the Updates card's Install, and starting an update's setup at exit; also the pre-rebrand migration, whose clean-up deletes the old folder. The installed copy always does all that, with or without it. See "What only the installed copy does". |
 | `--exit-after-ms <n>` | Quits through the usual exit path after this long, for runs with nobody at the keyboard. Implies `--no-dialog`. |
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
@@ -543,5 +553,5 @@ Two independent code reviews of the seven pages found these faults more than onc
 
 Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATIVE_VERSION` (a Dev build's own version).
 
-The `installed-data` feature (off by default; only `.github/workflows/native-installer.yml` builds with it) is the Phase 4 switch's first half: with no data folder given, the shell runs in the installed Scribe's own folders instead of refusing (`src/data_folder.rs`, `docs/NATIVE-PHASE4.md`).
+No build feature decides where a copy runs: the installed copy, found at run time, runs in the installed Scribe's own folders (`src/this_copy.rs`, `src/data_folder.rs`, `docs/NATIVE-PHASE4.md`).
 The native installer's files are in `installer/`: the hooks the native setup adds to today's (`hooks.nsh`), the staging for `tauri bundle` (`stage.ps1`) and the scenarios over the newest release (`bridge.ps1`).
