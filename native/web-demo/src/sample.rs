@@ -233,7 +233,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     demo.report();
     // Ready once the first frame is drawn.
     Timer::single_shot(Duration::from_millis(50), page_ready);
-    Ok(())
+    // On the web this hands the loop to the browser and leaves with the
+    // exception winit uses for control flow (the page ignores it).
+    slint::run_event_loop()
 }
 
 /// The winit backend, as the shell's, with FemtoVG (WebGL): the first

@@ -164,11 +164,11 @@ fn pick(path: &Path, wanted: &[&str]) -> String {
         path.file_name().unwrap().to_string_lossy()
     )
     .unwrap();
-    text.push_str(&prettyplease::unparse(&syn::File {
-        shebang: None,
-        attrs: Vec::new(),
-        items: kept,
-    }));
+    // As tokens, one item a line: the compiler reads it, nobody edits it.
+    for item in kept {
+        use quote::ToTokens;
+        writeln!(text, "{}", item.to_token_stream()).unwrap();
+    }
     text
 }
 

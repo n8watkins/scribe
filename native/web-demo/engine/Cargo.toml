@@ -36,5 +36,4 @@ global-hotkey = "0.8"
 
 [build-dependencies]
 syn = { version = "2", features = ["full", "parsing", "printing"] }
-prettyplease = "0.2"
 quote = "1"
