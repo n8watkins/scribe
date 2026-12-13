@@ -997,19 +997,18 @@ impl Database {
         Ok(())
     }
 
-    /// Drops every reference (transcripts and the Last Transcript Buffer) to
-    /// a clip in `clips_dir` whose file is not there, from transcripts
-    /// created before `created_before`: a kill between a transcript's save
-    /// and its clip's move leaves one. A reference whose file exists, or
-    /// whose existence can't be told (an error), is kept, and so is one to
-    /// a file outside `clips_dir` and one of a transcript created since
-    /// (another Scribe sharing the folder may be moving its clip). Deletes
-    /// no file. Returns how many clip paths were forgotten.
-    pub fn forget_missing_clips(
+    /// The clip paths in `clips_dir` that transcripts created before
+    /// `created_before` point at (History and the Last Transcript Buffer),
+    /// each once: the references a kill between a transcript's save and its
+    /// clip's move may have left pointing at nothing. A file outside
+    /// `clips_dir`, and a transcript created since (another Scribe sharing
+    /// the folder may be moving its clip), are left out. Reads only: the
+    /// caller checks the files without holding the database.
+    pub fn clip_references_before(
         &self,
         clips_dir: &Path,
         created_before: DateTime<Utc>,
-    ) -> Result<usize, CommandError> {
+    ) -> Result<Vec<String>, CommandError> {
         // created_at is an RFC3339 UTC string: compared as text, in order.
         let mut paths = self.clip_paths(
             "SELECT audio_path FROM transcripts
@@ -1021,18 +1020,10 @@ impl Database {
                 paths.extend(buffer.audio_path);
             }
         }
+        paths.retain(|path| Path::new(path).parent() == Some(clips_dir));
         paths.sort();
         paths.dedup();
-        let mut forgotten = 0;
-        for path in paths {
-            let file = Path::new(&path);
-            if file.parent() != Some(clips_dir) || !matches!(file.try_exists(), Ok(false)) {
-                continue;
-            }
-            self.forget_clip(&path)?;
-            forgotten += 1;
-        }
-        Ok(forgotten)
+        Ok(paths)
     }
 
     /// Rebuilds the database file so space freed by deletions is returned to
@@ -1717,12 +1708,13 @@ mod tests {
         assert!(db.save_note_analysis("tx_missing", "x", "y").is_err());
     }
 
-    /// Only a reference to a missing clip inside the clips folder, of a
-    /// transcript made before the cut-off, is forgotten (in History and the
-    /// Last Transcript Buffer); a clip that is there, a path outside the
-    /// folder and a newer transcript keep theirs, and no file is touched.
+    /// The candidates for the start-up repair are the clips in the clips
+    /// folder of transcripts made before the cut-off (History and the Last
+    /// Transcript Buffer), each once; a path outside the folder and a newer
+    /// transcript are left out. Forgetting one clears it in both places
+    /// and leaves the others, and no file is touched.
     #[test]
-    fn only_references_to_missing_clips_in_the_folder_are_forgotten() {
+    fn clip_references_before_lists_only_older_clips_in_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let clips = dir.path().join("clips");
         std::fs::create_dir_all(&clips).unwrap();
@@ -1746,7 +1738,17 @@ mod tests {
         db.save_last_transcript(&missing).unwrap();
 
         let cut_off = Utc::now() - Duration::minutes(5);
-        assert_eq!(db.forget_missing_clips(&clips, cut_off).unwrap(), 1);
+        let mut expected = vec![
+            missing.audio_path.clone().unwrap(),
+            present.audio_path.clone().unwrap(),
+        ];
+        expected.sort();
+        assert_eq!(
+            db.clip_references_before(&clips, cut_off).unwrap(),
+            expected
+        );
+        db.forget_clip(missing.audio_path.as_deref().unwrap())
+            .unwrap();
 
         let audio = |transcript: &Transcript| {
             db.get_transcript_by_id(&transcript.id)

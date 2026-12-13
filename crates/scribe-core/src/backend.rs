@@ -206,6 +206,12 @@ impl Backend {
             .map_err(|_| CommandError::new("database_lock_poisoned", "Could not access database."))
     }
 
+    /// Tests: whether no one holds the database right now.
+    #[cfg(test)]
+    pub(crate) fn db_is_free(&self) -> bool {
+        self.db.try_lock().is_ok()
+    }
+
     pub fn audio(&self) -> Result<std::sync::MutexGuard<'_, audio::AudioService>, CommandError> {
         self.audio.lock().map_err(|_| {
             CommandError::new("audio_lock_poisoned", "Could not access audio service.")

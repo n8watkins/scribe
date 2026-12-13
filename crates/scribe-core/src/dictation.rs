@@ -597,7 +597,10 @@ fn transcribe_recording_inner(
         recording,
         transcript,
         clip_source,
-        (!delivered).then_some(wav_path.as_path()),
+        // "Transcribe anyway" works on a copy of a recording that stays
+        // kept (`transcribe_nothing_heard` keeps it when the save fails):
+        // the copy must not outlive a recording kept for this run only.
+        (!delivered && !recording.forced).then_some(wav_path.as_path()),
         model_id,
         whisper_result.latency_ms,
     )))
@@ -649,10 +652,11 @@ fn settle_output(transcript: &Transcript, outcome: Result<Option<OutputResult>, 
 /// points at it ([`keep_clip`]), and never when the save fails.
 ///
 /// `undelivered`, when given, is the recording of a text that did not reach
-/// the person's app (a note, a disconnect salvage, "Transcribe anyway", a
-/// paste that did not happen): when the save fails it is moved into the
-/// failed recordings, so the words outlive Paste last, which lasts only
-/// until Scribe closes. A pasted text's recording goes as before.
+/// the person's app (a note, a disconnect salvage, a paste that did not
+/// happen): when the save fails it is moved into the failed recordings, so
+/// the words outlive Paste last, which lasts only until Scribe closes. A
+/// pasted text's recording goes as before, and so does the copy "Transcribe
+/// anyway" works on, whose original stays kept.
 #[allow(clippy::too_many_arguments)]
 fn save_and_announce(
     state: &BackendState,
@@ -1266,15 +1270,28 @@ fn clip_allowed(recording: &RecordingResult, dirs: &crate::data_hygiene::DataDir
 /// text goes where a dictation's text goes: to History when History is on,
 /// otherwise only to the Last Transcript Buffer (Paste last, Copy last), and
 /// a note to Notes. Errors with `nothing_heard_missing` when there is none.
-/// Runs on the dictation worker.
+/// Runs on the dictation worker. The kept recording is forgotten only once
+/// the text is saved: when the save fails it stays kept, as it was (for
+/// this run only, or with the app's data), for another try.
 pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, CommandError> {
+    // A copy, never taken for an orphan at the next start, whatever its
+    // file times (`fs::copy` keeps the original's on Windows).
+    transcribe_nothing_heard_as(
+        core,
+        format!("{}{}", recording_file::COPY_PREFIX, uuid::Uuid::new_v4()),
+    )
+}
+
+/// [`transcribe_nothing_heard`] with the copy's session id (tests give
+/// the speech model's text for it).
+fn transcribe_nothing_heard_as(
+    core: &Core,
+    session_id: String,
+) -> Result<Option<DictationResult>, CommandError> {
     let dirs = core.backend().dirs().clone();
     // Transcribe a copy, so a failure keeps the original. It is made under
     // the "Nothing heard" lock, so a recording being replaced or removed at
     // that moment is never copied halfway.
-    // A copy, never taken for an orphan at the next start, whatever its
-    // file times (`fs::copy` keeps the original's on Windows).
-    let session_id = format!("{}{}", recording_file::COPY_PREFIX, uuid::Uuid::new_v4());
     let temp_dir = dirs.temp_recordings();
     fs::create_dir_all(&temp_dir).map_err(|error| {
         CommandError::new(
@@ -1325,7 +1342,10 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
         forced: true,
     };
     let result = transcribe_recording(core, recording)?;
-    if result.is_some() {
+    if result
+        .as_ref()
+        .is_some_and(|result| matches!(result.status, DictationStatus::Saved))
+    {
         crate::nothing_heard::forget(&dirs);
     }
     Ok(result)
@@ -1446,21 +1466,72 @@ fn keep_clip(state: &BackendState, source: &Path, transcript: &mut Transcript) {
 /// file check per clip in History. Transcripts of this run, or of another
 /// Scribe sharing the folder whose clip may be moving right now, are left
 /// alone.
+///
+/// The files are checked without the database: the app is usable while
+/// this runs, and a slow or synced disk must not hold up a dictation that
+/// reads its settings. The database is taken once to list the references,
+/// then once per missing clip to forget it. When `clips/` itself is not
+/// there or can't be read (a data drive unplugged or unreachable), nothing
+/// is checked: every clip would look missing.
 pub(crate) fn forget_clips_never_moved(state: &BackendState) {
+    forget_clips_never_moved_by(state, |clip| clip.try_exists());
+}
+
+/// [`forget_clips_never_moved`] with each clip's existence told by
+/// `exists` (tests watch the database lock from it). A clip is forgotten
+/// only when `exists` says it is not there, never on an error.
+fn forget_clips_never_moved_by(
+    state: &BackendState,
+    mut exists: impl FnMut(&Path) -> std::io::Result<bool>,
+) {
+    let clips = state.dirs().clips();
+    if let Err(error) = fs::read_dir(&clips) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            log::warn!(
+                "Not checking for audio clips that were never saved: the clips folder can't be read ({})",
+                error.kind()
+            );
+        }
+        return;
+    }
     let started = DateTime::<Utc>::from(state.started());
-    match state
+    // The guard goes at the end of this statement.
+    let candidates = match state
         .db()
-        .and_then(|db| db.forget_missing_clips(&state.dirs().clips(), started))
+        .and_then(|db| db.clip_references_before(&clips, started))
     {
-        Ok(0) => {}
-        Ok(count) => log::warn!(
-            "{count} saved dictation(s) pointed at an audio clip that was never saved; the reference was removed (the audio is with the failed recordings)"
-        ),
-        Err(error) => log::warn!(
-            "Could not check for audio clips that were never saved ({}): {}",
-            error.code,
-            error.message
-        ),
+        Ok(candidates) => candidates,
+        Err(error) => {
+            log::warn!(
+                "Could not check for audio clips that were never saved ({}): {}",
+                error.code,
+                error.message
+            );
+            return;
+        }
+    };
+    let mut forgotten = 0;
+    for clip in candidates {
+        if !matches!(exists(Path::new(&clip)), Ok(false)) {
+            continue;
+        }
+        // `forget_clip` clears only what still names this clip.
+        match state.db().and_then(|db| db.forget_clip(&clip)) {
+            Ok(()) => forgotten += 1,
+            Err(error) => {
+                log::warn!(
+                    "Could not remove a reference to an audio clip that was never saved ({}): {}",
+                    error.code,
+                    error.message
+                );
+                return;
+            }
+        }
+    }
+    if forgotten > 0 {
+        log::warn!(
+            "{forgotten} saved dictation(s) pointed at an audio clip that was never saved; the reference was removed (the audio is with the failed recordings)"
+        );
     }
 }
 
@@ -2386,6 +2457,57 @@ mod kept_recording_tests {
         test.core.shutdown();
     }
 
+    /// "Transcribe anyway" whose text can't be saved (the database refuses
+    /// History rows), for a recording kept with the app's data and one kept
+    /// for this run only: the text is in Paste last, its copy is deleted,
+    /// nothing reaches `failed/` (which would outlive a recording kept for
+    /// this run), and the original stays kept, as it was, for another try.
+    #[test]
+    fn transcribe_anyway_that_cannot_be_saved_keeps_the_original_and_nothing_in_failed() {
+        for keeping in [Keeping::Saved, Keeping::ThisRunOnly] {
+            let test = TestCore::new();
+            change_settings(&test.core, |settings| {
+                settings.history_enabled = true;
+                settings.save_audio_clips = true;
+            });
+            test.core.backend().db().unwrap().fail_transcript_saves();
+            let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+            let models = crate::model_manager::models_dir(test.core.host().as_ref());
+            fs::create_dir_all(&models).unwrap();
+            fs::write(models.join(model.filename), b"not a model").unwrap();
+            keep_a_recording(&test.core, keeping, 0);
+            let dirs = test.core.backend().dirs().clone();
+            let session_id = format!("{}{}", recording_file::COPY_PREFIX, "test");
+            test.core
+                .backend()
+                .incremental()
+                .insert_finished(&session_id, "Turn left at the light.");
+
+            let result = transcribe_nothing_heard_as(&test.core, session_id)
+                .unwrap()
+                .expect("transcribed");
+
+            assert!(
+                matches!(result.status, DictationStatus::NotSaved),
+                "{keeping:?}"
+            );
+            assert_eq!(files_in(&dirs.failed_recordings()), 0, "{keeping:?}");
+            assert_eq!(files_in(&dirs.temp_recordings()), 0, "{keeping:?}");
+            assert_eq!(kept_where(&dirs), Some(keeping), "still kept");
+            let (audio, _) = last(&dirs).expect("still kept");
+            assert_eq!(fs::read(audio).unwrap(), b"RIFF-kept", "{keeping:?}");
+            assert_eq!(
+                test.core
+                    .backend()
+                    .last_transcript()
+                    .unwrap()
+                    .map(|last| last.text),
+                Some("Turn left at the light.".to_string())
+            );
+            test.core.shutdown();
+        }
+    }
+
     /// "Transcribe anyway" that hears nothing again: its copy goes, the
     /// original stays kept where it was, and nothing reaches `failed/`, even
     /// when the kept folders can't be written to (History off here).
@@ -2635,6 +2757,10 @@ mod voice_wait_tests {
             settings.save_audio_clips = clips;
             prepare(&mut settings, &db);
             db.save_settings(&settings).unwrap();
+        }
+        if clips {
+            // Clips were saved before: the folder is there.
+            fs::create_dir_all(core.backend().dirs().clips()).unwrap();
         }
         // The selected model's file must exist; it is never run.
         let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
@@ -3322,6 +3448,82 @@ mod voice_wait_tests {
         );
         assert_eq!(fs::read(&present_clip).unwrap(), b"RIFF clip");
         held.test.core.shutdown();
+    }
+
+    /// A dictation killed after its save, before its clip was moved: the
+    /// row points at a clip that is not there.
+    fn dictation_with_a_missing_clip() -> (Held, String) {
+        let held = dictate_as(
+            "Turn left at the light.",
+            Duration::ZERO,
+            true,
+            false,
+            false,
+            Some(KillAt::AfterSave),
+        );
+        settle(&held);
+        let backend = held.test.core.backend();
+        let id = backend.last_transcript().unwrap().expect("saved").id;
+        assert!(!clip_path(backend.dirs(), &id).exists());
+        backend.set_started(std::time::SystemTime::now() + Duration::from_secs(60 * 60));
+        (held, id)
+    }
+
+    fn audio_path_of(held: &Held, id: &str) -> Option<String> {
+        held.test
+            .core
+            .backend()
+            .db()
+            .unwrap()
+            .get_transcript_by_id(id)
+            .unwrap()
+            .unwrap()
+            .audio_path
+    }
+
+    /// The repair checks the clip files with the database free (a dictation
+    /// can read its settings meanwhile), and takes it again only to forget
+    /// the clip that is missing.
+    #[test]
+    fn the_repair_checks_the_files_with_the_database_free() {
+        let (held, id) = dictation_with_a_missing_clip();
+        let backend = held.test.core.backend();
+        let mut checks = 0;
+        forget_clips_never_moved_by(backend, |clip| {
+            assert!(backend.db_is_free(), "the database is held during a check");
+            checks += 1;
+            clip.try_exists()
+        });
+        assert_eq!(checks, 1);
+        assert_eq!(audio_path_of(&held, &id), None);
+        held.test.core.shutdown();
+    }
+
+    /// A clips folder that is not there (a data drive unplugged) or can't
+    /// be read: nothing is checked and no reference is cleared, since every
+    /// clip would look missing.
+    #[test]
+    fn the_repair_skips_a_clips_folder_it_cannot_reach() {
+        for unreadable in [false, true] {
+            let (held, id) = dictation_with_a_missing_clip();
+            let backend = held.test.core.backend();
+            let clips = backend.dirs().clips();
+            fs::remove_dir(&clips).unwrap();
+            if unreadable {
+                // A file where the folder should be: read_dir fails, and
+                // not with "not found".
+                fs::write(&clips, b"").unwrap();
+            }
+            let missing = audio_path_of(&held, &id).expect("points at its clip");
+            let mut checks = 0;
+            forget_clips_never_moved_by(backend, |clip| {
+                checks += 1;
+                clip.try_exists()
+            });
+            assert_eq!(checks, 0, "unreadable {unreadable}");
+            assert_eq!(audio_path_of(&held, &id), Some(missing));
+            held.test.core.shutdown();
+        }
     }
 
     /// A dictation that panics after handing its check over never decided
