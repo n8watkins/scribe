@@ -388,9 +388,10 @@ mod tests {
 
     #[test]
     fn unreachable_server_mentions_the_endpoint() {
-        // A port from the dynamic range with nothing listening.
-        let error = analyze_text("http://127.0.0.1:59997/v1", "m", "p", "n").unwrap_err();
-        assert!(error.to_string().contains("127.0.0.1:59997"));
+        // A port with nothing listening, below the dynamic range so another
+        // test's listener can never be handed it.
+        let error = analyze_text("http://127.0.0.1:9/v1", "m", "p", "n").unwrap_err();
+        assert!(error.to_string().contains("127.0.0.1:9/v1"));
     }
 
     #[test]
@@ -426,12 +427,13 @@ mod tests {
 
     #[test]
     fn check_status_unreachable_is_not_an_error() {
-        // A port from the dynamic range with nothing listening.
-        let status = check_status("http://127.0.0.1:59997/v1");
+        // A port with nothing listening, below the dynamic range so another
+        // test's listener can never be handed it.
+        let status = check_status("http://127.0.0.1:9/v1");
         assert!(!status.reachable);
         assert!(status.models.is_empty());
-        assert_eq!(status.endpoint, "http://127.0.0.1:59997/v1");
-        assert!(status.error.as_deref().unwrap().contains("127.0.0.1:59997"));
+        assert_eq!(status.endpoint, "http://127.0.0.1:9/v1");
+        assert!(status.error.as_deref().unwrap().contains("127.0.0.1:9/v1"));
     }
 
     #[test]
