@@ -44,6 +44,60 @@ pub fn output(mut command: Command) -> io::Result<std::process::Output> {
     spawn(command)?.wait_with_output()
 }
 
+/// [`output`], but the child gets at most `limit`: past it the child is
+/// killed and the answer is `Ok(None)`. stdout and stderr are read on their
+/// own threads, so a child that fills a pipe cannot stall the wait.
+pub fn output_within(
+    mut command: Command,
+    limit: std::time::Duration,
+) -> io::Result<Option<std::process::Output>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn(command)?;
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= limit => break None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    };
+    let Some(status) = status else {
+        // Killing closes the child's ends of the pipes, so the readers end.
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = (stdout.join(), stderr.join());
+        return Ok(None);
+    };
+    Ok(Some(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    }))
+}
+
 #[cfg(windows)]
 mod imp {
     use std::{
