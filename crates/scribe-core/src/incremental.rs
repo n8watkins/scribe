@@ -271,6 +271,18 @@ impl Registry {
         }
     }
 
+    /// Tests: a session whose coordinator has already assembled `text`.
+    #[cfg(test)]
+    pub(crate) fn insert_finished(&self, session_id: &str, text: &str) {
+        let (msg_tx, _) = unbounded();
+        let (result_tx, result_rx) = bounded(1);
+        let _ = result_tx.send(Ok(AssembledTranscript {
+            text: text.to_string(),
+            segments: 1,
+        }));
+        self.register(session_id.to_string(), SessionHandle { msg_tx, result_rx });
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SessionHandle>> {
         self.sessions
             .lock()

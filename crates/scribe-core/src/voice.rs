@@ -89,6 +89,16 @@ impl Verdict {
             Verdict::NoVoiceHeard => is_silence_phrase(text, true),
         }
     }
+
+    /// Whether any verdict the detector could still give, with the loudness
+    /// gate at `gate`, would hold `text` back ([`Verdict::holds_back`]).
+    /// When it is false, the detector's answer cannot change what happens to
+    /// `text`, so nothing needs to wait for it.
+    pub fn may_hold_back(gate: bool, text: &str) -> bool {
+        [Some(true), Some(false), None]
+            .into_iter()
+            .any(|detector| Verdict::from_signals(detector, gate).holds_back(text))
+    }
 }
 
 /// Finds speech in a 16 kHz mono WAV.
@@ -467,6 +477,33 @@ mod tests {
         );
         assert!(Verdict::NoVoiceHeard.holds_back("♪♪"));
         assert!(!Verdict::NoVoiceHeard.holds_back("Turn left at the light."));
+    }
+
+    /// Text no verdict holds back needs no detector answer; text some verdict
+    /// holds back does. The rule is `holds_back` itself, neither wider nor
+    /// narrower.
+    #[test]
+    fn only_text_some_verdict_holds_back_waits_for_the_detector() {
+        for text in [
+            "Turn left at the light.",
+            "Thank you for the update.",
+            "Yes.",
+            "Hello there.",
+        ] {
+            assert!(!Verdict::may_hold_back(true, text), "{text:?}");
+            assert!(!Verdict::may_hold_back(false, text), "{text:?}");
+        }
+        // Classic silence phrases: held back whatever the detector says,
+        // unless it hears a voice, so the answer is needed.
+        for text in ["", "you", "Thank you.", "Thanks for watching!", "♪♪"] {
+            assert!(Verdict::may_hold_back(true, text), "{text:?}");
+        }
+        // Noise words: held back only when the detector hears no voice.
+        for text in ["Okay.", "So", "Oh.", "Bye."] {
+            assert!(Verdict::may_hold_back(true, text), "{text:?}");
+            assert!(!Verdict::Speech.holds_back(text));
+            assert!(!Verdict::Unchecked.holds_back(text));
+        }
     }
 
     /// The measured model (`docs/VOICE-CHECK.md`) and no other is bundled.

@@ -69,13 +69,35 @@ pub fn transcribe_recording(
     core: &Core,
     recording: RecordingResult,
 ) -> Result<Option<DictationResult>, CommandError> {
+    transcribe_recording_at(core, recording, None)
+}
+
+/// [`transcribe_recording`] for a recording the user stopped at
+/// `stop_requested` (the key press), which the logged stop-to-paste time is
+/// measured from.
+pub(crate) fn transcribe_requested_recording(
+    core: &Core,
+    recording: RecordingResult,
+    stop_requested: Instant,
+) -> Result<Option<DictationResult>, CommandError> {
+    transcribe_recording_at(core, recording, Some(stop_requested))
+}
+
+fn transcribe_recording_at(
+    core: &Core,
+    recording: RecordingResult,
+    stop_requested: Option<Instant>,
+) -> Result<Option<DictationResult>, CommandError> {
     // Take ownership of the incremental session (if any) up front so it is
-    // consumed exactly once, whatever happens below. `stopped` anchors the
-    // stop-to-final-text latency measurement.
-    let stopped = Instant::now();
+    // consumed exactly once, whatever happens below. The recording has ended
+    // now, which anchors the transcription latency measurement.
+    let stops = Stops {
+        recording_ended: Instant::now(),
+        requested: stop_requested,
+    };
     let incremental = core.backend().incremental().take(&recording.session_id);
 
-    let result = transcribe_recording_checked(core, &recording, incremental, stopped);
+    let result = transcribe_recording_checked(core, &recording, incremental, stops);
     // The dictation is done with its model. If another one was chosen
     // meanwhile, load it now, so the next dictation starts warm.
     crate::session_model::global().release(&recording.session_id);
@@ -95,11 +117,19 @@ pub fn transcribe_recording(
     result
 }
 
+/// When a dictation stopped: when its recording ended (transcription starts),
+/// and when the user asked it to stop (`None`: it stopped on its own).
+#[derive(Clone, Copy)]
+struct Stops {
+    recording_ended: Instant,
+    requested: Option<Instant>,
+}
+
 fn transcribe_recording_checked(
     core: &Core,
     recording: &RecordingResult,
     incremental: Option<SessionHandle>,
-    stopped: Instant,
+    stops: Stops,
 ) -> Result<Option<DictationResult>, CommandError> {
     validate_recording_result(recording)?;
     let wav_path = PathBuf::from(recording.wav_path.as_deref().ok_or_else(|| {
@@ -158,9 +188,9 @@ fn transcribe_recording_checked(
     // would write its words for silence ("Thank you."), so it doesn't run.
     // The audio is kept, never deleted, for "Transcribe anyway".
     // When the loudness gate passes the model runs either way, so the
-    // detector runs beside it and only decides what is typed: it adds no
-    // wait. When the gate fails, the detector alone decides whether the model
-    // runs at all.
+    // detector runs beside it and only decides whether the model's words for
+    // silence are typed: only such text waits for it. When the gate fails,
+    // the detector alone decides whether the model runs at all.
     let verdict = if recording.forced {
         PendingVerdict::Known(Verdict::Speech)
     } else {
@@ -186,7 +216,7 @@ fn transcribe_recording_checked(
         recording,
         wav_path.clone(),
         incremental,
-        stopped,
+        stops,
         verdict,
         &cleanup,
     );
@@ -304,7 +334,7 @@ fn transcribe_recording_inner(
     recording: &RecordingResult,
     wav_path: PathBuf,
     incremental: Option<SessionHandle>,
-    stopped: Instant,
+    stops: Stops,
     verdict: PendingVerdict,
     cleanup: &WavCleanup,
 ) -> Result<Option<DictationResult>, CommandError> {
@@ -318,9 +348,9 @@ fn transcribe_recording_inner(
     };
     let language = whisper_language(&settings.language);
 
-    let whisper_result = match incremental
-        .and_then(|handle| collect_incremental_transcription(host, recording, handle, stopped))
-    {
+    let whisper_result = match incremental.and_then(|handle| {
+        collect_incremental_transcription(host, recording, handle, stops.recording_ended)
+    }) {
         Some(assembled) => Ok(assembled),
         None => {
             // Whether to run the model at all was decided before
@@ -376,9 +406,9 @@ fn transcribe_recording_inner(
     // Unsure whether anyone spoke (the voice detector and the loudness gate
     // disagree, or the detector couldn't run), and the model wrote only its
     // usual words for silence ("Thank you."): not typed, not saved. The audio
-    // is kept for "Transcribe anyway", in case those words were said.
-    let verdict = verdict.resolve();
-    if verdict.holds_back(&whisper_result.text) {
+    // is kept for "Transcribe anyway", in case those words were said. Only
+    // such text waits for a voice detector still running.
+    if verdict.holds_back(&whisper_result.text, &recording.session_id) {
         log::info!(
             "Session {}: unsure of a voice and the model wrote only its words for silence ({} chars); not typing it",
             recording.session_id,
@@ -461,6 +491,9 @@ fn transcribe_recording_inner(
     // Scribe's own window, or long past where they meant to type it.
     if !transcript.is_note && !recording.disconnected && !recording.forced {
         let outcome = output::handle_transcription_output(core, &transcript, &settings);
+        if matches!(outcome, Ok(Some(_))) {
+            log_stop_to_paste(&recording.session_id, stops);
+        }
         settle_output(&transcript, outcome);
     }
 
@@ -474,6 +507,26 @@ fn transcribe_recording_inner(
         model_id,
         whisper_result.latency_ms,
     )))
+}
+
+/// Logs how long the user waited for the text: from the stop key press (the
+/// stop grace, the end of the recording, transcription, the speech check when
+/// it was waited for, and the paste with its clipboard settle) to the text
+/// being pasted or copied. A dictation that stopped on its own is measured
+/// from when its recording ended. Never logs the text.
+fn log_stop_to_paste(session_id: &str, stops: Stops) {
+    let ms = |since: Instant| since.elapsed().as_millis();
+    match stops.requested {
+        Some(requested) => log::info!(
+            "Session {session_id}: {} ms stop-to-paste (from the stop request; {} ms after the recording ended)",
+            ms(requested),
+            ms(stops.recording_ended)
+        ),
+        None => log::info!(
+            "Session {session_id}: {} ms recording-end-to-paste (stopped on its own)",
+            ms(stops.recording_ended)
+        ),
+    }
 }
 
 /// Closes the output step of a dictation. A failed output is never fatal to
@@ -660,7 +713,7 @@ fn collect_incremental_transcription(
         Ok(assembled) if !assembled.text.is_empty() => {
             let latency_ms = stopped.elapsed().as_millis().min(u32::MAX as u128) as u32;
             log::info!(
-                "Incremental transcription assembled {} segment(s) for session {} ({} ms stop-to-text)",
+                "Incremental transcription assembled {} segment(s) for session {} ({} ms recording-end-to-text; the stop grace before it and the output after it are in stop-to-paste)",
                 assembled.segments,
                 recording.session_id,
                 latency_ms
@@ -816,15 +869,35 @@ enum PendingVerdict {
 }
 
 impl PendingVerdict {
-    /// The verdict, waiting for the detector if it still runs (it has its
-    /// own time limit, `voice::DETECTOR_TIMEOUT`).
-    fn resolve(self) -> Verdict {
+    /// Whether the model's `text` is held back ([`Verdict::holds_back`]).
+    /// Waits for a detector that still runs only when its answer could hold
+    /// `text` back (`text` is one of the model's words for silence); any
+    /// other text goes on at once. The detector then finishes on its own
+    /// thread within its time limit (`voice::DETECTOR_TIMEOUT`, its process
+    /// killed and reaped at the limit), and its answer is only logged: it can
+    /// no longer change what is typed or saved.
+    fn holds_back(self, text: &str, session_id: &str) -> bool {
         match self {
-            PendingVerdict::Known(verdict) => verdict,
-            PendingVerdict::Running(handle) => handle.join().unwrap_or_else(|_| {
-                log::warn!("The speech check stopped unexpectedly; deciding without the detector");
-                Verdict::from_signals(None, true)
-            }),
+            PendingVerdict::Known(verdict) => verdict.holds_back(text),
+            // `Running` only starts once the loudness gate passed.
+            PendingVerdict::Running(handle) if !Verdict::may_hold_back(true, text) => {
+                if !handle.is_finished() {
+                    log::info!(
+                        "Session {session_id}: the text cannot be words for silence; not waiting for the speech check"
+                    );
+                }
+                drop(handle);
+                false
+            }
+            PendingVerdict::Running(handle) => handle
+                .join()
+                .unwrap_or_else(|_| {
+                    log::warn!(
+                        "The speech check stopped unexpectedly; deciding without the detector"
+                    );
+                    Verdict::from_signals(None, true)
+                })
+                .holds_back(text),
         }
     }
 }
@@ -837,9 +910,20 @@ fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
     let started = Instant::now();
     let gate = crate::audio::wav_has_speech(wav);
     let answer = test_voice_detector(core);
+    #[cfg(test)]
+    let hold = core
+        .backend()
+        .test_voice_detector_hold
+        .lock()
+        .ok()
+        .and_then(|mut hold| hold.take());
     let vad = crate::voice::SileroVad::bundled(core.host().as_ref()).map_err(|error| error.message);
     let wav = wav.to_path_buf();
     let check = move || {
+        #[cfg(test)]
+        if let Some(hold) = &hold {
+            let _ = hold.release.recv();
+        }
         let detector = answer.unwrap_or_else(|| vad.and_then(|vad| vad.speech(&wav)));
         let detector = match detector {
             Ok(speech) => Some(!speech.is_zero()),
@@ -853,6 +937,10 @@ fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
             "Speech check: detector {detector:?}, loudness gate {gate}: {verdict:?} (in {:?})",
             started.elapsed()
         );
+        #[cfg(test)]
+        if let Some(hold) = &hold {
+            let _ = hold.answered.send(verdict);
+        }
         verdict
     };
     if !gate {
@@ -883,6 +971,14 @@ fn test_voice_detector(core: &Core) -> Option<Result<std::time::Duration, String
 #[cfg(not(test))]
 fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, String>> {
     None
+}
+
+/// Tests: a voice check that waits for `release` before it answers, then
+/// sends its verdict on `answered` (`BackendState::test_voice_detector_hold`).
+#[cfg(test)]
+pub(crate) struct DetectorHold {
+    pub(crate) release: std::sync::mpsc::Receiver<()>,
+    pub(crate) answered: std::sync::mpsc::Sender<Verdict>,
 }
 
 /// Keeps a recording that ended "Nothing heard" for "Transcribe anyway",
@@ -1708,5 +1804,238 @@ mod kept_recording_tests {
         save("past the window");
         assert!(last(&dirs).is_none());
         test.core.shutdown();
+    }
+}
+
+/// Text arrives without waiting for a slow voice detector unless the
+/// detector's answer could hold it back, on a real engine: the transcript
+/// comes from a finished incremental session (no speech model), the loudness
+/// gate passes, and the detector is held until the test releases it.
+#[cfg(test)]
+mod voice_wait_tests {
+    use super::*;
+    use crate::core::test_core::TestCore;
+    use crate::settings::OutputMode;
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+
+    struct Held {
+        test: TestCore,
+        release: Sender<()>,
+        answered: Receiver<Verdict>,
+        result: Receiver<Result<Option<DictationResult>, CommandError>>,
+        wav: PathBuf,
+    }
+
+    /// Starts a dictation whose model wrote `text` and whose voice detector
+    /// (answering `detector` once released) is held.
+    fn dictate_with_held_detector(text: &str, detector: Duration) -> Held {
+        let test = TestCore::new();
+        let core = test.core.clone();
+        {
+            let db = core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            // Saved, never pasted: no clipboard or window in tests.
+            settings.output_mode = OutputMode::SaveOnly;
+            settings.history_enabled = true;
+            settings.save_audio_clips = true;
+            db.save_settings(&settings).unwrap();
+        }
+        // The selected model's file must exist; it is never run.
+        let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+        let models = crate::model_manager::models_dir(core.host().as_ref());
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join(model.filename), b"not a model").unwrap();
+
+        // A second of loud tone: the loudness gate passes.
+        let wav = test.dir.path().join("recording.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+        for index in 0..16_000 {
+            let sample = (index as f32 * 220.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.3;
+            writer
+                .write_sample((sample * i16::MAX as f32) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let session_id = uuid::Uuid::new_v4().to_string();
+        core.backend()
+            .incremental()
+            .insert_finished(&session_id, text);
+        *core.backend().test_voice_detector.lock().unwrap() = Some(Ok(detector));
+        let (release, released) = channel();
+        let (answer, answered) = channel();
+        *core.backend().test_voice_detector_hold.lock().unwrap() = Some(DetectorHold {
+            release: released,
+            answered: answer,
+        });
+
+        let recording = RecordingResult {
+            session_id,
+            status: RecordingResultStatus::Completed,
+            wav_path: Some(wav.to_string_lossy().into_owned()),
+            duration_ms: 1_000,
+            sample_rate: 16_000,
+            channels: 1,
+            bits_per_sample: 16,
+            bytes_written: None,
+            reason: None,
+            started_at: Utc::now(),
+            stopped_at: Utc::now(),
+            is_note: false,
+            is_transform: false,
+            disconnected: false,
+            digital_silence: false,
+            forced: false,
+            start_cue_played: true,
+        };
+        let (done, result) = channel();
+        let worker = core.clone();
+        thread::spawn(move || {
+            let _ = done.send(transcribe_requested_recording(
+                &worker,
+                recording,
+                Instant::now(),
+            ));
+        });
+        Held {
+            test,
+            release,
+            answered,
+            result,
+            wav,
+        }
+    }
+
+    fn events_named(test: &TestCore, name: &str) -> usize {
+        test.host
+            .events()
+            .iter()
+            .filter(|event| event.name() == name)
+            .count()
+    }
+
+    /// Real words: saved (and, in a pasting mode, pasted) while the detector
+    /// is still running. Its "no voice" answer, arriving after, changes
+    /// nothing: the text stays in History once, nothing is announced again,
+    /// and the recording's audio clip stays.
+    #[test]
+    fn real_words_are_output_without_waiting_and_a_late_no_voice_changes_nothing() {
+        let held = dictate_with_held_detector("Turn left at the light.", Duration::ZERO);
+        let result = match held.result.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = held.release.send(());
+                panic!("the text waited for the voice detector");
+            }
+        };
+        let result = result.unwrap().expect("the dictation was saved");
+        assert!(matches!(result.status, DictationStatus::Saved));
+        assert_eq!(result.transcript.text, "Turn left at the light.");
+        let clip = PathBuf::from(result.transcript.audio_path.clone().expect("a clip"));
+        assert!(clip.is_file());
+        // The detector had not answered when the text was output.
+        assert!(matches!(
+            held.answered.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+
+        // Now it answers: no voice.
+        held.release.send(()).unwrap();
+        let late = held
+            .answered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the speech check still finishes");
+        assert_eq!(late, Verdict::NoVoiceHeard);
+
+        let backend = held.test.core.backend();
+        let saved = backend
+            .db()
+            .unwrap()
+            .get_transcript_by_id(&result.transcript.id)
+            .unwrap();
+        assert!(saved.is_some(), "still in History");
+        assert_eq!(
+            backend.last_transcript().unwrap().map(|last| last.id),
+            Some(result.transcript.id.clone())
+        );
+        assert_eq!(events_named(&held.test, "scribe:dictation-transcribed"), 1);
+        assert_eq!(events_named(&held.test, "scribe:dictation-empty"), 0);
+        assert!(crate::nothing_heard::last(backend.dirs()).is_none());
+        assert!(clip.is_file(), "the late verdict deleted nothing");
+    }
+
+    /// The model's words for silence still wait for the detector, and its
+    /// "no voice" answer holds them back with the audio kept.
+    #[test]
+    fn words_for_silence_wait_and_no_voice_holds_them_back_keeping_the_audio() {
+        let held = dictate_with_held_detector("Thank you.", Duration::ZERO);
+        assert!(
+            matches!(
+                held.result.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "words for silence must wait for the detector"
+        );
+        held.release.send(()).unwrap();
+        assert_eq!(
+            held.answered.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Verdict::NoVoiceHeard
+        );
+        let result = held
+            .result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the dictation finishes once the detector answers");
+        assert!(result.unwrap().is_none(), "held back");
+
+        let backend = held.test.core.backend();
+        assert!(backend.last_transcript().unwrap().is_none());
+        assert_eq!(events_named(&held.test, "scribe:dictation-transcribed"), 0);
+        let empty = held
+            .test
+            .host
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                CoreEvent::DictationEmpty(payload) => Some(payload),
+                _ => None,
+            })
+            .expect("\"Nothing heard\"");
+        assert!(empty.recoverable, "offers Transcribe anyway");
+        let (kept, _) = crate::nothing_heard::last(backend.dirs()).expect("the audio is kept");
+        assert!(kept.is_file());
+        assert!(!held.wav.exists() || held.wav == kept);
+    }
+
+    /// A noise word ("Okay.") waits too; when the detector hears a voice, it
+    /// is typed and saved.
+    #[test]
+    fn a_noise_word_waits_and_is_saved_when_the_detector_hears_a_voice() {
+        let held = dictate_with_held_detector("Okay.", Duration::from_millis(400));
+        assert!(matches!(
+            held.result.recv_timeout(Duration::from_millis(300)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        held.release.send(()).unwrap();
+        assert_eq!(
+            held.answered.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Verdict::Speech
+        );
+        let result = held
+            .result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .expect("saved");
+        assert_eq!(result.transcript.text, "Okay.");
+        assert!(result
+            .transcript
+            .audio_path
+            .is_some_and(|clip| Path::new(&clip).is_file()));
     }
 }

@@ -34,7 +34,7 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -220,6 +220,16 @@ pub(crate) trait Executor: Send + 'static {
     fn status(&self) -> Result<AppStatus, CommandError>;
     /// Runs one admitted command.
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError>;
+    /// Runs one admitted command that was asked for at `requested` (when it
+    /// was queued: the key press, for a stop), so a stop's latency can be
+    /// measured from the press.
+    fn execute_requested(
+        &self,
+        command: DictationCommand,
+        _requested: Instant,
+    ) -> Result<Outcome, CommandError> {
+        self.execute(command)
+    }
     /// Reports the error of a command nobody is waiting on.
     fn report(&self, error: CommandError);
 }
@@ -248,6 +258,8 @@ impl Reply {
 struct Job {
     command: DictationCommand,
     reply: Option<Reply>,
+    /// When the command was queued.
+    queued_at: Instant,
 }
 
 /// The state an [`AsyncReply`] and its [`ReplyFuture`] share.
@@ -492,7 +504,11 @@ impl DictationWorker {
         if start {
             self.pending_starts.fetch_add(1, Ordering::SeqCst);
         }
-        if let Err(error) = self.sender.send(Job { command, reply }) {
+        if let Err(error) = self.sender.send(Job {
+            command,
+            reply,
+            queued_at: Instant::now(),
+        }) {
             self.jobs.fetch_sub(1, Ordering::SeqCst);
             if start {
                 self.pending_starts.fetch_sub(1, Ordering::SeqCst);
@@ -622,13 +638,20 @@ fn wait_for_executor<E>(
 /// Runs one job. `finished` runs once the command is done (or skipped), before
 /// a waiting caller hears back.
 fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
-    let Job { command, reply } = job;
+    let Job {
+        command,
+        reply,
+        queued_at,
+    } = job;
     let result = match executor.status() {
         Ok(status) if admits(&status, &command) => {
             // A panic in one dictation must not take the worker (and with it
             // every hotkey) down for the rest of the session. The panic hook
             // has already logged it.
-            catch_unwind(AssertUnwindSafe(|| executor.execute(command))).unwrap_or_else(|_| {
+            catch_unwind(AssertUnwindSafe(|| {
+                executor.execute_requested(command, queued_at)
+            }))
+            .unwrap_or_else(|_| {
                 Err(CommandError::new(
                     "dictation_failed",
                     "Something went wrong with that dictation. Try again.",
@@ -708,7 +731,15 @@ impl Executor for AppExecutor {
     }
 
     fn execute(&self, command: DictationCommand) -> Result<Outcome, CommandError> {
-        execute(&self.core, command)
+        execute(&self.core, command, Instant::now())
+    }
+
+    fn execute_requested(
+        &self,
+        command: DictationCommand,
+        requested: Instant,
+    ) -> Result<Outcome, CommandError> {
+        execute(&self.core, command, requested)
     }
 
     fn report(&self, error: CommandError) {
@@ -723,8 +754,12 @@ impl Executor for AppExecutor {
     }
 }
 
-/// Runs one admitted command.
-fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandError> {
+/// Runs one admitted command, asked for at `requested`.
+fn execute(
+    core: &Core,
+    command: DictationCommand,
+    requested: Instant,
+) -> Result<Outcome, CommandError> {
     let outcome = match command {
         DictationCommand::Start {
             request,
@@ -742,7 +777,7 @@ fn execute(core: &Core, command: DictationCommand) -> Result<Outcome, CommandErr
             Outcome::Done
         }
         DictationCommand::Stop => {
-            stop_and_transcribe(core)?;
+            stop_and_transcribe(core, requested)?;
             Outcome::Done
         }
         DictationCommand::Cancel => {
@@ -798,8 +833,10 @@ fn refresh_tray(core: &Core) {
 }
 
 /// Stops the active recording and finishes it: a too-short tap is reported as
-/// "nothing heard"; anything else is transcribed and output.
-fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
+/// "nothing heard"; anything else is transcribed and output. `requested`:
+/// when the stop was asked for (the key press), the start of the logged
+/// stop-to-paste time.
+fn stop_and_transcribe(core: &Core, requested: Instant) -> Result<(), CommandError> {
     let result = audio::stop_recording(core)?;
     refresh_tray(core);
 
@@ -811,7 +848,7 @@ fn stop_and_transcribe(core: &Core) -> Result<(), CommandError> {
         return Ok(());
     }
 
-    dictation::transcribe_recording(core, result)?;
+    dictation::transcribe_requested_recording(core, result, requested)?;
     Ok(())
 }
 
