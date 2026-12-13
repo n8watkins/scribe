@@ -603,13 +603,13 @@ impl Hooks {
         if pace == 0 {
             return;
         }
+        // Only the writer thread counts the steps down.
         if let Some(left) = &self.slow_steps {
-            let had = left
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .unwrap_or(0);
+            let had = left.load(Ordering::SeqCst);
             if had == 0 {
                 return;
             }
+            left.store(had - 1, Ordering::SeqCst);
         }
         thread::sleep(Duration::from_millis(pace));
     }
