@@ -139,6 +139,9 @@ function Heap-Sample([string]$rtPoint, [int]$rtTrip) {
   Request "heap"
   $rtBytes = Answer
   $rtM.heapMb = if ($rtBytes -match '^\d+$') { [math]::Round([double]$rtBytes / 1MB, 2) } else { $null }
+  Request "heap detail"
+  $rtM.heapDetail = Answer
+  Log "heap detail, ${rtPoint}: $($rtM.heapDetail)"
   $rtFonts = [Maps]::Fonts([uint32]$script:proc.Id).Split("|", 2)
   $rtM.fontViews = [int]$rtFonts[0]
   $rtM.fontFiles = $rtFonts[1]

@@ -3363,6 +3363,12 @@ impl Inner {
                         crate::heap::live_bytes().to_string(),
                     );
                 }
+                ("heap", ["detail"]) => {
+                    let _ = std::fs::write(
+                        path.with_file_name(ANSWER_FILE),
+                        crate::heap::detail(),
+                    );
+                }
                 // The Models and language page's fixture
                 // (`pages::models::fixtures`): a scene and the model in use
                 // (`none` for none), read when the page next opens; the next
