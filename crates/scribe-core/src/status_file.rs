@@ -29,7 +29,10 @@ use std::sync::Mutex;
 /// began), by file. Every write happens under this lock, so a heartbeat
 /// re-write can never land after a newer state's write and bring the old
 /// state back.
-static LAST_STATE: Mutex<Vec<(PathBuf, (AppStatus, DateTime<Utc>))>> = Mutex::new(Vec::new());
+static LAST_STATE: Mutex<Vec<(PathBuf, ShownState)>> = Mutex::new(Vec::new());
+
+/// A status and when it began: what a status file shows, for [`refresh`].
+type ShownState = (AppStatus, DateTime<Utc>);
 
 /// The on-disk payload. `rename_all = "camelCase"` keeps the JSON keys aligned
 /// with the rest of Scribe's IPC surface (e.g. `updatedAt`).
