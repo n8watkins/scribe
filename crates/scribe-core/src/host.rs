@@ -253,6 +253,7 @@ pub struct RecordingHost {
     launch_at_login: Mutex<bool>,
     failing: Mutex<HashSet<Failing>>,
     hotkeys_off: std::sync::atomic::AtomicBool,
+    levels_off: std::sync::atomic::AtomicBool,
 }
 
 /// Locks `mutex`, carrying on through a poisoned lock (a test that panicked
@@ -276,7 +277,17 @@ impl RecordingHost {
             launch_at_login: Mutex::new(false),
             failing: Mutex::new(HashSet::new()),
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
+            levels_off: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// From now on audio level events are not kept. A recording sends one
+    /// every 40 ms of wall time, so a test that measures the engine's
+    /// memory over a long recording would count them too, more the slower
+    /// the machine.
+    pub fn forget_level_events(&self) {
+        self.levels_off
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// From now on the host says it takes no global hotkeys
@@ -339,6 +350,11 @@ impl RecordingHost {
 
 impl Host for RecordingHost {
     fn emit(&self, event: CoreEvent) {
+        if matches!(event, CoreEvent::AudioLevel(_))
+            && self.levels_off.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         let mut sequence = lock(&self.sequence);
         sequence.push(Recorded::Event(
             event.name(),
