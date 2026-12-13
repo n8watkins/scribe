@@ -245,6 +245,34 @@ fn mark_pending(pending: &Path) -> io::Result<()> {
     File::create(pending)?.sync_all()
 }
 
+/// Writes the marker with `write` ([`mark_pending`]), trying once more when
+/// the first try fails (a file held for a moment by an antivirus scan). A
+/// marker that still cannot be written is logged as an error naming the
+/// session, never a failed recording. Returns whether it was written.
+fn mark_pending_or_log(
+    pending: &Path,
+    session_id: &str,
+    mut write: impl FnMut(&Path) -> io::Result<()>,
+) -> bool {
+    let Err(first) = write(pending) else {
+        return true;
+    };
+    match write(pending) {
+        Ok(()) => {
+            log::warn!(
+                "Session {session_id}: marking the finished recording as waiting for its transcript failed once ({first}); the second try worked"
+            );
+            true
+        }
+        Err(cause) => {
+            log::error!(
+                "Session {session_id}: could not mark the finished recording as waiting for its transcript ({first}; again: {cause}); if Scribe stops before its result, the recording is not kept at the next start"
+            );
+            false
+        }
+    }
+}
+
 /// The finished recording.
 #[derive(Debug, Clone)]
 pub(crate) struct SavedRecording {
@@ -2247,15 +2275,11 @@ fn finish_file(
     // Scribe in between, a finished `<session>.wav` of a dictation always
     // has its marker (a marker beside a `.partial.wav` goes with it when
     // that is kept at the next start). Failing to write it does not fail
-    // a recording that is saved: logged, and the WAV, unmarked, is left
-    // to the sweep if Scribe also stops before its result.
+    // a recording that is saved: tried once more, then logged, and the
+    // WAV, unmarked, is left to the sweep if Scribe also stops before its
+    // result.
     if job.mark_pending {
-        if let Err(cause) = mark_pending(&completed.paths.pending) {
-            log::warn!(
-                "Session {}: could not mark the finished recording as waiting for its transcript: {cause}",
-                job.session_id
-            );
-        }
+        mark_pending_or_log(&completed.paths.pending, &job.session_id, mark_pending);
     }
     if let Err(cause) = rename_with_retries(&completed.paths.partial, &completed.paths.saved) {
         log::error!(

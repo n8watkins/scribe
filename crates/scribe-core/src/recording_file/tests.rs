@@ -1613,6 +1613,27 @@ fn a_file_made_during_this_run_is_never_taken() {
     assert_eq!(files_in(temp), ["copied.pending", "copied.wav"]);
 }
 
+/// A marker that cannot be written is tried exactly once more: written on
+/// the second try, or given up after it, never more tries and never a
+/// failed recording.
+#[test]
+fn a_marker_that_fails_is_tried_once_more() {
+    let pending = Path::new("session.pending");
+    for (fails, written, tries) in [(0, true, 1), (1, true, 2), (5, false, 2)] {
+        let mut calls = 0;
+        let marked = mark_pending_or_log(pending, "session", |_| {
+            calls += 1;
+            if calls <= fails {
+                Err(io::Error::other("disk busy"))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(marked, written, "{fails} failures");
+        assert_eq!(calls, tries, "{fails} failures");
+    }
+}
+
 /// The writer marks a dictation's recording before its final name: a
 /// finished `<session>.wav` never exists without its marker. A test clip's
 /// is never marked. A discard removes the marker with the files.
