@@ -79,14 +79,20 @@ After the 400 ms grace that keeps the last word, the stop starts a clock shared 
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
 Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
 The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s, about 28 s), plus the 20 s the slow-disk rule lets queue up; a writer that stops moving fails the stop a second after the 10 s.
-Past the 10 s the stop also measures the writer's pace over a second from its first progress after the stop and estimates what is left (the queue and the pause still to release); when that would not be done by the cap, it fails at once, with the file kept, instead of holding the app up to the cap for nothing ("Saving the rest would take about N s more, past the 60 s limit.").
-`recording_file::tests::a_finish_that_keeps_moving_outlasts_the_limit` checks that such a finish is saved, byte for byte the same, `a_finish_that_cannot_make_the_cap_ends_at_once` that one that would not make the cap is not waited for and keeps every byte, and `a_finish_past_the_limit_ends_once_the_writer_stops_moving` that a still writer is not waited for.
+Past the 10 s, and only then, the stop also estimates what is left (the queue and the pause still to release) from the writer's pace over the last second, a sliding window, at each look; when two estimates in a row say it would not be done by the cap, it fails at once, with the file kept, instead of holding the app up to the cap for nothing ("Saving the rest would take about N s more, past the 60 s limit.").
+A slow start (an antivirus scanning the spool file as it opens, a disk waking) is not held against a writer that then speeds up.
+`recording_file::tests::a_finish_that_keeps_moving_outlasts_the_limit` checks that such a finish is saved, byte for byte the same, `a_slow_first_second_then_a_fast_disk_saves` that a slow first second is not judged, `a_finish_that_cannot_make_the_cap_ends_at_once` that one that would not make the cap is not waited for and keeps every byte, and `a_finish_past_the_limit_ends_once_the_writer_stops_moving` that a still writer is not waited for.
 The stop gives up sooner when the writer makes no progress for 5 s.
 When it gives up, it reports the recording error, and the writer, when it gets there, writes what was queued and moves the file into `failed/` instead of finishing it under its name: the recording is never lost and never reported saved.
 `audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk four times slower than the microphone: the error comes before the writer is done (no clock is read), and the file kept holds all of it.
 
 Two things outside the writer also run inside that time and are not cut short by it.
-The incremental transcription makes its last phrase (at most 25 s at 16 kHz, 800 KB) into a WAV, in memory, or in its own file when 2 phrases are already waiting in memory (`incremental::SEGMENTS_IN_MEMORY`, so transcription slower than speech never holds more than about 1.6 MB of them).
+The incremental transcription makes its last phrase (at most 25 s at 16 kHz, 800 KB) into a WAV in memory.
+
+Live phrases wait in memory, 2 at most (`incremental::SEGMENTS_IN_MEMORY`); when transcription is slower than speech, later ones go to their own files, written by a spill thread, never by the recording worker, so a disk that stops answering does not hold up the level meter, the stop rules or the ceiling.
+When that thread is 2 phrases behind as well (`SPILL_QUEUE`), the live transcript is given up and the whole recording is transcribed from its WAV at the stop, as when a phrase fails: nothing is lost, and at most 5 phrases (about 4 MB) are ever in memory.
+A phrase file whose phrase was dropped before it was written (the session ended) is deleted once written.
+`incremental::tests::segments_past_the_memory_bound_go_to_files` and `a_frozen_disk_never_holds_the_recording_worker_up` check this.
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
 
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.
@@ -101,6 +107,10 @@ The installed native app and the Tauri app can share the temp folder, so the sta
 The header of the file being written is brought up to date after each second of saved audio, and when a pause starts being held back, so a file left by a crash or a kill is a valid WAV that ends at most a second before the crash, or, during a pause, with the phrase before it (all but the resampler's last block, under 0.1 s at 48 kHz).
 At the next start (`data_hygiene::run_startup_maintenance`), each `<session>.partial.wav` that no running Scribe owns has its header set to everything the file holds and moves into the failed recordings folder (`failed/`), where recordings whose transcription failed are kept, pruned to the newest 20, aged out with the History retention and cleared with the History.
 Spool files and files with no audio in them are deleted.
+A finished `<session>.wav` from before this run's start was never transcribed (Scribe quit or crashed between the stop and the transcription, which moves or deletes it): it is moved into `failed/` the same way, before the sweep of temp files older than a day could delete it.
+Test clips (session ids starting `test-clip-`) and live phrase files are left to that sweep, and a WAV finished in this run is left to its transcription.
+A Scribe running beside this one (the native and Tauri apps share the folder) could be transcribing such a WAV at that moment; the worst case is a copy of it in `failed/`, never a loss.
+`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start` and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` check this.
 The log line names the folder only by kind when the shell asks for that (`LogPaths::ByKind`, the native shell), and no new log line names a file.
 
 ## Quitting
@@ -110,7 +120,11 @@ Only a crash or a kill leaves a partial file, for the next start.
 
 A clean exit while a stop is still waiting for a slow disk does not discard that recording and does not wait for it: the stop already took it out of the audio service, so the shutdown finds nothing recording.
 The writer goes on with it; if the process ends first, its `.partial.wav` is left for the crash rule above and moved into `failed/` at the next start.
-`audio::live_check_end_to_end::quitting_while_a_stop_waits_for_the_disk_keeps_the_recording` checks that the shutdown returns while the disk holds the stop, and that the recording is then finished, not deleted.
+If the finish completes before the process ends, the dictation goes on to transcribe it with the speech engine already stopped; a transcription that fails moves it into `failed/`, and a process that ends before the transcription leaves `<session>.wav`, which the next start moves there.
+`audio::live_check_end_to_end::quitting_while_a_stop_waits_for_the_disk_keeps_the_recording` checks that the shutdown returns while the disk holds the stop, and that after the next start the recording is in `failed/`.
+
+While a dictation is under way (the app not Idle, Ready or Error), a test clip is refused: the stop gives the audio service back before its recording is finished, and a test clip would otherwise record beside it.
+A stop with nothing to stop gives nothing, never an earlier recording's result.
 
 ## Cancel and too short
 
