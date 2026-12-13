@@ -531,3 +531,31 @@ fn failed_hotkeys_are_listed_and_counted() {
     model.settings.notes_analysis_enabled = false;
     assert_eq!(model.hotkey_rows().len(), 5);
 }
+
+#[test]
+fn a_copy_without_global_hotkeys_says_so_and_blames_no_other_app() {
+    let mut model = HomeModel::new(utc());
+    model.settings = super::fixtures::settings();
+    // What the engine reads in such a copy: every binding unregistered.
+    model.hotkeys.failed = super::model::HOTKEY_ORDER.to_vec();
+    model.hotkeys.off = true;
+    let rows = model.hotkey_rows();
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(
+        rows.iter().all(|r| !r.failed && r.tip.is_empty()),
+        "{rows:?}"
+    );
+    assert_eq!(
+        model.hotkey_note(),
+        "Started without --hotkeys: this copy takes no hotkeys."
+    );
+    assert!(!model.hotkey_note_warns());
+    // A real failure in a copy that takes them keeps today's words.
+    model.hotkeys.off = false;
+    model.hotkeys.failed = vec![HotkeyAction::ToggleDictation, HotkeyAction::OpenDashboard];
+    assert_eq!(
+        model.hotkey_note(),
+        "2 hotkeys aren't working. Another app may use them."
+    );
+    assert!(model.hotkey_note_warns());
+}

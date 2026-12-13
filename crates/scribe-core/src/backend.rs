@@ -71,6 +71,10 @@ pub struct Backend {
     /// tool (`None`: the tool, which tests don't have).
     #[cfg(test)]
     pub(crate) test_voice_detector: Mutex<Option<Result<std::time::Duration, String>>>,
+    /// Tests: holds the next voice check until the first channel gets a
+    /// message, then sends its verdict on the second (`dictation`).
+    #[cfg(test)]
+    pub(crate) test_voice_detector_hold: Mutex<Option<crate::dictation::DetectorHold>>,
 }
 
 impl BackendState {
@@ -92,6 +96,8 @@ impl BackendState {
             },
             #[cfg(test)]
             test_voice_detector: Mutex::new(None),
+            #[cfg(test)]
+            test_voice_detector_hold: Mutex::new(None),
             dirs,
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),

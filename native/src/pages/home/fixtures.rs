@@ -201,6 +201,12 @@ impl State {
                 s.hotkeys.failed = vec![HotkeyAction::ToggleDictation];
             }
             "dictating" => s.status = AppStatus::Recording,
+            // A copy started without `--hotkeys`: the engine reads every
+            // binding as unregistered, which is no failure there.
+            "hotkeys-off" => {
+                s.hotkeys.failed = super::model::HOTKEY_ORDER.to_vec();
+                s.hotkeys.off = true;
+            }
             _ => return None,
         }
         Some(s)

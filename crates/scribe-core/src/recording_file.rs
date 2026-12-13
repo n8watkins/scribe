@@ -71,7 +71,7 @@ use std::{
 };
 
 use crossbeam_channel::{
-    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError,
+    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError, TrySendError,
 };
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
@@ -1582,22 +1582,35 @@ impl RecordingWriter {
         let mut message = message;
         let mut progress = Progress::new(&self.shared, self.timing.stall);
         loop {
-            match queue.send_timeout(message, POLL) {
+            // The limits are looked at before every wait, not only when a
+            // whole wait passes with no room: a writer that frees a slot
+            // now and then (slower than the microphone, but within each
+            // wait) would otherwise never be found behind.
+            match queue.try_send(message) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => return Err(writer_stopped()),
+                Err(TrySendError::Full(back)) => message = back,
+            }
+            if progress.stalled() {
+                return Err(self.stalled());
+            }
+            let now = Instant::now();
+            let stop_deadline = self.stop_deadline();
+            if stop_deadline.is_some_and(|deadline| now >= deadline) {
+                return Err(self.too_slow());
+            }
+            if behind_at.is_some_and(|behind_at| now >= behind_at) {
+                return Err(self.fell_behind());
+            }
+            let wait = [stop_deadline, behind_at]
+                .into_iter()
+                .flatten()
+                .map(|deadline| deadline - now)
+                .fold(POLL, Duration::min);
+            match queue.send_timeout(message, wait) {
                 Ok(()) => return Ok(()),
                 Err(SendTimeoutError::Disconnected(_)) => return Err(writer_stopped()),
-                Err(SendTimeoutError::Timeout(back)) => {
-                    message = back;
-                    if progress.stalled() {
-                        return Err(self.stalled());
-                    }
-                    let now = Instant::now();
-                    if self.stop_deadline().is_some_and(|deadline| now >= deadline) {
-                        return Err(self.too_slow());
-                    }
-                    if behind_at.is_some_and(|behind_at| now >= behind_at) {
-                        return Err(self.fell_behind());
-                    }
-                }
+                Err(SendTimeoutError::Timeout(back)) => message = back,
             }
         }
     }

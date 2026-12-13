@@ -143,7 +143,8 @@ impl Core {
     /// for a closing window): its files are deleted before this returns
     /// (only a crash, a kill or the end of the Windows session leaves one,
     /// for the next start, `recording_file::keep_interrupted_recordings`).
-    /// Safe to call more than once.
+    /// Then a voice check still finishing after its dictation went out is
+    /// stopped (`voice::LateChecks`). Safe to call more than once.
     pub fn shutdown(&self) {
         let recording = self
             .backend()
@@ -159,6 +160,9 @@ impl Core {
                 );
             }
         }
+        // A voice check still finishing after its dictation went out: its
+        // tool is stopped and the recording's temp copy removed.
+        self.dictation_worker().late_checks().stop_all();
         crate::nothing_heard::forget_this_run(self.backend().dirs());
         shutdown_in_order(
             self.0.host.as_ref(),

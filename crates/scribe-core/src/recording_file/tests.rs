@@ -935,10 +935,32 @@ fn a_stop_counts_the_buffers_still_queued_against_its_limit() {
     });
 }
 
-/// A writer that keeps moving but slower than the microphone fails the
-/// recording once it is [`LAG_LIMIT`] (here 0.5 s) behind, long before
-/// the stall rule (60 s) would, so the worker's own queue never grows
-/// past that; what was saved is kept with the failed recordings.
+/// Buffers captured longer ago than the lag rule allows: whichever finds
+/// the queue full is behind, whatever the runner's speed.
+fn captured_too_long_ago(timing: Timing) -> Instant {
+    Instant::now()
+        .checked_sub(timing.lag + Duration::from_secs(1))
+        .expect("a clock that has run for a few seconds")
+}
+
+/// A first second the writer takes in time, written before the test goes
+/// on, so the recording kept when it fails has audio in it.
+fn first_second_written(writer: &mut RecordingWriter) {
+    for part in tone(16_000, 1_000, 0.3).chunks(160) {
+        writer.push_now(part.to_vec());
+    }
+    let shared = writer.shared.clone();
+    wait_until("the first second written", Duration::from_secs(20), || {
+        shared.progress.load(Ordering::SeqCst) >= 100
+    });
+}
+
+/// A buffer the worker can't queue [`LAG_LIMIT`] after it was captured
+/// fails the recording at once, long before the stall rule (60 s) would,
+/// so the worker's own queue never grows past that; what was saved is kept
+/// with the failed recordings. The writer is held still, so the count is
+/// exact: the queue fills, and the next buffer (or the one after, if the
+/// writer had already taken the first off the queue) fails it.
 #[test]
 fn a_writer_that_falls_behind_the_microphone_fails_the_recording() {
     let bench = Bench::new("recordings");
@@ -947,30 +969,69 @@ fn a_writer_that_falls_behind_the_microphone_fails_the_recording() {
         lag: Duration::from_millis(500),
         ..quick()
     };
-    let slow = Hooks {
-        pace: Duration::from_millis(50),
+    let gate = Arc::new(Mutex::new(()));
+    let gated = Hooks {
+        gate: Some(gate.clone()),
         ..Hooks::default()
     };
-    let mut writer = bench.writer("behind", 16_000, false, timing, slow);
-    // A microphone delivering a buffer every 10 ms, the first 256 already
-    // waiting when the recording's file starts.
-    let first = Instant::now()
-        .checked_sub(Duration::from_millis(10) * WRITER_QUEUE as u32)
-        .unwrap_or_else(Instant::now);
+    let mut writer = bench.writer("behind", 16_000, false, timing, gated);
+    first_second_written(&mut writer);
+    let held = gate.lock().unwrap();
+    let captured = captured_too_long_ago(timing);
     let mut pushed = 0;
-    for (index, part) in tone(16_000, 10_000, 0.3).chunks(160).enumerate() {
+    for part in tone(16_000, 10_000, 0.3).chunks(160) {
         if writer.failed() {
             break;
         }
-        writer.push(
-            part.to_vec(),
-            first + Duration::from_millis(10) * index as u32,
-        );
+        writer.push(part.to_vec(), captured);
         pushed += 1;
     }
-    assert!(writer.failed(), "a writer five times too slow kept up");
-    // Behind by 40 ms more with each buffer past the queue: about a dozen.
-    assert!(pushed < WRITER_QUEUE + 100, "{pushed} buffers queued first");
+    assert!(writer.failed(), "a writer that took nothing kept up");
+    assert!(
+        (WRITER_QUEUE + 1..=WRITER_QUEUE + 2).contains(&pushed),
+        "{pushed} buffers queued first"
+    );
+    let error = writer.finish().unwrap_err();
+    assert!(
+        error.message.contains("behind the microphone"),
+        "{}",
+        error.message
+    );
+    drop(held);
+    wait_until("the recording kept", Duration::from_secs(30), || {
+        bench.failed("behind").exists() && files_in(&bench.temp).is_empty()
+    });
+}
+
+/// The lag rule holds for a writer that keeps freeing a slot now and then
+/// (here one every 10 ms, five times within each 50 ms wait), not only for
+/// one that frees none for a whole wait: such a writer used to let the
+/// worker queue on without ever looking at the rule.
+#[test]
+fn the_lag_rule_holds_for_a_writer_that_frees_a_slot_within_each_wait() {
+    let bench = Bench::new("recordings");
+    let timing = Timing {
+        stall: Duration::from_secs(60),
+        lag: Duration::from_millis(500),
+        ..quick()
+    };
+    let trickle = Hooks {
+        pace: Duration::from_millis(10),
+        ..Hooks::default()
+    };
+    let mut writer = bench.writer("trickle", 16_000, false, timing, trickle);
+    first_second_written(&mut writer);
+    let captured = captured_too_long_ago(timing);
+    for part in tone(16_000, 20_000, 0.3).chunks(160) {
+        if writer.failed() {
+            break;
+        }
+        writer.push(part.to_vec(), captured);
+    }
+    assert!(
+        writer.failed(),
+        "buffers far behind the microphone were queued without end"
+    );
     let error = writer.finish().unwrap_err();
     assert!(
         error.message.contains("behind the microphone"),
@@ -978,7 +1039,7 @@ fn a_writer_that_falls_behind_the_microphone_fails_the_recording() {
         error.message
     );
     wait_until("the recording kept", Duration::from_secs(30), || {
-        bench.failed("behind").exists() && files_in(&bench.temp).is_empty()
+        bench.failed("trickle").exists() && files_in(&bench.temp).is_empty()
     });
 }
 
