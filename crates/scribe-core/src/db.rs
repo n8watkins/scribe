@@ -967,6 +967,24 @@ impl Database {
         Ok(changed)
     }
 
+    /// Drops every reference to the clip `path` (transcripts and the Last
+    /// Transcript Buffer): for a clip that was never saved.
+    pub fn forget_clip(&self, path: &str) -> Result<(), CommandError> {
+        self.conn
+            .execute(
+                "UPDATE transcripts SET audio_path = NULL WHERE audio_path = ?1",
+                [path],
+            )
+            .map_err(CommandError::database)?;
+        if let Some(mut buffer) = self.buffer_transcript()? {
+            if buffer.audio_path.as_deref() == Some(path) {
+                buffer.audio_path = None;
+                self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, &serde_json::to_string(&buffer)?)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Rebuilds the database file so space freed by deletions is returned to
     /// the disk and no deleted text survives in the file.
     pub fn vacuum(&self) -> Result<(), CommandError> {
