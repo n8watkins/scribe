@@ -189,6 +189,14 @@ function Run-Trips([string]$rtName, $rtSeries, [int]$rtCount, [switch]$rtReader)
   $rtH = Wait-Window; Start-Sleep -Seconds 3
   [void](Bring-Front $rtH); Mouse-Away
   Request "developer on"
+  # Slint's glyph cache to its working size first (native/src/glyph_warm.rs):
+  # left to the trips, its storage doubled by 0.2 MB at a trip no one could
+  # predict (3 of 55 runs from Dec 10 to 13), and that step was judged as
+  # growth.
+  Request "glyphs warm"
+  $rtWarm = Wait-Until "the glyph warm-up's answer" { $rtA = Answer; if ($rtA) { $rtA } } 60
+  if ($rtWarm -notmatch '^warmed ') { throw "the glyph warm-up did not draw: '$rtWarm'" }
+  Note "$($rtName): glyph cache warm-up: $rtWarm"
   Request "page Home"
   Start-Sleep -Seconds 2
   [void]$rtSeries.Add((Heap-Sample "$($rtName): window open on Home, before the trips" 0))

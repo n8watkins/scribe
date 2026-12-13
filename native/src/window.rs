@@ -3363,6 +3363,12 @@ impl Inner {
                         crate::heap::live_bytes().to_string(),
                     );
                 }
+                // The round-trip proof's warm-up of the glyph cache
+                // (`glyph_warm`), before its trips.
+                ("glyphs", ["warm"]) => {
+                    let _ =
+                        std::fs::write(path.with_file_name(ANSWER_FILE), crate::glyph_warm::warm());
+                }
                 ("heap", ["detail"]) => {
                     let _ = std::fs::write(path.with_file_name(ANSWER_FILE), crate::heap::detail());
                 }

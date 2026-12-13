@@ -10,6 +10,7 @@ pub mod args;
 pub mod data_folder;
 pub mod engine;
 pub mod friendly_error;
+pub mod glyph_warm;
 pub mod heap;
 pub mod host;
 pub mod nav;

@@ -308,3 +308,24 @@ export component ProofWindow inherits Window {
     }
     TooltipLayer { }
 }
+
+// The round-trip memory proof's warm-up (`scripts/round_trips.ps1`,
+// `src/glyph_warm.rs`): one line of many different characters at each of
+// six small sizes, drawn once, so Slint's software renderer's glyph cache
+// holds a few thousand small glyphs at once and its entry storage has grown
+// to its working size before the judged trips.
+export component GlyphWarmWindow inherits Window {
+    in property <string> glyphs;
+    title: "Scribe glyph warm-up";
+    width: 1200px;
+    height: 900px;
+    background: #000;
+    VerticalLayout {
+        for size in [3px, 4px, 5px, 6px, 7px, 8px]: Text {
+            text: root.glyphs;
+            font-size: size;
+            color: #fff;
+            wrap: word-wrap;
+        }
+    }
+}
