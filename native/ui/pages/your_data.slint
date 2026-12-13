@@ -45,6 +45,10 @@ export global YourDataData {
     in property <[int]> copies: [0, 0, 0, 0];
     in property <bool> clearing-last;
     in property <bool> clearing-history;
+    // The backup from before the native switch: when it was taken and its
+    // size, "" when none is kept (then its row is not shown).
+    in property <string> backup-note;
+    in property <bool> removing-backup;
     // The export card's two drop-downs: Markdown, CSV, JSON; All
     // transcripts, Notes only, Dictation only.
     in-out property <int> export-format;
@@ -74,6 +78,8 @@ export global YourDataData {
     callback copy-path(int);
     callback clear-last();
     callback clear-history();
+    // "Remove now" on the backup from before the native switch.
+    callback remove-backup();
     callback export-format-changed(int);
     callback export-scope-changed(int);
     callback export();
@@ -253,6 +259,62 @@ component FolderRow {
     }
 }
 
+// The backup kept from before the native switch (no Tauri counterpart):
+// its name over when it was taken and its size, and what reaches it from the
+// history; then "Remove now", which asks first; a faint line under it, as a
+// folder's. Shown only while one is kept.
+component BackupRow {
+    min-height: 58px;
+    preferred-height: 58px;
+    accessible-role: groupbox;
+    accessible-label: "Backup from the update";
+    accessible-description: "A copy of your data from before Scribe updated to the new Windows app, with your history. " + YourDataData.backup-note + ". Clearing history removes it; deleting or editing an entry removes that entry from it.";
+
+    Rectangle {
+        y: root.height - Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line(0.1);
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px + Theme.hairline;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Label {
+                text: "Backup from the update";
+                font-size: 12.5px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text;
+            }
+            Label {
+                text: YourDataData.backup-note;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+            Label {
+                text: "Clearing history removes it; deleted or edited entries leave it too.";
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Button {
+                text: YourDataData.removing-backup ? "Removing..." : "Remove now";
+                kind: ButtonKind.compact;
+                enabled: !YourDataData.removing-backup;
+                clicked => {
+                    YourDataData.remove-backup();
+                }
+            }
+        }
+    }
+}
+
 // "On this device"'s error line (`InlineError`): the kit's notice, but its
 // words wrap in the card's width, as today's do (a folder's path is long).
 component DataError {
@@ -392,6 +454,7 @@ component DeviceCard inherits Card {
             path: YourDataData.paths[3];
             copies: YourDataData.copies[3];
         }
+        if YourDataData.backup-note != "": BackupRow { }
         }
     }
     // The deletes at the card's bottom (`margin-top: auto`).

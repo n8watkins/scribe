@@ -89,6 +89,13 @@ impl Task {
         }
     }
 
+    /// Reads whether the backup from before the native switch is kept, and
+    /// shows it (the page opened, and after anything that removes it).
+    fn read_backup(&self) {
+        let backup = self.engine.switch_backup();
+        self.change(|m| m.switch_backup = backup);
+    }
+
     /// Reads the stored settings and shows them, unless a settings event
     /// came meanwhile (it is newer: `pages::settings_sync`) or the page
     /// closed.
@@ -232,6 +239,43 @@ impl YourDataController {
                 m.logs_dir = logs;
                 m.failed_dir = failed;
             });
+            task.read_backup();
+        });
+    }
+
+    /// "Remove now" on the backup from before the native switch, once its
+    /// dialog was confirmed: `done` runs on the job thread when it is over
+    /// (also when the page closed meanwhile); a failure goes to the card's
+    /// error line.
+    pub fn remove_backup(&self, done: impl FnOnce() + Send + 'static) {
+        let started = self.change(|m| {
+            if m.removing_backup || m.switch_backup.is_none() {
+                return false;
+            }
+            m.removing_backup = true;
+            m.data_error = None;
+            true
+        });
+        if !started {
+            done();
+            return;
+        }
+        self.run(move |task| {
+            let result = task.engine.remove_switch_backup();
+            if let Err(error) = &result {
+                log::warn!(
+                    "Could not remove the backup from before the update. {}",
+                    error.message
+                );
+            }
+            task.change(|m| {
+                m.removing_backup = false;
+                if let Err(error) = result {
+                    m.data_error = Some(error_text(&error));
+                }
+            });
+            task.read_backup();
+            done();
         });
     }
 
@@ -262,6 +306,8 @@ impl YourDataController {
             if again == Some(true) {
                 task.refresh();
             }
+            // History off, or a shorter window, can remove the backup.
+            task.read_backup();
         });
     }
 
@@ -323,6 +369,7 @@ impl YourDataController {
                     m.error = Some(error_text(&error));
                 }
             });
+            task.read_backup();
         });
     }
 
@@ -351,6 +398,9 @@ impl YourDataController {
                 // page shows of it: the settings.
                 let _ = task.reload();
             }
+            // Clearing the history removes the backup from before the
+            // native switch, which holds it too.
+            task.read_backup();
             done(ok);
         });
     }

@@ -1,18 +1,27 @@
-//! Until the switch, the native shell runs only in a data folder of its own,
-//! passed explicitly, never in an installed Scribe's folders: there it would
-//! open the user's real database, clips and models beside the shipping app,
-//! and both would write the same status and discovery files (Traybay's D33
-//! and D47). This is decided before anything is written, the log included.
+//! Where this copy keeps its data, decided before anything is written, the
+//! log included ([`for_copy`]).
 //!
-//! Everything the shell and the engine write goes under the one folder
-//! ([`Folders`]), the home folder included, so the dictation-state discovery
-//! file (`~/.scribe/control.json`) of an installed Scribe is never touched.
+//! The installed copy (`this_copy`, the exe an installer put in place, run
+//! plainly) runs in the installed Scribe's own folders for its flavor,
+//! exactly as the Tauri app resolves them (`Paths::resolve`): it is Scribe.
+//!
+//! Every other copy (a development build, a copied or portable exe, a proof,
+//! a run with a data folder of its own) runs only in a data folder of its
+//! own, passed explicitly, never in an installed Scribe's folders: there it
+//! would open the user's real database, clips and models beside the
+//! installed app, and both would write the same status and discovery files
+//! (Traybay's D33 and D47). Everything such a copy writes goes under the one
+//! folder ([`Folders`]), the home folder included, so the dictation-state
+//! discovery file (`~/.scribe/control.json`) of an installed Scribe is never
+//! touched.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use scribe_core::{host::Flavor, paths::Paths};
+
+use crate::this_copy::ThisCopy;
 
 /// The exit code of a copy that refused to start (Traybay's, for the same
 /// refusal).
@@ -38,9 +47,12 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // The first line is for anyone: what happened and what to do.
+            // The developer's hint comes after it.
             Refusal::NotGiven => write!(
                 f,
-                "the native shell runs only in a data folder of its own until it replaces Scribe: pass --data-dir <an empty folder> or set {} (nothing was started or written)",
+                "this copy of Scribe is not the one an installer put in place, so it did not open your Scribe data (nothing was started or written). To use Scribe, install it again from {}\n\nFor developers: to run this copy in a data folder of its own, pass --data-dir <an empty folder> or set {}",
+                scribe_core::updates::RELEASES_PAGE_URL,
                 crate::args::DATA_DIR_ENV
             ),
             Refusal::Protected { given, protected } => write!(
@@ -68,8 +80,8 @@ impl std::error::Error for Refusal {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folders {
     root: PathBuf,
-    /// The installed Scribe's own folders, in place of `root`'s
-    /// ([`choose`] with the `installed-data` feature).
+    /// The installed Scribe's own folders, in place of `root`'s (the
+    /// installed copy, [`for_copy`]).
     installed: Option<Paths>,
 }
 
@@ -110,35 +122,41 @@ impl Folders {
     }
 }
 
-/// The data folder to run in, from `--data-dir` (or the environment), or why
-/// the shell must not start. `protected` is [`installed_folders`]'s answer.
+/// The folders this copy runs in, or why it must not start: the installed
+/// copy runs in the installed Scribe's own folders for `flavor`
+/// ([`installed`]); any other copy in the data folder `given` by
+/// `--data-dir` (or the environment), checked by [`choose`] against
+/// `protected` ([`installed_folders`], read only for such a copy).
+///
+/// The installed copy is never given a folder (`ThisCopy::decide` makes any
+/// run with one a test copy), so `given` is not read for it.
+pub fn for_copy(
+    copy: ThisCopy,
+    flavor: Flavor,
+    given: Option<&OsStr>,
+    protected: impl FnOnce() -> Result<Vec<PathBuf>, String>,
+) -> Result<Folders, Refusal> {
+    match copy {
+        ThisCopy::Installed => installed(flavor),
+        ThisCopy::Test => choose(given, protected()),
+    }
+}
+
+/// A test copy's data folder, from `--data-dir` (or the environment), or
+/// why the shell must not start. `protected` is [`installed_folders`]'s
+/// answer.
 pub fn choose(
     given: Option<&OsStr>,
     protected: Result<Vec<PathBuf>, String>,
 ) -> Result<Folders, Refusal> {
-    // PHASE 4 SWITCH, off by default: see `installed`.
-    #[cfg(feature = "installed-data")]
-    if given.is_none_or(OsStr::is_empty) {
-        return installed(crate::host::built_flavor());
-    }
     choose_with(given, protected, cfg!(any(windows, target_os = "macos")))
 }
 
-/// PHASE 4 SWITCH (`--features installed-data`, which no build turns on
-/// but the native installer's CI job, `.github/workflows/native-installer.yml`):
-/// with no data folder given, the shell runs in the installed Scribe's own
-/// folders for its flavor, exactly as the Tauri app resolves them
-/// (`Paths::resolve`), instead of refusing. That is how the installed native
-/// exe runs on the user's real data after the switch; a `--data-dir` (or
-/// the environment's) still gets a folder of its own, refused where it
-/// overlaps the installed one.
-///
-/// The switch itself (`docs/NATIVE-PHASE4.md`) also keeps the real folders
-/// for the installed exe alone, as Traybay's D47 did: a copy that is not in
-/// the folder an installer recorded (`autostart::is_installed_copy`, from
-/// the launch-at-startup lane) must still refuse.
-#[cfg(feature = "installed-data")]
-fn installed(flavor: scribe_core::host::Flavor) -> Result<Folders, Refusal> {
+/// The installed copy's folders: the installed Scribe's own for `flavor`,
+/// exactly as the Tauri app resolves them (`Paths::resolve`), so the native
+/// exe an update put in place runs on the user's real data, as Traybay's
+/// D47 did for the exe an installer recorded.
+fn installed(flavor: Flavor) -> Result<Folders, Refusal> {
     let paths = Paths::resolve(flavor.identifier(), flavor.product_name())
         .map_err(|error| Refusal::RealFoldersUnknown(error.to_string()))?;
     Ok(Folders {
@@ -362,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "installed-data"))]
     fn no_data_folder_is_refused() {
         assert_eq!(choose(None, Ok(real())), Err(Refusal::NotGiven));
         assert_eq!(
@@ -370,8 +387,20 @@ mod tests {
             Err(Refusal::NotGiven)
         );
         let text = Refusal::NotGiven.to_string();
-        assert!(text.contains("--data-dir"), "{text}");
-        assert!(text.contains(crate::args::DATA_DIR_ENV), "{text}");
+        // Plain words first: what happened and where to get Scribe again,
+        // no flags; the developer's hint after it.
+        let (first, rest) = text.split_once('\n').expect("two parts");
+        assert!(
+            first.contains(scribe_core::updates::RELEASES_PAGE_URL),
+            "{first}"
+        );
+        assert!(first.contains("install it again"), "{first}");
+        assert!(
+            !first.contains("--") && !first.contains("SCRIBE_"),
+            "{first}"
+        );
+        assert!(rest.contains("--data-dir"), "{rest}");
+        assert!(rest.contains(crate::args::DATA_DIR_ENV), "{rest}");
     }
 
     #[test]
@@ -639,22 +668,64 @@ mod tests {
         assert!(choose(Some(dir.path().as_os_str()), Ok(folders)).is_ok());
     }
 
-    /// The Phase 4 switch: with no folder given, the installed Scribe's
-    /// own folders for the built flavor, exactly as the Tauri app resolves
-    /// them; a folder given is still checked as before.
+    /// The installed copy runs in the installed Scribe's own folders for its
+    /// flavor, exactly as the Tauri app resolves them, without reading the
+    /// protected list (which names those very folders).
     #[test]
-    #[cfg(feature = "installed-data")]
-    fn the_switch_runs_in_the_installed_scribes_folders() {
-        let flavor = crate::host::built_flavor();
-        let installed = Paths::resolve(flavor.identifier(), flavor.product_name()).unwrap();
-        for given in [None, Some(OsStr::new(""))] {
-            let folders = choose(given, Ok(real())).unwrap();
+    fn the_installed_copy_runs_in_the_installed_scribes_folders() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let installed = Paths::resolve(flavor.identifier(), flavor.product_name()).unwrap();
+            let folders = for_copy(ThisCopy::Installed, flavor, None, || {
+                panic!("the installed copy read the protected folders")
+            })
+            .unwrap();
             assert_eq!(folders.paths(), installed);
             assert_eq!(folders.root(), installed.data_dir());
         }
+    }
+
+    /// A test copy (a development build, a copied exe, a proof, any run with
+    /// a data folder of its own) is exactly as before the switch: no folder
+    /// refuses, an installed Scribe's folder refuses, a folder of its own is
+    /// used, and everything stays under it.
+    #[test]
+    fn a_test_copy_keeps_a_data_folder_of_its_own() {
+        let flavor = Flavor::Stable;
+        for given in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                for_copy(ThisCopy::Test, flavor, given, || Ok(real())),
+                Err(Refusal::NotGiven)
+            );
+        }
+        let protected = rooted("/real/roaming/com.natkins.scribe");
         assert!(matches!(
-            choose_in("/real/roaming/com.natkins.scribe", false),
+            for_copy(ThisCopy::Test, flavor, Some(OsStr::new(&protected)), || {
+                Ok(real())
+            }),
             Err(Refusal::Protected { .. })
         ));
+        let dir = tempfile::tempdir().unwrap();
+        let folders = for_copy(ThisCopy::Test, flavor, Some(dir.path().as_os_str()), || {
+            Ok(real())
+        })
+        .unwrap();
+        let installed = Paths::resolve(flavor.identifier(), flavor.product_name()).unwrap();
+        assert_ne!(folders.paths(), installed);
+        assert!(folders.paths().data_dir().starts_with(folders.root()));
+    }
+
+    /// The whole rule, as `main` runs it: this test binary (no installer
+    /// recorded its folder, on any system) is a test copy, so with no
+    /// folder it refuses, even run plainly.
+    #[test]
+    fn this_test_binary_run_plainly_refuses() {
+        let args = crate::args::Args::default();
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let copy = ThisCopy::of_this_exe(flavor, &args);
+            assert_eq!(
+                for_copy(copy, flavor, None, || Ok(real())),
+                Err(Refusal::NotGiven)
+            );
+        }
     }
 }

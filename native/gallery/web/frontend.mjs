@@ -16,6 +16,11 @@ const MOCK = readFileSync(path.join(here, "mock-ipc.js"), "utf8");
 const INTER = readFileSync(path.join(here, "../fonts/Inter-VariableFont.ttf")).toString("base64");
 
 function playwright() {
+  // On CI the "Install Playwright" step sets it; there, no fallback to the
+  // developer machine's global install, so a failed install says so.
+  if (!process.env.PLAYWRIGHT && process.env.CI) {
+    throw new Error("PLAYWRIGHT is not set: the step that installs Playwright did not finish");
+  }
   const where = process.env.PLAYWRIGHT ?? "/home/natkins/.npm-global/lib/node_modules/playwright";
   return require(where);
 }

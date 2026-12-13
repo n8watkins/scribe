@@ -11,9 +11,10 @@ name: Native installer
 # leaves.
 #
 # It is never part of a release: nothing here signs, tags or publishes, and
-# no release workflow calls it. The exe is built with the installed-data
-# switch (native/src/data_folder.rs), which no release turns on. It runs on
-# draft pull requests too, since only the files below start it.
+# no release workflow calls it. The exe is built as a release builds it:
+# it runs on the real data because the setup put it in place and it is
+# started plainly (native/src/this_copy.rs). It runs on draft pull
+# requests too, since only the files below start it.
 #
 # The paths: what decides the installer (the hooks, the configs, the
 # engine lists in release.yml) and what decides whether the installed exe
@@ -33,6 +34,7 @@ on:
       - "native/build.rs"
       - "native/Cargo.toml"
       - "crates/scribe-core/src/paths.rs"
+      - "crates/scribe-core/src/autostart.rs"
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
       - ".github/workflows/release.yml"
@@ -93,35 +95,38 @@ jobs:
       - name: Resolve the native lock for Scribe's own crates
         run: cargo fetch --manifest-path native/Cargo.toml
 
-      # Stable flavor (Scribe, com.natkins.scribe), the test version, and
-      # the switch that lets the installed exe run on the real data. The
-      # GitHub App's client id (a public repository variable, as
-      # release.yml builds with), so the GitHub backup page is the one a
-      # release shows and the carry-over scenario can see the sign-in.
-      - name: Build the native exe with the installed-data switch
+      # Stable flavor (Scribe, com.natkins.scribe) and the test version,
+      # built exactly as a release builds it: no feature decides that the
+      # installed exe runs on the real data, the run-time rule does
+      # (native/src/this_copy.rs). The GitHub App's client id (a public
+      # repository variable, as release.yml builds with), so the GitHub
+      # backup page is the one a release shows and the carry-over scenario
+      # can see the sign-in.
+      - name: Build the native exe
         env:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
-        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
 
-      # The shell's own tests with the switch on (native-proofs.yml runs
-      # them without it), so the switch's test runs somewhere; it must be
-      # among the passed ones.
-      - name: The native shell's tests with the installed-data switch
+      # The installed-copy rule's tests on Windows, in the build the
+      # scenarios install; each must be among the passed ones.
+      - name: The installed-copy rule's tests
         shell: pwsh
         env:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
         run: |
-          $out = cargo test --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data --lib --bins 2>&1
+          $out = cargo test --manifest-path native/Cargo.toml --locked --release -p scribe-native --lib -- this_copy:: data_folder:: 2>&1
           $code = $LASTEXITCODE
           $out | Write-Host
           if ($code -ne 0) { throw "cargo test failed (exit code $code)" }
-          $line = @($out | Where-Object { "$_" -match 'the_switch_runs_in_the_installed_scribes_folders \.\.\. ok' })
-          if ($line.Count -ne 1) { throw "the_switch_runs_in_the_installed_scribes_folders did not run and pass" }
-          Write-Host "Ran and passed with the switch on: $($line[0])"
+          foreach ($name in @('the_installed_copy_runs_in_the_installed_scribes_folders', 'this_test_binary_run_plainly_refuses', 'this_test_binary_is_a_test_copy')) {
+            $line = @($out | Where-Object { "$_" -match "$name \.\.\. ok" })
+            if ($line.Count -ne 1) { throw "$name did not run and pass" }
+            Write-Host "Ran and passed: $($line[0])"
+          }
 
       - name: Download the newest published release's setup and MSI
         id: old
