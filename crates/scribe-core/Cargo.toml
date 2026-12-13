@@ -68,6 +68,9 @@ windows = { version = "0.58", features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    # The display adapters present now, with their driver versions: part of
+    # the GPU probe's key (src/gpu.rs).
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     # IAudioEndpointVolume: whether the microphone is muted (src/platform/windows/mic_state.rs).

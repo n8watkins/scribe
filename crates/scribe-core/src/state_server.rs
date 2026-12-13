@@ -57,9 +57,22 @@ const STATUS_FILE_HEARTBEAT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
 /// The most a request's line and headers may take; a larger one is refused.
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
-/// How long a client may take to send its request, and how long a write to a
-/// client may block, before the connection is dropped.
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a client may take to send its whole request line and headers,
+/// so slow clients cannot hold every connection slot.
+const HEAD_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a write to a client may block before the connection is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// After a response, how long and how much of what the client still sends
+/// is read and dropped before the connection closes, so the close is a
+/// clean one: closing with unread bytes makes Windows send a reset, which
+/// can reach the client before the response.
+const LINGER: Duration = Duration::from_secs(1);
+const LINGER_BYTES: usize = 64 * 1024;
+/// The same, for the "busy" answer the accept thread gives itself.
+const BUSY_LINGER: Duration = Duration::from_millis(100);
+/// Consecutive failed accepts after which the server gives up (each waits a
+/// little longer, up to a second), rather than spin on a broken listener.
+const MAX_ACCEPT_ERRORS: u32 = 64;
 /// Per-client state updates buffered before a slow SSE client is disconnected.
 const SSE_QUEUE_CAPACITY: usize = 16;
 
@@ -341,26 +354,49 @@ fn spawn_http(hub: Arc<Hub>) -> Result<HttpServer, String> {
 /// long-lived SSE connection therefore never blocks `/v1/status` requests.
 /// Blocks in `accept` between connections; [`HttpServer::stop`] wakes it.
 fn accept_loop(listener: TcpListener, hub: Arc<Hub>, shutdown: Arc<AtomicBool>) {
+    let mut errors = 0u32;
     for stream in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
             break;
         }
         let mut stream = match stream {
-            Ok(stream) => stream,
+            Ok(stream) => {
+                errors = 0;
+                stream
+            }
             Err(error) => {
-                // A connection that failed before it was accepted (reset by
-                // its client, say); the listener itself is fine.
-                log::warn!("Dictation-state server accept error: {error}");
+                // Usually a connection that failed before it was accepted
+                // (reset by its client); the listener itself is fine. A run
+                // of them means it is not: wait longer each time, then stop.
+                errors += 1;
+                if errors == 1 {
+                    log::warn!("Dictation-state server accept error: {error}");
+                }
+                if errors >= MAX_ACCEPT_ERRORS {
+                    log::error!(
+                        "Dictation-state server stopped after {errors} failed accepts in a row: {error}"
+                    );
+                    break;
+                }
+                thread::sleep(
+                    Duration::from_millis(10 << errors.min(7)).min(Duration::from_secs(1)),
+                );
                 continue;
             }
         };
         if !hub.try_acquire_connection() {
-            let _ = respond(
+            // Read what the client already sent (briefly: this is the accept
+            // thread), so the answer is not lost to a reset.
+            let _ = stream.set_read_timeout(Some(BUSY_LINGER));
+            let _ = drain(&mut stream, BUSY_LINGER);
+            let _ = stream.set_write_timeout(Some(BUSY_LINGER));
+            let _ = respond_and_close(
                 &mut stream,
                 503,
                 "Service Unavailable",
                 TEXT,
                 "Service Unavailable",
+                BUSY_LINGER,
             );
             continue;
         }
@@ -389,14 +425,53 @@ struct RequestHead {
     authorization: Option<String>,
 }
 
+/// Reads the request line and headers from `stream`, within
+/// [`HEAD_DEADLINE`] in all.
+fn read_head(stream: &mut TcpStream) -> Option<RequestHead> {
+    let deadline = std::time::Instant::now() + HEAD_DEADLINE;
+    let mut timed = TimedReader { stream, deadline };
+    read_head_from(&mut timed)
+}
+
+/// Reads from a stream until a deadline: each read may block only for the
+/// time left.
+struct TimedReader<'a> {
+    stream: &'a mut TcpStream,
+    deadline: std::time::Instant,
+}
+
+impl Read for TimedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// The end of the request head: the blank line, with CRLF line ends or bare
+/// LF ones (as tiny_http accepted).
+fn head_end(head: &[u8]) -> Option<usize> {
+    let crlf = head.windows(4).position(|window| window == b"\r\n\r\n");
+    let lf = head.windows(2).position(|window| window == b"\n\n");
+    match (crlf, lf) {
+        (Some(crlf), Some(lf)) => Some(crlf.min(lf)),
+        (crlf, lf) => crlf.or(lf),
+    }
+}
+
 /// Reads the request line and headers, up to the blank line. None when the
 /// client sent something that is not an HTTP request, too much of it, or
 /// nothing in time.
-fn read_head(stream: &mut impl Read) -> Option<RequestHead> {
+fn read_head_from(stream: &mut impl Read) -> Option<RequestHead> {
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
-        if let Some(end) = head.windows(4).position(|window| window == b"\r\n\r\n") {
+        if let Some(end) = head_end(&head) {
             if end > MAX_REQUEST_HEAD {
                 return None;
             }
@@ -415,7 +490,9 @@ fn read_head(stream: &mut impl Read) -> Option<RequestHead> {
 }
 
 fn parse_head(head: &str) -> Option<RequestHead> {
-    let mut lines = head.split("\r\n");
+    let mut lines = head
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
     let mut request_line = lines.next()?.split(' ');
     let method = request_line.next()?.to_string();
     let target = request_line.next()?.to_string();
@@ -435,7 +512,7 @@ fn parse_head(head: &str) -> Option<RequestHead> {
     })
 }
 
-/// Writes a whole response and closes the connection.
+/// Writes a whole response and closes the connection cleanly.
 fn respond(
     stream: &mut TcpStream,
     code: u16,
@@ -443,18 +520,49 @@ fn respond(
     content_type: &str,
     body: &str,
 ) -> std::io::Result<()> {
+    respond_and_close(stream, code, reason, content_type, body, LINGER)
+}
+
+/// [`respond`], reading what the client still sends for up to `linger`
+/// after the response, so the close is not a reset.
+fn respond_and_close(
+    stream: &mut TcpStream,
+    code: u16,
+    reason: &str,
+    content_type: &str,
+    body: &str,
+    linger: Duration,
+) -> std::io::Result<()> {
     let response = format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     write_flush(stream, response.as_bytes())?;
-    stream.shutdown(Shutdown::Write)
+    stream.shutdown(Shutdown::Write)?;
+    drain(stream, linger)
+}
+
+/// Reads and drops what the client sends, until it closes, [`LINGER_BYTES`]
+/// have come, or `linger` has passed.
+fn drain(stream: &mut TcpStream, linger: Duration) -> std::io::Result<()> {
+    let mut timed = TimedReader {
+        stream,
+        deadline: std::time::Instant::now() + linger,
+    };
+    let mut chunk = [0u8; 4096];
+    let mut total = 0;
+    while total < LINGER_BYTES {
+        match timed.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => total += read,
+        }
+    }
+    Ok(())
 }
 
 /// Route one connection's request. Every route requires the read token.
 fn handle_connection(mut stream: TcpStream, hub: Arc<Hub>) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Some(request) = read_head(&mut stream) else {
         let _ = respond(&mut stream, 400, "Bad Request", TEXT, "Bad Request");
         return;
@@ -922,6 +1030,38 @@ mod tests {
         server.stop();
     }
 
+    /// A client that sends its head too slowly is answered 400 after the
+    /// overall deadline, not held for longer; a refusal that leaves a body
+    /// unread still reaches the client as the status, not a reset.
+    #[test]
+    fn slow_heads_time_out_and_refusals_arrive_whole() {
+        let (base, _token, hub, server) = test_server();
+
+        let started = std::time::Instant::now();
+        let mut slow = TcpStream::connect(server.addr).unwrap();
+        slow.write_all(b"GET /v1/status HTTP/1.1\r\n").unwrap();
+        let mut answer = String::new();
+        slow.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        let took = started.elapsed();
+        assert!(
+            took >= HEAD_DEADLINE - Duration::from_millis(200)
+                && took < HEAD_DEADLINE + Duration::from_secs(3),
+            "the slow client was held for {took:?}"
+        );
+
+        // A large body the server never reads, on a refused request.
+        let client = reqwest::blocking::Client::new();
+        let refused = client
+            .post(format!("{base}{STATUS_PATH}"))
+            .body(vec![b'x'; 32 * 1024])
+            .send()
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 404);
+        assert_eq!(threads_settle(&hub, 1), 1);
+        server.stop();
+    }
+
     #[test]
     fn the_request_head_is_parsed() {
         let head = parse_head(
@@ -943,7 +1083,14 @@ mod tests {
             "GET / HTTP/1.1\r\nX: {}\r\n\r\n",
             "a".repeat(MAX_REQUEST_HEAD)
         );
-        assert!(read_head(&mut huge.as_bytes()).is_none());
+        assert!(read_head_from(&mut huge.as_bytes()).is_none());
+
+        // Bare LF line ends, as tiny_http took them.
+        let lf =
+            read_head_from(&mut &b"GET /v1/status HTTP/1.1\nAuthorization: Bearer tok\n\n"[..])
+                .unwrap();
+        assert_eq!(lf.target, "/v1/status");
+        assert_eq!(request_token(&lf).as_deref(), Some("tok"));
     }
 
     /// The status file is written on each state change at once, re-written
