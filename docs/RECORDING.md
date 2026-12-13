@@ -42,30 +42,57 @@ The newest 5 s of that pause in memory are kept, the speech on both sides of it 
 
 ## The disk
 
-The writer's queue holds 256 buffers (about 2.5 s of 10 ms buffers).
-When it is full, the recording worker waits for room while the writer makes progress; the microphone's callback never waits, it only queues buffers for the worker.
+The writer's queue holds 256 buffers (about 2.5 s of 10 ms buffers) in normal use.
+When it is full, the recording worker waits for room, but only while the writer keeps moving and for at most 250 ms after the buffer was captured; the microphone's callback never waits, it only queues buffers for the worker.
 The writer releases a long pause that speech ends a slice at a time, between the buffers that keep coming, so the queue keeps moving.
+
+A disk that stops answering for a while (an antivirus scan, a disk waking up) does not fail the recording.
+Past those 250 ms the worker queues each buffer anyway, and the audio waits in memory until the disk is back; the worker, with the level meter, the stop rules and the mute watch, never runs more than 250 ms behind the microphone.
+When the disk answers again the writer works through what waited, in order: nothing is lost, and the WAV is the same, byte for byte, as with a disk that never stopped.
+`recording_file::tests::a_disk_frozen_for_30_s_loses_nothing` checks this, and `audio::recording_memory::a_frozen_disk_holds_the_audio_in_memory_then_lets_it_go` checks that 30 s at 48 kHz wait in memory (about 6.7 MB) and that memory is back to the usual 2.2 MB once the writer has caught up.
+
+What may wait is bounded at 2 minutes of audio: 23 MB at 48 kHz, 46 MB at 96 kHz, 92 MB at 192 kHz.
+The flat memory of a recording is about normal use, where the queue stays nearly empty; the bound only covers a disk that stopped, and freezes of seconds, rarely half a minute, are what it is for.
+A disk that keeps moving but is slower than the microphone is told apart from one that stopped.
+The worker counts the backlog that builds up while the writer keeps moving (it took something within the last 250 ms); what builds up while the writer is still is not counted, and catching up counts it down.
+Past 20 s of audio counted that way (`recording_file::LAG_LIMIT`, 15 MB at 192 kHz), the disk will not catch up, and the recording ends then rather than at the stop.
+`recording_file::tests::a_disk_slower_than_the_microphone_fails_the_recording_early` checks this with a writer that takes a buffer every 10 ms, and that the file kept holds every buffer queued.
+
 A recording ends at once, as a failed write does, when:
 
 - a write fails (disk full, file locked);
-- the writer makes no progress at all for 5 s (a disk that stopped answering);
-- the writer keeps moving but falls 10 s behind the microphone: a buffer the worker still can't queue 10 s after it was captured.
+- the disk falls more than 20 s behind the microphone while it keeps moving ("The disk fell 20 s behind the microphone.");
+- more than 2 minutes of audio wait for the disk (a disk that is not coming back).
 
-The last rule bounds the worker's own queue from the microphone, which can't be bounded by refusing buffers (that would lose audio): it never holds more than 10 s of audio (1.9 MB at 48 kHz).
 In each case the worker asks for the stop, and the stop gives the usual recording error, so the app returns to Idle with the error shown.
-What was written is kept in the failed recordings folder (`failed/`).
+What was written is kept in the failed recordings folder (`failed/`); when the stop gave up on a disk that was not answering, the writer, once it does, still writes everything that waited for it before keeping the file there.
+
+A disk that never comes back leaves that writer thread waiting on it, with up to the 2 minutes of audio that waited in memory (92 MB at 192 kHz), for each recording that met it, until the disk answers or Scribe exits.
+The audio is not dropped: a disk that answers late still gets all of it, and a Scribe that exits first leaves the `.partial.wav` for the next start.
 
 ## How long the stop can take
 
-The stop runs with the audio service's lock held, so its length is the longest anything waiting for that lock can wait.
-After the 300 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
-From then on, the buffers the worker still has to queue (including one it was already waiting to queue) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
+The stop takes the recording out of the audio service under its lock, then lets the lock go before it waits: the device list, the test clip's audio, the data-hygiene sweep and the shutdown never wait for a slow finish.
+A start pressed meanwhile is refused as before, since the app is Transcribing until the stop is done (`dictation_worker::resolve` and `admits`), and the dictation worker runs one job at a time.
+`audio::live_check_end_to_end::a_stop_waiting_for_the_disk_holds_nothing_else_up` checks this while the disk holds the stop.
+After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
+From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
+Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
+The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s, about 28 s), plus the 20 s the slow-disk rule lets queue up; a writer that stops moving fails the stop a second after the 10 s.
+Past the 10 s, and only then, the stop also estimates what is left (the queue and the pause still to release) from the writer's pace over the last second, a sliding window, at each look; when every estimate for a whole second says it would not be done by the cap, it fails at once, with the file kept, instead of holding the app up to the cap for nothing ("Saving the rest would take about N s more, past the 60 s limit.").
+A slow start (an antivirus scanning the spool file as it opens, a disk waking) is not held against a writer that then speeds up.
+`recording_file::tests::a_finish_that_keeps_moving_outlasts_the_limit` checks that such a finish is saved, byte for byte the same, `a_slow_first_second_then_a_fast_disk_saves` that a slow first second is not judged, `a_finish_that_cannot_make_the_cap_ends_at_once` that one that would not make the cap is not waited for and keeps every byte, and `a_finish_past_the_limit_ends_once_the_writer_stops_moving` that a still writer is not waited for.
 The stop gives up sooner when the writer makes no progress for 5 s.
-When it gives up, it reports the recording error, the worker queues nothing more, and the writer, when it gets there, moves the file into `failed/` instead of finishing it: the recording is never lost and never reported saved.
-`audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk five times slower than the microphone.
+When it gives up, it reports the recording error, and the writer, when it gets there, writes what was queued and moves the file into `failed/` instead of finishing it under its name: the recording is never lost and never reported saved.
+`audio::live_check_end_to_end::a_stop_with_a_crawling_disk_ends_within_its_limit` checks this from the press of the stop, with a disk four times slower than the microphone: the error comes before the writer is done (no clock is read), and the file kept holds all of it.
 
 Two things outside the writer also run inside that time and are not cut short by it.
-The incremental transcription writes its last phrase (at most 25 s at 16 kHz, 800 KB) to its own file, as it did before this change.
+The incremental transcription makes its last phrase (at most 25 s at 16 kHz, 800 KB) into a WAV in memory.
+
+Live phrases wait in memory, 2 at most (`incremental::SEGMENTS_IN_MEMORY`); when transcription is slower than speech, later ones go to their own files, written by a spill thread, never by the recording worker, so a disk that stops answering does not hold up the level meter, the stop rules or the ceiling.
+When that thread is 2 phrases behind as well (`SPILL_QUEUE`), the live transcript is given up and the whole recording is transcribed from its WAV at the stop, as when a phrase fails: nothing is lost, and at most 5 phrases (about 4 MB) are ever in memory.
+A phrase file whose phrase was dropped before it was written (the session ended) is deleted once written.
+`incremental::tests::segments_past_the_memory_bound_go_to_files` and `a_frozen_disk_never_holds_the_recording_worker_up` check this.
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
 
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.
@@ -80,12 +107,38 @@ The installed native app and the Tauri app can share the temp folder, so the sta
 The header of the file being written is brought up to date after each second of saved audio, and when a pause starts being held back, so a file left by a crash or a kill is a valid WAV that ends at most a second before the crash, or, during a pause, with the phrase before it (all but the resampler's last block, under 0.1 s at 48 kHz).
 At the next start (`data_hygiene::run_startup_maintenance`), each `<session>.partial.wav` that no running Scribe owns has its header set to everything the file holds and moves into the failed recordings folder (`failed/`), where recordings whose transcription failed are kept, pruned to the newest 20, aged out with the History retention and cleared with the History.
 Spool files and files with no audio in them are deleted.
+A dictation's finished recording is marked: the writer writes `<session>.pending` (`recording_file::pending_marker`), synced to disk, before it renames `<session>.partial.wav` to `<session>.wav`, so no finished recording of a dictation exists without its marker.
+A crash between the two leaves the marker beside the `.partial.wav`, which the next start keeps as above, removing the marker with it.
+If the marker cannot be written, the recording goes on unmarked, with a warning: a recording that was saved is never failed for its marker.
+Test clips are never marked, and neither are "Transcribe anyway" copies.
+The marker is removed once the dictation's result has reached the person: after the transcript is saved (and pasted), or once "Nothing heard" or silence was decided.
+It is also removed when the recording goes to `failed/` or is deleted.
+A WAV the dictation could not remove after its result (a voice check still reading it) stays unmarked, a leftover for the sweep.
+
+At the next start, a `<session>.wav` with its marker is an orphan: Scribe quit or crashed between the stop and the result.
+It is moved into `failed/` as it is, in the same pass and before the sweep of temp files older than a day, and its marker goes; it is never deleted, even when empty.
+Only when it was created and last modified more than 30 minutes before this run's start (`recording_file::ORPHAN_MARGIN`): never a file of this run, whatever its modified time, nor one a Scribe running beside this one (the native and Tauri apps share the folder) is still transcribing; 30 minutes is longer than any transcription and its retry.
+A younger orphan is left for a later start; the sweep only takes day-old files, so it can't be swept first.
+Every WAV without a marker, including everything older versions leave (`<uuid>.wav` test clips, copies and leftovers, which they never mark), stays with the 24 h sweep exactly as before, so none of it can push a real failed recording out of the newest 20.
+A marker whose recording is gone is removed by the same sweep.
+A kill after the transcript was saved but before its marker was cleared gives a copy in `failed/` at the next start: a duplicate, the error allowed, where the other way round a note killed before its save would be lost.
+The failed recordings are never written over: a second `<session>.wav` becomes `<session>-1.wav`.
+`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_dictation_s_finished_recording_is_marked_and_a_test_clip_s_is_not`, `a_crash_between_the_marker_and_the_rename_keeps_the_recording`, `unmarked_files_never_crowd_out_failed_recordings` and `a_failed_recording_is_never_written_over` check this.
+So do `dictation::tests::the_marker_follows_the_result`; `dictation::voice_wait_tests::a_dictation_that_finished_leaves_nothing_for_the_next_start`, `a_kill_after_the_save_before_the_clear_keeps_one_copy` and `a_note_killed_before_its_save_is_kept`; and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `what_older_versions_leave_is_swept_as_before_not_kept`.
 The log line names the folder only by kind when the shell asks for that (`LogPaths::ByKind`, the native shell), and no new log line names a file.
 
 ## Quitting
 
 A clean exit while recording (`Core::shutdown`) discards the recording exactly as a cancel does, its files deleted before the shutdown returns.
 Only a crash or a kill leaves a partial file, for the next start.
+
+A clean exit while a stop is still waiting for a slow disk does not discard that recording and does not wait for it: the stop already took it out of the audio service, so the shutdown finds nothing recording.
+The writer goes on with it; if the process ends first, its `.partial.wav` is left for the crash rule above and moved into `failed/` at the next start.
+If the finish completes before the process ends, the dictation goes on to transcribe it with the speech engine already stopped; a transcription that fails moves it into `failed/`, and a process that ends before the transcription leaves `<session>.wav`, which the next start moves there.
+`audio::live_check_end_to_end::quitting_while_a_stop_waits_for_the_disk_keeps_the_recording` checks that the shutdown returns while the disk holds the stop, and that after the next start the recording is in `failed/`.
+
+While a dictation is under way (the app not Idle, Ready or Error), a test clip is refused: the stop gives the audio service back before its recording is finished, and a test clip would otherwise record beside it.
+A stop with nothing to stop gives nothing, never an earlier recording's result.
 
 ## Cancel and too short
 

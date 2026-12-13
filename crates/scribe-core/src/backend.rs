@@ -50,6 +50,11 @@ pub struct Backend {
     pending_transform: Mutex<Option<crate::selection_transform::CapturedSelection>>,
     /// The folders Scribe writes to, for cleanup that touches files.
     dirs: crate::data_hygiene::DataDirs,
+    /// When this run's engine was built: a finished recording left in the
+    /// temp folder from before then was never transcribed.
+    started: std::time::SystemTime,
+    #[cfg(test)]
+    test_started: Mutex<Option<std::time::SystemTime>>,
     /// The window that had focus when the current dictation started, so its
     /// text goes back there and nowhere else. Taken once by the output step.
     paste_target: Mutex<Option<output::PasteTarget>>,
@@ -75,6 +80,9 @@ pub struct Backend {
     /// message, then sends its verdict on the second (`dictation`).
     #[cfg(test)]
     pub(crate) test_voice_detector_hold: Mutex<Option<crate::dictation::DetectorHold>>,
+    /// Tests: the dictation stops dead there, as a kill would stop it.
+    #[cfg(test)]
+    pub(crate) test_kill_at: Mutex<Option<crate::dictation::KillAt>>,
 }
 
 impl BackendState {
@@ -98,7 +106,12 @@ impl BackendState {
             test_voice_detector: Mutex::new(None),
             #[cfg(test)]
             test_voice_detector_hold: Mutex::new(None),
+            #[cfg(test)]
+            test_kill_at: Mutex::new(None),
             dirs,
+            started: std::time::SystemTime::now(),
+            #[cfg(test)]
+            test_started: Mutex::new(None),
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),
             db: Mutex::new(db),
@@ -209,6 +222,29 @@ impl Backend {
 
     pub fn dirs(&self) -> &crate::data_hygiene::DataDirs {
         &self.dirs
+    }
+
+    /// When this run's engine was built.
+    pub(crate) fn started(&self) -> std::time::SystemTime {
+        #[cfg(test)]
+        if let Some(started) = *self
+            .test_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return started;
+        }
+        self.started
+    }
+
+    /// A start later than the real one (a test of what the next start
+    /// does).
+    #[cfg(test)]
+    pub(crate) fn set_started(&self, started: std::time::SystemTime) {
+        *self
+            .test_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(started);
     }
 
     pub fn model_downloads(&self) -> &DownloadRegistry {
