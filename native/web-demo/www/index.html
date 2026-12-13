@@ -7,7 +7,8 @@
 <style>
   /* The page the tests drive, and what the build page at n8builds.dev does
      with the demo: the window over a poster, a row of scenes, the themes,
-     and the pill on a canvas of its own over the window's bottom edge. */
+     and the pill on a canvas of its own below the window. Its plain buttons
+     are for testing; the build page draws controls of its own. */
   html, body { margin: 0; background: #0b0e14; font: 14px system-ui, sans-serif; color: #e6edf3; }
   body { overflow-x: hidden; }
   nav { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 12px 8px 0; }
@@ -16,18 +17,21 @@
      on Windows). On a narrower screen the frame scales down with CSS, and
      #stage takes the scaled size, so the page never scrolls sideways. */
   #stage { position: relative; margin: 16px auto; overflow: hidden; }
-  #frame { position: absolute; left: 0; top: 0; width: 1120px; height: 760px; transform-origin: top left; }
+  /* The frame is the window and, below it, room for the pill at its
+     tallest (150 px, `TEXT_MAX_HEIGHT`) and a gap either side. */
+  #frame { position: absolute; left: 0; top: 0; width: 1120px; height: 942px; transform-origin: top left; }
   /* Shown until the demo has drawn, and for good when it cannot run. */
-  #poster { position: absolute; inset: 0; width: 1120px; height: 760px; object-fit: cover; border-radius: 8px; }
+  #poster { position: absolute; left: 0; top: 0; width: 1120px; height: 760px; object-fit: cover; border-radius: 8px; }
   #frame:has(#canvas[data-ready="true"]) #poster { visibility: hidden; }
   #canvas { position: absolute; left: 0; top: 0; display: block; outline: none; border-radius: 8px; }
   /* Slint hands winit the window's layout limits, and winit writes them
      into the canvas's inline style; the window's size comes from Rust, so
      none of them may bind here. */
   #canvas, #pill-canvas { min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important; }
-  /* The pill: centered near the window's bottom, as Scribe places it on
-     the screen; shown and sized by the demo (`data-` and CSS variables). */
-  #pill { position: absolute; left: calc(50% - var(--pill-w, 158px) / 2); bottom: 28px;
+  /* The pill: on Windows it floats near the screen's bottom, outside the
+     window, so here it sits centered below the window, never over it, at
+     its real size; shown and sized by the demo (`data-` and CSS variables). */
+  #pill { position: absolute; left: calc(50% - var(--pill-w, 158px) / 2); top: 776px;
           width: var(--pill-w, 158px); height: var(--pill-h, 56px); visibility: hidden; pointer-events: none; }
   #pill.shown { visibility: visible; pointer-events: auto; }
   #pill-canvas { position: absolute; left: 0; bottom: 0; display: block; outline: none; background: transparent; }
@@ -89,7 +93,7 @@
     const s = Math.min(1, (width - 16) / 1120);
     frame.style.transform = s < 1 ? `scale(${s})` : "";
     stage.style.width = `${1120 * s}px`;
-    stage.style.height = `${760 * s}px`;
+    stage.style.height = `${942 * s}px`;
   };
   fit();
   addEventListener("resize", fit);

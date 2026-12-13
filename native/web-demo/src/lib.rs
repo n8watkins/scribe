@@ -76,6 +76,7 @@ pub mod window {
     }
 }
 
+mod data;
 mod frame;
 mod pill_canvas;
 mod sample;

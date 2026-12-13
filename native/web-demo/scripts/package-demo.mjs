@@ -131,9 +131,10 @@ const demo = {
   entry: "pkg/scribe_web_demo.js",
   // The window, and the pill on a canvas of its own (www/index.html is the
   // reference page: the pill's canvas sits in a box the demo shows and
-  // sizes).
+  // sizes, at the pill's real size, outside the window as on Windows, where
+  // it floats near the screen's bottom; it is at most 320 by 150).
   canvas: { id: "canvas", width: 1120, height: 760 },
-  pill: { box: "pill", canvas: "pill-canvas" },
+  pill: { box: "pill", canvas: "pill-canvas", maxWidth: 320, maxHeight: 150 },
   exports: ["default (init)", "set_scene", "reset", "dictate", "set_theme"],
   scenes,
   looks: ["midnight", "ocean", "slate", "emerald", "violet", "daylight"],

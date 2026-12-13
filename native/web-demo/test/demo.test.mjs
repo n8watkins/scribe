@@ -151,6 +151,13 @@ describe("the demo in a browser", () => {
     await call("dictate");
     await until({ dictation: "recording", pill: "shown" }, "the dictation starts with the pill");
     await page.waitForTimeout(1600);
+    // The pill floats outside the window, as on Windows, never over it, and
+    // its canvas is its box's size (the pill's real size).
+    const win = await canvas().boundingBox();
+    const pill = await page.locator("#pill").boundingBox();
+    const pillCanvas = await page.locator("#pill-canvas").boundingBox();
+    assert.ok(pill.y >= win.y + win.height, `the pill (${JSON.stringify(pill)}) is below the window (${JSON.stringify(win)})`);
+    assert.ok(Math.abs(pillCanvas.width - pill.width) < 1 && Math.abs(pillCanvas.height - pill.height) < 1, "the pill's canvas fills its box");
     await picture("dictating-live-words");
     // Transcribing lasts under a second: wait for the transcript itself.
     await until({ dictation: "ready", dictations: "1", history: "13" }, "the transcript is saved", 20_000);

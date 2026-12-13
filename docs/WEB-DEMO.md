@@ -16,7 +16,9 @@ It is a demo, never a product: nothing in it records, transcribes, reads or writ
   The engine files that are free of its runtime (settings, transcripts, models, the app state, stats, text replacements) are compiled whole from `crates/scribe-core/src`.
   The event payload types, which live in the runtime's files, are taken out of them by name at every build (`engine/build.rs`); a type that is renamed or gone fails the build.
   The engine itself is not there: `Core` is a type with no value, and each page's adapter onto the real engine (`impl <Page>Engine for Core<Page>`) has one `#[cfg(not(target_arch = "wasm32"))]` line.
-- **The sample data** is the pages' own fixture engines, the ones the shell's proofs and golden pictures run on: the same invented history, models, words and settings.
+- **The sample data** runs on the pages' own fixture engines, the ones the shell's proofs and golden pictures run on.
+  Their data stays as the goldens need it; the demo loads its own on top (`src/data.rs`), written for a public page: no test wording, the notes' summaries from a real local AI model's name, and one set of settings on every page.
+  Every number agrees across pages: Home counts the custom words and replacements Words lists, and its words and dictations today are the history's, which is one day's; each scripted dictation adds one to both.
 - **The scripted dictation** sends the engine's own events (`CoreEvent`) in the order the engine sends them: the state goes to Recording, the microphone level ticks, the live words grow, then Transcribing, then the transcript, which is added to the sample history, then Ready and Idle.
   The open page and the pill follow those events through their own code, as they do on Windows.
 
@@ -27,13 +29,14 @@ What the demo writes itself, in place of what is bound to Windows or the real en
 | `src/frame.rs` | `native/src/window.rs` | `window.rs` holds the real engine, Win32 placement, the tray and focus. The demo's frame binds each page the way `window.rs` does, and mirrors its small helpers: the page kinds, the sidebar's icons, the theme by name, the custom colors, the dialogs. |
 | `src/pill_canvas.rs` | `native/src/pill_window.rs` | On Windows the pill is a tool window placed on the screen and dragged; here it is a second canvas the page places. It mirrors `refresh`, `write`, `run_bars`, `grow` and the click. |
 | `src/sample.rs` | the engine and its event bus | The sample engines and the scripted dictation. |
+| `src/data.rs` | the user's settings, words and history | The demo's data, loaded into the sample engines, and History's engine with the demo's note summaries. |
 
 The shell itself changed only in ways that leave the Windows app as it was:
 
 - `native/src/jobs.rs`: where a page's engine calls run.
   In the app it is exactly `std::thread::Builder` with the thread's name, as before; a browser has no threads, so in the demo a page's queue is drained on the event loop.
 - `native/src/clock.rs`: `std::time::Instant` in the app, the browser's clock in the demo.
-- `FixtureHistory::add`, so the scripted dictation's transcript lands in History.
+- `FixtureHistory::add`, `set_transcripts` and `transcripts`, so the demo loads its own history and the scripted dictation's transcript lands in History.
 - The one `cfg` line above each page's real engine adapter.
 
 ## Pages
@@ -52,7 +55,7 @@ Left out of the sidebar and the settings search:
 | About | Its release notes, update check and diagnostics come from the network and the PC. |
 | Developer | A developer-only page. |
 
-Controls on the pages in the demo act on the sample engines and show their sample state: a model "download" is the fixture's, never a real one; History's Play says the demo has no recordings; the title bar's close, move and minimize do nothing; Appearance's window size presets do not resize the canvas; the pill's Copy shows "Copied" without touching the clipboard.
+Controls on the pages in the demo act on the sample engines and show their sample state: a model "download" is the fixture's, never a real one; History offers no Play, since the demo keeps no recordings; a note's summary is written by the demo, not by a model; the title bar's close, move and minimize do nothing; Appearance's window size presets do not resize the canvas; the pill's Copy shows "Copied" without touching the clipboard.
 
 ## Build and run
 
@@ -68,6 +71,8 @@ node scripts/package-demo.mjs dist   # the pack, as a release makes it
 ```
 
 Serve `native/web-demo/www` with any static server to try it; `www/index.html` is the reference page, with the scenes and themes as buttons.
+Its plain grey buttons are there for testing only: the build page at n8builds.dev supplies its own controls and calls the same functions.
+The reference page puts the pill at its real size centered below the window, never over it, since on Windows the pill floats near the screen's bottom outside the window; the website places it the same way, with room for its tallest size (320 by 150).
 
 The page talks to the demo through four functions (`set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `pill`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
 No Slint API reaches the page.

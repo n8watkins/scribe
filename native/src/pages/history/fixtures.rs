@@ -204,6 +204,16 @@ impl FixtureHistory {
         lock(&self.transcripts).insert(0, transcript);
     }
 
+    /// Transcripts of the caller's own from now on (the web demo's history,
+    /// written for a public page, `native/web-demo/src/data.rs`).
+    pub fn set_transcripts(&self, transcripts: Vec<Transcript>) {
+        *lock(&self.transcripts) = transcripts;
+    }
+
+    pub fn transcripts(&self) -> Vec<Transcript> {
+        lock(&self.transcripts).clone()
+    }
+
     fn record(&self, call: String) -> Result<(), CommandError> {
         log::info!("Fixture history engine: {call}");
         write_journal(self.journal.as_ref(), &call);

@@ -1,8 +1,9 @@
 //! The demo's sample data and its scripted dictation.
 //!
 //! The sample data is the pages' own fixture engines (each page's
-//! `fixtures.rs`, which the shell's proofs and golden pictures run on): the
-//! same invented history, models, words and settings. Nothing here records,
+//! `fixtures.rs`, which the shell's proofs and golden pictures run on),
+//! loaded with the demo's own words, history and settings (`data.rs`), one
+//! set shared by every page. Nothing here records,
 //! transcribes, reads or writes a file, or touches the network.
 //!
 //! The scripted dictation sends the engine's own events
@@ -23,21 +24,25 @@ use scribe_core::audio::{AudioLevelEvent, RecordingSessionInfo};
 use scribe_core::dictation::{DictationResult, DictationStatus};
 use scribe_core::events::CoreEvent;
 use scribe_core::incremental::PartialTranscriptEvent;
-use scribe_core::settings::{AppSettings, PillDisplayMode};
+use scribe_core::settings::{AppSettings, OutputMode, PasteMethod};
 use scribe_core::transcript::Transcript;
 use slint::{ComponentHandle, Timer, TimerMode};
 use wasm_bindgen::prelude::*;
 
 use crate::clock::Instant;
+use crate::data::{self, DemoHistory};
 use crate::frame::{self, Frame};
 use crate::nav::Page;
 use crate::pages::{
     appearance::fixtures::FixtureAppearance,
+    dictation_page::engine::DictationSettings,
     dictation_page::fixtures::FixtureDictation,
+    general::engine::GeneralSettings,
     general::fixtures::FixtureGeneral,
     history::{fixtures::FixtureHistory, model::Tab},
     home::fixtures::FixtureHome,
     hotkeys::fixtures::FixtureHotkeys,
+    models::engine::ModelsSettings,
     models::fixtures::FixtureModels,
     words::fixtures::FixtureWords,
 };
@@ -65,7 +70,7 @@ const SESSION: &str = "demo-session";
 /// as the shell keeps its proof run's fixtures.
 pub struct Engines {
     pub home: Arc<FixtureHome>,
-    pub history: Arc<FixtureHistory>,
+    pub history: Arc<DemoHistory>,
     pub words: Arc<FixtureWords>,
     pub models: Arc<FixtureModels>,
     pub hotkeys: Arc<FixtureHotkeys>,
@@ -84,7 +89,7 @@ impl Engines {
         };
         Self {
             home: Arc::new(FixtureHome::new(None)),
-            history: Arc::new(FixtureHistory::new(HISTORY_SIZE, None)),
+            history: Arc::new(DemoHistory(Arc::new(FixtureHistory::new(0, None)))),
             words: Arc::new(FixtureWords::new(None)),
             models: Arc::new(FixtureModels::new(None).with_emit(emit)),
             hotkeys: Arc::new(FixtureHotkeys::new(None)),
@@ -92,6 +97,34 @@ impl Engines {
             dictation: Arc::new(FixtureDictation::new(None)),
             general: Arc::new(FixtureGeneral::new(None)),
         }
+    }
+
+    /// The demo's data (`data.rs`), as the page first shows it: one set of
+    /// settings on every page, the demo's words, and Home counting the
+    /// history it sits beside.
+    pub fn load(&self) {
+        let settings = data::settings();
+        self.appearance.set_settings(settings.clone());
+        self.words.set_scene(&data::words_scene());
+        self.dictation
+            .set_settings(DictationSettings::from_settings(&settings));
+        self.models
+            .set_settings(ModelsSettings::from_settings(&settings));
+        self.general
+            .set_settings(GeneralSettings::from_settings(&settings));
+        self.hotkeys.set_hotkeys(settings.hotkeys.clone());
+        // Notes get their summaries from a local AI, so its hotkey
+        // (Transform selection) is on as Home lists it.
+        self.hotkeys.set_local_ai(settings.notes_analysis_enabled);
+        let history = data::history(HISTORY_SIZE);
+        self.history.set_transcripts(history.clone());
+        self.home.edit(|state| {
+            state.settings = settings;
+            state.replacements.rows = data::replacements().len();
+            state.replacements.skipped = 0;
+            state.last = data::last(&history);
+            state.stats = data::stats(&history);
+        });
     }
 }
 
@@ -183,13 +216,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }));
     select_backend()?;
     let engines = Engines::new();
-    let mut settings = engines.appearance.stored();
-    // The sample's look: Scribe's default theme, and the pill with its live
-    // words (one of the pill's three settings), so the dictation shows them.
-    settings.theme = "midnight".into();
-    settings.show_floating_pill = true;
-    settings.pill_display_mode = PillDisplayMode::VisualizerWithText;
-    engines.appearance.set_settings(settings.clone());
+    engines.load();
+    let settings = engines.appearance.stored();
 
     let frame = Frame::new(engines)?;
     frame.use_bundled_font();
@@ -272,6 +300,11 @@ impl Demo {
     pub fn on_event(&self, event: &CoreEvent) {
         if let CoreEvent::SettingsChanged(settings) = event {
             *self.settings.borrow_mut() = settings.clone();
+            // Home reads the settings from its engine too: keep it on the
+            // one set every page reads.
+            with_engines(&self.frame, |e| {
+                e.home.edit(|state| state.settings = settings.clone())
+            });
             self.frame.apply_settings(settings);
             self.pill.set_settings(PillSettings::from(settings));
             self.report();
@@ -328,6 +361,10 @@ impl Demo {
     /// Everything as the page first showed it.
     pub fn reset(&self) {
         self.cancel();
+        // The data as at the start: the scripted dictations go.
+        with_engines(&self.frame, Engines::load);
+        self.made.set(0);
+        *self.settings.borrow_mut() = data::settings();
         self.frame.reset();
         *self.scene.borrow_mut() = "home".into();
         self.set_theme("midnight");
@@ -361,7 +398,8 @@ impl Demo {
         self.on_event(&CoreEvent::RecordingStarted(RecordingSessionInfo {
             session_id: SESSION.into(),
             microphone_id: "demo-mic".into(),
-            microphone_name: "Microphone (sample)".into(),
+            // The microphone Home's card names.
+            microphone_name: "Microphone (Realtek(R) Audio)".into(),
             sample_rate: 16_000,
             channels: 1,
             started_at: Utc::now(),
@@ -463,7 +501,8 @@ impl Demo {
     fn transcribed(&self) {
         let made = self.made.get() + 1;
         self.made.set(made);
-        let now = Utc::now();
+        // On the sample history's day, after it (`data::now`).
+        let now = data::dictated_at(made);
         let words = SAMPLE_TEXT.split_whitespace().count() as u32;
         let transcript = Transcript {
             id: format!("demo{made:04}"),
@@ -474,8 +513,8 @@ impl Demo {
             character_count: SAMPLE_TEXT.chars().count() as u32,
             model_id: Some("small.en-q5_1".into()),
             language: Some("en".into()),
-            output_mode: None,
-            paste_method: None,
+            output_mode: Some(OutputMode::AutoPaste),
+            paste_method: Some(PasteMethod::ClipboardPaste),
             transcription_latency_ms: Some(TRANSCRIBE_FOR.as_millis() as u32),
             audio_path: None,
             is_note: false,
