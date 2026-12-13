@@ -148,10 +148,14 @@ pub fn follow(state: &ShellState) {
     });
 }
 
-/// Ends the pill: its timers stop and its window goes.
+/// Ends the pill: it is hidden, then its timers stop and its window goes.
+/// Hidden first, so a pill shown at quit leaves the screen at once and does
+/// not wait for the engine's shutdown.
 pub fn stop() {
     let pill = PILL.with(|pill| pill.borrow_mut().take());
-    drop(pill);
+    if let Some(mut pill) = pill {
+        pill.hide_window();
+    }
 }
 
 /// Runs `f` on the pill, if it exists and is not already in use.

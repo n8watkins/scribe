@@ -86,6 +86,10 @@ pub struct FixtureGitHubBackup {
     /// A save waits while held (it holds up the page's job thread).
     saves_held: Mutex<bool>,
     saves_released: Condvar,
+    /// While `Some`, a cancel is recorded but its sign-in goes on waiting
+    /// (as the engine's poll sleeps out its interval); the device codes
+    /// whose cancel is held.
+    cancels_held: Mutex<Option<Vec<String>>>,
     /// The next command fails with this message.
     fail_next: Mutex<Option<String>>,
     /// The next command whose journal line starts with this panics.
@@ -149,6 +153,7 @@ impl FixtureGitHubBackup {
             sync_released: Condvar::new(),
             saves_held: Mutex::new(false),
             saves_released: Condvar::new(),
+            cancels_held: Mutex::new(None),
             fail_next: Mutex::new(None),
             panic_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
@@ -210,6 +215,29 @@ impl FixtureGitHubBackup {
     pub fn hold_saves(&self, on: bool) {
         *lock(&self.saves_held) = on;
         self.saves_released.notify_all();
+    }
+
+    /// While on, a cancel is recorded but the canceled sign-in keeps
+    /// waiting; turned off, the held cancels take effect.
+    pub fn hold_cancels(&self, on: bool) {
+        let held = {
+            let mut held = lock(&self.cancels_held);
+            if on {
+                held.get_or_insert_with(Vec::new);
+                return;
+            }
+            held.take().unwrap_or_default()
+        };
+        for device_code in held {
+            self.cancel(&device_code);
+        }
+    }
+
+    fn cancel(&self, device_code: &str) {
+        if let Some(answer) = lock(&self.flows).answers.get_mut(device_code) {
+            *answer = Answer::Canceled;
+        }
+        self.answered.notify_all();
     }
 
     /// The next command fails with `message`.
@@ -358,10 +386,11 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
     /// authorize stores nothing.
     fn cancel_sign_in(&self, sign_in: &SignIn) {
         let _ = self.record("cancel-sign-in".into());
-        if let Some(answer) = lock(&self.flows).answers.get_mut(&sign_in.device_code) {
-            *answer = Answer::Canceled;
+        if let Some(held) = lock(&self.cancels_held).as_mut() {
+            held.push(sign_in.device_code.clone());
+            return;
         }
-        self.answered.notify_all();
+        self.cancel(&sign_in.device_code);
     }
 
     fn disconnect(&self) -> Result<BackupSettings, CommandError> {

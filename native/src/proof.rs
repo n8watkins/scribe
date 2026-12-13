@@ -155,6 +155,12 @@ impl ProofScreen {
     pub fn is_open(&self) -> bool {
         self.inner.window.borrow().is_some()
     }
+
+    /// The shell is quitting: the window goes now, so nothing stays on
+    /// screen while the engine stops.
+    pub fn close_for_quit(&self) {
+        self.inner.drop_window();
+    }
 }
 
 impl Inner {
