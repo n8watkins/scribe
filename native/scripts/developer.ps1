@@ -450,41 +450,15 @@ $DV_BOX_COUNT = 0; foreach ($k in $DV_BOX_TABLE.Keys) { $DV_BOX_COUNT += $DV_BOX
 # a size's left edge and a "More" link's left and right are where the
 # words before them end, which today's hinted Segoe UI and Slint's text
 # measure differently; their other edges are compared.
-# Where today's hotkeys row name wraps to a second line and the kit's
-# SettingRow cuts it with an ellipsis instead (Compact, 960 px; today's row
-# more than 10 CSS px taller than the native one), that row and the button
-# centered in it are compared on their left and right edges only: the
-# wrap moves their top and bottom, not their sides.
-# TODO(the kit fix for SettingRow wrap): drop this rule once the kit wraps
-# a row's name; every edge is compared again by itself when the rows match.
-$DV_WRAP_EDGES = { param($box, $nb, $tb) if ($script:DV_WRAP -gt 10) { @(0, 2) } else { @(0, 1, 2, 3) } }
-$DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3); "rows 2" = $DV_WRAP_EDGES; "load" = $DV_WRAP_EDGES }
-$DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9); rows 2 and load: top and bottom left out while today's row name wraps (the kit's SettingRow cuts it)"
-# Boxes the kit, not this page, puts elsewhere than today's (kit matters,
-# reported, not changed in a page's pull request), each excused only while
-# its measured cause holds, so any other difference still fails:
-#   - the hotkeys row's More while today's row name wraps (above): the wrap
-#     moves its top and bottom, the only edges a More has compared;
-#   - the kit's FlowText draws a "More" link 1 CSS px below today's (its
-#     words drawn as low, run 48273292190: ink rows 153..164 against
-#     152..163 at 100%): a More whose top and bottom are both 0.5 to 1.5
-#     CSS px below today's.
-# TODO(the kit fix for More links): drop the second excuse once FlowText
-# puts the link on today's line; TODO(the kit fix for SettingRow wrap):
-# drop the first once the kit wraps a row's name.
-$DV_EXCUSE = {
-  param($box, $nb, $tb)
-  if ($script:DV_WRAP -gt 10 -and $box -eq "mores 2") {
-    return "today's hotkeys row name wraps to a second line ($([math]::Round($script:DV_WRAP, 2)) CSS px taller row) where the kit's SettingRow cuts it with an ellipsis, which moves this More's top and bottom: a kit matter"
-  }
-  if ($box -like "mores *" -and $nb -and $tb) {
-    $top = $nb[1] - $tb[1]; $bottom = ($nb[1] + $nb[3]) - ($tb[1] + $tb[3])
-    if ($top -ge 0.5 -and $top -le 1.5 -and $bottom -ge 0.5 -and $bottom -le 1.5) {
-      return "the kit's FlowText draws the More link $([math]::Round($top, 2)) CSS px below today's, top and bottom alike: a kit matter"
-    }
-  }
-  $null
-}
+$DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3) }
+$DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9)"
+# No box is excused. Two kit faults were, until the kit fixed them for every
+# page: the kit's SettingRow cut a name too long for its row with an
+# ellipsis where today's wraps (the hotkeys row in the Compact window, 18.83
+# CSS px shorter than today's at 150%, its More and button moved with it),
+# and the kit's FlowText drew a "More" link 1 CSS px below today's at 100,
+# 125 and 150 percent (run 48623948107). Both are now compared on every
+# edge above, so either coming back fails the boxes check.
 # The memory ceilings, in MB of private working set, as Your data's (run
 # 48217766817 measured 8.5 to 10.4 open there): the Developer page is
 # smaller.
@@ -623,8 +597,7 @@ function Run-Look {
   $extra = @(@($t.Keys) + @($n.Keys) | Sort-Object -Unique | Where-Object { $k2 = $_; -not (@($DV_BOX_TABLE.Keys) | Where-Object { $k2 -eq $_ -or $k2 -like "$_ *" }) })
   $facts["boxes in no part of the table: $(if ($extra.Count) { $extra -join ', ' } else { 'none' })"] = [bool]($extra.Count -eq 0)
   Check-All $tableCheck[0] $tableCheck[1] $facts "the table: $(($DV_BOX_TABLE.Keys | ForEach-Object { "$_ $($DV_BOX_TABLE[$_])" }) -join ', '); $DV_BOX_COUNT boxes" "L"
-  $script:DV_WRAP = if ($t["rows 2"] -and $n["rows 2"]) { [double]$t["rows 2"][3] - [double]$n["rows 2"][3] } else { 0 }
-  $result = Compare-Boxes $n $t $fac $Height $DV_EDGES $DV_EXCUSE
+  $result = Compare-Boxes $n $t $fac $Height $DV_EDGES
   $report.look["boxes$pct"] = $result
   # Every box of the table is compared or excused with its reason (listed
   # in the check's evidence).
