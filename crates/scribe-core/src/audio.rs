@@ -206,7 +206,6 @@ enum WorkerControl {
 pub struct AudioService {
     temp_dir: PathBuf,
     active: Option<RecordingSession>,
-    last_result: Option<RecordingResult>,
     last_test_clip: Option<PathBuf>,
     /// The saved microphone whose absence was last logged, so a stale
     /// choice is logged once, not on every dictation.
@@ -267,7 +266,6 @@ impl AudioService {
         Self {
             temp_dir,
             active: None,
-            last_result: None,
             last_test_clip: None,
             fallback_logged: None,
             #[cfg(test)]
@@ -465,7 +463,6 @@ impl AudioService {
             stop_clock,
         };
         self.active = Some(session);
-        self.last_result = None;
 
         log::info!(
             "Recording started: session {} (mic '{}', {} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
@@ -487,16 +484,10 @@ impl AudioService {
     }
 
     /// Takes the recording out to be stopped: the active one, or only
-    /// `session_id` when given. Nothing to stop: the last result (any
-    /// session), or `None` (a given session that is no longer active).
-    fn take_for_stop(&mut self, session_id: Option<&str>) -> Taken {
-        let matches =
-            |session: &RecordingSession| session_id.is_none_or(|id| session.info.session_id == id);
-        match self.active.take_if(|session| matches(session)) {
-            Some(session) => Taken::Session(Box::new(session)),
-            None if session_id.is_some() => Taken::Nothing(None),
-            None => Taken::Nothing(self.last_result.clone()),
-        }
+    /// `session_id` when given. `None` when there is nothing to stop.
+    fn take_for_stop(&mut self, session_id: Option<&str>) -> Option<RecordingSession> {
+        self.active
+            .take_if(|session| session_id.is_none_or(|id| session.info.session_id == id))
     }
 
     pub(crate) fn active_session_id(&self) -> Option<&str> {
@@ -506,15 +497,11 @@ impl AudioService {
     }
 }
 
-/// What [`AudioService::take_for_stop`] found.
-enum Taken {
-    Session(Box<RecordingSession>),
-    Nothing(Option<RecordingResult>),
-}
-
-/// Stops the active recording, or only `session_id` when given (`None` when
-/// that one is no longer active; with no session given and none active,
-/// the last result). The session is taken out of the audio service under
+/// Stops the active recording, or only `session_id` when given. `None` when
+/// there is nothing to stop: never an earlier recording's result, which a
+/// late stop would otherwise transcribe a second time (or a stop during
+/// another recording's finish would take for its own). The session is
+/// taken out of the audio service under
 /// its lock, and the lock is let go before the grace, the writer's finish
 /// and the join: a slow disk at the stop (up to `FINISH_CAP`) never holds
 /// up the device list, a test clip's audio, the shutdown or anything else
@@ -526,13 +513,11 @@ fn stop_audio(
     reason: StopReason,
     session_id: Option<&str>,
 ) -> Result<Option<RecordingResult>, CommandError> {
-    let session = match state.audio()?.take_for_stop(session_id) {
-        Taken::Session(session) => session,
-        Taken::Nothing(result) => return Ok(result),
+    // Taken out under the lock, which goes at the end of this statement.
+    let Some(session) = state.audio()?.take_for_stop(session_id) else {
+        return Ok(None);
     };
-    let result = finish_session(*session, reason)?;
-    state.audio()?.last_result = Some(result.clone());
-    Ok(Some(result))
+    finish_session(session, reason).map(Some)
 }
 
 /// Ends a recording taken out of the audio service: the grace for the
@@ -708,6 +693,21 @@ pub fn record_test_clip(
     duration_ms: Option<u64>,
 ) -> Result<RecordingResult, CommandError> {
     let state = core.backend();
+    // Only while no dictation is under way: a dictation's stop gives the
+    // audio service back before its recording is finished and transcribed,
+    // and a test clip then would record beside it. Error counts as idle, as
+    // for a dictation's start: testing the microphone after a failed
+    // dictation is when it is wanted most.
+    let status = state.app_state()?.snapshot().status;
+    if !matches!(
+        status,
+        AppStatus::Idle | AppStatus::Ready | AppStatus::Error
+    ) {
+        return Err(CommandError::new(
+            "recording_unavailable",
+            format!("Cannot record a test clip while app is {status:?}."),
+        ));
+    }
     let settings = state.db()?.get_settings()?;
     let duration_ms = duration_ms.unwrap_or(DEFAULT_TEST_CLIP_MS).clamp(
         settings.min_recording_ms as u64,
@@ -4566,6 +4566,18 @@ mod live_check_end_to_end {
         let microphones = super::list_microphones(&bench.test.core);
         assert!(microphones.is_ok(), "{microphones:?}");
         let _ = super::get_test_clip_audio(&bench.test.core);
+        // A test clip is refused, not recorded beside the dictation.
+        let clip = super::record_test_clip(&bench.test.core, Some(200)).unwrap_err();
+        assert_eq!(clip.code, "recording_unavailable", "{}", clip.message);
+        // A stop with nothing active gives nothing, not another
+        // recording's result (here, the one still being finished).
+        assert!(super::stop_audio(
+            bench.test.core.backend(),
+            super::StopReason::Completed,
+            None
+        )
+        .unwrap()
+        .is_none());
         bench.press(Intent::Toggle);
         assert_ne!(bench.status(), AppStatus::Recording);
         assert!(
@@ -4577,6 +4589,15 @@ mod live_check_end_to_end {
         std::fs::remove_file(&switch).unwrap();
         bench.wait_settled(20_000);
         assert_ne!(bench.status(), AppStatus::Recording, "the press started");
+        // Nor the finished recording's result once it is done: a late stop
+        // would transcribe it a second time.
+        assert!(super::stop_audio(
+            bench.test.core.backend(),
+            super::StopReason::Completed,
+            None
+        )
+        .unwrap()
+        .is_none());
         assert!(bench
             .test
             .core
