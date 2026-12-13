@@ -1,20 +1,16 @@
-# Path rule (owner, 2026-12-07): this macOS/Linux bundle build and its
-# install-and-launch smoke test are slow (about 17 minutes on macOS), so a pull
-# request runs them only when it changes something that can affect them: the
-# shared engine (crates/), the Tauri app (app/), the lock files, toolchain and
-# packaging inputs, or these workflows. Changes that touch only Windows-native
-# files or docs skip them. If in doubt, a path counts as affecting them.
-# Pushes to main and manual runs always run them. These jobs are not required
-# checks, so a skipped run never blocks a merge.
+# Scribe is Windows-only (owner, 2026-12-12): pull requests and pushes to main
+# no longer build or test the Linux app. This workflow is kept only because
+# release.yml calls it (release: true) for a stable release; whether a final
+# Linux release goes out is the owner's call. Remove it together with the
+# Tauri app, and the `linux` job in release.yml with it.
 
 name: Linux (beta)
 
 # The Linux build: an AppImage and a .deb, installed and launched on a fresh
-# runner before anything uses them. On pull requests they stay workflow
-# artifacts; release.yml calls this workflow (release: true) and attaches the
-# tested files to the GitHub Release. Windows bundles are unchanged because
-# the Linux targets live in tauri.linux.conf.json, which Tauri merges only
-# when it builds on Linux.
+# runner before anything uses them. release.yml calls this workflow and
+# attaches the tested files to the GitHub Release. Windows bundles are
+# unchanged because the Linux targets live in tauri.linux.conf.json, which
+# Tauri merges only when it builds on Linux.
 on:
   workflow_dispatch:
   workflow_call:
@@ -23,35 +19,6 @@ on:
         description: "Called from the release workflow: build and smoke-test only"
         type: boolean
         default: false
-  # Bundle build and smoke test run on every push to main and every manual
-  # run (main always has a build of record), and on a pull request only when
-  # it changes something that can reach this bundle. Keep this list identical
-  # in linux.yml and macos.yml; .github/scripts/check-bundle-paths.mjs checks it.
-  push:
-    branches: [main]
-  pull_request:
-    paths:
-      - ".github/workflows/linux.yml"
-      - ".github/workflows/macos.yml"
-      - ".github/workflows/release.yml"
-      - ".github/scripts/smoke-linux.sh"
-      - ".github/scripts/smoke-macos.sh"
-      - ".cargo/**"
-      - "rust-toolchain*"
-      - ".npmrc"
-      - "app/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      # Windows-only: not compiled or packaged on macOS or Linux, and no test
-      # on those systems reads them. Negated patterns must come last.
-      - "!app/e2e/**"
-      - "!**/*.md"
-      - "!crates/scribe-core/src/platform/windows.rs"
-      - "!crates/scribe-core/src/platform/windows/**"
-      - "!crates/scribe-desktop/src/hotkeys/windows.rs"
-      - "!crates/scribe-desktop/src/instance/windows.rs"
-    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -66,75 +33,9 @@ env:
   WHISPER_CPP_COMMIT: f049fff95a089aa9969deb009cdd4892b3e74916
 
 jobs:
-  # The Linux-only Rust code (platform/linux.rs and everything cfg'd for it)
-  # is otherwise never compiled, linted or tested in CI.
-  backend-linux:
-    name: Desktop backend (Linux)
-    if: ${{ (!inputs.release) && github.event.pull_request.draft != true }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libsoup-3.0-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libasound2-dev \
-            libdbus-1-dev \
-            libssl-dev \
-            gnome-keyring
-
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          workspaces: ". -> target"
-          key: backend
-
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Run backend tests
-        run: cargo test --locked --workspace
-
-      # The GitHub token lives in the Secret Service on Linux. A private
-      # session bus with an unlocked GNOME Keyring lets the ignored round-trip
-      # test prove a credential is really stored, read back and deleted.
-      - name: Run the Secret Service round trip
-        run: |
-          dbus-run-session -- sh -c '
-            printf ci | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
-            cargo test --locked --workspace --lib secret_service_round_trips_a_credential -- --ignored
-          '
-
-      # The single-copy guard's D-Bus tests (scribe_desktop::instance): a first
-      # copy owns the name, a second forwards its command line over a private
-      # session bus, copies starting together end with one first copy.
-      - name: Run the single-copy guard D-Bus tests
-        run: |
-          dbus-run-session -- cargo test --locked -p scribe-desktop --lib instance -- --ignored
-          dbus-run-session -- cargo test --locked -p app --test instance_guard
-
-      # The Wayland portal clients against a stand-in
-      # org.freedesktop.portal.Desktop on a private session bus: the real
-      # RemoteDesktop and GlobalShortcuts D-Bus traffic (restore tokens,
-      # keyboard-only persistent grants, keysyms, shortcut binding and
-      # activation) without a desktop.
-      - name: Run the Wayland portal round trip
-        run: dbus-run-session -- cargo test --locked --workspace --lib portal_dbus -- --ignored
-
   build-linux:
     name: Build Linux bundles
     # The oldest supported runner, so the AppImage runs on older glibc too.
-    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
