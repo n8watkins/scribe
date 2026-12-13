@@ -1,20 +1,16 @@
-# Path rule (owner, 2026-12-07): this macOS/Linux bundle build and its
-# install-and-launch smoke test are slow (about 17 minutes on macOS), so a pull
-# request runs them only when it changes something that can affect them: the
-# shared engine (crates/), the Tauri app (app/), the lock files, toolchain and
-# packaging inputs, or these workflows. Changes that touch only Windows-native
-# files or docs skip them. If in doubt, a path counts as affecting them.
-# Pushes to main and manual runs always run them. These jobs are not required
-# checks, so a skipped run never blocks a merge.
+# Scribe is Windows-only (owner, 2026-12-12): pull requests and pushes to main
+# no longer build or test the macOS app. This workflow is kept only because
+# release.yml calls it (release: true) for a stable release; whether a final
+# macOS release goes out is the owner's call. Remove it together with the
+# Tauri app, and the `macos` job in release.yml with it.
 
 name: macOS (beta)
 
 # The macOS build: a universal (Apple Silicon and Intel) .dmg, installed and
-# launched on a fresh runner before anything uses it. On pull requests it stays
-# a workflow artifact; release.yml calls this workflow (release: true) and
-# attaches the tested .dmg to the GitHub Release. Windows and Linux bundles are
-# unchanged because the macOS targets live in tauri.macos.conf.json, which
-# Tauri merges only when it builds on macOS.
+# launched on a fresh runner before anything uses it. release.yml calls this
+# workflow and attaches the tested .dmg to the GitHub Release. Windows and
+# Linux bundles are unchanged because the macOS targets live in
+# tauri.macos.conf.json, which Tauri merges only when it builds on macOS.
 #
 # There is no Apple Developer ID: the app and its bundled whisper.cpp binaries
 # are ad-hoc signed (`codesign -s -`), which Apple Silicon needs to run any
@@ -28,35 +24,6 @@ on:
         description: "Called from the release workflow: build and smoke-test only"
         type: boolean
         default: false
-  # Bundle build and smoke test run on every push to main and every manual
-  # run (main always has a build of record), and on a pull request only when
-  # it changes something that can reach this bundle. Keep this list identical
-  # in linux.yml and macos.yml; .github/scripts/check-bundle-paths.mjs checks it.
-  push:
-    branches: [main]
-  pull_request:
-    paths:
-      - ".github/workflows/linux.yml"
-      - ".github/workflows/macos.yml"
-      - ".github/workflows/release.yml"
-      - ".github/scripts/smoke-linux.sh"
-      - ".github/scripts/smoke-macos.sh"
-      - ".cargo/**"
-      - "rust-toolchain*"
-      - ".npmrc"
-      - "app/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      # Windows-only: not compiled or packaged on macOS or Linux, and no test
-      # on those systems reads them. Negated patterns must come last.
-      - "!app/e2e/**"
-      - "!**/*.md"
-      - "!crates/scribe-core/src/platform/windows.rs"
-      - "!crates/scribe-core/src/platform/windows/**"
-      - "!crates/scribe-desktop/src/hotkeys/windows.rs"
-      - "!crates/scribe-desktop/src/instance/windows.rs"
-    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -78,43 +45,10 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.3"
 
 jobs:
-  # The macOS-only Rust code (platform/macos.rs and everything cfg'd for it)
-  # is otherwise never compiled, linted or tested for aarch64-apple-darwin.
-  backend-macos:
-    name: Desktop backend (macOS)
-    if: ${{ (!inputs.release) && github.event.pull_request.draft != true }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          workspaces: ". -> target"
-          key: backend
-
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Run backend tests
-        run: cargo test --locked --workspace
-
-      # The platform tests that need the logged-in session's window server,
-      # pasteboard and Accessibility permission, which the runner has: the
-      # app in front, a clipboard snapshot and restore round trip, and real
-      # paste, typing and selection copy in TextEdit.
-      - name: Run macOS system tests
-        run: cargo test --locked --workspace --lib platform::macos -- --ignored --test-threads=1 --nocapture
-
   build-macos:
     name: Build macOS bundle
     # Apple Silicon runner; the Intel slice is cross-compiled and tested under
     # Rosetta.
-    if: ${{ github.event.pull_request.draft != true }}
     runs-on: macos-latest
     timeout-minutes: 75
     steps:
