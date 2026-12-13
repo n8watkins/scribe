@@ -124,7 +124,8 @@ mod tests {
 
         let shell = include_str!("commands/shell.rs");
         let check = &shell[shell.find("pub async fn update_check(").unwrap()..];
-        let check = &check[..check.find("\n}\n").unwrap()];
+        // The function's closing brace; "\n}" matches CRLF checkouts too.
+        let check = &check[..check.find("\n}").unwrap()];
         let refusal = check
             .find("platform_pause::CHECKS_PAUSED")
             .expect("update_check does not refuse on a paused system");
