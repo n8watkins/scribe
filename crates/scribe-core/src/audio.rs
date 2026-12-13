@@ -4660,7 +4660,10 @@ mod live_check_end_to_end {
             &temp,
             &data,
             None,
-            std::time::SystemTime::now() + Duration::from_secs(1),
+            // A start later than the margin, as a real next start is.
+            std::time::SystemTime::now()
+                + crate::recording_file::ORPHAN_MARGIN
+                + Duration::from_secs(60),
         );
         assert!(
             recording_files(&failed).contains(&saved) && !recording_files(&temp).contains(&saved),
@@ -4670,27 +4673,39 @@ mod live_check_end_to_end {
         );
     }
 
-    /// Scribe ends between a stop and the transcription (quit while the
-    /// transcription waits, or a crash): the finished `<session>.wav` is in
-    /// the temp folder. The next start (`run_startup_maintenance`, as the
-    /// shells call it) moves it into failed/, byte for byte, before the
-    /// sweep of temp files older than a day could delete it.
+    /// Scribe ends between a stop and the transcription's result (quit
+    /// while the transcription waits, or a crash): the finished
+    /// `<session>.wav` is in the temp folder. The next start
+    /// (`run_startup_maintenance`, as the shells call it) moves it into
+    /// failed/, byte for byte, in the same pass and before the sweep of temp
+    /// files older than a day could delete it. One finished within the
+    /// margin before the start is left, and the sweep leaves it too (it is
+    /// far younger than a day): a later start takes it. Never deleted.
     #[test]
     fn a_recording_finished_but_never_transcribed_is_kept_at_the_next_start() {
         let test = TestCore::new();
         let dirs = test.core.backend().dirs().clone();
         let temp = dirs.temp_recordings();
         std::fs::create_dir_all(&temp).unwrap();
-        let wav = temp.join("left.wav");
-        write_wav(&wav, &[0.2_f32; 16_000]);
-        let bytes = std::fs::read(&wav).unwrap();
-        // Two days old: past the sweep of old temp files.
-        std::fs::File::options()
-            .write(true)
-            .open(&wav)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
-            .unwrap();
+        let now = std::time::SystemTime::now();
+        // This start is an hour after the files were made.
+        let started = now + Duration::from_secs(60 * 60);
+        test.core.backend().set_started(started);
+        let made = |name: &str, at: std::time::SystemTime| {
+            let wav = temp.join(name);
+            write_wav(&wav, &[0.2_f32; 16_000]);
+            std::fs::File::options()
+                .write(true)
+                .open(&wav)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            (wav.clone(), std::fs::read(&wav).unwrap())
+        };
+        // Two days old: the sweep would delete it, were it not taken first.
+        let (old, bytes) = made("left.wav", now - Duration::from_secs(2 * 24 * 60 * 60));
+        // Finished 10 minutes before this start.
+        let (young, _) = made("young.wav", started - Duration::from_secs(10 * 60));
 
         crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
 
@@ -4698,7 +4713,60 @@ mod live_check_end_to_end {
             std::fs::read(dirs.failed_recordings().join("left.wav")).unwrap(),
             bytes
         );
-        assert!(!wav.exists());
+        assert!(!old.exists());
+        assert!(
+            young.exists(),
+            "a recording within the margin was taken or swept"
+        );
+        assert!(!dirs.failed_recordings().join("young.wav").exists());
+
+        // A later start, past the margin: now it is kept.
+        test.core
+            .backend()
+            .set_started(started + crate::recording_file::ORPHAN_MARGIN);
+        crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
+        assert!(dirs.failed_recordings().join("young.wav").exists());
+        assert!(!young.exists());
+    }
+
+    /// A dictation that pasted its text, whose WAV could not be removed
+    /// (a voice check still reading it, a kill before the removal), leaves
+    /// a leftover, not an orphan: the next start leaves it for the sweep.
+    /// A "Transcribe anyway" copy made while the start's pass runs is left
+    /// alone too, by its name, whatever its file times.
+    #[test]
+    fn leftovers_of_delivered_dictations_and_copies_are_not_kept() {
+        let test = TestCore::new();
+        let dirs = test.core.backend().dirs().clone();
+        let temp = dirs.temp_recordings();
+        std::fs::create_dir_all(&temp).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        test.core
+            .backend()
+            .set_started(std::time::SystemTime::now() + Duration::from_secs(60 * 60));
+        let made = |name: &str| {
+            let wav = temp.join(name);
+            write_wav(&wav, &[0.2_f32; 16_000]);
+            std::fs::File::options()
+                .write(true)
+                .open(&wav)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            wav
+        };
+        let pasted = made("pasted.wav");
+        std::fs::write(crate::recording_file::delivered_marker(&pasted), b"").unwrap();
+        let copy = made(&format!("{}anyway.wav", crate::recording_file::COPY_PREFIX));
+
+        crate::data_hygiene::run_startup_maintenance(test.core.backend(), None, false);
+
+        assert!(pasted.exists());
+        assert!(copy.exists());
+        assert!(
+            !dirs.failed_recordings().exists()
+                || recording_files(&dirs.failed_recordings()).is_empty()
+        );
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub struct Backend {
     /// When this run's engine was built: a finished recording left in the
     /// temp folder from before then was never transcribed.
     started: std::time::SystemTime,
+    #[cfg(test)]
+    test_started: Mutex<Option<std::time::SystemTime>>,
     /// The window that had focus when the current dictation started, so its
     /// text goes back there and nowhere else. Taken once by the output step.
     paste_target: Mutex<Option<output::PasteTarget>>,
@@ -103,6 +105,8 @@ impl BackendState {
             test_voice_detector_hold: Mutex::new(None),
             dirs,
             started: std::time::SystemTime::now(),
+            #[cfg(test)]
+            test_started: Mutex::new(None),
             app_state: Mutex::new(AppStateMachine::default()),
             audio: Mutex::new(audio::AudioService::new(audio_temp_dir)),
             db: Mutex::new(db),
@@ -217,7 +221,25 @@ impl Backend {
 
     /// When this run's engine was built.
     pub(crate) fn started(&self) -> std::time::SystemTime {
+        #[cfg(test)]
+        if let Some(started) = *self
+            .test_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return started;
+        }
         self.started
+    }
+
+    /// A start later than the real one (a test of what the next start
+    /// does).
+    #[cfg(test)]
+    pub(crate) fn set_started(&self, started: std::time::SystemTime) {
+        *self
+            .test_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(started);
     }
 
     pub fn model_downloads(&self) -> &DownloadRegistry {

@@ -154,8 +154,9 @@ pub(crate) const FINISH_LIMIT: Duration = Duration::from_secs(10);
 /// 5 s), plus at most [`LAG_LIMIT`] of audio a slow disk left queued. Past
 /// [`FINISH_LIMIT`] (and only then) the stop estimates what is left from
 /// the writer's pace over the last [`FINISH_MOVING`], a sliding window, at
-/// each look; when two estimates in a row say it would not be done by the
-/// cap, the stop stops waiting then, not at the cap. A slow first second
+/// each look; when every estimate for a whole [`FINISH_MOVING`] says it
+/// would not be done by the cap, the stop stops waiting then, not at the
+/// cap. A slow first second
 /// that the writer then makes up for is not held against it. The
 /// recording is kept with the failed ones either way. The audio service is
 /// not held during the wait (`audio::stop_audio` takes the session out
@@ -1847,10 +1848,10 @@ impl RecordingWriter {
         }
         let cap = started + self.timing.finish_cap;
         let mut progress = Progress::new(&self.shared, self.timing.stall);
-        // The writer's work at each look over the last pace window, and how
-        // many estimates in a row said the rest would not make the cap.
+        // The writer's work at each look over the last pace window, and
+        // since when every estimate has said the rest would not make the cap.
         let mut pace = VecDeque::new();
-        let mut over_cap = 0;
+        let mut over_cap_since: Option<Instant> = None;
         loop {
             match self.replies.recv_timeout(POLL) {
                 Ok(reply) => return reply,
@@ -1871,20 +1872,21 @@ impl RecordingWriter {
                     let done = self.shared.done.load(Ordering::SeqCst);
                     let needed = self.time_left(&mut pace, now, done);
                     // Past the limit, what is left would not be done by the
-                    // cap at the pace of the last window, twice in a row: no
-                    // point in holding the stop up for it. Before the limit
-                    // nothing is judged, so a slow start (a scan of the
-                    // spool file as it opens, a disk waking) is not held
-                    // against a writer that then speeds up.
+                    // cap at the pace of the last window, at every look for
+                    // a whole window: no point in holding the stop up for
+                    // it. Before the limit nothing is judged, so a slow
+                    // start (a scan of the spool file as it opens, a disk
+                    // waking) is not held against a writer that then
+                    // speeds up.
                     match needed {
                         Some(needed) if now >= deadline && now + needed > cap => {
-                            over_cap += 1;
-                            if over_cap >= 2 {
+                            let since = *over_cap_since.get_or_insert(now);
+                            if now.saturating_duration_since(since) >= self.timing.pace_window {
                                 let error = self.would_take(needed);
                                 return self.give_up(error);
                             }
                         }
-                        _ => over_cap = 0,
+                        _ => over_cap_since = None,
                     }
                     // Past the limit, only a writer that keeps moving (one
                     // releasing a long pause from a slow disk) is waited for.
@@ -2241,19 +2243,35 @@ fn finish_file(
 /// it is making now, [`open_owned`]) and `active`, a recording this run is
 /// making, are left alone.
 ///
-/// A finished recording (`<session>.wav`) still in the folder from before
-/// `finished_before` (this run's start) was never transcribed: Scribe quit
-/// or crashed between the stop and the transcription, which moves or
-/// deletes it. It is kept the same way, so the sweep of old temp files
-/// never deletes it. Test clips ([`TEST_CLIP_PREFIX`]) and live segment
-/// files are not recordings and are left to that sweep. Returns how many
-/// were kept.
+/// A finished recording (`<session>.wav`) whose dictation never delivered
+/// a result is an orphan: Scribe quit or crashed between the stop and the
+/// transcription's result, which moves or deletes it. It is moved into the
+/// failed recordings (never overwriting one there, never deleted), so the
+/// sweep of old temp files never deletes it. Only when all of these hold:
+///
+/// - no `<session>.delivered` marker ([`delivered_marker`]): the dictation
+///   writes it the moment its result exists (pasted, kept or decided), so a
+///   leftover the dictation could not remove (a voice check still reading
+///   it, a kill before the removal) stays for the sweep as before;
+/// - not a derived file: test clips ([`TEST_CLIP_PREFIX`]), "Transcribe
+///   anyway" copies ([`COPY_PREFIX`]) and live segment files;
+/// - created and last modified more than [`ORPHAN_MARGIN`] before
+///   `started` (this run's start): never a file of this run, whatever its
+///   modified time, nor one another Scribe sharing the folder is still
+///   transcribing.
+///
+/// A younger orphan is left for a later start; it can't be swept first,
+/// since the sweep only takes files a day old and runs after this, in the
+/// same pass. Returns how many were kept.
 pub(crate) fn keep_interrupted_recordings(
     temp_dir: &Path,
     data_dir: &Path,
     active: Option<&str>,
-    finished_before: SystemTime,
+    started: SystemTime,
 ) -> usize {
+    let finished_before = started
+        .checked_sub(ORPHAN_MARGIN)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let Ok(entries) = fs::read_dir(temp_dir) else {
         return 0;
     };
@@ -2276,15 +2294,10 @@ pub(crate) fn keep_interrupted_recordings(
             continue;
         }
         if kind == Left::Finished {
-            let untranscribed = !session.starts_with(TEST_CLIP_PREFIX)
-                && !session.contains("-segment-")
-                && entry
-                    .metadata()
-                    .and_then(|metadata| metadata.modified())
-                    .is_ok_and(|modified| modified < finished_before);
-            if !untranscribed {
-                continue;
+            if is_orphan(&path, session, finished_before) && keep_orphan(&path, data_dir, session) {
+                kept += 1;
             }
+            continue;
         }
         // Being written: by this Scribe or another one sharing the folder.
         let Ok(file) = open_owned(&path, false) else {
@@ -2295,15 +2308,84 @@ pub(crate) fn keep_interrupted_recordings(
             continue;
         }
         let spool = path.with_file_name(format!("{session}{SPOOL_SUFFIX}"));
-        let why = match kind {
-            Left::Finished => "Scribe stopped before transcribing the recording",
-            _ => "Scribe stopped while recording",
-        };
-        if keep_recording(&path, &spool, Some(file), data_dir, session, why) {
+        if keep_recording(
+            &path,
+            &spool,
+            Some(file),
+            data_dir,
+            session,
+            "Scribe stopped while recording",
+        ) {
             kept += 1;
         }
     }
     kept
+}
+
+/// Whether the finished `<session>.wav` at `path` is an orphan (see
+/// [`keep_interrupted_recordings`]).
+fn is_orphan(path: &Path, session: &str, finished_before: SystemTime) -> bool {
+    if session.starts_with(TEST_CLIP_PREFIX)
+        || session.starts_with(COPY_PREFIX)
+        || session.contains("-segment-")
+        || delivered_marker(path).exists()
+    {
+        return false;
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let old = |time: io::Result<SystemTime>| time.is_ok_and(|time| time < finished_before);
+    // A file system that keeps no creation time has only the modified one.
+    let created_old = match metadata.created() {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => true,
+        created => old(created),
+    };
+    created_old && old(metadata.modified())
+}
+
+/// Moves an orphan into the failed recordings as it is: no header repair
+/// (it was finished), and never deleted, even when empty. Left alone when
+/// another Scribe has it open.
+fn keep_orphan(path: &Path, data_dir: &Path, session: &str) -> bool {
+    let Ok(file) = open_owned(path, false) else {
+        return false;
+    };
+    drop(file);
+    match crate::dictation::move_to_failed_recordings(data_dir, path, session) {
+        Ok(_) => {
+            log::warn!(
+                "Session {session}: Scribe stopped before the recording was transcribed; it is kept with the failed recordings"
+            );
+            true
+        }
+        Err(error) => {
+            log::warn!(
+                "Session {session}: a recording never transcribed could not be kept with the failed recordings ({error}); the next start tries again"
+            );
+            false
+        }
+    }
+}
+
+/// How long before this run's start a finished recording must have been
+/// created and last written to be taken for an orphan: 30 minutes. Longer
+/// than any transcription and its retry by another Scribe sharing the
+/// folder (the longest, a 60-minute recording on a slow CPU, takes minutes;
+/// a download of the model first is not part of it), and far shorter than
+/// the day after which the sweep deletes temp files.
+pub(crate) const ORPHAN_MARGIN: Duration = Duration::from_secs(30 * 60);
+
+/// Session ids of "Transcribe anyway" copies start with this: a copy of a
+/// recording kept elsewhere, never an orphan.
+pub(crate) const COPY_PREFIX: &str = "copy-";
+
+/// The marker a dictation leaves beside its recording once its result
+/// exists: `<session>.delivered` for `<session>.wav`. Removed with the
+/// recording; one left beside a leftover recording goes with the sweep of
+/// old temp files.
+pub(crate) fn delivered_marker(wav: &Path) -> PathBuf {
+    wav.with_extension("delivered")
 }
 
 /// What [`keep_interrupted_recordings`] found in the temp folder.

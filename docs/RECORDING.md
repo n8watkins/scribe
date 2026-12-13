@@ -79,7 +79,7 @@ After the 400 ms grace that keeps the last word, the stop starts a clock shared 
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
 Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
 The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s, about 28 s), plus the 20 s the slow-disk rule lets queue up; a writer that stops moving fails the stop a second after the 10 s.
-Past the 10 s, and only then, the stop also estimates what is left (the queue and the pause still to release) from the writer's pace over the last second, a sliding window, at each look; when two estimates in a row say it would not be done by the cap, it fails at once, with the file kept, instead of holding the app up to the cap for nothing ("Saving the rest would take about N s more, past the 60 s limit.").
+Past the 10 s, and only then, the stop also estimates what is left (the queue and the pause still to release) from the writer's pace over the last second, a sliding window, at each look; when every estimate for a whole second says it would not be done by the cap, it fails at once, with the file kept, instead of holding the app up to the cap for nothing ("Saving the rest would take about N s more, past the 60 s limit.").
 A slow start (an antivirus scanning the spool file as it opens, a disk waking) is not held against a writer that then speeds up.
 `recording_file::tests::a_finish_that_keeps_moving_outlasts_the_limit` checks that such a finish is saved, byte for byte the same, `a_slow_first_second_then_a_fast_disk_saves` that a slow first second is not judged, `a_finish_that_cannot_make_the_cap_ends_at_once` that one that would not make the cap is not waited for and keeps every byte, and `a_finish_past_the_limit_ends_once_the_writer_stops_moving` that a still writer is not waited for.
 The stop gives up sooner when the writer makes no progress for 5 s.
@@ -107,10 +107,17 @@ The installed native app and the Tauri app can share the temp folder, so the sta
 The header of the file being written is brought up to date after each second of saved audio, and when a pause starts being held back, so a file left by a crash or a kill is a valid WAV that ends at most a second before the crash, or, during a pause, with the phrase before it (all but the resampler's last block, under 0.1 s at 48 kHz).
 At the next start (`data_hygiene::run_startup_maintenance`), each `<session>.partial.wav` that no running Scribe owns has its header set to everything the file holds and moves into the failed recordings folder (`failed/`), where recordings whose transcription failed are kept, pruned to the newest 20, aged out with the History retention and cleared with the History.
 Spool files and files with no audio in them are deleted.
-A finished `<session>.wav` from before this run's start was never transcribed (Scribe quit or crashed between the stop and the transcription, which moves or deletes it): it is moved into `failed/` the same way, before the sweep of temp files older than a day could delete it.
-Test clips (session ids starting `test-clip-`) and live phrase files are left to that sweep, and a WAV finished in this run is left to its transcription.
-A Scribe running beside this one (the native and Tauri apps share the folder) could be transcribing such a WAV at that moment; the worst case is a copy of it in `failed/`, never a loss.
-`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start` and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` check this.
+A finished `<session>.wav` whose dictation never delivered a result is an orphan: Scribe quit or crashed between the stop and the result, which moves or deletes it.
+It is moved into `failed/` as it is, in the same pass and before the sweep of temp files older than a day, so it is never deleted.
+Only when all of these hold:
+
+- No `<session>.delivered` marker beside it. The dictation writes the marker the moment its result exists (the text pasted or about to be saved, "Nothing heard" kept, silence decided) and removes it with the WAV. A WAV still there with its marker (a voice check held it, or Scribe was killed before the removal) is a leftover and stays for the sweep, as before.
+- Not a derived file: test clips (session ids starting `test-clip-`), "Transcribe anyway" copies (`copy-`, dated when made) and live phrase files.
+- Created and last modified more than 30 minutes before this run's start (`recording_file::ORPHAN_MARGIN`): never a file of this run, whatever its modified time, nor one a Scribe running beside this one (the native and Tauri apps share the folder) is still transcribing; 30 minutes is longer than any transcription and its retry.
+
+A younger orphan is left for a later start; the sweep only takes day-old files, so it can't be swept first.
+The failed recordings are never written over: a second `<session>.wav` becomes `<session>-1.wav`.
+`recording_file::tests::a_finished_recording_never_transcribed_is_kept_at_the_next_start`, `a_file_made_during_this_run_is_never_taken`, `a_failed_recording_is_never_written_over`, `dictation::tests::a_delivered_dictation_s_leftover_is_not_kept_at_the_next_start`, and `audio::live_check_end_to_end::a_recording_finished_but_never_transcribed_is_kept_at_the_next_start` and `leftovers_of_delivered_dictations_and_copies_are_not_kept` check this.
 The log line names the folder only by kind when the shell asks for that (`LogPaths::ByKind`, the native shell), and no new log line names a file.
 
 ## Quitting

@@ -24,6 +24,7 @@ use crate::{
     incremental::{self, SessionHandle},
     model_manager,
     output::{self, OutputResult},
+    recording_file,
     selection_transform::CapturedSelection,
     settings::{AppSettings, Language},
     transcript::Transcript,
@@ -245,7 +246,7 @@ fn transcribe_recording_checked(
                 &recording.session_id,
                 &error.message,
             ) {
-                cleanup.remove();
+                cleanup.discard();
             }
         }
     }
@@ -282,7 +283,7 @@ fn quarantine_failed_recording(
         );
         return false;
     }
-    let target = dir.join(format!("{}.wav", session_id));
+    let target = free_failed_name(&dir, session_id);
     // fs::rename cannot cross volumes (the temp dir may live on a different one
     // than app data), so fall back to copy + delete, exactly like
     // save_audio_clip.
@@ -305,6 +306,19 @@ fn quarantine_failed_recording(
     preserved
 }
 
+/// Where a failed recording of `session_id` goes in `dir`: `<session>.wav`,
+/// or, when one is already there (the same session kept twice), the next
+/// free `<session>-N.wav`, so a kept recording is never written over.
+fn free_failed_name(dir: &Path, session_id: &str) -> PathBuf {
+    (0..)
+        .map(|n| match n {
+            0 => dir.join(format!("{session_id}.wav")),
+            n => dir.join(format!("{session_id}-{n}.wav")),
+        })
+        .find(|target| !target.exists())
+        .expect("a free name")
+}
+
 /// Moves a recording into the same `failed/` folder (renamed, or copied and
 /// then deleted across volumes) and prunes the folder the same way, logging
 /// nothing: the caller says what happened, naming the folder as its
@@ -317,7 +331,7 @@ pub(crate) fn move_to_failed_recordings(
 ) -> std::io::Result<PathBuf> {
     let dir = data_dir.join("failed");
     fs::create_dir_all(&dir)?;
-    let target = dir.join(format!("{session_id}.wav"));
+    let target = free_failed_name(&dir, session_id);
     if fs::rename(wav_path, &target).is_err() {
         fs::copy(wav_path, &target)?;
         let _ = fs::remove_file(wav_path);
@@ -521,6 +535,9 @@ fn transcribe_recording_inner(
         }
         settle_output(&transcript, outcome);
     }
+    // The text is out (or, for a note, about to be saved): a WAV left here
+    // from now on is a leftover, never an orphan to keep at the next start.
+    cleanup.delivered();
 
     Ok(Some(save_and_announce(
         state,
@@ -1151,7 +1168,9 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
     // Transcribe a copy, so a failure keeps the original. It is made under
     // the "Nothing heard" lock, so a recording being replaced or removed at
     // that moment is never copied halfway.
-    let session_id = uuid::Uuid::new_v4().to_string();
+    // A copy, never taken for an orphan at the next start, whatever its
+    // file times (`fs::copy` keeps the original's on Windows).
+    let session_id = format!("{}{}", recording_file::COPY_PREFIX, uuid::Uuid::new_v4());
     let temp_dir = dirs.temp_recordings();
     fs::create_dir_all(&temp_dir).map_err(|error| {
         CommandError::new(
@@ -1174,6 +1193,12 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
                 "There is no recording to transcribe: the last one was already transcribed or replaced.",
             )
         })?;
+    // Dated now, not with the original's time `fs::copy` keeps on Windows:
+    // the start-up sweep of day-old temp files must not take it from under
+    // its transcription.
+    if let Ok(file) = fs::File::options().write(true).open(&wav) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
     let settings = core.backend().db()?.get_settings()?;
     crate::session_model::global().pin(&session_id, settings.selected_model_id.as_deref());
     let recording = RecordingResult {
@@ -1300,12 +1325,38 @@ impl WavCleanup {
         }
     }
 
-    /// From now on `remove` leaves the WAV alone.
+    /// From now on `remove` leaves the WAV alone, and it is not marked
+    /// delivered: it is the only copy, for the next start to keep.
     fn spare(&self) {
         self.spared.set(true);
+        let _ = fs::remove_file(recording_file::delivered_marker(&self.path));
     }
 
+    /// The dictation's result exists (pasted or saved, kept as "Nothing
+    /// heard", or decided as silence): a WAV still here after this is a
+    /// leftover, not an orphan the next start should keep
+    /// (`recording_file::keep_interrupted_recordings`). The marker goes
+    /// with the WAV; written only while the WAV is here.
+    fn delivered(&self) {
+        if !self.spared.get() && self.path.exists() {
+            let _ = fs::write(recording_file::delivered_marker(&self.path), b"");
+        }
+    }
+
+    /// Removes the WAV the dictation is done with, its result delivered.
     fn remove(&self) {
+        if self.spared.get() {
+            return;
+        }
+        self.delivered();
+        if fs::remove_file(&self.path).is_ok() || !self.path.exists() {
+            let _ = fs::remove_file(recording_file::delivered_marker(&self.path));
+        }
+    }
+
+    /// Removes the WAV without a result delivered (a failed transcription
+    /// whose WAV could not be kept): if it stays, the next start keeps it.
+    fn discard(&self) {
         if !self.spared.get() {
             let _ = fs::remove_file(&self.path);
         }
@@ -1363,9 +1414,12 @@ impl LateCheck {
             let _ = handle.join();
             if remove && wav.exists() {
                 match fs::remove_file(&wav) {
-                    Ok(()) => log::info!(
-                        "Session {session_id}: removed the recording's temp copy once the voice detector let it go"
-                    ),
+                    Ok(()) => {
+                        let _ = fs::remove_file(recording_file::delivered_marker(&wav));
+                        log::info!(
+                            "Session {session_id}: removed the recording's temp copy once the voice detector let it go"
+                        )
+                    }
                     Err(error) => log::warn!(
                         "Session {session_id}: could not remove the recording's temp copy ({error}); the startup sweep will"
                     ),
@@ -1449,6 +1503,51 @@ mod tests {
     fn prune_failed_recordings_tolerates_a_missing_folder() {
         // Best-effort: a directory that does not exist must not panic.
         prune_failed_recordings(Path::new("/scribe-nonexistent/failed/xyz"), 20);
+    }
+
+    /// A finished recording, a start an hour later: what that start keeps.
+    fn kept_at_a_later_start(temp: &Path, data: &Path) -> usize {
+        crate::recording_file::keep_interrupted_recordings(
+            temp,
+            data,
+            None,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60 * 60),
+        )
+    }
+
+    /// The text went out and Scribe was killed before the WAV's removal:
+    /// the WAV is a leftover (its result delivered), and a later start
+    /// leaves it for the sweep instead of keeping it as a failed recording.
+    /// A WAV removed normally takes its marker with it.
+    #[test]
+    fn a_delivered_dictation_s_leftover_is_not_kept_at_the_next_start() {
+        let dir = unique_temp_dir("delivered");
+        let (temp, data) = (dir.join("temp"), dir.join("data"));
+        fs::create_dir_all(&temp).unwrap();
+        let wav = temp.join("pasted.wav");
+        fs::write(&wav, b"RIFF....WAVE").unwrap();
+        let cleanup = super::WavCleanup::new(wav.clone());
+        cleanup.delivered();
+        // Killed here: the cleanup never runs its removal.
+        std::mem::forget(cleanup);
+
+        assert_eq!(kept_at_a_later_start(&temp, &data), 0);
+        assert!(wav.exists());
+
+        // Removed normally: nothing is left, the marker included.
+        let cleanup = super::WavCleanup::new(wav.clone());
+        cleanup.remove();
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+
+        // A WAV left in place because it could be neither kept nor
+        // quarantined (spared) is not delivered: the next start keeps it.
+        fs::write(&wav, b"RIFF....WAVE").unwrap();
+        let cleanup = super::WavCleanup::new(wav.clone());
+        cleanup.spare();
+        cleanup.discard();
+        assert!(!crate::recording_file::delivered_marker(&wav).exists());
+        assert_eq!(kept_at_a_later_start(&temp, &data), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
