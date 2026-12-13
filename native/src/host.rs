@@ -30,6 +30,7 @@ use scribe_desktop::{
 
 use crate::args::Args;
 use crate::state::ShellState;
+use crate::this_copy::ThisCopy;
 
 /// The app's version as this shell was built with it (build.rs): a Dev
 /// build's own, or the engine crate's.
@@ -100,6 +101,10 @@ pub struct NativeHost {
     /// The sign-in entry: refused unless [`NativeHost::with_sign_in`] gave
     /// one ([`sign_in_for_this_copy`] in the shell).
     sign_in: SignInEntry,
+    /// Which copy this host serves: a test copy's unless
+    /// [`NativeHost::for_copy`] said otherwise. Decides who notifications
+    /// are from.
+    copy: ThisCopy,
     /// The engine, for what reaches the shell from outside it (a hotkey, a
     /// second launch). Filled by `engine::start`.
     cell: CoreCell,
@@ -149,6 +154,7 @@ impl NativeHost {
             window,
             hotkeys,
             sign_in: SignInEntry::refused(SIGN_IN_REFUSED),
+            copy: ThisCopy::Test,
             cell,
             exit_code: AtomicI32::new(0),
             exit_asked: AtomicBool::new(false),
@@ -198,13 +204,25 @@ impl NativeHost {
         self.exit_asked.store(false, Ordering::SeqCst);
     }
 
-    /// Who this copy's notifications are from. Until the switch, never the
-    /// installed Scribe: the sender has a name of its own and is not an
-    /// installed copy, so on Windows the toast carries no AppUserModelID of
-    /// Scribe's (it shows as PowerShell's, as a build run from its target
-    /// folder does), wherever this exe was copied to.
+    /// Who this copy's notifications are from ([`ThisCopy::notification_sender`]):
+    /// in the installed copy Scribe itself, the identifier the Tauri app
+    /// sends as, which on Windows is the AppUserModelID on the installer's
+    /// Start menu shortcut, so the toast has Scribe's name and icon and
+    /// Windows' notification settings for Scribe apply. Every other copy
+    /// (and every host until [`NativeHost::for_copy`] says otherwise) sends
+    /// under a name of its own and as no installed app, so on Windows the
+    /// toast carries no AppUserModelID of Scribe's (it shows as
+    /// PowerShell's), wherever its exe was copied to.
     pub fn notification_sender(&self) -> Sender {
-        Sender::new(&format!("{}.native", self.flavor.identifier()), false)
+        self.copy.notification_sender(self.flavor)
+    }
+
+    /// The host for `copy`: in the installed copy its notifications are
+    /// Scribe's ([`NativeHost::notification_sender`]). Every host starts as
+    /// a test copy's.
+    pub fn for_copy(mut self, copy: ThisCopy) -> Self {
+        self.copy = copy;
+        self
     }
 
     /// The host with `sign_in` as its sign-in entry, in place of the refused
@@ -222,24 +240,26 @@ impl NativeHost {
     }
 }
 
-/// The rule behind [`sign_in_for_this_copy`], with its two reads of the
-/// system passed in so a test runs it on a fake registry: `installed` says
-/// whether this exe is the installed copy, `make` builds the real entry.
-///
-/// A run on a data folder of its own (`--data-dir`, or
-/// `SCRIBE_NATIVE_DATA_DIR`, which `main` copies into `args.data_dir`) or a
-/// proof run (`--proof-screen`, `--frame-proof`) is a test copy wherever
-/// its exe sits, so it is refused before anything is read. Every run before
-/// the switch is one of these (the shell refuses to start without a data
-/// folder), so before the switch the real entry is unreachable.
+/// The rule behind [`sign_in_for_copy`], with its two reads of the system
+/// passed in so a test runs it on a fake registry: `installed` says whether
+/// this exe is the installed copy, `make` builds the real entry. The copy is
+/// decided by the one rule every switch-time gate uses
+/// ([`ThisCopy::decide`]): a run on a data folder of its own or a proof is a
+/// test copy wherever its exe sits, and is refused before anything is read.
 pub fn sign_in_for(
     args: &Args,
     installed: impl FnOnce() -> bool,
     make: impl FnOnce() -> Option<SignInEntry>,
 ) -> SignInEntry {
-    let test_copy = args.data_dir.is_some() || args.proof_screen || args.frame_proof;
-    if !test_copy
-        && installed()
+    sign_in_for_copy(ThisCopy::decide(args, installed), make)
+}
+
+/// The sign-in entry `copy` may keep: the installed copy
+/// ([`ThisCopy::Installed`]) gets the entry `make` builds; any other copy a
+/// refused one, so a test copy never points the installed Scribe's entry at
+/// itself.
+pub fn sign_in_for_copy(copy: ThisCopy, make: impl FnOnce() -> Option<SignInEntry>) -> SignInEntry {
+    if copy.is_installed()
         && let Some(entry) = make()
     {
         return entry;
@@ -247,20 +267,13 @@ pub fn sign_in_for(
     SignInEntry::refused(SIGN_IN_REFUSED)
 }
 
-/// The sign-in entry this copy may keep: on Windows, when this exe is the
-/// installed copy of its flavor (an installer recorded its folder, the rule
-/// `autostart::reconcile_at_launch` writes by) and the run is not a test
-/// copy's ([`sign_in_for`]), the real `Run` value named after the product,
-/// the one the Tauri app writes, starting this exe with the sign-in flag.
-/// Anywhere else (a data folder of its own, a proof, a build folder, a
-/// copied exe, a CI runner's artifact, every other system) a refused one,
-/// so a test copy never points the installed Scribe's entry at itself.
-pub fn sign_in_for_this_copy(flavor: Flavor, args: &Args) -> SignInEntry {
-    sign_in_for(
-        args,
-        || cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor),
-        || real_entry(flavor),
-    )
+/// The sign-in entry this copy may keep: in the installed copy
+/// ([`ThisCopy::of_this_exe`]), the real `Run` value named after the
+/// product, the one the Tauri app writes, starting this exe with the sign-in
+/// flag. Anywhere else (a data folder of its own, a proof, a build folder, a
+/// copied exe, a CI runner's artifact, every other system) a refused one.
+pub fn sign_in_for_this_copy(flavor: Flavor, copy: ThisCopy) -> SignInEntry {
+    sign_in_for_copy(copy, || real_entry(flavor))
 }
 
 /// The real `Run` value for this exe (Windows only).
@@ -471,6 +484,30 @@ mod tests {
         );
     }
 
+    /// The installed copy's host sends as Scribe, exactly as the Tauri app
+    /// (`Sender::for_this_app(identifier)` for an installed exe): the
+    /// identifier, which is the Start menu shortcut's AppUserModelID.
+    #[test]
+    fn the_installed_copys_notifications_are_scribes() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let host = NativeHost::new(
+                Folders::under("/tmp/scribe-native-host-test").paths(),
+                flavor,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap()
+            .for_copy(ThisCopy::Installed);
+            let sender = host.notification_sender();
+            assert_eq!(sender, Sender::new(flavor.identifier(), true));
+            assert_eq!(sender.app_user_model_id(), Some(flavor.identifier()));
+            // A host told it serves a test copy stays as before.
+            let test = host.for_copy(ThisCopy::Test).notification_sender();
+            assert_eq!(test.app_user_model_id(), None);
+        }
+    }
+
     #[test]
     fn notifications_never_carry_the_installed_scribes_identity() {
         for flavor in [Flavor::Stable, Flavor::Dev] {
@@ -615,7 +652,10 @@ mod tests {
     /// folder, every system but an installed Windows copy) gets a refused one.
     #[test]
     fn a_copy_that_is_not_installed_never_writes_the_sign_in_entry() {
-        let built = sign_in_for_this_copy(Flavor::Stable, &Args::default());
+        let built = sign_in_for_this_copy(
+            Flavor::Stable,
+            ThisCopy::of_this_exe(Flavor::Stable, &Args::default()),
+        );
         assert!(!built.is_allowed());
         for host in [host(), host().with_sign_in(built)] {
             assert!(!host.sign_in_allowed());

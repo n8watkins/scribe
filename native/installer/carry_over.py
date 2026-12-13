@@ -9,8 +9,13 @@ Run with `python -I` on the throwaway runner only, with no Scribe running:
   expect    --plan P --snap F --label L every seeded value is in the snapshot
   compare   --before A --after B --label L
                                         nothing changed between two snapshots
+  backup    --data D [--before A] --label L
+                                        the installed native app's one-time
+                                        backup (D\before-native) is there,
+                                        readable, and (given A) the data as
+                                        the release left it
 
-`expect` and `compare` print one JSON object a line:
+`expect`, `compare` and `backup` print one JSON object a line:
 {"ok": true|false|null, "title": ..., "detail": ...}; null is a note.
 
 How the seed stays in the release's format:
@@ -142,7 +147,14 @@ def sha(path: Path) -> str:
 
 
 def snapshot(data: Path, out: Path) -> None:
-    with connect(data) as conn:
+    snap = read_snapshot(connect(data), data)
+    out.write_text(json.dumps(snap, indent=1, sort_keys=True), encoding="utf-8")
+    print(f"snapshot of {data}: {len(snap['settings'])} settings, {len(snap['transcripts'])} history rows, "
+          f"schema version {snap['userVersion']}, {len(snap['clips'])} clips -> {out}")
+
+
+def read_snapshot(connection: sqlite3.Connection, data: Path) -> dict:
+    with connection as conn:
         rows = {k: v for k, v in conn.execute("SELECT key, value FROM settings")}
         settings = json.loads(rows.pop(SETTINGS_KEY))
         cur = conn.execute("SELECT * FROM transcripts ORDER BY id")
@@ -161,9 +173,47 @@ def snapshot(data: Path, out: Path) -> None:
         "replacements": replacements.read_text(encoding="utf-8") if replacements.exists() else None,
         "clips": {p.name: sha(p) for p in sorted(clips.glob("*"))} if clips.exists() else {},
     }
-    out.write_text(json.dumps(snap, indent=1, sort_keys=True), encoding="utf-8")
-    print(f"snapshot of {data}: {len(settings)} settings, {len(transcripts)} history rows, "
-          f"schema version {version}, {len(snap['clips'])} clips -> {out}")
+    connection.close()
+    return snap
+
+
+def backup(data: Path, before: dict | None, label: str) -> None:
+    """The one-time backup the installed native app takes at its first start
+    (crates/scribe-core/src/before_native.rs): recorded as taken, a database SQLite reads
+    and checks, and, given the snapshot taken before the native app ran, the
+    user's settings, history and replacements exactly as the release left
+    them. Opened read-only, so the check changes nothing."""
+    state_file = data / "native-switch.json"
+    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else None
+    emit(bool(state) and state.get("backup") == "taken",
+         f"{label}: the switch's state file records the backup as taken", short(state))
+    folder = data / "before-native"
+    db = folder / DB_NAME
+    emit(db.is_file(), f"{label}: before-native holds a copy of the database", str(db))
+    if not db.is_file():
+        return
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=10)
+        check = conn.execute("PRAGMA quick_check").fetchone()[0]
+        snap = read_snapshot(conn, folder)
+    except sqlite3.Error as error:
+        emit(False, f"{label}: the backed-up database is readable", f"sqlite: {type(error).__name__}")
+        return
+    emit(check == "ok", f"{label}: the backed-up database passes SQLite's check", check)
+    emit(len(snap["settings"]) > 0, f"{label}: the backed-up database holds the settings",
+         f"{len(snap['settings'])} settings, {len(snap['transcripts'])} history rows")
+    sides = [p.name for p in folder.glob(f"{DB_NAME}-*")]
+    emit(not sides, f"{label}: the backup is one self-contained file (no -wal or -shm beside it)", ", ".join(sides))
+    if before is None:
+        return
+    emit(snap["settings"] == before["settings"] and snap["settingsRows"] == before["settingsRows"],
+         f"{label}: the backup's settings are the release's, value for value")
+    emit(snap["transcripts"] == before["transcripts"],
+         f"{label}: the backup's history is the release's, row for row ({len(snap['transcripts'])} rows)")
+    emit(snap["schema"] == before["schema"] and snap["userVersion"] == before["userVersion"],
+         f"{label}: the backup's schema is the release's (version {snap['userVersion']})")
+    emit(snap["replacements"] == before["replacements"],
+         f"{label}: the backup's replacements.txt is the release's, byte for byte")
 
 
 def short(value) -> str:
@@ -230,7 +280,7 @@ def compare(before: dict, after: dict, label: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["seed", "snapshot", "expect", "compare"])
+    parser.add_argument("command", choices=["seed", "snapshot", "expect", "compare", "backup"])
     parser.add_argument("--plan")
     parser.add_argument("--data")
     parser.add_argument("--out")
@@ -246,6 +296,8 @@ def main() -> None:
         snapshot(Path(args.data), Path(args.out))
     elif args.command == "expect":
         expect(load(args.plan), load(args.snap), args.label)
+    elif args.command == "backup":
+        backup(Path(args.data), load(args.before) if args.before else None, args.label)
     else:
         compare(load(args.before), load(args.after), args.label)
 

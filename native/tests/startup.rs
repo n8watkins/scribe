@@ -255,6 +255,7 @@ fn with_updates_a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward()
 
     let options = engine::StartOptions {
         pre_rebrand_migration: true,
+        ..engine::StartOptions::default()
     };
     let core = engine::start_with(host_in(root, Flavor::Dev), options).expect("the engine starts");
     let settings = core.backend().db().unwrap().get_settings().unwrap();
@@ -269,6 +270,64 @@ fn with_updates_a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward()
     assert!(scribe_core::rebrand::migration_complete(&root.join("data")));
     wait_for("the clean-up to remove the old folder", || !old.exists());
     assert!(root.join("data/scribe.sqlite3").exists());
+    core.shutdown();
+}
+
+/// The installed copy carries a pre-rebrand folder forward with no flag,
+/// exactly as the Tauri setup does (`scribe_core::rebrand`, shared): the old
+/// database, settings and clips come along, the clean-up then removes the
+/// old folder, and it happens once: a later start (here with a stray old
+/// folder back, which the clean-up removes, as the Tauri app's does) copies
+/// nothing over what the user has since changed. The temporary folder stands
+/// in for the installed Scribe's (`Paths::resolve`), whose parent holds the
+/// old folder in a real pre-rebrand install.
+#[test]
+fn the_installed_copy_carries_a_pre_rebrand_folder_forward_once() {
+    use scribe_native::{args::Args, this_copy::ThisCopy};
+
+    let started = Args::default();
+    assert!(!started.updates);
+    let copy = ThisCopy::decide(&started, || true);
+    assert_eq!(copy, ThisCopy::Installed);
+    let options = copy.start_options(&started);
+    assert!(options.pre_rebrand_migration);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (old, flipped) = pre_rebrand_folder_in(root);
+    let core = engine::start_with(host_in(root, Flavor::Dev), options).expect("the engine starts");
+    let db = core.backend().db().unwrap();
+    let mut settings = db.get_settings().unwrap();
+    assert_eq!(
+        settings.minimize_to_tray, flipped,
+        "the old settings came along"
+    );
+    assert_eq!(
+        std::fs::read(root.join("data/clips/old.wav")).unwrap(),
+        b"clip"
+    );
+    assert!(scribe_core::rebrand::migration_complete(&root.join("data")));
+    wait_for("the clean-up to remove the old folder", || !old.exists());
+    // The user changes the setting back in the native app.
+    settings.minimize_to_tray = !flipped;
+    db.save_settings(&settings).unwrap();
+    drop(db);
+    core.shutdown();
+
+    // A stray old folder again: nothing is copied a second time.
+    let (old, _) = pre_rebrand_folder_in(root);
+    std::fs::write(old.join("clips/second.wav"), b"again").unwrap();
+    let core = engine::start_with(host_in(root, Flavor::Dev), copy.start_options(&started))
+        .expect("the engine starts again");
+    let settings = core.backend().db().unwrap().get_settings().unwrap();
+    assert_eq!(
+        settings.minimize_to_tray, !flipped,
+        "the user's change is kept"
+    );
+    assert!(!root.join("data/clips/second.wav").exists());
+    wait_for("the clean-up to remove the stray old folder", || {
+        !old.exists()
+    });
     core.shutdown();
 }
 

@@ -24,11 +24,16 @@ fn it_refuses_to_start_without_a_data_folder() {
     let output = shell().output().expect("the shell runs");
     assert_eq!(output.status.code(), Some(EXIT_REFUSED));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--data-dir"), "{stderr}");
+    // Plain words first, with where to install Scribe again; the developer's
+    // flag after them.
+    let (first, rest) = stderr.split_once('\n').expect("two parts");
     assert!(
-        stderr.contains("nothing was started or written"),
-        "{stderr}"
+        first.contains("install it again from https://github.com/n8watkins/scribe/releases/latest"),
+        "{first}"
     );
+    assert!(first.contains("nothing was started or written"), "{first}");
+    assert!(!first.contains("--data-dir"), "{first}");
+    assert!(rest.contains("--data-dir"), "{stderr}");
     assert!(output.stdout.is_empty(), "nothing was logged");
 }
 

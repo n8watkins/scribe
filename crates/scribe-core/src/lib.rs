@@ -11,6 +11,7 @@ pub mod app_state;
 pub mod audio;
 pub mod autostart;
 pub mod backend;
+pub mod before_native;
 pub mod child_guard;
 pub mod core;
 pub mod data_hygiene;
