@@ -28,12 +28,13 @@ use crate::{
     events::CoreEvent,
     host::Host,
     mic_check::{self, CaptureEndpoint, MicOff},
+    recording_file::{RecordingWriter, StopClock},
     settings::AppSettings,
 };
 
 pub(crate) const TARGET_SAMPLE_RATE: u32 = 16_000;
-const TARGET_CHANNELS: u16 = 1;
-const TARGET_BITS_PER_SAMPLE: u16 = 16;
+pub(crate) const TARGET_CHANNELS: u16 = 1;
+pub(crate) const TARGET_BITS_PER_SAMPLE: u16 = 16;
 const LEVEL_EVENT_INTERVAL: Duration = Duration::from_millis(40);
 const DEFAULT_TEST_CLIP_MS: u64 = 3_000;
 /// Per-chunk RMS at or above this counts as speech. Silence auto-stop and the
@@ -41,18 +42,14 @@ const DEFAULT_TEST_CLIP_MS: u64 = 3_000;
 /// recording that never picks up any voice is not cut short or segmented.
 pub(crate) const AUTO_STOP_SPEECH_RMS: f32 = 0.03;
 /// RMS below this counts as silence, for the auto-stop countdown, the
-/// incremental segmenter, and trimming leading/trailing silence. Sits below
-/// typical speech levels but above quiet room noise.
+/// incremental segmenter, and trimming leading/trailing silence
+/// (`recording_file`). Sits below typical speech levels but above quiet
+/// room noise.
 pub(crate) const SILENCE_RMS_THRESHOLD: f32 = 0.015;
-/// Audio kept on each side of detected speech when trimming silence, so word
-/// onsets/tails are not clipped.
-const TRIM_PADDING_MS: u32 = 300;
 /// How long capture keeps running after a user-initiated stop. People press
 /// stop while the last word is still leaving their mouth (and in WASAPI
 /// buffers); cutting the stream at the keypress clips it.
 const STOP_GRACE_MS: u64 = 400;
-/// RMS analysis window for silence trimming.
-const TRIM_WINDOW_MS: u32 = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,6 +184,18 @@ enum StopReason {
 #[derive(Debug)]
 struct AudioChunk {
     samples: Vec<f32>,
+    /// When the buffer left the microphone (how far behind the recording's
+    /// file is, `recording_file::LAG_LIMIT`).
+    captured: Instant,
+}
+
+impl AudioChunk {
+    fn new(samples: Vec<f32>) -> Self {
+        Self {
+            samples,
+            captured: Instant::now(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -235,6 +244,9 @@ struct RecordingSession {
     /// Set once the start cue has played (at once, or at a watched
     /// microphone's first sound).
     start_cue_played: Arc<AtomicBool>,
+    /// Started by the stop: the recording's writer has
+    /// `recording_file::FINISH_LIMIT` from then, in all.
+    stop_clock: StopClock,
 }
 
 #[derive(Debug)]
@@ -409,6 +421,8 @@ impl AudioService {
             None
         };
         let worker_info = info.clone();
+        let stop_clock = StopClock::default();
+        let worker_stop_clock = stop_clock.clone();
         let worker = thread::spawn(move || {
             recording_worker(
                 core_for_worker,
@@ -422,6 +436,7 @@ impl AudioService {
                 limits,
                 incremental,
                 live,
+                worker_stop_clock,
             )
         });
 
@@ -447,6 +462,7 @@ impl AudioService {
             worker,
             timeout_active,
             start_cue_played,
+            stop_clock,
         };
         self.active = Some(session);
         self.last_result = None;
@@ -483,6 +499,9 @@ impl AudioService {
         if reason == StopReason::Completed && !session.info.is_test_clip {
             thread::sleep(Duration::from_millis(STOP_GRACE_MS));
         }
+        // From here the recording's writer has `FINISH_LIMIT` in all, even
+        // for a buffer the worker is still waiting to queue.
+        session.stop_clock.start();
         drop(session.stream);
         let _ = session.control_tx.send(WorkerControl::Stop(reason));
         let mut result = finished_recording(session.worker.join())?;
@@ -508,7 +527,7 @@ impl AudioService {
         self.stop(reason)
     }
 
-    fn active_session_id(&self) -> Option<&str> {
+    pub(crate) fn active_session_id(&self) -> Option<&str> {
         self.active
             .as_ref()
             .map(|session| session.info.session_id.as_str())
@@ -600,12 +619,36 @@ pub fn stop_recording(core: &Core) -> Result<RecordingResult, CommandError> {
 
 /// Drops the active recording without transcribing it.
 pub fn cancel_recording(core: &Core) -> Result<(), CommandError> {
-    cancel_recording_on(Parts::of(core))
+    cancel_recording_on(Parts::of(core), Closing::No)
 }
 
-fn cancel_recording_on(parts: Parts) -> Result<(), CommandError> {
+/// Scribe is closing while recording (`Core::shutdown`): the recording is
+/// discarded as a cancel discards it, quietly. No stop cue, and no event
+/// for a window that is closing; the shutdown then publishes Idle itself.
+pub(crate) fn discard_recording_at_exit(core: &Core) -> Result<(), CommandError> {
+    cancel_recording_on(Parts::of(core), Closing::Yes)
+}
+
+/// Whether a cancel happens because Scribe is closing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    No,
+    Yes,
+}
+
+fn cancel_recording_on(parts: Parts, closing: Closing) -> Result<(), CommandError> {
     let state = parts.backend;
-    let result = state.audio()?.stop(StopReason::Cancelled)?;
+    let stopping = state.audio()?.active_session_id().map(str::to_owned);
+    let stopped = state.audio()?.stop(StopReason::Cancelled);
+    let result = match stopped {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(session_id) = &stopping {
+                state.incremental().discard(session_id);
+            }
+            return Err(error);
+        }
+    };
 
     if let Some(result) = result {
         log::info!(
@@ -619,13 +662,17 @@ fn cancel_recording_on(parts: Parts) -> Result<(), CommandError> {
         if result.is_transform {
             state.discard_pending_transform();
         }
-        emit_recording_stopped(parts, &result);
+        if closing == Closing::No {
+            emit_recording_stopped(parts, &result);
+        }
     }
 
     let snapshot = state.app_state()?.snapshot();
     if snapshot.status == AppStatus::Recording {
         let snapshot = state.transition_app_state(AppEvent::CancelRecording)?;
-        parts.publish(&snapshot);
+        if closing == Closing::No {
+            parts.publish(&snapshot);
+        }
     }
 
     Ok(())
@@ -934,6 +981,12 @@ fn stop_recording_with_reason(
         }
     }
 
+    // The session this stop ends, for its incremental session if the stop
+    // fails.
+    let stopping = match session_id {
+        Some(session_id) => Some(session_id.to_owned()),
+        None => state.audio()?.active_session_id().map(str::to_owned),
+    };
     let no_active_session =
         || CommandError::new("recording_not_active", "No active recording session.");
     let stop_result = if let Some(session_id) = session_id {
@@ -950,6 +1003,11 @@ fn stop_recording_with_reason(
     let result = match stop_result {
         Ok(result) => result,
         Err(error) => {
+            // No transcription will follow (the file could not be finished):
+            // nothing will collect the incremental session either.
+            if let Some(session_id) = &stopping {
+                state.incremental().discard(session_id);
+            }
             // The recording is gone either way: never strand the state
             // machine in Stopping (where the toggle hotkey would be a
             // no-op). Land back on Idle and surface the error to the caller.
@@ -1033,8 +1091,18 @@ fn recording_worker(
     limits: StopLimits,
     mut incremental: Option<crate::incremental::WorkerLink>,
     live: LiveSetup,
+    stop_clock: StopClock,
 ) -> Result<RecordingResult, CommandError> {
-    let mut samples = Vec::<f32>::new();
+    // The audio goes to the recording's file as it comes, never kept whole
+    // in memory (`recording_file`).
+    let mut audio = CapturedAudio::new(RecordingWriter::start(
+        &temp_dir,
+        &core.backend().dirs().data_dir,
+        &info.session_id,
+        source_sample_rate,
+        silence_trim_enabled,
+        stop_clock,
+    ));
     let mut last_level_emit = Instant::now()
         .checked_sub(LEVEL_EVENT_INTERVAL)
         .unwrap_or_else(Instant::now);
@@ -1079,7 +1147,16 @@ fn recording_worker(
                         if let Some(link) = incremental.as_mut() {
                             link.push_chunk(&chunk.samples);
                         }
-                        samples.extend(chunk.samples);
+                        if audio.push(chunk) {
+                            // The file can't be written (disk full, file
+                            // locked, the disk stopped answering): ended now,
+                            // and the stop reports why.
+                            log::error!(
+                                "Session {}: the recording could not be saved to disk; stopping it",
+                                info.session_id
+                            );
+                            crate::dictation_worker::submit(&core, Intent::Stop);
+                        }
                     }
                     Err(_) => break stop_reason_after_stream_end(&control_rx),
                 }
@@ -1115,7 +1192,8 @@ fn recording_worker(
         if let Some(link) = incremental.as_mut() {
             link.push_chunk(&chunk.samples);
         }
-        samples.extend(chunk.samples);
+        // Queued under the stop's limit, which the stop already started.
+        audio.push(chunk);
     }
     if let Some(memory) = &live.memory {
         memory.learn(&live.device_id, watch.observation());
@@ -1123,25 +1201,62 @@ fn recording_worker(
 
     if let Some(link) = incremental.take() {
         let transcribable = stop_reason != StopReason::Cancelled
-            && duration_ms(samples.len(), source_sample_rate) >= min_recording_ms;
+            && duration_ms(audio.samples, source_sample_rate) >= min_recording_ms
+            && !audio.writer.failed();
         if transcribable {
             // Flush the tail phrase and let the coordinator assemble the
-            // final text while the full WAV is written below.
+            // final text while the WAV is finished below.
             link.finish();
         } else {
             link.cancel();
+            if audio.writer.failed() {
+                // The stop fails, so no one collects the session.
+                core.backend().incremental().discard(&info.session_id);
+            }
         }
     }
 
     finalize_recording(
         info,
         stop_reason,
-        samples,
-        temp_dir,
+        audio,
         source_sample_rate,
         min_recording_ms,
-        silence_trim_enabled,
     )
+}
+
+/// What the recording worker keeps of the audio: its length, whether it
+/// was all digital silence so far, and the writer the samples go to.
+struct CapturedAudio {
+    samples: usize,
+    digital_silence: mic_check::DigitalSilence,
+    writer: RecordingWriter,
+    /// The stop for a failed write was asked for.
+    reported_failure: bool,
+}
+
+impl CapturedAudio {
+    fn new(writer: RecordingWriter) -> Self {
+        Self {
+            samples: 0,
+            digital_silence: mic_check::DigitalSilence::default(),
+            writer,
+            reported_failure: false,
+        }
+    }
+
+    /// Counts and queues one buffer. True the first time the writer is
+    /// found failed.
+    fn push(&mut self, chunk: AudioChunk) -> bool {
+        self.samples += chunk.samples.len();
+        self.digital_silence.observe(&chunk.samples);
+        self.writer.push(chunk.samples, chunk.captured);
+        if self.writer.failed() && !self.reported_failure {
+            self.reported_failure = true;
+            return true;
+        }
+        false
+    }
 }
 
 /// Why the recording ended, once the audio stream is gone. `stop` drops the
@@ -1373,9 +1488,10 @@ fn act_on_stop_signal(core: &Core, session_id: &str, signal: StopSignal, limits:
                 session_id,
                 limits.silence_ms
             );
-            // Stops exactly like a toggle press. Double stops are harmless,
-            // since the worker skips a stop unless the app is still Recording.
-            crate::dictation_worker::submit(core, Intent::Stop);
+            // Stops exactly like a toggle press, but timed as a stop nobody
+            // asked for. Double stops are harmless, since the worker skips a
+            // stop unless the app is still Recording.
+            crate::dictation_worker::submit_on_its_own(core, Intent::Stop);
         }
         StopSignal::LongRecordingSilence | StopSignal::Ceiling => {
             if signal == StopSignal::Ceiling {
@@ -1446,20 +1562,23 @@ pub(crate) fn wav_has_speech(path: &std::path::Path) -> bool {
     !window.is_empty() && chunk_rms(&window) >= AUTO_STOP_SPEECH_RMS
 }
 
+/// Ends the recording's file: deleted at once for a cancel or a recording
+/// too short to keep, finished as `<session>.wav` otherwise. The silence
+/// trim and the conversion to 16 kHz were done as the audio came
+/// (`recording_file`).
 fn finalize_recording(
     info: RecordingSessionInfo,
     stop_reason: StopReason,
-    samples: Vec<f32>,
-    temp_dir: PathBuf,
+    audio: CapturedAudio,
     source_sample_rate: u32,
     min_recording_ms: u64,
-    silence_trim_enabled: bool,
 ) -> Result<RecordingResult, CommandError> {
     let stopped_at = Utc::now();
-    let duration_ms = duration_ms(samples.len(), source_sample_rate);
+    let duration_ms = duration_ms(audio.samples, source_sample_rate);
     let disconnected = stop_reason == StopReason::Disconnected;
 
     if stop_reason == StopReason::Cancelled {
+        audio.writer.discard();
         return Ok(recording_result(
             info,
             RecordingResultStatus::Cancelled,
@@ -1473,6 +1592,7 @@ fn finalize_recording(
     }
 
     if duration_ms < min_recording_ms {
+        audio.writer.discard();
         return Ok(recording_result(
             info,
             RecordingResultStatus::TooShort,
@@ -1491,12 +1611,10 @@ fn finalize_recording(
     // Decided over the whole recording, before trimming: a microphone that
     // sent nothing but exact zeros (a mute switch, a blocked device) from
     // start to stop. Leading zeros followed by any sound are not this.
-    let digital_silence = mic_check::is_digital_silence(&samples);
-    let samples = trim_silence(samples, source_sample_rate, silence_trim_enabled);
-    let normalized = normalize_to_whisper_wav_samples(samples, source_sample_rate);
-    let wav_path = temp_dir.join(format!("{}.wav", info.session_id));
-    write_wav(&wav_path, &normalized)?;
-    let bytes_written = fs::metadata(&wav_path).ok().map(|metadata| metadata.len());
+    let digital_silence = audio.digital_silence.whole_recording();
+    let saved = audio.writer.finish()?;
+    let wav_path = saved.path;
+    let bytes_written = saved.bytes;
     let status = if stop_reason == StopReason::Timeout {
         RecordingResultStatus::TimedOut
     } else {
@@ -1600,7 +1718,7 @@ impl CaptureStream {
                     &clip,
                     started,
                     &stop_rx,
-                    |samples| chunk_tx.send(AudioChunk { samples }).is_ok(),
+                    |samples| chunk_tx.send(AudioChunk::new(samples)).is_ok(),
                     || {
                         log::error!("Audio stream error: the test microphone was unplugged");
                         worker.send(DictationCommand::FinishDisconnected { session_id });
@@ -1805,7 +1923,7 @@ where
                     mono.push(sum / frame.len().max(1) as f32);
                 }
 
-                let _ = chunk_tx.send(AudioChunk { samples: mono });
+                let _ = chunk_tx.send(AudioChunk::new(mono));
             },
             err_fn,
             None,
@@ -2048,7 +2166,14 @@ fn microphone_unavailable(name: &str, error: impl std::fmt::Display) -> CommandE
 /// `SILENCE_RMS_THRESHOLD`), keeping `TRIM_PADDING_MS` of padding on each
 /// side of the detected speech. When the whole recording is below the
 /// threshold the input is returned unchanged rather than trimmed to nothing.
-fn trim_silence(samples: Vec<f32>, sample_rate: u32, enabled: bool) -> Vec<f32> {
+///
+/// How the stop trimmed the whole recording in memory. Recordings are now
+/// trimmed as they are written (`recording_file`); this stays as the
+/// reference the streamed trim is tested against.
+#[cfg(test)]
+pub(crate) fn trim_silence(samples: Vec<f32>, sample_rate: u32, enabled: bool) -> Vec<f32> {
+    use crate::recording_file::{TRIM_PADDING_MS, TRIM_WINDOW_MS};
+
     if !enabled || samples.is_empty() || sample_rate == 0 {
         return samples;
     }
@@ -2120,36 +2245,21 @@ fn resample_to_target_rate(
         .unwrap_or_else(|| resample_linear(samples, source_sample_rate, target_sample_rate))
 }
 
-/// Input frames the sinc resampler takes per call. Streaming the recording
-/// through in fixed chunks keeps the resampler's own buffers small; handing
-/// it the whole recording as one chunk made it allocate several more copies
-/// of a recording that can be half an hour long.
-const RESAMPLE_CHUNK_FRAMES: usize = 4_096;
-
+/// The sinc resampler over a whole buffer, in fixed blocks of
+/// `RESAMPLE_CHUNK_FRAMES`: handing it the buffer as one block made it
+/// allocate several more copies. Used for incremental segments (at most a
+/// segment long); a recording is resampled as it comes
+/// (`recording_file`), to the same samples.
 fn resample_with_rubato(
     samples: &[f32],
     source_sample_rate: u32,
     target_sample_rate: u32,
 ) -> Option<Vec<f32>> {
-    use rubato::{
-        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-    };
+    use crate::recording_file::{sinc_resampler, RESAMPLE_CHUNK_FRAMES};
+    use rubato::Resampler;
 
-    let params = SincInterpolationParameters {
-        sinc_len: 128,
-        f_cutoff: 0.95,
-        interpolation: SincInterpolationType::Linear,
-        oversampling_factor: 128,
-        window: WindowFunction::BlackmanHarris2,
-    };
-    let mut resampler = SincFixedIn::<f32>::new(
-        target_sample_rate as f64 / source_sample_rate as f64,
-        1.0,
-        params,
-        RESAMPLE_CHUNK_FRAMES,
-        1,
-    )
-    .ok()?;
+    debug_assert_eq!(target_sample_rate, TARGET_SAMPLE_RATE);
+    let mut resampler = sinc_resampler(source_sample_rate)?;
     let expected_len = ((samples.len() as f64) * (target_sample_rate as f64)
         / (source_sample_rate as f64))
         .round()
@@ -2187,7 +2297,11 @@ fn resample_with_rubato(
     Some(output)
 }
 
-fn resample_linear(samples: &[f32], source_sample_rate: u32, target_sample_rate: u32) -> Vec<f32> {
+pub(crate) fn resample_linear(
+    samples: &[f32],
+    source_sample_rate: u32,
+    target_sample_rate: u32,
+) -> Vec<f32> {
     if samples.is_empty() || source_sample_rate == 0 {
         return Vec::new();
     }
@@ -2309,20 +2423,116 @@ mod tests {
         }
     }
 
+    /// `samples` at `rate` through the writer, the way the recording worker
+    /// hands them on, in buffers of `buffer` samples.
+    fn captured(
+        dir: &std::path::Path,
+        info: &RecordingSessionInfo,
+        samples: &[f32],
+        rate: u32,
+        buffer: usize,
+        trim: bool,
+    ) -> CapturedAudio {
+        let mut audio = CapturedAudio::new(RecordingWriter::start(
+            dir,
+            dir,
+            &info.session_id,
+            rate,
+            trim,
+            StopClock::default(),
+        ));
+        for part in samples.chunks(buffer.max(1)) {
+            audio.push(AudioChunk::new(part.to_vec()));
+        }
+        audio
+    }
+
     fn finalized(samples: Vec<f32>) -> RecordingResult {
         let dir = tempfile::tempdir().unwrap();
-        let result = finalize_recording(
-            session_info(),
-            StopReason::Completed,
-            samples,
-            dir.path().to_path_buf(),
-            16_000,
-            300,
-            true,
-        )
-        .unwrap();
+        let info = session_info();
+        let audio = captured(dir.path(), &info, &samples, 16_000, 480, true);
+        let result = finalize_recording(info, StopReason::Completed, audio, 16_000, 300).unwrap();
         assert_eq!(result.status, RecordingResultStatus::Completed);
         result
+    }
+
+    /// Every way a recording ends, and what it leaves on disk: a cancel and
+    /// a recording too short to keep leave nothing, at once; the others
+    /// leave `<session>.wav` and nothing else.
+    #[test]
+    fn each_stop_leaves_the_file_it_always_did() {
+        let cases = [
+            (
+                StopReason::Completed,
+                2_000,
+                RecordingResultStatus::Completed,
+                true,
+            ),
+            (
+                StopReason::Timeout,
+                2_000,
+                RecordingResultStatus::TimedOut,
+                true,
+            ),
+            (
+                StopReason::Disconnected,
+                2_000,
+                RecordingResultStatus::Completed,
+                true,
+            ),
+            (
+                StopReason::Cancelled,
+                2_000,
+                RecordingResultStatus::Cancelled,
+                false,
+            ),
+            (
+                StopReason::Completed,
+                100,
+                RecordingResultStatus::TooShort,
+                false,
+            ),
+            (
+                StopReason::Disconnected,
+                100,
+                RecordingResultStatus::TooShort,
+                false,
+            ),
+        ];
+        for (reason, ms, status, saved) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let info = session_info();
+            let session = info.session_id.clone();
+            // Half a second of silence first (trimmed), when there is room.
+            let lead = if ms > 1_000 { 500 } else { 0 };
+            let mut samples = silence(48 * lead);
+            samples.extend(speech(48 * ms));
+            let audio = captured(dir.path(), &info, &samples, 48_000, 480, true);
+            let result = finalize_recording(info, reason, audio, 48_000, 300).unwrap();
+            assert_eq!(result.status, status, "{reason:?} after {ms} ms");
+            assert_eq!(result.disconnected, reason == StopReason::Disconnected);
+            assert_eq!(result.duration_ms, (lead + ms) as u64);
+            let files: Vec<String> = fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            if saved {
+                let wav = format!("{session}.wav");
+                assert_eq!(files, std::slice::from_ref(&wav), "{reason:?}");
+                assert_eq!(
+                    result.wav_path,
+                    Some(dir.path().join(&wav).to_string_lossy().into_owned())
+                );
+                assert_eq!(
+                    result.bytes_written,
+                    Some(fs::metadata(dir.path().join(&wav)).unwrap().len())
+                );
+            } else {
+                assert!(files.is_empty(), "{reason:?} after {ms} ms: {files:?}");
+                assert_eq!(result.wav_path, None);
+            }
+        }
     }
 
     #[test]
@@ -2838,12 +3048,12 @@ mod tests {
         let fixture = Fixture::new();
         fixture.drive(&[AppEvent::StartRecording]);
 
-        cancel_recording_on(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts(), Closing::No).unwrap();
         assert_eq!(fixture.published_states(), ["Idle"]);
         assert_eq!(fixture.sent().len(), 1);
 
         // Nothing to cancel and nothing recording: nothing is sent.
-        cancel_recording_on(fixture.parts()).unwrap();
+        cancel_recording_on(fixture.parts(), Closing::No).unwrap();
         assert_eq!(fixture.sent().len(), 1);
     }
 
@@ -2895,6 +3105,204 @@ mod tests {
         let fixture = Fixture::new();
         let error = test_clip_audio(&fixture.backend).unwrap_err();
         assert_eq!(error.code, "no_test_clip");
+    }
+}
+
+/// The owner's report: memory grew about 10 MB a minute while he talked (a
+/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
+/// synthetic 48 kHz audio faster than real time, with no microphone, and
+/// the test binary's counting allocator (`test_heap`) says how much more the
+/// process held at its peak, start to stop included. Each length runs in a
+/// test process of its own, so no other test's allocations are counted.
+#[cfg(test)]
+mod recording_memory {
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    const PROBE_SECONDS: &str = "SCRIBE_RECORDING_MEMORY_PROBE_SECONDS";
+    const RATE: u32 = 48_000;
+    /// 10 ms, a typical WASAPI buffer.
+    const CHUNK: usize = 480;
+
+    /// The synthetic talker: a minute of 4 s phrases with 1 s pauses, then an
+    /// 8 s pause, again and again. Quiet stretches are a quiet room (about
+    /// -60 dBFS), never exact zeros.
+    fn sample(index: usize) -> f32 {
+        let second = (index / RATE as usize) % 60;
+        let talking = second < 52 && (index / RATE as usize) % 5 != 4;
+        let noise = ((index.wrapping_mul(2_654_435_761) >> 7) % 2_001) as f32 / 1_000.0 - 1.0;
+        if talking {
+            let t = index as f32 / RATE as f32;
+            0.3 * (2.0 * std::f32::consts::PI * 180.0 * t).sin() + 1e-3 * noise
+        } else {
+            1e-3 * noise
+        }
+    }
+
+    /// Records `seconds` of the synthetic talker and returns the most the
+    /// process held above what it held before the start, the recording's
+    /// length and the samples its WAV holds.
+    fn record(seconds: usize) -> (usize, u64, u32) {
+        let test = TestCore::new();
+        // The test host keeps every event: the level meter's would grow
+        // with the time the probe takes, not with what the engine holds.
+        test.host.forget_level_events();
+        let temp_dir = test.dir.path().join("cache").join("recordings");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let info = RecordingSessionInfo {
+            session_id: format!("memory-{}", Uuid::new_v4()),
+            microphone_id: "probe".into(),
+            microphone_name: "Probe".into(),
+            sample_rate: RATE,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: 3_600_000,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        };
+        let limits = StopLimits {
+            silence_ms: None,
+            silence_from_start: false,
+            long_recording_ms: 3_600_000,
+            ceiling_ms: 3_600_000,
+        };
+        let live = LiveSetup {
+            watched: false,
+            memory: None,
+            device_id: "probe".into(),
+            start_cue_played: Arc::new(AtomicBool::new(true)),
+        };
+        let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
+        let (control_tx, control_rx) = unbounded::<WorkerControl>();
+
+        let before = crate::test_heap::live_bytes();
+        crate::test_heap::reset_peak();
+        let core = test.core.clone();
+        let worker = thread::spawn(move || {
+            recording_worker(
+                core,
+                info,
+                chunk_rx,
+                control_rx,
+                temp_dir,
+                RATE,
+                300,
+                true,
+                limits,
+                None,
+                live,
+                StopClock::default(),
+            )
+        });
+        let total = seconds * RATE as usize;
+        let mut index = 0;
+        while index < total {
+            // As fast as the worker takes it, never queued up ahead.
+            while chunk_tx.len() > 16 {
+                thread::yield_now();
+            }
+            let samples = (index..(index + CHUNK).min(total)).map(sample).collect();
+            index += CHUNK;
+            chunk_tx.send(AudioChunk::new(samples)).unwrap();
+        }
+        // As `AudioService::stop` does: the stream goes, then the reason.
+        drop(chunk_tx);
+        control_tx
+            .send(WorkerControl::Stop(StopReason::Completed))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        let peak = crate::test_heap::peak_bytes().saturating_sub(before);
+        let wav = result.wav_path.as_deref().expect("a saved recording");
+        let saved = hound::WavReader::open(wav).unwrap().duration();
+        test.core.shutdown();
+        (peak, result.duration_ms, saved)
+    }
+
+    /// Run only by [`a_long_recording_keeps_memory_flat`], in a process of
+    /// its own.
+    #[test]
+    #[ignore = "a child process of a_long_recording_keeps_memory_flat"]
+    fn probe() {
+        let Ok(seconds) = std::env::var(PROBE_SECONDS) else {
+            return;
+        };
+        let (peak, duration_ms, saved) = record(seconds.parse().unwrap());
+        println!("PROBE peak={peak} duration_ms={duration_ms} saved_samples={saved}");
+    }
+
+    fn run_probe(seconds: usize) -> (usize, u64, u32) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "audio::recording_memory::probe",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE_SECONDS, seconds.to_string())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the {seconds} s probe failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = stdout
+            .lines()
+            .find_map(|line| line.split_once("PROBE ").map(|(_, probe)| probe))
+            .unwrap_or_else(|| panic!("no probe line in:\n{stdout}"));
+        let field = |name: &str| -> u64 {
+            line.split_whitespace()
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        (
+            field("peak") as usize,
+            field("duration_ms"),
+            field("saved_samples") as u32,
+        )
+    }
+
+    #[test]
+    fn a_long_recording_keeps_memory_flat() {
+        let (short_peak, short_ms, _) = run_probe(30);
+        // Two minutes already hold every kind of moment the talker has,
+        // the long pause included.
+        let (two_peak, two_ms, _) = run_probe(120);
+        let (long_peak, long_ms, long_saved) = run_probe(600);
+        println!(
+            "recording memory: peak over the start: 30 s {} KB, 2 min {} KB, 10 min {} KB",
+            short_peak / 1_024,
+            two_peak / 1_024,
+            long_peak / 1_024
+        );
+        assert_eq!((short_ms, two_ms, long_ms), (30_000, 120_000, 600_000));
+        // The whole 10 minutes were saved: at 16 kHz, less the silence
+        // trimmed from the end (the talker ends on a pause).
+        assert!(long_saved > 590 * TARGET_SAMPLE_RATE, "{long_saved}");
+        // The owner's target: 10 minutes add at most a few MB over 30 s
+        // (before, about 150 MB).
+        assert!(
+            long_peak < short_peak + 3 * 1_024 * 1_024,
+            "10 minutes held {} KB more than 30 seconds",
+            long_peak.saturating_sub(short_peak) / 1_024
+        );
+        // And nothing grows with the length: 10 minutes hold what 2 do (to
+        // the byte in practice), give or take how full the writer's queue
+        // happened to get (fed faster than real time it can hold up to
+        // `WRITER_QUEUE` buffers, about 0.5 MB here; in real time it stays
+        // nearly empty), with room to spare for a runner's noise. Keeping
+        // it all, as before, adds 88 MB, so this still catches that.
+        assert!(
+            long_peak < two_peak + 1_024 * 1_024,
+            "10 minutes held {} KB more than 2 minutes",
+            long_peak.saturating_sub(two_peak) / 1_024
+        );
     }
 }
 
@@ -3529,6 +3937,249 @@ mod live_check_end_to_end {
             .last_transcript()
             .unwrap()
             .is_none());
+    }
+
+    fn recording_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| !name.contains("-segment-"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// The recording is on disk while it is made, never kept whole in
+    /// memory; a cancel deletes it before the app is back to Idle.
+    #[test]
+    fn a_cancelled_recording_leaves_no_file() {
+        let bench = Bench::new();
+        let temp = bench.test.dir.path().join("cache").join("recordings");
+        bench.microphone(&nothing_said(3_000), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.wait_until("the recording's file", 3_000, || {
+            recording_files(&temp)
+                .iter()
+                .any(|name| name.ends_with(crate::recording_file::PARTIAL_SUFFIX))
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+        assert!(
+            recording_files(&temp).is_empty(),
+            "{:?}",
+            recording_files(&temp)
+        );
+    }
+
+    /// The disk fills up while the user talks: the recording ends at once
+    /// with the usual recording error, the app goes back to Idle, nothing
+    /// is transcribed, and nothing hangs.
+    #[test]
+    fn a_disk_that_fills_up_mid_recording_ends_it_with_an_error() {
+        let mut bench = Bench::new();
+        let temp = bench
+            .test
+            .dir
+            .path()
+            .join(crate::recording_file::tests::SIMULATE_DISK_FULL);
+        std::fs::create_dir_all(&temp).unwrap();
+        bench.test.core.backend().audio().unwrap().temp_dir = temp.clone();
+        bench.microphone(&room_noise(6_000), None);
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.wait_until("the recording error", 5_000, || {
+            bench.events().contains(&"audio://recording-error")
+        });
+        bench.wait_idle(3_000);
+
+        let error = bench
+            .test
+            .host
+            .events()
+            .into_iter()
+            .skip(bench.events_from)
+            .find_map(|event| match event {
+                CoreEvent::RecordingError(error) => Some(error),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(error.code, "recording_failed");
+        assert!(error.message.contains("No space left"), "{}", error.message);
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+        // What was written is kept with the failed recordings at once.
+        assert!(
+            recording_files(&temp).is_empty(),
+            "{:?}",
+            recording_files(&temp)
+        );
+        let failed = bench.test.dir.path().join("data").join("failed");
+        assert_eq!(recording_files(&failed).len(), 1);
+        bench.mark();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(bench.status(), AppStatus::Idle);
+    }
+
+    /// The file fails only at the stop (here its rename): the stop reports
+    /// the recording error, and the incremental session the recording
+    /// started is dropped, not left behind for no one.
+    #[test]
+    fn a_stop_that_fails_at_the_end_drops_the_incremental_session() {
+        let mut bench = Bench::new();
+        let temp = bench
+            .test
+            .dir
+            .path()
+            .join(crate::recording_file::tests::SIMULATE_RENAME_FAILS);
+        std::fs::create_dir_all(&temp).unwrap();
+        bench.test.core.backend().audio().unwrap().temp_dir = temp.clone();
+        bench.microphone(&nothing_said(3_000), None);
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let session = bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .unwrap()
+            .to_owned();
+        assert!(
+            bench.test.core.backend().incremental().contains(&session),
+            "the recording has an incremental session"
+        );
+        std::thread::sleep(Duration::from_millis(1_000));
+        bench.press(Intent::Toggle);
+        bench.wait_until("the recording error", 5_000, || {
+            bench.events().contains(&"audio://recording-error")
+        });
+        bench.wait_idle(5_000);
+        assert!(!bench.test.core.backend().incremental().contains(&session));
+        assert!(
+            recording_files(&temp).is_empty(),
+            "{:?}",
+            recording_files(&temp)
+        );
+        let failed = bench.test.dir.path().join("data").join("failed");
+        assert_eq!(recording_files(&failed), [format!("{session}.wav")]);
+    }
+
+    /// A disk that keeps moving, but five times slower than the microphone:
+    /// the stop holds the app no longer than its limit (here 1 s) from the
+    /// moment it asks the recording to end, though the worker is still
+    /// waiting to queue hundreds of buffers (about 50 s of the writer's
+    /// time). The stop reports the recording error, nothing is
+    /// transcribed, and the recording is kept with the failed ones.
+    #[test]
+    fn a_stop_with_a_crawling_disk_ends_within_its_limit() {
+        let mut bench = Bench::new();
+        let temp = bench
+            .test
+            .dir
+            .path()
+            .join(crate::recording_file::tests::SIMULATE_SLOW_DISK);
+        std::fs::create_dir_all(&temp).unwrap();
+        bench.test.core.backend().audio().unwrap().temp_dir = temp.clone();
+        bench.microphone(&room_noise(20_000), None);
+        bench.mark();
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        // 5 s of audio: the writer's queue is full (2.6 s) and the worker
+        // has more than 200 buffers waiting behind it.
+        std::thread::sleep(Duration::from_millis(5_000));
+        let pressed = Instant::now();
+        bench.press(Intent::Toggle);
+        bench.wait_until("the recording error", 15_000, || {
+            bench.events().contains(&"audio://recording-error")
+        });
+        let answered = pressed.elapsed();
+        bench.wait_idle(5_000);
+        // The 0.3 s grace, the 1 s limit and its 50 ms looks (about 1.4 s),
+        // with room for a busy runner: far less than the writer would need
+        // for what was waiting, and less than the lag rule alone would
+        // take to end it (about 8 s here).
+        assert!(answered < Duration::from_secs(5), "{answered:?}");
+        let error = bench
+            .test
+            .host
+            .events()
+            .into_iter()
+            .skip(bench.events_from)
+            .find_map(|event| match event {
+                CoreEvent::RecordingError(error) => Some(error),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(error.code, "recording_failed");
+        assert!(error.message.contains("longer than"), "{}", error.message);
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .last_transcript()
+            .unwrap()
+            .is_none());
+        let failed = bench.test.dir.path().join("data").join("failed");
+        bench.wait_until("the recording kept", 10_000, || {
+            recording_files(&failed).len() == 1 && recording_files(&temp).is_empty()
+        });
+    }
+
+    /// Scribe closes while recording: the recording is discarded as a
+    /// cancel discards it, its files gone before the shutdown returns, and
+    /// quietly: no stop cue, and no recording or state event for a window
+    /// that is closing.
+    #[test]
+    fn quitting_while_recording_discards_the_recording() {
+        let mut bench = Bench::new();
+        let temp = bench.test.dir.path().join("cache").join("recordings");
+        bench.microphone(&nothing_said(5_000), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.wait_until("the recording's file", 3_000, || {
+            recording_files(&temp)
+                .iter()
+                .any(|name| name.ends_with(crate::recording_file::PARTIAL_SUFFIX))
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        bench.test.host.forget_level_events();
+        bench.mark();
+
+        bench.test.core.shutdown();
+
+        assert_eq!(bench.cue_names(), [], "a cue while closing");
+        assert_eq!(bench.events(), Vec::<&str>::new(), "events while closing");
+        assert!(
+            recording_files(&temp).is_empty(),
+            "{:?}",
+            recording_files(&temp)
+        );
+        assert!(bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .is_none());
+        assert!(!bench.test.dir.path().join("data").join("failed").exists());
     }
 
     #[test]
