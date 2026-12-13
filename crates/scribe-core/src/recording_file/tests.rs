@@ -35,7 +35,7 @@ pub(crate) const FREEZE_SWITCH: &str = "frozen";
 static NEWEST_WRITER: Mutex<Option<std::sync::Weak<Shared>>> = Mutex::new(None);
 
 /// Called as each writer starts.
-pub(crate) fn watch_writer(shared: &Arc<Shared>) {
+pub(super) fn watch_writer(shared: &Arc<Shared>) {
     *NEWEST_WRITER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::downgrade(shared));
