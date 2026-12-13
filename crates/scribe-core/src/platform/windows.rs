@@ -74,24 +74,14 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
         return Ok(());
     }
 
-    // Walking down the Z-order from our foreground window reaches the app
-    // the user was in before focusing Scribe. Refocusing it is allowed
-    // because our process currently owns the foreground window.
-    let mut candidate = foreground;
-    while let Ok(next) = unsafe { GetWindow(candidate, GW_HWNDNEXT) } {
-        candidate = next;
-
-        if !is_paste_target(candidate) {
-            continue;
+    // Refocusing the app below is allowed because our process currently
+    // owns the foreground window.
+    if let Some(candidate) = app_window_below(foreground) {
+        if unsafe { SetForegroundWindow(candidate) }.as_bool() {
+            // The target needs time to take keyboard focus before SendInput.
+            thread::sleep(Duration::from_millis(100));
+            return Ok(());
         }
-
-        if !unsafe { SetForegroundWindow(candidate) }.as_bool() {
-            break;
-        }
-
-        // The target needs time to take keyboard focus before SendInput.
-        thread::sleep(Duration::from_millis(100));
-        return Ok(());
     }
 
     log::warn!("Focus guard found no other app window; skipping paste.");
@@ -101,17 +91,54 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
     ))
 }
 
+/// The first window below `top` in the Z-order that could take a paste.
+/// Walking down from one of Scribe's windows reaches the app the user was
+/// in before Scribe's window came in front (Windows keeps the Z-order in
+/// the order windows were last activated).
+fn app_window_below(top: HWND) -> Option<HWND> {
+    let mut candidate = top;
+    while let Ok(next) = unsafe { GetWindow(candidate, GW_HWNDNEXT) } {
+        candidate = next;
+        if is_paste_target(candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn target_of(window: HWND) -> PasteTarget {
+    let mut process_id = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
+    PasteTarget {
+        window: window.0 as isize,
+        process_id,
+    }
+}
+
 pub fn foreground_target() -> Option<PasteTarget> {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.is_invalid() || is_own_hwnd(foreground) {
         return None;
     }
-    let mut process_id = 0u32;
-    unsafe { GetWindowThreadProcessId(foreground, Some(&mut process_id)) };
-    Some(PasteTarget {
-        window: foreground.0 as isize,
-        process_id,
-    })
+    Some(target_of(foreground))
+}
+
+/// The app the user is in when they stop a dictation: the window in front,
+/// or, when that is Scribe's own (a click on the pill can activate it, and
+/// a stop from the dashboard has it in front), the app window just below it,
+/// the same one [`ensure_foreign_focus`] gives the focus back to before the
+/// paste. `None` when there is none.
+pub fn paste_target_at_stop() -> Option<PasteTarget> {
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_invalid() {
+        return None;
+    }
+    let window = if is_own_hwnd(foreground) {
+        app_window_below(foreground)?
+    } else {
+        foreground
+    };
+    Some(target_of(window))
 }
 
 /// The current foreground window as a plain HWND value.

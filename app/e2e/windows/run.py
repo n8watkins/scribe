@@ -111,6 +111,8 @@ CLIPS = {
     "copy_and_paste": "Our team finished the quarterly report early.",
     "direct_insert": "Fresh coffee tastes better with warm milk.",
     "switch": "Send the invoice to the accounting department today.",
+    "switch_after_stop": "Move the dentist appointment to Friday morning.",
+    "pill_stop": "Pick up the dry cleaning before six tonight.",
     "discard": "This sentence should never be pasted anywhere at all.",
     "instruction": "Make this text uppercase, please.",
     "slow_app": "The busy spreadsheet finally opened after lunch.",
@@ -138,6 +140,9 @@ TOGGLE_WATCHER_PREFIX = "Toggle key watcher active"
 # Logged when Scribe tells the user the microphone is off
 # (crates/scribe-core/src/mic_check.rs), followed by "(<error code>)".
 MIC_OFF_LOG = "Microphone off"
+# Logged when a dictation's paste waits for `<clip>.paste-gate` to go
+# (crates/scribe-core/src/test_audio.rs, PASTE_GATE_LOG).
+PASTE_GATE_LOG = "E2E test audio: the paste waits for its gate"
 MIC_OFF_TITLES = {
     "start": "Scribe didn't record",
     "silent": "Scribe can't hear your microphone",
@@ -2343,25 +2348,94 @@ class Run:
         patch_settings({"pasteMethod": "clipboard_paste"})
 
     def switch_apps(self) -> None:
+        """The owner's case: a dictation started in one app, the user clicks
+        into another while it records and stops there. The text is pasted
+        into the app in front at the stop; the app it started in gets
+        nothing."""
+        start, other = self.targets["A"], self.targets["B"]
+        sentinel = "clipboard before switching"
+        other.focus()
+        other.set_text("")
+        self.prepare(start, sentinel)
+        transcript = self.toggle_dictation("switch", other.focus)
+        check_words(transcript["text"], key_words(CLIPS["switch"]), "The transcript")
+        wait_until(
+            "the transcript in the app in front at the stop",
+            lambda: other.text.strip() == transcript["text"].strip(),
+            5,
+        )
+        stays("nothing pasted into the app it started in", lambda: start.text == "")
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+        self.last_switch = transcript
+
+    def switch_after_stop(self) -> None:
+        """Switching apps after the stop, while the last words transcribe:
+        Scribe pastes nowhere and leaves the text on the clipboard with the
+        "didn't paste" notification. The paste waits at its gate
+        (`test_audio::wait_at_paste_gate`) until the switch is made, so the
+        switch never races the transcription."""
         # A paste Scribe holds back raises the "didn't paste" notification
         # (always, whatever the notifications setting says), shown by
         # `scribe_desktop::notify`, which logs it once Windows has taken it.
         notified = 'Showed the "Scribe didn\'t paste" notification'
         notified_before = len(log_lines(notified))
-        start, other = self.targets["A"], self.targets["B"]
+        gated_before = len(log_lines(PASTE_GATE_LOG))
+        stopped_in, other = self.targets["A"], self.targets["B"]
         other.focus()
         other.set_text("")
-        self.prepare(start, "clipboard before switching")
-        transcript = self.toggle_dictation("switch", other.focus)
-        check_words(transcript["text"], key_words(CLIPS["switch"]), "The transcript")
+        self.prepare(stopped_in, "clipboard before switching after the stop")
+        self.use_clip("switch_after_stop")
+        previous, played = last_transcript(), clips_finished()
+        gate = Path(f"{self.clip_path}.paste-gate")
+        gate.write_text("", encoding="utf-8")
+        try:
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            press("toggleDictation")
+            wait_until(
+                "the paste to wait at its gate",
+                lambda: len(log_lines(PASTE_GATE_LOG)) > gated_before,
+                120,
+                0.1,
+            )
+            check(stopped_in.has_focus(), "The app the dictation stopped in lost the focus before the switch")
+            other.focus()
+        finally:
+            gate.unlink(missing_ok=True)
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], key_words(CLIPS["switch_after_stop"]), "The transcript")
         wait_until("the transcript on the clipboard", lambda: self.clipboard.read() == transcript["text"], 5)
         stays(
             "nothing pasted into either app",
-            lambda: start.text == "" and other.text == "",
+            lambda: stopped_in.text == "" and other.text == "",
         )
         wait_until("the \"didn't paste\" notification", lambda: len(log_lines(notified)) > notified_before, 15)
         check(not log_lines("Could not show the"), "Windows refused a notification")
-        self.last_switch = transcript
+
+    def pill_click_pastes_into_the_app(self) -> None:
+        """A click on the pill stops the dictation, and the text goes to the
+        app the user is in, even when the click made the pill Scribe's active
+        window: Scribe's own windows never count as where the text goes (the
+        app just below them does)."""
+        target = self.targets["A"]
+        sentinel = "clipboard before a stop from the pill"
+        self.prepare(target, sentinel)
+        self.use_clip("pill_stop")
+        previous, played = last_transcript(), clips_finished()
+        press("toggleDictation")
+        wait_recording()
+        pill = wait_until("the pill to show", self.pill_window, 10)
+        wait_clip_played(played)
+        click(*self.pill_center(pill))
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], key_words(CLIPS["pill_stop"]), "The transcript")
+        wait_until(
+            "the transcript in the app the user is in",
+            lambda: target.text.strip() == transcript["text"].strip(),
+            5,
+        )
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
 
     def paste_last(self) -> None:
         target = self.targets["B"]
@@ -4242,7 +4316,8 @@ class Run:
                     ("Output mode: Copy to Clipboard", self.copy_clipboard),
                     ("Output mode: Copy + Paste", self.copy_and_paste),
                     ("Typed insertion leaves the clipboard untouched", self.direct_insert),
-                    ("Switching apps mid-dictation pastes nowhere", self.switch_apps),
+                    ("Switching apps mid-dictation pastes into the app in front at the stop", self.switch_apps),
+                    ("Switching apps after the stop, before the paste, pastes nowhere", self.switch_after_stop),
                     ("Paste last transcript", self.paste_last),
                     ("Discard a dictation", self.discard),
                     ("Muted microphone: toggle records nothing and says why; unmuted it works", self.muted_mic_toggle),
@@ -4268,6 +4343,10 @@ class Run:
                     # pill over a normal window may activate it, as it always
                     # has, and would leave it Scribe's active window.
                     ("Over a normal window: a click on the pill stops the dictation", self.pill_click_over_a_window_stops),
+                    (
+                        "Over a normal window: a stop from the pill pastes into the app the user is in",
+                        self.pill_click_pastes_into_the_app,
+                    ),
                     ("Over a normal window: a drag moves the pill and the dictation goes on", self.pill_drag_over_a_window_moves_it),
                     # Native only: it proves the native pill's foreground
                     # hook; today's app runs the same logic, checked by the

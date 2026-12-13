@@ -34,7 +34,7 @@ pub enum OutputStatus {
     /// itself succeeded; only the restore step failed.
     ClipboardRestoreFailed,
     /// Scribe did not paste, because the window in front was not the one the
-    /// dictation started in, or Windows would have blocked the paste. The
+    /// user stopped the dictation in, or Windows would have blocked the paste. The
     /// text was left on the clipboard for the user to paste themselves.
     PasteSkipped,
 }
@@ -42,7 +42,8 @@ pub enum OutputStatus {
 /// Why Scribe chose to leave the text on the clipboard instead of pasting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteBlock {
-    /// The user moved to another app while the dictation was transcribing.
+    /// The user moved to another app after stopping the dictation, while it
+    /// finished transcribing.
     FocusChanged,
     /// The app in front runs as administrator. Windows silently drops input
     /// sent to it from a normal process (UIPI), so a paste would vanish.
@@ -69,8 +70,9 @@ impl PasteBlock {
 }
 
 /// Decides whether pasting into the window in front is safe. `pinned` is the
-/// window the dictation started in (`None` when Scribe itself had focus, so
-/// there is nothing to hold to), `current` is the window in front now
+/// app the user was in when they stopped the dictation
+/// ([`paste_target_at_stop`]; `None` when none could be read, so there is
+/// nothing to hold to), `current` is the window in front now
 /// (`None` when it can't be read), and `current_elevated` says whether it runs
 /// at a higher integrity level than Scribe. Windows of the same app count as
 /// the same target, so switching tabs or panes inside one app still pastes.
@@ -95,10 +97,14 @@ pub fn paste_block_reason(
     }
 }
 
-/// The window in front right now, or `None` when it is one of Scribe's own
-/// windows or there is none. Recorded when a dictation starts.
-pub fn current_paste_target() -> Option<PasteTarget> {
-    platform::foreground_target()
+/// The app the user is in right now: the window in front, or, when that is
+/// one of Scribe's own (the pill, the dashboard), the app window just below
+/// it, the one the paste's focus guard hands the focus back to
+/// (`platform::paste_target_at_stop`). `None` when there is none. Recorded
+/// when a dictation stops, so the text goes to the app the user stopped in,
+/// wherever they started.
+pub fn paste_target_at_stop() -> Option<PasteTarget> {
+    platform::paste_target_at_stop()
 }
 
 /// Whether to skip the paste, checked after the focus guard so it sees the
@@ -229,6 +235,10 @@ pub fn handle_transcription_output(
     transcript: &Transcript,
     settings: &AppSettings,
 ) -> Result<Option<OutputResult>, CommandError> {
+    // The end-to-end tests switch apps at this point, after the stop and
+    // before the paste (`test_audio::wait_at_paste_gate`).
+    #[cfg(feature = "e2e-audio")]
+    crate::test_audio::wait_at_paste_gate();
     handle_transcription_output_in(core, &SystemOutput, transcript, settings)
 }
 
@@ -1002,7 +1012,7 @@ mod tests {
     };
 
     #[test]
-    fn pastes_into_the_window_the_dictation_started_in() {
+    fn pastes_into_the_window_the_dictation_stopped_in() {
         assert_eq!(paste_block_reason(Some(EDITOR), Some(EDITOR), false), None);
         // Another window or tab of the same app still counts.
         assert_eq!(
@@ -1012,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_instead_when_the_user_switched_apps() {
+    fn copies_instead_when_the_user_switched_apps_after_the_stop() {
         assert_eq!(
             paste_block_reason(Some(EDITOR), Some(CHAT), false),
             Some(PasteBlock::FocusChanged)
@@ -1882,11 +1892,11 @@ mod tests {
         }
     }
 
-    /// The window a dictation started in reaches the paste check of both
+    /// The window a dictation stopped in reaches the paste check of both
     /// paste paths, and is taken once whatever the mode, so a copy does not
     /// leave it for a later dictation.
     #[test]
-    fn a_dictation_checks_its_paste_against_the_window_it_started_in() {
+    fn a_dictation_checks_its_paste_against_the_window_it_stopped_in() {
         for (output_mode, checked) in [
             (OutputMode::AutoPaste, true),
             (OutputMode::CopyAndPaste, true),

@@ -23,7 +23,9 @@ Screenshots (dashboard, the floating pill while recording, any failure), app log
 - Toggle dictation with the hotkey: the transcript lands in the focused text box and the previous clipboard is restored.
 - Hold-to-talk with the keys held for the whole clip.
 - Each output mode: Save Only (saved to History, clipboard untouched), Copy to Clipboard, Copy + Paste, Auto Paste, and typed insertion (`direct_insert`, the clipboard sequence number never changes).
-- Switching apps mid-dictation: the text is pasted into neither app and stays on the clipboard.
+- Switching apps mid-dictation: the text is pasted into the app in front when the dictation stops, and the app it started in gets nothing.
+- Switching apps after the stop, before the paste: the text is pasted into neither app and stays on the clipboard with the "didn't paste" notification.
+- A stop from the pill: the text is pasted into the app the user is in, never into Scribe's own windows.
 - Paste the last transcript, and discard a dictation (nothing pasted, saved or copied).
 - Transform Selection against a stand-in OpenAI-compatible server on 127.0.0.1: the spoken instruction and the selection reach the server, the result replaces the selection, and the clipboard is restored.
 

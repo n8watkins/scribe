@@ -6,8 +6,8 @@
 //! Each system module exports the same set of functions:
 //!
 //! - Focus and identity: `foreground_window`, `foreground_target`,
-//!   `is_own_window`, `is_console_window`, `runs_elevated_above_us`,
-//!   `ensure_foreign_focus`, `paste_unavailable`.
+//!   `paste_target_at_stop`, `is_own_window`, `is_console_window`,
+//!   `runs_elevated_above_us`, `ensure_foreign_focus`, `paste_unavailable`.
 //! - Keystrokes: `send_paste_shortcut`, `send_copy_shortcut`, `type_text`,
 //!   `can_capture_selection`.
 //! - Clipboard: `ClipboardSnapshot`, `save_clipboard_snapshot`,
@@ -46,7 +46,7 @@ pub use self::linux::*;
 /// Zero means "no window".
 pub type WindowId = isize;
 
-/// The window a dictation started in. Held so the result is pasted back
+/// The window the user stopped a dictation in. Held so the result is pasted
 /// there, and only there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteTarget {

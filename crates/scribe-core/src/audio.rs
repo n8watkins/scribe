@@ -590,9 +590,11 @@ pub fn start_recording(
                 &outcome.info.session_id,
                 settings.selected_model_id.as_deref(),
             );
-            // Remember where the user is dictating, so the text goes back
-            // there even if they switch apps while it transcribes.
-            state.set_paste_target(crate::output::current_paste_target());
+            // Where the text goes is decided at the stop
+            // (`stop_recording_with_reason`): the user may start in one app
+            // and stop in another. Nothing from an earlier dictation carries
+            // over.
+            state.set_paste_target(None);
             let snapshot = state.transition_app_state(AppEvent::StartRecording)?;
             parts.publish(&snapshot);
             // Load the speech model while the person speaks, if it isn't
@@ -980,6 +982,14 @@ fn stop_recording_with_reason(
     session_id: Option<&str>,
 ) -> Result<RecordingResult, CommandError> {
     let state = parts.backend;
+    // The app the user is in at the stop is where the text goes: read now,
+    // before the last word's grace and the final transcription, so switching
+    // apps after the stop skips the paste (`output::paste_block_reason`).
+    // Every stop comes through here: the toggle key, a hold-to-talk release,
+    // the pill, the tray, the dashboard and a second launch (all as
+    // `DictationCommand::Stop`), and the stops Scribe makes itself (silence,
+    // the length limit), which take the app in front at that moment.
+    let paste_target = state.paste_target_at_stop();
     let should_transition = state.app_state()?.snapshot().status == AppStatus::Recording;
 
     if should_transition {
@@ -1029,12 +1039,15 @@ fn stop_recording_with_reason(
         }
     };
 
+    // Only the stop that ended the session pins its target.
+    state.set_paste_target(paste_target);
     log::info!(
-        "Recording stopped: session {} ({:?}, {:?}, {} ms)",
+        "Recording stopped: session {} ({:?}, {:?}, {} ms); pastes into {}",
         result.session_id,
         reason,
         result.status,
-        result.duration_ms
+        result.duration_ms,
+        describe_paste_target(paste_target)
     );
     if !matches!(
         result.status,
@@ -1065,6 +1078,18 @@ fn stop_recording_with_reason(
     }
 
     Ok(result)
+}
+
+/// The stop's paste target for the log: a window and process number, never
+/// a title.
+fn describe_paste_target(target: Option<crate::output::PasteTarget>) -> String {
+    match target {
+        Some(target) => format!(
+            "window {:#x} of process {}",
+            target.window, target.process_id
+        ),
+        None => "whatever app is in front (none could be read)".to_string(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3071,10 +3096,22 @@ mod tests {
     fn a_stop_with_no_recording_goes_back_to_idle_and_says_why() {
         let fixture = Fixture::new();
         fixture.drive(&[AppEvent::StartRecording]);
+        // The stop that ended the recording already chose where it pastes;
+        // a stop that finds nothing to end leaves that alone.
+        let chosen = crate::output::PasteTarget {
+            window: 0x10,
+            process_id: 100,
+        };
+        fixture.backend.set_paste_target(Some(chosen));
+        *fixture.backend.test_foreground.lock().unwrap() = Some(Some(crate::output::PasteTarget {
+            window: 0x20,
+            process_id: 200,
+        }));
 
         let error =
             stop_recording_with_reason(fixture.parts(), StopReason::Completed, None).unwrap_err();
 
+        assert_eq!(fixture.backend.take_paste_target(), Some(chosen));
         assert_eq!(error.code, "recording_not_active");
         // Stopping, then Idle (never stranded in Stopping), and no
         // recording-stopped event or stop cue for a recording that is gone.
@@ -3639,9 +3676,10 @@ mod live_check_end_to_end {
     use crate::{
         app_state::AppStatus,
         core::test_core::TestCore,
-        dictation_worker::{self, Intent},
+        dictation_worker::{self, DictationCommand, Intent},
         events::CoreEvent,
         host::HostCall,
+        output::PasteTarget,
         sounds::{tests::played_for, Cue},
     };
 
@@ -4986,4 +5024,101 @@ mod live_check_end_to_end {
 
     /// Threads the system's own pools may add between two counts.
     const THREADS_THE_SYSTEM_MAY_ADD: usize = 2;
+
+    // -- where the text goes: the app in front at the stop ------------------
+    //
+    // Tests have no speech model, so these dictations end before any paste
+    // and the target the stop chose stays for the test to read.
+
+    const START_APP: PasteTarget = PasteTarget {
+        window: 0x10,
+        process_id: 100,
+    };
+    const STOP_APP: PasteTarget = PasteTarget {
+        window: 0x20,
+        process_id: 200,
+    };
+    const EARLIER: PasteTarget = PasteTarget {
+        window: 0x30,
+        process_id: 300,
+    };
+
+    impl Bench {
+        /// The app the system reports in front from now on.
+        fn in_front(&self, target: PasteTarget) {
+            *self.test.core.backend().test_foreground.lock().unwrap() = Some(Some(target));
+        }
+
+        fn take_paste_target(&self) -> Option<PasteTarget> {
+            self.test.core.backend().take_paste_target()
+        }
+
+        fn session_id(&self) -> String {
+            self.test
+                .core
+                .backend()
+                .audio()
+                .unwrap()
+                .active_session_id()
+                .unwrap()
+                .to_owned()
+        }
+    }
+
+    /// The owner's case: he starts a dictation while a video plays, clicks
+    /// into the app he means, and stops there. The text goes there, not to
+    /// the app he started in, and nothing from an earlier dictation carries
+    /// over.
+    #[test]
+    fn a_stop_in_another_app_pastes_there_not_where_it_started() {
+        let bench = Bench::new();
+        bench.microphone(&room_noise(2_000), None);
+        bench.test.core.backend().set_paste_target(Some(EARLIER));
+        bench.in_front(START_APP);
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        assert_eq!(bench.take_paste_target(), None, "the start chose a target");
+
+        bench.in_front(STOP_APP);
+        bench.press(Intent::Toggle);
+        bench.wait_settled(10_000);
+        assert_eq!(bench.take_paste_target(), Some(STOP_APP));
+    }
+
+    /// A hold-to-talk release is a stop like the toggle's.
+    #[test]
+    fn a_hold_to_talk_release_pastes_into_the_app_in_front_at_the_release() {
+        let bench = Bench::new();
+        bench.microphone(&room_noise(2_000), None);
+        bench.in_front(START_APP);
+
+        bench.press(Intent::StartHold);
+        bench.wait_recording();
+        bench.in_front(STOP_APP);
+        bench.press(Intent::Stop);
+        bench.wait_settled(10_000);
+        assert_eq!(bench.take_paste_target(), Some(STOP_APP));
+    }
+
+    /// A stop Scribe makes itself (silence, the length limit) has no press:
+    /// the text goes to the app in front when it stops.
+    #[test]
+    fn a_stop_scribe_makes_itself_pastes_into_the_app_in_front_then() {
+        let bench = Bench::new();
+        bench.microphone(&room_noise(2_000), None);
+        bench.in_front(START_APP);
+
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let session_id = bench.session_id();
+        bench.in_front(STOP_APP);
+        bench
+            .test
+            .core
+            .dictation_worker()
+            .send(DictationCommand::FinishTimedOut { session_id });
+        bench.wait_settled(10_000);
+        assert_eq!(bench.take_paste_target(), Some(STOP_APP));
+    }
 }

@@ -78,6 +78,35 @@ pub fn clip_for_recording() -> Result<Option<Clip>, CommandError> {
     CLIP_PATH.get().map(|path| Clip::load(path)).transpose()
 }
 
+/// Logged when a dictation's paste waits at its gate ([`wait_at_paste_gate`]).
+pub const PASTE_GATE_LOG: &str = "E2E test audio: the paste waits for its gate";
+
+/// The longest a paste waits at its gate, so a test that never opens it
+/// still ends.
+const PASTE_GATE_LIMIT: Duration = Duration::from_secs(60);
+
+/// While a file `<clip>.paste-gate` exists, a finished dictation waits
+/// before its paste (after the stop has chosen where it goes), so a test can
+/// switch apps between the stop and the paste without racing the
+/// transcription. The test deletes the file to let the paste go on.
+pub fn wait_at_paste_gate() {
+    let Some(clip) = CLIP_PATH.get() else {
+        return;
+    };
+    let mut gate = clip.as_os_str().to_owned();
+    gate.push(".paste-gate");
+    let gate = PathBuf::from(gate);
+    if !gate.exists() {
+        return;
+    }
+    log::warn!("{PASTE_GATE_LOG}");
+    let deadline = Instant::now() + PASTE_GATE_LIMIT;
+    while gate.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    log::warn!("E2E test audio: the paste gate opened");
+}
+
 /// A mono clip at its own sample rate, as the recording worker expects it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Clip {

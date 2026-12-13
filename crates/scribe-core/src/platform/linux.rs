@@ -233,6 +233,28 @@ pub fn foreground_target() -> Option<PasteTarget> {
     })
 }
 
+/// The app the user is in when they stop a dictation: the active window, or,
+/// when that is Scribe's own, the app window below it, the one
+/// [`ensure_foreign_focus`] activates before the paste. `None` when there is
+/// none (or no X display).
+pub fn paste_target_at_stop() -> Option<PasteTarget> {
+    let display = x11::Display::open()?;
+    let active = display.active_window()?;
+    let own = std::process::id();
+    let window = if display.window_pid(active) == own {
+        display
+            .windows_top_down()
+            .into_iter()
+            .find(|window| *window != active && display.window_pid(*window) != own)?
+    } else {
+        active
+    };
+    Some(PasteTarget {
+        window: window as WindowId,
+        process_id: display.window_pid(window),
+    })
+}
+
 pub fn is_own_window(window: WindowId) -> bool {
     let Ok(window) = u32::try_from(window) else {
         return false;

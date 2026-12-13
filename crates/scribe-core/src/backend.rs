@@ -55,8 +55,9 @@ pub struct Backend {
     started: std::time::SystemTime,
     #[cfg(test)]
     test_started: Mutex<Option<std::time::SystemTime>>,
-    /// The window that had focus when the current dictation started, so its
-    /// text goes back there and nowhere else. Taken once by the output step.
+    /// The app in front when the user stopped the current dictation, so its
+    /// text goes there and nowhere else. Set by the stop, taken once by the
+    /// output step.
     paste_target: Mutex<Option<output::PasteTarget>>,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
@@ -83,6 +84,10 @@ pub struct Backend {
     /// Tests: the dictation stops dead there, as a kill would stop it.
     #[cfg(test)]
     pub(crate) test_kill_at: Mutex<Option<crate::dictation::KillAt>>,
+    /// Tests: the window in front, as [`Backend::paste_target_at_stop`]
+    /// reads it (`None`: the system's, which tests don't have).
+    #[cfg(test)]
+    pub(crate) test_foreground: Mutex<Option<Option<output::PasteTarget>>>,
 }
 
 impl BackendState {
@@ -107,6 +112,8 @@ impl BackendState {
             #[cfg(test)]
             test_voice_detector_hold: Mutex::new(None),
             #[cfg(test)]
+            test_foreground: Mutex::new(None),
+            #[cfg(test)]
             test_kill_at: Mutex::new(None),
             dirs,
             started: std::time::SystemTime::now(),
@@ -128,15 +135,29 @@ impl BackendState {
 }
 
 impl Backend {
-    /// Records where the dictation that is starting should paste. `None`
-    /// means "no window to hold it to" (Scribe itself had focus).
+    /// Records where the dictation that is stopping should paste. `None`
+    /// means "no window to hold it to" (none could be read).
     pub fn set_paste_target(&self, target: Option<output::PasteTarget>) {
         if let Ok(mut slot) = self.paste_target.lock() {
             *slot = target;
         }
     }
 
-    /// Takes the paste target recorded at dictation start (consumed once).
+    /// The app the user is in right now, for a stop to pin
+    /// ([`output::paste_target_at_stop`]).
+    pub(crate) fn paste_target_at_stop(&self) -> Option<output::PasteTarget> {
+        #[cfg(test)]
+        if let Some(target) = *self
+            .test_foreground
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return target;
+        }
+        output::paste_target_at_stop()
+    }
+
+    /// Takes the paste target recorded at the dictation's stop (consumed once).
     pub fn take_paste_target(&self) -> Option<output::PasteTarget> {
         self.paste_target
             .lock()

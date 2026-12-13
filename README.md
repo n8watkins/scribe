@@ -18,6 +18,8 @@ Scribe is free and open source under the MIT license.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and restores it exactly as it was (text, images, and files), so dictating never clobbers what you had copied.
   For apps that block paste, choose **Type it out** in Settings and Scribe types the text as keystrokes instead.
+- **Pastes where you stop:** the text goes into the app you're in when you stop dictating, even if you started somewhere else.
+  If you switch apps while it finishes, Scribe doesn't paste; the text stays on the clipboard and a notification says so.
 
 **Make the text better**
 
