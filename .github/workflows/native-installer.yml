@@ -94,11 +94,15 @@ jobs:
         run: cargo fetch --manifest-path native/Cargo.toml
 
       # Stable flavor (Scribe, com.natkins.scribe), the test version, and
-      # the switch that lets the installed exe run on the real data.
+      # the switch that lets the installed exe run on the real data. The
+      # GitHub App's client id (a public repository variable, as
+      # release.yml builds with), so the GitHub backup page is the one a
+      # release shows and the carry-over scenario can see the sign-in.
       - name: Build the native exe with the installed-data switch
         env:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data
 
       # The shell's own tests with the switch on (native-proofs.yml runs
@@ -109,6 +113,7 @@ jobs:
         env:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
         run: |
           $out = cargo test --manifest-path native/Cargo.toml --locked --release -p scribe-native --features installed-data --lib --bins 2>&1
           $code = $LASTEXITCODE
@@ -353,6 +358,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-installer-results.md
             ${{ runner.temp }}/logs/
+            ${{ runner.temp }}/carry-over/
             ${{ runner.temp }}/native-bundle/tauri.conf.json
             ${{ runner.temp }}/native-bundle/target/release/nsis/x64/installer.nsi
             ${{ runner.temp }}/hooks-check/*-ppo.*
