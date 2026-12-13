@@ -92,6 +92,9 @@ export global HomeData {
     in property <bool> saving;
     in property <[HomeHotkey]> hotkeys;
     in property <string> hotkey-note;
+    // The note is a warning (a shortcut failed to register), drawn in red;
+    // a copy that takes no global hotkeys says so in the muted color.
+    in property <bool> hotkey-note-warns: true;
     // Today's `saveError`, with Refresh.
     in property <string> error;
     callback open(HomeTarget);
@@ -694,7 +697,7 @@ component HotkeysCard inherits Rectangle {
         text: HomeData.hotkey-note;
         font-size: 12px;
         line-height: 1.45;
-        color: Theme.p.danger;
+        color: HomeData.hotkey-note-warns ? Theme.p.danger : Theme.p.text-muted;
         accessible-role: AccessibleRole.text;
         accessible-label: self.text;
         // `role="status"`: read out when it appears.

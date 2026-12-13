@@ -20,7 +20,8 @@
 #      Windows refuses shown on its row, Press and Release, Reset to
 #      defaults, Refresh after a failed read, the hold-to-talk note;
 #   K  every control named for a screen reader, Tab order and Shift+Tab back;
-#   R  the real engine: recording does not fire the bound key, hotkeys off;
+#   R  the real engine: recording does not fire the bound key, hotkeys off
+#      (on this page and on Home's Hotkeys card);
 #   M  memory: the window open on Home, the page open, left, and the window
 #      closed.
 #
@@ -569,6 +570,26 @@ function Run-Real {
   Start-Real "real-hotkeys-off"
   $h = Wait-Window; Start-Sleep -Seconds 4
   [void](Bring-Front $h)
+  # Home first: its Hotkeys card on the real engine, in a copy that takes no
+  # global hotkeys. It once marked every row as failing and said "5 hotkeys
+  # aren't working. Another app may use them.", which nothing else caused.
+  Try-Check "R" "home-hotkeys-off" "With hotkeys off Home's Hotkeys card says so and marks no shortcut as failing" {
+    [void](Wait-Shown $h { param($w) [bool](Find-El $w "Hotkeys" "Group") } "Home's Hotkeys card" 20)
+    [void](Wait-Shown $h { param($w) [bool](@(All-Els $w | Where-Object { try { $_.Current.Name -like "Hold to talk: *" } catch { $false } }).Count) } "Home's hotkey rows" 15)
+    Start-Sleep -Milliseconds 800
+    Shot-Client $h "home-hotkeys-off" | ForEach-Object { $_.Dispose() }
+    $said = @(All-Els $h | ForEach-Object { try { $_.Current.Name } catch {} })
+    $offLine = @($said | Where-Object { $_ -eq "Started without --hotkeys: this copy takes no hotkeys." })
+    $conflict = @($said | Where-Object { $_ -like "*Another app may*" -or $_ -like "*isn't working*" -or $_ -like "*aren't working*" })
+    $rows = @($said | Where-Object { $_ -like "Hold to talk: *" -or $_ -like "Toggle dictation: *" -or $_ -like "Paste last transcript: *" -or $_ -like "Open Scribe: *" -or $_ -like "Discard recording: *" })
+    $failing = @($rows | Where-Object { $_ -like "*Not registered*" })
+    Check-All "home-hotkeys-off" "With hotkeys off Home's Hotkeys card says so and marks no shortcut as failing" ([ordered]@{
+      "the card says: Started without --hotkeys: this copy takes no hotkeys." = @([bool]($offLine.Count -eq 1), "$($offLine.Count) such lines")
+      "no line says another app may use a shortcut, or that one is not working" = @([bool]($conflict.Count -eq 0), "$(if ($conflict.Count) { $conflict -join ' | ' } else { 'none' })")
+      "Home lists its hotkey rows" = @([bool]($rows.Count -ge 5), "$($rows.Count) rows: $($rows -join ' | ')")
+      "no row is marked Not registered" = @([bool]($failing.Count -eq 0), "$($failing.Count) such rows")
+    }) "" "R"
+  }
   Open-Page $h "Hotkeys"
   [void](Wait-Shown $h { param($w) [bool](Bind-El $h "Open Scribe") } "the rows with hotkeys off" 20)
   Mouse-Away

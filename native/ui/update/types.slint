@@ -28,12 +28,15 @@ export struct NoteRun {
 }
 
 // What lies between two places a line may break (`update_view::words`).
-// `text`: its runs as one text; `chars`: its runs cut into one run per
-// character, each in its run's style, which a word wider than a whole line
-// wraps (`Word::characters`; empty for a word with a link); `last`: the
-// line's last word, which no space follows.
+// `first` and `rest`: its runs (most words have one: `rest` is then empty,
+// and the word draws its run itself, with no list of its own); `text`: its
+// runs as one text; `chars`: its runs cut into one run per character, each
+// in its run's style, which a word wider than a whole line wraps
+// (`Word::characters`; empty for a word with a link); `last`: the line's
+// last word, which no space follows.
 export struct NoteWord {
-    runs: [NoteRun],
+    first: NoteRun,
+    rest: [NoteRun],
     chars: [NoteRun],
     text: string,
     last: bool,

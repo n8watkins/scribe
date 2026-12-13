@@ -224,6 +224,7 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
         |m| data.set_hotkeys(m),
     );
     data.set_hotkey_note(model.hotkey_note().into());
+    data.set_hotkey_note_warns(model.hotkey_note_warns());
     data.set_error(model.error.as_deref().unwrap_or_default().into());
 }
 
