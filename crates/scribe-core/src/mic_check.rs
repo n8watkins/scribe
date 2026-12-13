@@ -641,10 +641,42 @@ fn save_devices(path: &Path, devices: &HashMap<String, DeviceRecord>) {
 /// flagged silent, a person who pauses before speaking), so a recording is
 /// only called silent when nothing at all came through.
 pub fn is_digital_silence(samples: &[f32]) -> bool {
-    !samples.is_empty()
-        && samples
-            .iter()
-            .all(|sample| sample.is_finite() && sample.abs() <= DIGITAL_SILENCE_PEAK)
+    let mut silence = DigitalSilence::default();
+    silence.observe(samples);
+    silence.whole_recording()
+}
+
+fn is_silent_sample(sample: &f32) -> bool {
+    sample.is_finite() && sample.abs() <= DIGITAL_SILENCE_PEAK
+}
+
+/// [`is_digital_silence`] over a recording that arrives in buffers, so it
+/// need not be kept whole.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DigitalSilence {
+    heard_any: bool,
+    all_silent: bool,
+}
+
+impl Default for DigitalSilence {
+    fn default() -> Self {
+        Self {
+            heard_any: false,
+            all_silent: true,
+        }
+    }
+}
+
+impl DigitalSilence {
+    pub(crate) fn observe(&mut self, samples: &[f32]) {
+        self.heard_any |= !samples.is_empty();
+        self.all_silent = self.all_silent && samples.iter().all(is_silent_sample);
+    }
+
+    /// Whether everything observed, start to stop, was digital silence.
+    pub(crate) fn whole_recording(self) -> bool {
+        self.heard_any && self.all_silent
+    }
 }
 
 #[cfg(test)]
