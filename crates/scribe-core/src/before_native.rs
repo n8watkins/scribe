@@ -26,21 +26,29 @@
 //!   it was taken, whatever the version; never earlier (a clock set back
 //!   keeps it).
 //!
-//! Privacy: the copy holds dictated text, so every action that removes text
-//! from the history removes the whole copy ([`remove_now`]): "Clear
-//! history", "Clear notes", clearing the last transcript, deleting one
-//! entry, turning history off and a retention trim that removed anything
-//! (`db.rs`, `settings_store.rs`). Rows inside the copy are never edited.
-//! The Tauri app runs the same database code, so it honors this too.
+//! Privacy: the copy holds dictated text, so what leaves the history leaves
+//! the copy too, in both apps (the database code calls it, `db.rs`,
+//! `settings_store.rs`):
+//!
+//! - "Clear history", "Clear notes", "Last transcript", turning History off
+//!   and "Remove now" remove the whole copy ([`remove_now`]).
+//! - Deleting one entry, editing one, and a restore that replaces entries
+//!   delete those rows from the copy; the history and notes windows' trims
+//!   run the same delete in it ([`remove_rows`], the trims on a thread of
+//!   their own so a dictation's save never waits). Each runs with SQLite's
+//!   secure delete and a `VACUUM`, so no deleted text stays in the file,
+//!   which stays one file that passes `PRAGMA quick_check`. A copy that
+//!   cannot be edited is removed whole.
 //!
 //! Only the files this module writes are ever removed, by name, never the
 //! folder's other contents. Its log lines name files by kind, never by path,
 //! and never say what a file holds.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The backup's folder, in the data folder.
 pub const FOLDER: &str = "before-native";
@@ -204,33 +212,251 @@ pub fn native_opened(data_dir: &Path) -> bool {
     data_dir.join(NATIVE_OPENED_FILE).exists()
 }
 
-/// Records, durably and once, that the native engine has opened this data
-/// folder's database: from then on no backup is ever taken here, since the
-/// data is no longer the Tauri app's alone. Called right after the engine
-/// opens the database; a failure is only logged.
-pub fn record_native_opened(data_dir: &Path) {
+/// Records, durably and once, that the native engine is about to open this
+/// data folder's database: from then on no backup is ever taken here, since
+/// the data is no longer the Tauri app's alone. Called before the engine
+/// touches the data (the pre-rebrand migration and `Database::open`, which
+/// migrates). When the marker cannot be written, the state file records
+/// "gave-up" instead, which no later start takes a backup after either
+/// (unless it already says taken, removed or nothing to keep, which never
+/// take one). Returns whether either was recorded; when neither could be,
+/// the data folder took no write at all, and the engine's own first write
+/// fails the same way.
+pub fn record_native_opened(data_dir: &Path) -> bool {
     use std::io::Write;
     let path = data_dir.join(NATIVE_OPENED_FILE);
-    if path.exists() {
-        return;
+    if path.is_file() {
+        return true;
     }
     let written = std::fs::File::create(&path).and_then(|mut file| {
         file.write_all(b"The native app has opened this data folder's database.\n")?;
         file.sync_all()
     });
-    if let Err(error) = written {
-        log::warn!(
-            "Could not record that the native app opened the data ({})",
-            error.kind()
-        );
+    let Err(error) = written else {
+        return true;
+    };
+    log::warn!(
+        "Could not record that the native app opened the data ({}); recording that no backup is to be taken instead",
+        error.kind()
+    );
+    let _ = std::fs::remove_file(&path);
+    let _guard = lock();
+    match read_state(data_dir) {
+        Ok(Some(State::Taken { .. } | State::Removed | State::GaveUp | State::NothingToKeep)) => {
+            true
+        }
+        _ => match write_state(data_dir, &State::GaveUp) {
+            Ok(()) => true,
+            Err(why) => {
+                log::error!(
+                    "Could not record that the native app opened the data in the state file either ({why})"
+                );
+                false
+            }
+        },
     }
+}
+
+/// One edit of the backup at a time: the start's step, a row removal (also
+/// one handed to a thread of its own), and a whole removal.
+static COPY_LOCK: Mutex<()> = Mutex::new(());
+/// Row removals handed to a thread of their own and not done yet.
+static PENDING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn lock() -> MutexGuard<'static, ()> {
+    COPY_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Rows the live history lost, which the backup loses too
+/// ([`remove_rows`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rows {
+    /// These entries: one deleted, one edited (its old text must not stay),
+    /// or ones a restore replaced.
+    Ids(Vec<String>),
+    /// The history window's trim: dictations created before this time, and
+    /// the last transcript buffer when it is older.
+    DictationsBefore(chrono::DateTime<chrono::Utc>),
+    /// The notes window's trim: notes created before this time.
+    NotesBefore(chrono::DateTime<chrono::Utc>),
+}
+
+/// Whether a backup database is kept in `data_dir`: one file check, no
+/// SQLite (the hooks on the history's paths call this first).
+pub fn has_copy(data_dir: &Path) -> bool {
+    backup_files(data_dir).1.is_file()
+}
+
+/// Takes `rows` out of the backup too, as the live history lost them: the
+/// same delete in the copy, with SQLite's secure delete and a `VACUUM`, so
+/// no deleted text stays in the file's free pages, and the copy stays one
+/// file that passes `PRAGMA quick_check`. When the copy cannot be edited
+/// for any reason, it is removed whole and "removed" is recorded: privacy
+/// comes before keeping it. Nothing at all when there is no copy.
+pub fn remove_rows(data_dir: &Path, rows: &Rows) {
+    if !has_copy(data_dir) {
+        return;
+    }
+    let _guard = lock();
+    if !has_copy(data_dir) {
+        return;
+    }
+    if let Err(why) = edit_copy(&backup_files(data_dir).1, rows) {
+        log::warn!(
+            "The backup from before the native switch could not be edited ({why}); it is removed whole"
+        );
+        match remove_now_locked(data_dir) {
+            Ok(_) => {}
+            Err(why) => log::warn!(
+                "The backup from before the native switch could not be removed either ({why})"
+            ),
+        }
+    }
+}
+
+/// [`remove_rows`] on a thread of its own, for the retention trim, which
+/// runs on a dictation's save: the save never waits for the copy's
+/// `VACUUM`. Nothing at all when there is no copy. [`settle`] waits for it.
+pub fn remove_rows_in_background(data_dir: &Path, rows: Rows) {
+    if !has_copy(data_dir) {
+        return;
+    }
+    fn finished() {
+        let (count, done) = &PENDING;
+        *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        done.notify_all();
+    }
+    *PENDING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    let folder = data_dir.to_path_buf();
+    let job_rows = rows.clone();
+    let spawned = std::thread::Builder::new()
+        .name("before-native-trim".into())
+        .spawn(move || {
+            remove_rows(&folder, &job_rows);
+            finished();
+        });
+    if let Err(error) = spawned {
+        // No thread: done here instead, as the copy must still lose them.
+        log::warn!("The backup's trim could not start a thread ({error}); trimming now");
+        remove_rows(data_dir, &rows);
+        finished();
+    }
+}
+
+/// Waits until every trim handed to a thread is done (tests, and an engine
+/// that stops).
+pub fn settle() {
+    let (count, done) = &PENDING;
+    let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
+    while *count > 0 {
+        count = done.wait(count).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// The edit itself, on the copy at `path`.
+fn edit_copy(path: &Path, rows: &Rows) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("it could not be opened ({})", sqlite_code(&error)))?;
+    let sql = |error: rusqlite::Error| sqlite_code(&error);
+    conn.busy_timeout(Duration::from_secs(5)).map_err(sql)?;
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(sql)?;
+    let mut changed = match rows {
+        Rows::Ids(ids) => {
+            let mut changed = 0;
+            for id in ids {
+                changed += conn
+                    .execute("DELETE FROM transcripts WHERE id = ?1", [id])
+                    .map_err(sql)?;
+            }
+            changed
+        }
+        Rows::DictationsBefore(cutoff) => conn
+            .execute(
+                "DELETE FROM transcripts WHERE created_at < ?1 AND COALESCE(is_note, 0) = 0",
+                [cutoff.to_rfc3339()],
+            )
+            .map_err(sql)?,
+        Rows::NotesBefore(cutoff) => conn
+            .execute(
+                "DELETE FROM transcripts WHERE created_at < ?1 AND is_note = 1",
+                [cutoff.to_rfc3339()],
+            )
+            .map_err(sql)?,
+    };
+    // The copy's last transcript buffer holds an entry's text too.
+    if buffer_goes(&conn, rows)? {
+        conn.execute(
+            "UPDATE settings SET value = '' WHERE key IN ('last_transcript_buffer', 'last_transcript_id')",
+            [],
+        )
+        .map_err(sql)?;
+        changed += 1;
+    }
+    if changed == 0 {
+        return Ok(());
+    }
+    // A rollback journal, never a WAL beside the copy, and the freed pages
+    // rebuilt away.
+    conn.query_row("PRAGMA journal_mode=DELETE", [], |row| {
+        row.get::<_, String>(0)
+    })
+    .map_err(sql)?;
+    conn.execute_batch("VACUUM").map_err(sql)?;
+    let check: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(sql)?;
+    conn.close()
+        .map_err(|(_, error)| format!("it could not be closed ({})", sqlite_code(&error)))?;
+    if check != "ok" {
+        return Err("it did not pass SQLite's check after the edit".to_string());
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        if PathBuf::from(name).exists() {
+            return Err(format!("a {suffix} file stayed beside it"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the copy's last transcript buffer goes with `rows`: its entry is
+/// one of the ids, or it is older than the history window.
+fn buffer_goes(conn: &Connection, rows: &Rows) -> Result<bool, String> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'last_transcript_buffer'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_code(&error))?;
+    let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
+        return Ok(false);
+    };
+    let Ok(buffer) = serde_json::from_str::<crate::transcript::Transcript>(&value) else {
+        // Text that cannot be read cannot be judged: it goes.
+        return Ok(!matches!(rows, Rows::NotesBefore(_)));
+    };
+    Ok(match rows {
+        Rows::Ids(ids) => ids.contains(&buffer.id),
+        Rows::DictationsBefore(cutoff) => buffer.created_at < *cutoff,
+        Rows::NotesBefore(_) => false,
+    })
 }
 
 /// The installed native copy's step at each start, before its engine opens
 /// the data: takes the backup once, or removes it when its time has come.
 /// Never fails the start: whatever goes wrong is logged and recorded.
 pub fn at_start(data_dir: &Path, version: &str, now: SystemTime) -> Outcome {
-    let outcome = run(data_dir, version, now);
+    let outcome = {
+        let _guard = lock();
+        run(data_dir, version, now)
+    };
     match &outcome {
         Outcome::Taken => {
             log::info!("Backed up the database and replacements before the first native start")
@@ -348,11 +574,12 @@ fn take(data_dir: &Path) -> Result<(), String> {
     }
     let mut wrote_database = false;
     let mut wrote_replacements = false;
+    // The replacements first (a few bytes), then the database: a start that
+    // stops after the database is in place, which a later start adopts as a
+    // whole backup, always has both.
     let taken = (|| {
         std::fs::create_dir_all(&folder)
             .map_err(|error| format!("the backup folder could not be made ({})", error.kind()))?;
-        copy_database(&data_dir.join(DATABASE), &database)?;
-        wrote_database = true;
         let source = data_dir.join(REPLACEMENTS);
         if source.is_file() {
             wrote_replacements = true;
@@ -360,6 +587,8 @@ fn take(data_dir: &Path) -> Result<(), String> {
                 format!("the replacements could not be copied ({})", error.kind())
             })?;
         }
+        copy_database(&data_dir.join(DATABASE), &database)?;
+        wrote_database = true;
         Ok(())
     })();
     if taken.is_err() {
@@ -571,6 +800,12 @@ pub fn info(data_dir: &Path) -> Option<BackupInfo> {
 /// writes nothing) in a data folder that never had one. Returns whether a
 /// copy was removed; an error when one could not be.
 pub fn remove_now(data_dir: &Path) -> Result<bool, String> {
+    let _guard = lock();
+    remove_now_locked(data_dir)
+}
+
+/// [`remove_now`], with the copy's lock already held.
+fn remove_now_locked(data_dir: &Path) -> Result<bool, String> {
     let (folder, database, _) = backup_files(data_dir);
     let had_copy = database.exists() || folder.exists();
     let state = read_state(data_dir);
@@ -820,6 +1055,50 @@ mod tests {
         assert!(!dir.path().join(FOLDER).exists());
         // Recording it again is harmless.
         record_native_opened(dir.path());
+    }
+
+    /// When the marker cannot be written, the state file says "gave-up" in
+    /// its place: no later start takes a backup either. A state that
+    /// already never takes one is left as it is.
+    #[test]
+    fn a_marker_that_cannot_be_written_is_recorded_as_gave_up() {
+        let dir = tauri_data();
+        // Its name is taken by a folder: the marker cannot be made.
+        std::fs::create_dir(dir.path().join(NATIVE_OPENED_FILE)).unwrap();
+        assert!(record_native_opened(dir.path()));
+        assert_eq!(state(dir.path()), Some(State::GaveUp));
+        assert_eq!(at_start(dir.path(), "0.21.0", start()), Outcome::Done);
+        assert!(!dir.path().join(FOLDER).exists());
+
+        let dir = tauri_data();
+        assert_eq!(at_start(dir.path(), "0.21.0", start()), Outcome::Taken);
+        std::fs::create_dir(dir.path().join(NATIVE_OPENED_FILE)).unwrap();
+        assert!(record_native_opened(dir.path()));
+        assert!(matches!(state(dir.path()), Some(State::Taken { .. })));
+
+        // Neither can be written: said so, for the log.
+        let dir = tauri_data();
+        std::fs::create_dir(dir.path().join(NATIVE_OPENED_FILE)).unwrap();
+        std::fs::create_dir(dir.path().join(format!("{STATE_FILE}.partial"))).unwrap();
+        assert!(!record_native_opened(dir.path()));
+    }
+
+    /// The replacements go in before the database, so a start that stopped
+    /// once the database was in place left both, and the backup a later
+    /// start adopts is whole; a failed database copy takes the replacements
+    /// it wrote back out.
+    #[test]
+    fn the_replacements_are_copied_before_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DATABASE), "not a database at all").unwrap();
+        std::fs::write(dir.path().join(REPLACEMENTS), "teh -> the\n").unwrap();
+        assert_eq!(
+            at_start(dir.path(), "0.21.0", start()),
+            Outcome::Failed { attempts: 1 }
+        );
+        // The replacements were written, then taken back out.
+        assert!(!dir.path().join(FOLDER).exists());
+        assert!(dir.path().join(REPLACEMENTS).exists());
     }
 
     #[test]

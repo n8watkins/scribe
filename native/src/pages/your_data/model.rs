@@ -103,6 +103,11 @@ pub fn switch_backup_note(info: &BackupInfo) -> String {
     }
 }
 
+/// The words of the "Remove now" confirm dialog.
+pub const REMOVE_BACKUP_TITLE: &str = "Remove the backup from the update?";
+pub const REMOVE_BACKUP_MESSAGE: &str = "This permanently deletes the copy of your history and settings Scribe kept when it updated to the new Windows app. Your history and settings themselves are not changed. This can't be undone.";
+pub const REMOVE_BACKUP_CONFIRM: &str = "Remove backup";
+
 /// The words of the "All history" confirm dialog.
 pub const CLEAR_TITLE: &str = "Clear transcript history?";
 pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes are kept. This can't be undone.";

@@ -77,7 +77,14 @@ fn your_data_names_the_backup_and_remove_now_removes_it() {
     assert!(note.ends_with("; removed after 30 days"), "{note}");
     assert!(note.contains("KB") || note.contains("MB"), "{note}");
 
-    page.remove_backup();
+    // The dialog's "Remove backup" was pressed (the frame's confirm, as
+    // "All history"); `done` closes it.
+    let (closed, wait) = std::sync::mpsc::channel();
+    page.remove_backup(move || {
+        let _ = closed.send(());
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the dialog was closed");
     page.wait_jobs();
     assert_eq!(page.model().switch_backup, None);
     assert!(!page.model().removing_backup);

@@ -260,14 +260,15 @@ component FolderRow {
 }
 
 // The backup kept from before the native switch (no Tauri counterpart):
-// its name over when it was taken and its size, then "Remove now"; a faint
-// line under it, as a folder's. Shown only while one is kept.
+// its name over when it was taken and its size, and what reaches it from the
+// history; then "Remove now", which asks first; a faint line under it, as a
+// folder's. Shown only while one is kept.
 component BackupRow {
-    min-height: 44px;
-    preferred-height: 44px;
+    min-height: 58px;
+    preferred-height: 58px;
     accessible-role: groupbox;
     accessible-label: "Backup from the update";
-    accessible-description: "A copy of your data from before Scribe updated to the new Windows app, with your history. " + YourDataData.backup-note;
+    accessible-description: "A copy of your data from before Scribe updated to the new Windows app, with your history. " + YourDataData.backup-note + ". Clearing history removes it; deleting or editing an entry removes that entry from it.";
 
     Rectangle {
         y: root.height - Theme.hairline;
@@ -290,6 +291,11 @@ component BackupRow {
             }
             Label {
                 text: YourDataData.backup-note;
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+            Label {
+                text: "Clearing history removes it; deleted or edited entries leave it too.";
                 font-size: 11.5px;
                 color: Theme.p.text-muted;
             }

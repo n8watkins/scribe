@@ -96,10 +96,11 @@ pub struct StartOptions {
     /// installed copy, and in a test copy with `--updates`
     /// (`ThisCopy::start_options`; off by default).
     pub pre_rebrand_migration: bool,
-    /// Record, right after the database opens, that the native engine has
-    /// opened this data (`before_native::record_native_opened`), so no
-    /// backup from before the native switch is ever taken of data it wrote:
-    /// on in the installed copy.
+    /// Record, before the engine touches the data (the migration and
+    /// `Database::open`), that the native engine has opened this data
+    /// (`before_native::record_native_opened`), so no backup from before
+    /// the native switch is ever taken of data it wrote: on in the
+    /// installed copy.
     pub record_native_opened: bool,
 }
 
@@ -147,6 +148,12 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     let audio_temp_dir = cache_dir.join("recordings");
     std::fs::create_dir_all(&data_dir).map_err(|e| failed("The data folder", e))?;
     std::fs::create_dir_all(&audio_temp_dir).map_err(|e| failed("The recordings folder", e))?;
+    // Before the engine touches the data (the migration below, and
+    // `Database::open`, which migrates the schema): from here on no backup
+    // from before the native switch is ever taken of it.
+    if options.record_native_opened {
+        scribe_core::before_native::record_native_opened(&data_dir);
+    }
     // Carry forward a pre-rebrand install's data, as the Tauri setup does,
     // before the database opens. Best-effort; never blocks the start. Only
     // when the options say so: its clean-up deletes the old folder.
@@ -162,9 +169,6 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
 
     let db = Database::open(data_dir.join("scribe.sqlite3"))
         .map_err(|e| failed("The database", e.message))?;
-    if options.record_native_opened {
-        scribe_core::before_native::record_native_opened(&data_dir);
-    }
     let mut settings = db
         .get_settings()
         .map_err(|e| failed("The settings", e.message))?;

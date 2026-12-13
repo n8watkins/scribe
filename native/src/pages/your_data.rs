@@ -243,9 +243,11 @@ impl YourDataController {
         });
     }
 
-    /// "Remove now" on the backup from before the native switch: a failure
-    /// goes to the card's error line.
-    pub fn remove_backup(&self) {
+    /// "Remove now" on the backup from before the native switch, once its
+    /// dialog was confirmed: `done` runs on the job thread when it is over
+    /// (also when the page closed meanwhile); a failure goes to the card's
+    /// error line.
+    pub fn remove_backup(&self, done: impl FnOnce() + Send + 'static) {
         let started = self.change(|m| {
             if m.removing_backup || m.switch_backup.is_none() {
                 return false;
@@ -255,9 +257,10 @@ impl YourDataController {
             true
         });
         if !started {
+            done();
             return;
         }
-        self.run(|task| {
+        self.run(move |task| {
             let result = task.engine.remove_switch_backup();
             if let Err(error) = &result {
                 log::warn!(
@@ -272,6 +275,7 @@ impl YourDataController {
                 }
             });
             task.read_backup();
+            done();
         });
     }
 

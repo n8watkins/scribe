@@ -12,8 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS};
 use super::fixtures::{Dialogs, FixtureYourData};
 use super::model::{
-    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, YourDataModel, import_message, retention_index,
-    switch_backup_note,
+    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM, REMOVE_BACKUP_MESSAGE,
+    REMOVE_BACKUP_TITLE, YourDataModel, import_message, retention_index, switch_backup_note,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -36,6 +36,15 @@ pub fn clear_confirm() -> Confirm {
         title: CLEAR_TITLE.into(),
         message: CLEAR_MESSAGE.into(),
         confirm: CLEAR_CONFIRM.into(),
+    }
+}
+
+/// What the "Remove now" dialog says.
+pub fn remove_backup_confirm() -> Confirm {
+    Confirm {
+        title: REMOVE_BACKUP_TITLE.into(),
+        message: REMOVE_BACKUP_MESSAGE.into(),
+        confirm: REMOVE_BACKUP_CONFIRM.into(),
     }
 }
 
@@ -197,11 +206,23 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
             c.copy(f);
         }
     });
+    // "Remove now": the danger dialog first, as "All history"; "Working…"
+    // while it removes, closed when done.
     let w = controller.downgrade();
+    let backup_shell = shell.clone();
     data.on_remove_backup(move || {
-        if let Some(c) = with(&w) {
-            c.remove_backup();
+        if with(&w).is_none() {
+            return;
         }
+        let w = w.clone();
+        backup_shell.confirm(
+            remove_backup_confirm(),
+            true,
+            Box::new(move |done| match w.upgrade() {
+                Some(c) => c.remove_backup(done),
+                None => done(),
+            }),
+        );
     });
     let w = controller.downgrade();
     data.on_clear_last(move || {
