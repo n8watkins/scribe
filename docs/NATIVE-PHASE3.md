@@ -134,6 +134,7 @@ Three lanes, then the owner's desktop check.
 - A list of every error message the web view writes itself.
 - About's Release notes on the owner's PC: Task Manager's Memory for Scribe with Home open, with Release notes open, after going back to Home, and 5 s after closing the window.
   On a runner with the segment heap (run 48485939443), Home kept 1.52 MB more after Release notes, a second visit added 0.7 MB, and the closed window held 5.2 MB.
+  Since the notes hold less per word (#291, run 49075420682), Release notes open is 17.07 MB (21.95 MB before), five reopenings add 0.77 MB and the closed window holds 6.02 MB, judged at every page's limits (20, 2 and 8 MB).
   The proof's own UI Automation searches over the open list added memory in the app; a screen reader reading the list may do the same, so watch the figures with Narrator on too (`docs/PARITY.md`, "About, behavior by behavior").
 
 The owner does one hands-on checklist, modeled on N8 Tray's `NATIVE-SWITCH.md` ("Owner step 1"), and then says "desktop ok".
