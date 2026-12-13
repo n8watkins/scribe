@@ -4966,7 +4966,6 @@ dependencies = [
  "scribe-core",
  "scribe-desktop",
  "scribe-native",
- "semver",
  "serde_json",
  "slint",
  "slint-build",

@@ -96,6 +96,11 @@ pub struct StartOptions {
     /// installed copy, and in a test copy with `--updates`
     /// (`ThisCopy::start_options`; off by default).
     pub pre_rebrand_migration: bool,
+    /// Record, right after the database opens, that the native engine has
+    /// opened this data (`before_native::record_native_opened`), so no
+    /// backup from before the native switch is ever taken of data it wrote:
+    /// on in the installed copy.
+    pub record_native_opened: bool,
 }
 
 /// [`start_with`] with every option off.
@@ -157,6 +162,9 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
 
     let db = Database::open(data_dir.join("scribe.sqlite3"))
         .map_err(|e| failed("The database", e.message))?;
+    if options.record_native_opened {
+        scribe_core::before_native::record_native_opened(&data_dir);
+    }
     let mut settings = db
         .get_settings()
         .map_err(|e| failed("The settings", e.message))?;

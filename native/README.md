@@ -47,7 +47,8 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 One rule decides, once at start and before anything is written, whether this copy is Scribe (`src/this_copy.rs`, `ThisCopy`):
 
 - **The installed copy** is the exe an installer put in place, run plainly.
-  Its folder is one an installer recorded for the product (`scribe_core::autostart::is_installed_copy`: the NSIS or MSI install folder in the registry, Windows only), and the run has no data folder of its own and is no proof: no `--data-dir`, no `SCRIBE_NATIVE_DATA_DIR`, no `--proof-screen`, no `--frame-proof`.
+  It is `<product>.exe` (`Scribe.exe` or `Scribe Dev.exe`) in a folder an installer recorded for the product (`scribe_core::autostart::is_installed_copy`: the NSIS or MSI install folder in the registry, per user or per machine, Windows only), and its command line names no data folder and no proof: no `--data-dir`, no `--proof-screen`, no `--frame-proof`.
+  `SCRIBE_NATIVE_DATA_DIR` alone never makes it a test copy: for the installed exe it is ignored, with a warning in the log, so a variable left in the environment cannot move the installed Scribe off the user's data. An empty value never counts.
   It is the rule the sign-in entry and the GitHub sign-in already used (`host::sign_in_for`), now shared by every switch-time gate.
 - **Every other copy is a test copy**: a development build, a copied or portable exe, a CI runner's artifact, and any run with a data folder of its own or a proof, even of the installed exe.
   A run that names a data folder or a proof is a test copy before the registry is read.
@@ -65,7 +66,7 @@ A test copy refuses to start in an installed Scribe's folders.
 There it would open the user's real database, clips and models beside the installed app.
 
 - It needs `--data-dir <folder>` (or `SCRIBE_NATIVE_DATA_DIR`).
-  Without one it exits with code 3 and the reason on stderr.
+  Without one it exits with code 3 and the reason on stderr: first in plain words (this copy is not the one an installer put in place, so it did not open the user's data, and Scribe can be installed again from the releases page), then the developer's hint with the flag.
   A release build has no console on Windows, so the reason is also shown in a message box, unless nobody is there to close it: `--no-dialog`, `--exit-after-ms`, `SCRIBE_NATIVE_NO_DIALOG` or `CI` in the environment.
 - It refuses a folder that is, is inside, or holds any folder of an installed Scribe or Scribe Dev: the data, cache and log folders, the install folder, the pre-rebrand folders (`com.natkins.localdictate` and `.dev`), and `~/.scribe`.
 - On Windows it refuses anything but a plain path on a drive letter: a network share (also when a link or a mapped drive leads to one), a device path, a `\\?\` path that is not a disk, and a `:` after the drive letter (a file stream).
@@ -75,6 +76,7 @@ There it would open the user's real database, clips and models beside the instal
 - Everything goes under the one folder: `data/`, `cache/`, `logs/` and `home/`.
   The home folder is redirected too, so the dictation-state discovery file (`~/.scribe/control.json`) of an installed Scribe is never touched.
 - The single-copy guard uses a name made from the data folder, so a test copy never meets an installed Scribe or another test copy.
+  The installed copy uses the Tauri app's own name (the bare identifier), so the two never run at once and a launch goes to whichever runs (`ThisCopy::single_copy_name`).
 
 `src/data_folder.rs` tests the rule, and `tests/refusal.rs` runs the built program against it.
 
@@ -102,11 +104,14 @@ The installed copy logs which it is right after its start line: "This is the ins
   A test copy never reads the entry at start, on tray hover or on window focus; but in a release build a click on "Launch at startup" still lets the engine read the `Run` and `StartupApproved` values (`autostart::apply`) before the host refuses.
   The entry is named after the product, so writing it would point the installed Scribe's entry at this copy.
   The installed copy writes the Tauri app's value (`HKCU\...\CurrentVersion\Run`, named `Scribe` or `Scribe Dev`, `"<exe>" --minimized`) at its own exe, runs `autostart::reconcile_at_launch` at start (which rewrites an entry whose program is gone, and leaves one that starts another existing exe alone until the user turns the setting on), re-reads Windows' Startup apps switch on tray hover and window focus (`tray_menu::follow_windows_switch`), and never removes a value that starts another existing program; one whose program is gone is removed when turned off, as the Tauri app does (`scribe_desktop::autostart::SignInEntry`).
-- **The backup at the switch** (`src/switch_backup.rs`): the installed copy's first start on data the Tauri app last wrote copies the database (through SQLite's online backup, from a read-only connection, checked with `PRAGMA quick_check`, one self-contained file) and `replacements.txt` to `before-native\` in the data folder (`%APPDATA%\com.natkins.scribe\before-native\`), once, before the engine opens anything.
-  `native-switch.json` beside it records what happened: taken (with the version and the time), nothing to keep (no database yet), failed (with the number of attempts) or given up.
+- **The backup at the switch** (`scribe_core::before_native`, shared by both apps): the installed copy's first start on data the Tauri app last wrote copies the database (through SQLite's online backup, from a read-only connection, or once more from one that can recover a write-ahead log a stopped Tauri app left; checked with `PRAGMA quick_check`, one self-contained file) and `replacements.txt` to `before-native\` in the data folder (`%APPDATA%\com.natkins.scribe\before-native\`), once, before the engine opens anything.
+  `native-switch.json` beside it records what happened: taking (written before anything is copied), taken (with the version and the time), nothing to keep (no database yet), failed (with the number of attempts), given up, or removed.
+  A copy already there with no "taken" recorded counts as taken and is never copied over or removed by a failed attempt; and once the native engine has opened the database (`native-switch.opened`, written right after it opens) no backup is ever taken.
   A failed backup never stops the start: it is logged by kind (never a path or file contents) and tried again at the next start, at most three times in all.
-  The backup is removed at the first start that is both at least 30 days after it was taken and on a later version, never earlier (a clock set back keeps it); only its own named files go, and the folder only once it is empty.
-  A test copy never takes or removes it.
+  The backup is removed at the first start at least 30 days after it was taken, whatever the version, never earlier (a clock set back keeps it); only its own named files go, and the folder only once it is empty.
+  It holds dictated history, so "Clear history", "Clear notes", "Last transcript", deleting an entry, turning History off and a retention trim that removed anything each remove the whole copy, in both apps (the engine's database code does it).
+  Your data names it under "On this device" with the day it was taken, its size and "Remove now".
+  A test copy never takes it.
 
 A test copy of this shell never reads, refreshes or deletes the installed Scribe's GitHub sign-in.
 The engine keeps the token in the system's credential store under `Host::credential_service`: the plain identifier (the Tauri app's entry) in the installed copy, which is meant to use the app's own entry, and `<identifier>.native`, an entry of its own, in every other copy (see "Switching over: the GitHub sign-in" below).
@@ -167,9 +172,9 @@ Switch checklist for this entry (not built yet, to do at the switch):
 - A test copy's notifications are sent under a name of its own and never as an installed Scribe, so on Windows they show as PowerShell's, without Scribe's name and icon.
   That is on purpose; the installed copy's go out as Scribe, but no real toast from it has been seen by a person (the installer scenarios check the identifier it sends as and the shortcut's, not the toast on a screen).
 - **The backup at the switch is taken once.**
-  A user who goes back to the Tauri app and then updates to the native one again gets no second backup (the state file says it was taken); and "Clear history" or deleting a transcript does not reach the copy in `before-native\`, which keeps it until the backup is removed (30 days and a later version).
+  A user who goes back to the Tauri app and then updates to the native one again gets no second backup (the state file and the native marker say so).
   A user whose only data is a pre-rebrand folder has no database at the first start, so nothing is backed up; the migration copies the old folder rather than moving it.
-  If an attempt fails and the engine then starts, a later attempt backs up data the native app has already written.
+  If an attempt fails and the engine then starts, no later attempt is made: it would back up data the native app has already written.
 - The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
 - History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.

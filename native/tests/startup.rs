@@ -255,6 +255,7 @@ fn with_updates_a_pre_rebrand_folder_beside_the_data_folder_is_carried_forward()
 
     let options = engine::StartOptions {
         pre_rebrand_migration: true,
+        ..engine::StartOptions::default()
     };
     let core = engine::start_with(host_in(root, Flavor::Dev), options).expect("the engine starts");
     let settings = core.backend().db().unwrap().get_settings().unwrap();

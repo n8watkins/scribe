@@ -179,7 +179,7 @@ def read_snapshot(connection: sqlite3.Connection, data: Path) -> dict:
 
 def backup(data: Path, before: dict | None, label: str) -> None:
     """The one-time backup the installed native app takes at its first start
-    (native/src/switch_backup.rs): recorded as taken, a database SQLite reads
+    (crates/scribe-core/src/before_native.rs): recorded as taken, a database SQLite reads
     and checks, and, given the snapshot taken before the native app ran, the
     user's settings, history and replacements exactly as the release left
     them. Opened read-only, so the check changes nothing."""

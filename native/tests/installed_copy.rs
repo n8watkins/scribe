@@ -133,10 +133,8 @@ fn the_installed_copys_updater_acts_without_a_flag() {
 /// the start goes on as usual; the next start takes no second backup.
 #[test]
 fn the_first_installed_start_backs_up_the_tauri_apps_data() {
-    use scribe_native::{
-        engine,
-        switch_backup::{self, Outcome},
-    };
+    use scribe_core::before_native::{self as switch_backup, Outcome};
+    use scribe_native::engine;
 
     let dir = tempfile::tempdir().unwrap();
     let flipped = !scribe_core::settings::AppSettings::default().minimize_to_tray;
@@ -162,13 +160,20 @@ fn the_first_installed_start_backs_up_the_tauri_apps_data() {
         core.shutdown();
     }
     let data = dir.path().join("data");
+    // The Tauri app's engine (no options) does not mark the data as the
+    // native app's.
+    assert!(!switch_backup::native_opened(&data));
     let now = std::time::SystemTime::now();
     assert_eq!(
         switch_backup::at_start(&data, "0.21.0", now),
         Outcome::Taken
     );
-    let core = engine::start(host_in()).expect("the engine starts after the backup");
+    // The installed copy's engine marks it as soon as the database opens.
+    let installed = ThisCopy::Installed.start_options(&args("Scribe.exe"));
+    let core =
+        engine::start_with(host_in(), installed).expect("the engine starts after the backup");
     core.shutdown();
+    assert!(switch_backup::native_opened(&data));
     assert_eq!(switch_backup::at_start(&data, "0.21.0", now), Outcome::Kept);
 
     // The copy opens as Scribe's database, with the user's settings.
@@ -187,4 +192,40 @@ fn the_first_installed_start_backs_up_the_tauri_apps_data() {
             .join(switch_backup::REPLACEMENTS)
             .is_file()
     );
+}
+
+/// A first start whose backup failed, then ran the engine: no later start
+/// backs up the data the native app has since written. A test copy's engine
+/// never marks its folder.
+#[test]
+fn no_backup_after_the_installed_engine_opened_the_data() {
+    use scribe_core::before_native::{self, Outcome};
+    use scribe_native::engine;
+
+    for (copy, marked) in [(ThisCopy::Installed, true), (ThisCopy::Test, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            NativeHost::new(
+                Folders::under(dir.path()).paths(),
+                Flavor::Stable,
+                Arc::new(ShellState::new()),
+                Box::new(NoWindow),
+                false,
+            )
+            .unwrap(),
+        );
+        let core = engine::start_with(host, copy.start_options(&args("Scribe.exe")))
+            .expect("the engine starts");
+        core.shutdown();
+        let data = dir.path().join("data");
+        assert_eq!(before_native::native_opened(&data), marked, "{copy:?}");
+        if marked {
+            let now = std::time::SystemTime::now();
+            assert_eq!(
+                before_native::at_start(&data, "0.21.0", now),
+                Outcome::GaveUp
+            );
+            assert!(!data.join(before_native::FOLDER).exists());
+        }
+    }
 }

@@ -64,12 +64,6 @@ serde_json = "1"
 # The folders an installed Scribe uses, which this shell refuses to run in
 # (src/data_folder.rs). The engine's major.
 dirs = "7"
-# The one-time backup at the switch (src/switch_backup.rs): SQLite's online
-# backup API, on the engine's SQLite (same version, `bundled` as the engine
-# has it), and the updater's version order (SemVer, the version n8-update
-# already pulls in).
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
-semver = "1"
 # "Last checked" in the user's zone (src/update_view.rs), and engine events
 # with a time in them (src/pill.rs tests); the engine's major.
 chrono = "0.4"

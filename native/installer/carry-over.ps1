@@ -217,7 +217,7 @@ function Carry-Over-Scenario {
   Keep-Log
   # Its first start backed up the release's data once, before writing
   # anything: the database, readable and value for value the release's, and
-  # replacements.txt (native/src/switch_backup.rs).
+  # replacements.txt (crates/scribe-core/src/before_native.rs).
   Co-Results @("backup", "--data", $roamingData, "--before", $tauri, "--label", "the native app's one-time backup")
 
   $native = Co-Snapshot "2-native"

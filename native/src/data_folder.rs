@@ -47,9 +47,12 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // The first line is for anyone: what happened and what to do.
+            // The developer's hint comes after it.
             Refusal::NotGiven => write!(
                 f,
-                "this copy is not the installed Scribe, so it runs only in a data folder of its own: pass --data-dir <an empty folder> or set {} (nothing was started or written)",
+                "this copy of Scribe is not the one an installer put in place, so it did not open your Scribe data (nothing was started or written). To use Scribe, install it again from {}\n\nFor developers: to run this copy in a data folder of its own, pass --data-dir <an empty folder> or set {}",
+                scribe_core::updates::RELEASES_PAGE_URL,
                 crate::args::DATA_DIR_ENV
             ),
             Refusal::Protected { given, protected } => write!(
@@ -384,8 +387,20 @@ mod tests {
             Err(Refusal::NotGiven)
         );
         let text = Refusal::NotGiven.to_string();
-        assert!(text.contains("--data-dir"), "{text}");
-        assert!(text.contains(crate::args::DATA_DIR_ENV), "{text}");
+        // Plain words first: what happened and where to get Scribe again,
+        // no flags; the developer's hint after it.
+        let (first, rest) = text.split_once('\n').expect("two parts");
+        assert!(
+            first.contains(scribe_core::updates::RELEASES_PAGE_URL),
+            "{first}"
+        );
+        assert!(first.contains("install it again"), "{first}");
+        assert!(
+            !first.contains("--") && !first.contains("SCRIBE_"),
+            "{first}"
+        );
+        assert!(rest.contains("--data-dir"), "{rest}");
+        assert!(rest.contains(crate::args::DATA_DIR_ENV), "{rest}");
     }
 
     #[test]

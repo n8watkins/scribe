@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use scribe_core::{
-    autostart, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
+    autostart, before_native, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
     remote_command::RemoteCommand, updates,
 };
 use scribe_desktop::{
@@ -24,12 +24,11 @@ use scribe_native::{
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
-    instance_identifier, pill_window,
+    pill_window,
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     state::ShellState,
-    switch_backup,
-    this_copy::ThisCopy,
+    this_copy::{EnvDataDir, ThisCopy},
     window::{self, MainWindow},
 };
 
@@ -58,13 +57,15 @@ static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let mut args = args::parse(std::env::args_os());
-    if args.data_dir.is_none() {
-        args.data_dir = std::env::var_os(args::DATA_DIR_ENV);
-    }
     let flavor = built_flavor();
     // Which copy this is, decided once (`this_copy`): the installed Scribe
-    // (the exe an installer put in place, run plainly), or a test copy.
-    let copy = ThisCopy::of_this_exe(flavor, &args);
+    // (the exe an installer put in place, run plainly), or a test copy. The
+    // environment's data folder names a test copy's folder, never the
+    // installed exe's.
+    let (copy, env_data_dir) =
+        ThisCopy::with_environment(&mut args, std::env::var_os(args::DATA_DIR_ENV), || {
+            cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor)
+        });
     // Before anything is written, the log included: the installed copy runs
     // in the installed Scribe's folders, any other in a folder of its own
     // (`data_folder`).
@@ -86,7 +87,7 @@ fn main() {
                 if let Some(first) = text.get_mut(0..1) {
                     first.make_ascii_uppercase();
                 }
-                scribe_native::win::warn_box("Scribe (native shell)", &format!("{text}."));
+                scribe_native::win::warn_box("Scribe", &format!("{text}."));
             }
             std::process::exit(EXIT_REFUSED);
         }
@@ -94,14 +95,22 @@ fn main() {
     let paths = folders.paths();
     let log = start_logging(&paths, flavor.product_name());
     install_panic_logger();
+    if env_data_dir == EnvDataDir::IgnoredForTheInstalledCopy {
+        log::warn!(
+            "{} is set but ignored: this is the installed Scribe, which only --data-dir on the command line makes a test copy",
+            args::DATA_DIR_ENV
+        );
+    }
 
+    // The installed copy shares the Tauri app's guard, so the two never run
+    // at once on the user's data; a test copy has its data folder's own.
     let single_copy = match instance::acquire(
-        &instance_identifier(flavor, folders.root()),
+        &copy.single_copy_name(flavor, folders.root()),
         handle_second_launch,
     ) {
         Acquired::First(guard) => guard,
         Acquired::Forwarded => {
-            log::info!("This data folder's copy is already running; handed this launch to it");
+            log::info!("Scribe is already running; handed this launch to it");
             return;
         }
         Acquired::ForwardFailed(reason) => {
@@ -124,11 +133,11 @@ fn main() {
     }
 
     // The installed copy's first start on data the Tauri app wrote backs up
-    // the database and the replacements, once, before the engine writes
+    // the database and the replacements, once, before the engine opens
     // anything; a later start removes that backup when its time has come.
-    // Never stops the start (`switch_backup`).
+    // Never stops the start (`scribe_core::before_native`).
     if copy.is_installed() {
-        switch_backup::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());
+        before_native::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());
     }
 
     let after = run(&args, copy, &folders, paths);

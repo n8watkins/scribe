@@ -2,11 +2,12 @@
 //! anything is written: the installed Scribe, or a test copy.
 //!
 //! **The installed copy** is the exe an installer put in place, run plainly:
-//! its folder is one an installer recorded for the product
-//! (`scribe_core::autostart::is_installed_copy`, Windows only; the rule
-//! `autostart::reconcile_at_launch` writes the sign-in entry by), and the run
-//! has no data folder of its own and is no proof (no `--data-dir`, no
-//! `SCRIBE_NATIVE_DATA_DIR`, no `--proof-screen`, no `--frame-proof`). It is
+//! it is `<product>.exe` in a folder an installer recorded for the product,
+//! per user or per machine (`scribe_core::autostart::is_installed_copy`,
+//! Windows only; the rule `autostart::reconcile_at_launch` writes the
+//! sign-in entry by), and its command line names no data folder and no
+//! proof (no `--data-dir`, no `--proof-screen`, no `--frame-proof`;
+//! `SCRIBE_NATIVE_DATA_DIR` alone is ignored for it, with a warning). It is
 //! Scribe: it runs in the installed Scribe's own folders (`data_folder`),
 //! takes the global hotkeys, updates itself, carries a pre-rebrand folder
 //! forward, keeps the sign-in entry and the GitHub sign-in the Tauri app
@@ -29,6 +30,20 @@ use scribe_desktop::notify::Sender;
 
 use crate::args::Args;
 use crate::engine::StartOptions;
+
+/// What became of `SCRIBE_NATIVE_DATA_DIR` ([`ThisCopy::with_environment`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvDataDir {
+    /// Not set, or empty.
+    NotSet,
+    /// It names this test copy's data folder.
+    Used,
+    /// `--data-dir` named the folder; the variable was not read.
+    NotNeeded,
+    /// Set, but this is the installed exe run plainly, which only the
+    /// command line makes a test copy: ignored, and logged as a warning.
+    IgnoredForTheInstalledCopy,
+}
 
 /// Which copy this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +68,51 @@ impl ThisCopy {
         }
     }
 
-    /// The rule for this process: `args` as `main` read them (the
-    /// environment's data folder already copied into `args.data_dir`), and
-    /// the registry's record of `flavor`'s install folders (Windows only;
-    /// every other system has no installed copy).
+    /// The rule for this process: `args` from the command line, and the
+    /// registry's record of `flavor`'s install folders (Windows only; every
+    /// other system has no installed copy).
     pub fn of_this_exe(flavor: Flavor, args: &Args) -> Self {
         Self::decide(args, || {
             cfg!(windows) && scribe_core::autostart::is_installed_copy(flavor)
         })
+    }
+
+    /// The rule with the environment's data folder (`SCRIBE_NATIVE_DATA_DIR`)
+    /// too. Only the command line makes the installed exe a test copy: a
+    /// variable left in the environment must never move the installed
+    /// Scribe off the user's data, so for the installed exe it is ignored
+    /// (the result says so, for the log). For any other copy it names the
+    /// data folder when `--data-dir` does not. An empty value never counts.
+    /// `args.data_dir` ends up as the folder this copy is given.
+    pub fn with_environment(
+        args: &mut Args,
+        env_data_dir: Option<std::ffi::OsString>,
+        installed_exe: impl FnOnce() -> bool,
+    ) -> (Self, EnvDataDir) {
+        let env_data_dir = env_data_dir.filter(|value| !value.is_empty());
+        let copy = Self::decide(args, installed_exe);
+        let env = match (env_data_dir, copy) {
+            (None, _) => EnvDataDir::NotSet,
+            (Some(_), ThisCopy::Installed) => EnvDataDir::IgnoredForTheInstalledCopy,
+            (Some(_), ThisCopy::Test) if args.data_dir.is_some() => EnvDataDir::NotNeeded,
+            (Some(folder), ThisCopy::Test) => {
+                args.data_dir = Some(folder);
+                EnvDataDir::Used
+            }
+        };
+        (copy, env)
+    }
+
+    /// The name of the single-copy guard. The installed copy shares the
+    /// Tauri app's (the bare identifier, `scribe_desktop::instance`), so the
+    /// two never run at once on the user's data and a launch reaches the one
+    /// that runs. A test copy has one per data folder, so it never meets the
+    /// installed Scribe or another test copy.
+    pub fn single_copy_name(self, flavor: Flavor, root: &std::path::Path) -> String {
+        match self {
+            ThisCopy::Installed => flavor.identifier().to_string(),
+            ThisCopy::Test => crate::instance_identifier(flavor, root),
+        }
     }
 
     pub fn is_installed(self) -> bool {
@@ -87,6 +139,7 @@ impl ThisCopy {
     pub fn start_options(self, args: &Args) -> StartOptions {
         StartOptions {
             pre_rebrand_migration: self.is_installed() || args.updates,
+            record_native_opened: self.is_installed(),
         }
     }
 
@@ -160,9 +213,8 @@ mod tests {
         }
     }
 
-    /// A data folder of its own (also from `SCRIBE_NATIVE_DATA_DIR`, which
-    /// `main` copies into `args.data_dir`) or a proof makes a test copy even
-    /// of the installed exe, and the registry is never read for it.
+    /// A data folder of its own or a proof on the command line makes a test
+    /// copy even of the installed exe, and the registry is never read for it.
     #[test]
     fn a_data_folder_or_a_proof_is_a_test_copy_even_in_the_install_folder() {
         for line in TEST_RUNS {
@@ -174,11 +226,67 @@ mod tests {
             assert_eq!(copy, ThisCopy::Test, "{line}");
             assert!(!asked, "{line}: the install folders were read");
         }
-        let from_env = Args {
-            data_dir: Some("C:\\trial".into()),
-            ..Args::default()
-        };
-        assert_eq!(ThisCopy::decide(&from_env, || true), ThisCopy::Test);
+    }
+
+    /// `SCRIBE_NATIVE_DATA_DIR` names a test copy's data folder, but never
+    /// moves the installed exe run plainly off the user's data: there it is
+    /// ignored (and logged). An empty value never counts, and `--data-dir`
+    /// wins over it.
+    #[test]
+    fn the_data_folder_variable_never_makes_the_installed_exe_a_test_copy() {
+        let env = || Some(std::ffi::OsString::from(r"C:\left-over"));
+        for line in PLAIN {
+            let mut installed = args(line);
+            let (copy, said) = ThisCopy::with_environment(&mut installed, env(), || true);
+            assert_eq!(copy, ThisCopy::Installed, "{line}");
+            assert_eq!(said, EnvDataDir::IgnoredForTheInstalledCopy, "{line}");
+            assert_eq!(installed.data_dir, None, "{line}");
+
+            let mut other = args(line);
+            let (copy, said) = ThisCopy::with_environment(&mut other, env(), || false);
+            assert_eq!(copy, ThisCopy::Test, "{line}");
+            assert_eq!(said, EnvDataDir::Used, "{line}");
+            assert_eq!(other.data_dir, env(), "{line}");
+
+            let mut empty = args(line);
+            let (copy, said) = ThisCopy::with_environment(&mut empty, Some("".into()), || false);
+            assert_eq!((copy, said), (ThisCopy::Test, EnvDataDir::NotSet), "{line}");
+            assert_eq!(empty.data_dir, None, "{line}");
+        }
+        // The owner's trial copy and the proofs name their folder on the
+        // command line: test copies, whatever the variable says.
+        for line in TEST_RUNS {
+            let mut given = args(line);
+            let before = given.data_dir.clone();
+            let (copy, _) = ThisCopy::with_environment(&mut given, env(), || true);
+            assert_eq!(copy, ThisCopy::Test, "{line}");
+            if before.is_some() {
+                assert_eq!(given.data_dir, before, "{line}");
+            }
+        }
+    }
+
+    /// The installed copy shares the Tauri app's single-copy name, so the
+    /// two never run at once; a test copy's is its data folder's own.
+    #[test]
+    fn the_installed_copy_shares_the_tauri_apps_single_copy_guard() {
+        let root = std::path::Path::new("/data/trial");
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            assert_eq!(
+                ThisCopy::Installed.single_copy_name(flavor, root),
+                flavor.identifier()
+            );
+            let test = ThisCopy::Test.single_copy_name(flavor, root);
+            assert_eq!(test, crate::instance_identifier(flavor, root));
+            for scribe in [Flavor::Stable, Flavor::Dev] {
+                assert_ne!(test, scribe.identifier());
+            }
+        }
+        // The name the Tauri app passes (`context.config().identifier`).
+        assert_eq!(
+            ThisCopy::Installed.single_copy_name(Flavor::Stable, root),
+            "com.natkins.scribe"
+        );
     }
 
     /// Nothing on this system is an installed Windows copy: a test binary
@@ -205,6 +313,7 @@ mod tests {
             assert!(copy.hotkeys(&args), "{line}");
             assert!(copy.updates(&args), "{line}");
             assert!(copy.start_options(&args).pre_rebrand_migration, "{line}");
+            assert!(copy.start_options(&args).record_native_opened, "{line}");
         }
         for (line, hotkeys, updates) in [
             (r"Scribe.exe --data-dir C:\trial", false, false),
@@ -231,6 +340,8 @@ mod tests {
                 updates,
                 "{line}"
             );
+            // A test copy's data is never the user's: never marked.
+            assert!(!copy.start_options(&args).record_native_opened, "{line}");
         }
     }
 

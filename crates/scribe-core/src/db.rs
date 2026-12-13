@@ -30,20 +30,42 @@ const WHATS_NEW_SEEN_KEY: &str = "whats_new_seen_version";
 
 pub struct Database {
     conn: Connection,
+    /// The folder the database file is in, which holds the backup from
+    /// before the native switch (`before_native`); `None` in memory.
+    data_dir: Option<std::path::PathBuf>,
 }
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CommandError> {
+        let path = path.as_ref();
         let conn = Connection::open(path).map_err(CommandError::database)?;
         apply_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            // A bare name (`:memory:` among them) names no folder.
+            data_dir: path
+                .parent()
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .map(Path::to_path_buf),
+        })
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Result<Self, CommandError> {
         let conn = Connection::open_in_memory().map_err(CommandError::database)?;
         apply_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            data_dir: None,
+        })
+    }
+
+    /// Dictated text left the history: the backup from before the native
+    /// switch holds it too, so it goes as a whole (`before_native`).
+    fn history_text_removed(&self) {
+        if let Some(data_dir) = &self.data_dir {
+            crate::before_native::remove_after_history_change(data_dir);
+        }
     }
 
     pub fn get_settings(&self) -> Result<AppSettings, CommandError> {
@@ -416,6 +438,7 @@ impl Database {
         self.remove_buffer_only_clip()?;
         self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, "")?;
         self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, "")?;
+        self.history_text_removed();
         Ok(())
     }
 
@@ -804,6 +827,7 @@ impl Database {
             .execute("DELETE FROM transcripts WHERE id = ?1", [id])
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
+        self.history_text_removed();
         Ok(())
     }
 
@@ -820,6 +844,7 @@ impl Database {
             .execute("DELETE FROM transcripts WHERE COALESCE(is_note, 0) = 0", [])
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
+        self.history_text_removed();
         Ok(())
     }
 
@@ -834,6 +859,7 @@ impl Database {
             .execute("DELETE FROM transcripts WHERE is_note = 1", [])
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
+        self.history_text_removed();
         Ok(())
     }
 
@@ -864,13 +890,20 @@ impl Database {
              WHERE created_at < ?1 AND audio_path IS NOT NULL AND COALESCE(is_note, 0) = 0",
             [&cutoff],
         )?;
-        self.conn
+        let removed = self
+            .conn
             .execute(
                 "DELETE FROM transcripts WHERE created_at < ?1 AND COALESCE(is_note, 0) = 0",
                 [&cutoff],
             )
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
+        // Every other removal takes the backup with it, so what it holds is
+        // in the history still: only a trim that removed rows can leave
+        // text there that is older than the window.
+        if removed > 0 {
+            self.history_text_removed();
+        }
 
         // Notes keep their text, but their audio follows the same window as
         // dictation clips, so recordings never pile up forever.
@@ -905,13 +938,17 @@ impl Database {
              WHERE created_at < ?1 AND audio_path IS NOT NULL AND is_note = 1",
             [&cutoff],
         )?;
-        self.conn
+        let removed = self
+            .conn
             .execute(
                 "DELETE FROM transcripts WHERE created_at < ?1 AND is_note = 1",
                 [&cutoff],
             )
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
+        if removed > 0 {
+            self.history_text_removed();
+        }
         Ok(())
     }
 
@@ -1550,6 +1587,75 @@ mod tests {
             .search_transcripts(None, false, None, None, TranscriptSort::default(), 10, 0)
             .unwrap();
         assert_eq!(after.total, 0);
+    }
+
+    /// Every way dictated text leaves the history takes the backup from
+    /// before the native switch with it (it holds that text too); a
+    /// retention trim that removes nothing keeps it.
+    #[test]
+    fn every_history_removal_removes_the_backup_from_before_the_native_switch() {
+        use crate::before_native::{FOLDER, STATE_FILE};
+        type Action = Box<dyn Fn(&Database)>;
+        let actions: Vec<(&str, Action)> = vec![
+            (
+                "delete one entry",
+                Box::new(|db: &Database| {
+                    let one = transcript_with_text("one");
+                    db.save_last_transcript(&one).unwrap();
+                    db.delete_transcript(&one.id).unwrap();
+                }),
+            ),
+            (
+                "clear history",
+                Box::new(|db: &Database| db.clear_transcript_history().unwrap()),
+            ),
+            (
+                "clear notes",
+                Box::new(|db: &Database| db.clear_notes().unwrap()),
+            ),
+            (
+                "clear the last transcript",
+                Box::new(|db: &Database| db.clear_last_transcript().unwrap()),
+            ),
+            (
+                "the history window",
+                Box::new(|db: &Database| {
+                    let mut old = transcript_with_text("old dictation");
+                    old.created_at = Utc::now() - Duration::days(45);
+                    db.save_last_transcript(&old).unwrap();
+                    db.enforce_history_retention(Some(30)).unwrap();
+                }),
+            ),
+            (
+                "the notes window",
+                Box::new(|db: &Database| {
+                    let mut old = transcript_with_text("old note");
+                    old.is_note = true;
+                    old.created_at = Utc::now() - Duration::days(45);
+                    db.save_last_transcript(&old).unwrap();
+                    db.enforce_notes_retention(Some(30)).unwrap();
+                }),
+            ),
+        ];
+        for (name, action) in actions {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Database::open(dir.path().join("scribe.sqlite3")).unwrap();
+            let copy = dir.path().join(FOLDER).join("scribe.sqlite3");
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::write(&copy, b"a copy").unwrap();
+            // Windows that remove nothing keep it.
+            db.enforce_history_retention(Some(30)).unwrap();
+            db.enforce_notes_retention(Some(30)).unwrap();
+            assert!(copy.exists(), "{name}: an empty trim removed it");
+            action(&db);
+            assert!(!copy.exists(), "{name}");
+            assert!(!dir.path().join(FOLDER).exists(), "{name}");
+            let state = std::fs::read_to_string(dir.path().join(STATE_FILE)).unwrap();
+            assert!(state.contains("removed"), "{name}: {state}");
+        }
+        // A database that names no folder touches none.
+        let db = Database::in_memory().unwrap();
+        db.clear_transcript_history().unwrap();
     }
 
     #[test]

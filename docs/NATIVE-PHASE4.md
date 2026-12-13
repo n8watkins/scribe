@@ -16,7 +16,7 @@ Nothing below changes what today's release produces.
 | #267 (merged) | The native exe gets today's version information, icon, an application manifest and the Visual C++ runtime linked in (`native/build.rs`, `native/windows/scribe.exe.manifest`; the names read from the Tauri configs), checked in the Windows build job (`native/scripts/exe-resources.ps1`). | The build job reads the built Dev exe; the installer job reads the stable exe it installs. |
 | #269 `build/native-installer` | The native hooks (`native/installer/hooks.nsh`), the staging of the exe for `tauri bundle` (`native/installer/stage.ps1`), the `installed-data` switch (`native/src/data_folder.rs`, off by default; replaced by #299), the job `.github/workflows/native-installer.yml` with its scenarios (`native/installer/bridge.ps1`), and this plan. | Install over the newest release, NSIS and MSI, and in a folder shared with another tool; see the pull request. |
 | #296 `proof/native-carry-over` | The carry-over scenario (`native/installer/carry-over.ps1`, `carry-over-plan.json`, `carry_over.py`, `carry-over-show.ps1`) and "What a user keeps at the switch" below. | A user's invented state in v0.20.0, shown by the native app page by page, the data unchanged, and v0.20.0 again over it. |
-| #299 `feat/native-switch-on` | The installed copy is Scribe (`native/src/this_copy.rs`): one run-time rule in place of the `installed-data` feature, and with no flag the global hotkeys, the updater, the pre-rebrand migration, notifications as Scribe, and a one-time backup of the Tauri app's data (`native/src/switch_backup.rs`). See "The data folder" and "A one-time backup at the switch". | In every installer scenario, the app the native setup or MSI updated, started plainly, says it is the installed copy with hotkeys and updates on and notifications as `com.natkins.scribe`; Windows refuses another program the hotkeys it holds (the seeded ones in the carry-over); the Start menu shortcut carries that AppUserModelID; and `before-native` holds a readable copy of the release's database, value for value. |
+| #299 `feat/native-switch-on` | The installed copy is Scribe (`native/src/this_copy.rs`): one run-time rule in place of the `installed-data` feature, and with no flag the global hotkeys, the updater, the pre-rebrand migration, notifications as Scribe, and a one-time backup of the Tauri app's data (`crates/scribe-core/src/before_native.rs`), and one single-copy guard with the Tauri app. See "The data folder" and "A one-time backup at the switch". | In every installer scenario, the app the native setup or MSI updated, started plainly, says it is the installed copy with hotkeys and updates on and notifications as `com.natkins.scribe`; Windows refuses another program the hotkeys it holds (the seeded ones in the carry-over); the Start menu shortcut carries that AppUserModelID; and `before-native` holds a readable copy of the release's database, value for value. |
 
 ## The installer
 
@@ -50,7 +50,7 @@ Nothing below changes what today's release produces.
 
 One run-time rule decides it, with no build feature (`native/src/this_copy.rs`, `native/README.md`, "The installed copy, and every other copy"):
 
-- **The installed copy** is the exe an installer put in place (`autostart::is_installed_copy`, Traybay's D47: the NSIS or MSI install folder in the registry), run plainly: no `--data-dir`, `SCRIBE_NATIVE_DATA_DIR`, `--proof-screen` or `--frame-proof`.
+- **The installed copy** is the exe an installer put in place (`autostart::is_installed_copy`, Traybay's D47: `<product>.exe` in the NSIS or MSI install folder in the registry, per user or per machine), run plainly: no `--data-dir`, `--proof-screen` or `--frame-proof` on its command line. `SCRIBE_NATIVE_DATA_DIR` alone is ignored for it (logged as a warning).
   It runs in the installed Scribe's own folders for its flavor (`Paths::resolve`, exactly the Tauri app's; `native/src/data_folder.rs`, `installed`), and it is Scribe: the global hotkeys, the updater, the pre-rebrand migration, notifications as the bundle identifier and the one-time backup, all with no flag.
 - **Every other copy** is a test copy and still refuses to run without a data folder of its own, checked as before; `--hotkeys` and `--updates` still turn those parts on for it.
   A run that names a data folder or a proof is a test copy before the registry is read, so the owner's trial copy (`--hotkeys --minimized` on a data folder of its own) is unchanged.
@@ -113,15 +113,21 @@ The native app quits there, with exit code 0.
 
 ### A one-time backup at the switch (built, #299)
 
-The installed native app's first start on the Tauri app's data copies the database and `replacements.txt` once, so a bad surprise can be undone (`native/src/switch_backup.rs`, called from `native/src/main.rs` after the single-copy guard and safe mode, before the engine opens anything).
+The installed native app's first start on the Tauri app's data copies the database and `replacements.txt` once, so a bad surprise can be undone (`crates/scribe-core/src/before_native.rs`, shared by both apps; called from `native/src/main.rs` after the single-copy guard and safe mode, before the engine opens anything).
 
-- Where: `%APPDATA%\com.natkins.scribe\before-native\`: `scribe.sqlite3`, made with SQLite's online backup API from a read-only connection (so the write-ahead log is folded in), switched to a single file, checked with `PRAGMA quick_check` and only then renamed into place; and `replacements.txt`.
-- Once: `native-switch.json` in the data folder records it taken (with the version and the time), or that there was no database to keep; the first start of the native app is the first start that finds no such record.
+- Where: `%APPDATA%\com.natkins.scribe\before-native\`: `scribe.sqlite3`, made with SQLite's online backup API, switched to a single file, checked with `PRAGMA quick_check` and only then renamed into place; and `replacements.txt`.
+- The copy is read from a read-only connection, so the source is not written. When that cannot read it (a write-ahead log left by a Tauri app that was stopped, which a read-only connection cannot recover), it is read once more in the same start from a connection that can, before the engine starts; a test builds such a database and finds the last committed rows in the copy. While another program holds the database, it waits 100 ms between steps, 30 s in all.
+- Once, in `native-switch.json` in the data folder: "taking" is written (flushed to the disk) before anything is copied, then "taken" with the version and the time, or "nothing-to-keep", "failed", "gave-up" or "removed".
+  - A copy in `before-native` with a missing or "taking" state counts as taken: it is kept as it is, never copied over and never removed by a failed attempt, which removes only the files it wrote itself.
+  - A state file that cannot be read or is not one this version knows stops the step: nothing is copied or removed.
+- Never of data the native app wrote: right after the native engine opens the database, the installed copy records it (`native-switch.opened`, flushed to the disk), and once that is there no backup is ever taken; a start that finds it without a copy gives up.
 - Size: the database's (history text and settings; a few MB for a heavy user); clips and models are not copied.
-- Removed: at the first start that is both at least 30 days after it was taken and on a later version, never earlier (a clock set back keeps it); only its own named files, and the folder only once empty.
+- Removed: at the first start at least 30 days after it was taken, whatever the version (there is no later-version condition), never earlier (a clock set back keeps it); only its own named files, and the folder only once empty.
+- Privacy: the copy holds dictated history, so every action that takes dictated text out of the history removes the whole copy and records "removed", in both apps (`db.rs` and `settings_store.rs` call it, so the Tauri app needs no change): "Clear history", "Clear notes", "Last transcript", deleting one entry, turning History off, and a retention trim that removed anything. Rows inside the copy are never edited.
+- Your data names it under "On this device" ("Backup from the update", with the day it was taken, its size and that it goes after 30 days) with "Remove now"; the row is there only while a copy is kept.
 - A failure never stops the start: it is logged by kind (never a path or file contents), tried again at the next start, and given up after three attempts.
-- Not built: naming it on Your data.
-- Proved: unit tests for each rule (`switch_backup.rs`), the engine started after a backup on a real database (`native/tests/installed_copy.rs`), and every installer scenario, where the copy opens read-only, passes SQLite's check and, in the carry-over, holds the release's settings, history, schema and replacements value for value (`carry_over.py backup`).
+- Proved: unit tests for each state and rule (`before_native.rs`), each removal path asserting the files are gone (`db.rs`, `settings_store.rs`, `native/tests/switch_backup.rs` through the Your data page on the real engine), the engine started after a backup on a real database and the marker it writes (`native/tests/installed_copy.rs`), and every installer scenario, where the copy opens read-only, passes SQLite's check and, in the carry-over, holds the release's settings, history, schema and replacements value for value (`carry_over.py backup`).
+- Not in this change: a second backup when the user goes back to the Tauri app and then switches again (the marker stops it); users who still have only pre-rebrand data (the migration runs after the backup step, so the step finds no database there and records "nothing-to-keep").
 
 ## The release pipeline at the switch
 
@@ -163,6 +169,7 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 2. The lanes that end the native shell's "before the switch" list merge: launch at startup (#265), start-up and updates (the native updater installs, safe mode, the start counter), and #299, which makes the installed copy Scribe with no flag (hotkeys, updates, toasts under the real name, the pre-rebrand migration, the one-time backup).
 3. #299's run-time rule (above) has replaced the `installed-data` feature.
 4. `release.yml` changes as above, in one pull request, with a manual run of Release (throwaway key, publishes nothing) attached.
+   No beta may carry the native exe while the feed still serves Tauri stable builds: the next Tauri stable would take beta users back to the Tauri app.
 5. A beta (`0.X.0-rc.1`) built by `beta.yml`, which the owner installs over his own copy through "Get beta versions" (`docs/BETA.md`); he checks Task Manager (no WebView2 process), the memory, dictation, and that his Run value, shortcuts, history and settings are kept.
 6. The stable release, behind his approval of the run in GitHub (`docs/BETA.md`, "The owner's approval").
 
@@ -175,7 +182,7 @@ These stand at their defaults unless the owner says otherwise (2026-12-09).
 | Where the WebView2 folder is deleted | In the setup (built here), for NSIS installs; the native shell does nothing. | The setup runs once, after the old app has stopped; the shell would need a first-start step in `main.rs`, which three other lanes own. Traybay deletes it in the shell at each start until it is gone. |
 | MSI copies and the WebView2 folder | Leave it (about the size of a browser profile) for MSI copies. | The MSI has no hooks, and MSI copies never update through the feed. If wanted, the native shell's first start can remove it later. |
 | `smoke-install` transcription | Add a `--self-test-transcribe` flag to the native shell. | One flag keeps the release's end-to-end check as it is today. |
-| The single-copy guard between a Tauri and a native copy | None needed. | An update runs only after the old copy exited; the native guard is per data folder. The case it leaves: a Tauri MSI copy in Program Files and a native NSIS copy in the user's folder are two installs, and both can run at once on one database and one set of hotkeys (the Tauri guard and the native guard do not see each other). |
+| The single-copy guard between a Tauri and a native copy | One guard (built, #299). | The installed native copy takes the Tauri app's guard (the bare identifier, `ThisCopy::single_copy_name`), so a Tauri copy and the installed native copy never run at once on one database and one set of hotkeys, and a launch goes to whichever runs. A test copy keeps a guard per data folder. |
 | Pin the MSI UpgradeCode | Pin `bundle.windows.wix.upgradeCode` to `ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54`. | It derives from `productName` alone today; pinning keeps it if the name ever changes. |
 | An MSI copy updated through the feed | Unchanged (it gets a download link). | `spikes/bundle-bridge/RESULTS.md`, "Findings outside the bridge itself". |
 
@@ -190,3 +197,14 @@ These stand at their defaults unless the owner says otherwise (2026-12-09).
 - The voice detector tool: the newest release (v0.20.0) predates `whisper-vad-speech-segments.exe`, so the tested setup lacks it (`stage.ps1 -AllowMissing`) until a release ships it; its model is in the tested setup.
 - The installed copy being Scribe (#299), on a real desktop: a hotkey pressed and a dictation started by it (the job only asks Windows who holds the keys), a toast seen with Scribe's name and icon (the job checks the identifier sent as and the shortcut's), a real update installed by the native updater, and a real pre-rebrand user's data (only test folders).
 - The uninstaller's own exit code: it hands over to its copy in `%TEMP%`, as from Installed apps, so the job checks what it leaves, not its code.
+
+## Follow-ups after #299
+
+Not in #299, each its own change:
+
+- A second backup when a user goes back to the Tauri app and then switches again: the native marker stops it today.
+- Users who still have only pre-rebrand data (`com.natkins.localdictate`): their first native start backs up nothing, since the migration runs after the backup step.
+- The stale `<identifier>.native` credential a test copy may have left in Credential Manager is not removed.
+- A "what's new" on the first native start.
+- A restore with "Replace existing" overwrites history rows without removing the backup from before the switch.
+- `release.yml` still builds the Tauri app on Windows: that is the release step above (`release.yml` changes in one pull request).

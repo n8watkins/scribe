@@ -331,12 +331,15 @@ mod windows_entry {
             }
         }
         // NSIS keeps the folder as the key's default value, the MSI as
-        // InstallDir.
-        for publisher in [PREVIOUS_PUBLISHER, PUBLISHER] {
-            if let Ok(key) = CURRENT_USER.open(format!(r"Software\{publisher}\{product}")) {
-                for value in ["", "InstallDir"] {
-                    if let Ok(folder) = key.get_string(value) {
-                        folders.push(folder);
+        // InstallDir; a per-machine MSI writes them under HKLM, which every
+        // Windows user of the PC reads.
+        for root in [CURRENT_USER, LOCAL_MACHINE] {
+            for publisher in [PREVIOUS_PUBLISHER, PUBLISHER] {
+                if let Ok(key) = root.open(format!(r"Software\{publisher}\{product}")) {
+                    for value in ["", "InstallDir"] {
+                        if let Ok(folder) = key.get_string(value) {
+                            folders.push(folder);
+                        }
                     }
                 }
             }
@@ -395,8 +398,25 @@ fn installed_folder(host: &dyn Host) -> Option<String> {
 #[cfg(windows)]
 fn installed_folder_of(flavor: crate::host::Flavor) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
+    let recorded = windows_entry::recorded_install_folders(flavor.product_name());
+    installed_folder(&exe, flavor.product_name(), &recorded)
+}
+
+/// The folder of `exe` when it is the installed copy of `product`: its file
+/// is the one the installers put there (`<product>.exe`, the Tauri configs'
+/// `mainBinaryName`; case ignored), in a folder an installer recorded. A
+/// copy under another name in the install folder is not the installed one.
+pub fn installed_folder(
+    exe: &std::path::Path,
+    product: &str,
+    recorded: &[String],
+) -> Option<String> {
+    let name = exe.file_name()?.to_string_lossy();
+    if !name.eq_ignore_ascii_case(&format!("{product}.exe")) {
+        return None;
+    }
     let folder = exe.parent()?.display().to_string();
-    windows_entry::recorded_install_folders(flavor.product_name())
+    recorded
         .iter()
         .any(|recorded| same_folder(recorded, &folder))
         .then_some(folder)
@@ -521,6 +541,25 @@ mod tests {
 
     fn reg(kind: Kind, on: bool) -> Registration {
         Registration { kind, on }
+    }
+
+    /// The installed copy is `<product>.exe` in a recorded folder: another
+    /// file in that folder, or the right name elsewhere, is not.
+    #[test]
+    fn the_installed_copy_is_the_products_exe_in_a_recorded_folder() {
+        use std::path::Path;
+        let recorded = vec!["c:/apps/scribe/".to_string(), "D:/Other".to_string()];
+        let installed = |exe: &str, product: &str| {
+            installed_folder(Path::new(exe), product, &recorded).is_some()
+        };
+        assert!(installed("C:/Apps/Scribe/Scribe.exe", "Scribe"));
+        assert!(installed("C:/Apps/Scribe/scribe.EXE", "Scribe"));
+        assert!(installed("D:/Other/Scribe Dev.exe", "Scribe Dev"));
+        assert!(!installed("C:/Apps/Scribe/scribe-native.exe", "Scribe"));
+        assert!(!installed("C:/Apps/Scribe/Scribe (copy).exe", "Scribe"));
+        assert!(!installed("C:/Apps/Scribe/Scribe.exe", "Scribe Dev"));
+        assert!(!installed("C:/Build/Scribe.exe", "Scribe"));
+        assert!(!installed("C:/Apps/Scribe/bin/Scribe.exe", "Scribe"));
     }
 
     fn classified(command: Option<&str>, approved: Option<&[u8]>, exe: &str) -> Registration {

@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
+pub use scribe_core::before_native::BackupInfo;
 use scribe_core::{
+    before_native,
     core::Core,
     data_hygiene::{self, effective_data_dir, failed_recordings_dir, logs_dir, open_folder},
     error::CommandError,
@@ -204,6 +206,17 @@ pub trait YourDataEngine: Send + Sync + 'static {
         replace_existing: bool,
         fingerprint: &str,
     ) -> Result<ImportReport, CommandError>;
+    /// The backup from before the native switch, if one is kept
+    /// (`scribe_core::before_native::info`). None by default: an engine
+    /// without one (a proof's, a test's) shows no row for it.
+    fn switch_backup(&self) -> Option<BackupInfo> {
+        None
+    }
+    /// "Remove now": that backup removed for good
+    /// (`scribe_core::before_native::remove_now`).
+    fn remove_switch_backup(&self) -> Result<(), CommandError> {
+        Ok(())
+    }
 }
 
 /// The real engine's answers.
@@ -326,6 +339,21 @@ impl YourDataEngine for CoreYourData {
             .backend()
             .db()?
             .restore_transcripts(&loaded.prepared.transcripts, replace_existing)
+    }
+
+    fn switch_backup(&self) -> Option<BackupInfo> {
+        before_native::info(&self.0.backend().dirs().data_dir)
+    }
+
+    fn remove_switch_backup(&self) -> Result<(), CommandError> {
+        before_native::remove_now(&self.0.backend().dirs().data_dir)
+            .map(|_| ())
+            .map_err(|why| {
+                CommandError::new(
+                    "backup_remove_failed",
+                    format!("Could not remove the backup from before the update: {why}."),
+                )
+            })
     }
 }
 
