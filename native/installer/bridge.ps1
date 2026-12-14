@@ -40,7 +40,9 @@
 # Keep this file ASCII.
 param(
   [Parameter(Mandatory)] [string] $Setup,
-  [Parameter(Mandatory)] [string] $Msi,
+  # The native MSI; empty for a build without one (a beta builds the setup
+  # only), which skips the MSI scenario.
+  [string] $Msi = "",
   # The native exe the setup carries, to recognise it once installed.
   [Parameter(Mandatory)] [string] $NativeExe,
   [Parameter(Mandatory)] [string] $OldSetup,
@@ -573,34 +575,41 @@ Check "after uninstall, the other tool's files are byte for byte unchanged" ((Sh
 Check "after uninstall, the other tool is still running (pid $($tool.Id))" (& $toolAlive)
 
 # ---- MSI --------------------------------------------------------------------
-Scenario "MSI $OldTag -> native $Version (AUTOLAUNCHAPP, --minimized)"
-Clean-All
-$code = Run-Wait $msiexec "/i `"$OldMsi`" /qn /norestart"
-Check "$OldTag MSI exit code is 0" ($code -eq 0) "(was $code)"
-$exe = Join-Path $programDir "Scribe.exe"
-Note "$OldTag MSI installed: $((Files-Under $programDir) -join ', ')"
-[void](Start-Tauri $exe)
-Stop-All
-$code = Run-Wait $msiexec "/i `"$Msi`" /quiet /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=`"--minimized`""
-Check "native MSI exit code is 0" ($code -eq 0) "(was $code)"
-# The WiX template puts an "Uninstall Scribe" shortcut in the install folder
-# (the release's MSI has it too); the major upgrade removes every other file
-# of the old product.
-Check-NativeInstall $programDir @("Uninstall Scribe.lnk")
-Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $programDir "bin\windows\README.md")))
-Note "the MSI has no hooks: the WebView2 folder is $(if (Test-Path $webView) { 'left' } else { 'gone' }) after the upgrade"
-Check-Answers $exe $true
-Check-Toast-Identity $machineStartMenu
-Stop-All
-$dataBefore = Data-Print
-$entry = (Installed-Entries) | Select-Object -First 1
-if ($entry -and $entry.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
-  $code = Run-Wait $msiexec "/x $($Matches[1]) /qn /norestart"
-  Check "the MSI uninstall exit code is 0" ($code -eq 0) "(was $code)"
+# A beta builds the setup only (WiX takes no pre-release version), so it has
+# no MSI scenario.
+if (-not $Msi) {
+  Scenario "MSI: none (this build has no native MSI)"
+  Note "no native MSI was given (a beta builds the setup only): the MSI scenario is skipped"
+} else {
+  Scenario "MSI $OldTag -> native $Version (AUTOLAUNCHAPP, --minimized)"
+  Clean-All
+  $code = Run-Wait $msiexec "/i `"$OldMsi`" /qn /norestart"
+  Check "$OldTag MSI exit code is 0" ($code -eq 0) "(was $code)"
+  $exe = Join-Path $programDir "Scribe.exe"
+  Note "$OldTag MSI installed: $((Files-Under $programDir) -join ', ')"
+  [void](Start-Tauri $exe)
+  Stop-All
+  $code = Run-Wait $msiexec "/i `"$Msi`" /quiet /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=`"--minimized`""
+  Check "native MSI exit code is 0" ($code -eq 0) "(was $code)"
+  # The WiX template puts an "Uninstall Scribe" shortcut in the install folder
+  # (the release's MSI has it too); the major upgrade removes every other file
+  # of the old product.
+  Check-NativeInstall $programDir @("Uninstall Scribe.lnk")
+  Check "the release's bin\windows\README.md is gone" (-not (Test-Path (Join-Path $programDir "bin\windows\README.md")))
+  Note "the MSI has no hooks: the WebView2 folder is $(if (Test-Path $webView) { 'left' } else { 'gone' }) after the upgrade"
+  Check-Answers $exe $true
+  Check-Toast-Identity $machineStartMenu
+  Stop-All
+  $dataBefore = Data-Print
+  $entry = (Installed-Entries) | Select-Object -First 1
+  if ($entry -and $entry.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
+    $code = Run-Wait $msiexec "/x $($Matches[1]) /qn /norestart"
+    Check "the MSI uninstall exit code is 0" ($code -eq 0) "(was $code)"
+  }
+  Check "the MSI uninstall leaves the data folders byte for byte (but the WebView folder)" ((Data-Print) -eq $dataBefore)
+  Check "no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
+  Check "the Program Files folder is gone" (-not (Test-Path $programDir)) "(left: $((Files-Under $programDir) -join ', '))"
 }
-Check "the MSI uninstall leaves the data folders byte for byte (but the WebView folder)" ((Data-Print) -eq $dataBefore)
-Check "no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
-Check "the Program Files folder is gone" (-not (Test-Path $programDir)) "(left: $((Files-Under $programDir) -join ', '))"
 
 Clean-All
 Write-Results $ResultsPath "Native installer over $OldTag"

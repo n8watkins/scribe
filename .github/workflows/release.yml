@@ -722,6 +722,110 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The native app only: the candidate's own setup and MSI installed over the
+  # newest published release on a fresh runner (native/installer/bridge.ps1,
+  # as native-installer.yml runs it on a test build): in place, the user's
+  # settings, history and sign-in kept and shown, the Tauri app's leftovers
+  # gone, the native app started on the real data and answering as Scribe,
+  # the release back over what it left, and an uninstall that leaves what
+  # today's leaves. Required: nothing is assembled, signed or published
+  # without it (docs/NATIVE-PHASE4.md, "The release pipeline at the switch";
+  # docs/NATIVE-PHASE3.md, risk 7). A beta has no MSI, so its MSI scenario
+  # is skipped.
+  bridge:
+    name: Native setup over the newest release
+    needs: build-windows
+    if: needs.build-windows.outputs.shell == 'native'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-release-candidate
+          path: candidate
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: scribe-native-staged
+          path: staged
+
+      - name: Verify the candidate's checksums
+        shell: pwsh
+        run: |
+          $candidate = (Resolve-Path candidate).Path
+          foreach ($line in Get-Content "$candidate\SHA256SUMS.txt") {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "Malformed checksum line: $line" }
+            $actual = (Get-FileHash (Join-Path $candidate $Matches[2]) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $Matches[1]) { throw "Checksum mismatch for $($Matches[2])" }
+          }
+
+      - name: Download the newest published release's setup and MSI
+        id: old
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
+          $dir = "$env:RUNNER_TEMP\old"
+          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --pattern "*_x64_en-US.msi" --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installers" }
+          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
+          $msi = @(Get-ChildItem $dir -Filter "*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI for $tag" }
+          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append
+          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Install over the newest release, launch, uninstall
+        shell: pwsh
+        run: |
+          $candidate = (Resolve-Path candidate).Path
+          $setup = @(Get-ChildItem $candidate -Filter "*-setup.exe")
+          $msi = @(Get-ChildItem $candidate -Filter "*.msi")
+          if ($setup.Count -ne 1) { throw "Expected one setup in the candidate" }
+          # A beta has the setup only.
+          $msiExpected = if ("${{ needs.build-windows.outputs.flavor }}" -eq "beta") { 0 } else { 1 }
+          if ($msi.Count -ne $msiExpected) { throw "Expected $msiExpected MSI(s) in the candidate, found $($msi.Count)" }
+          $staged = (Resolve-Path staged).Path
+          ./native/installer/bridge.ps1 `
+            -Setup $setup[0].FullName `
+            -Msi $(if ($msi.Count) { $msi[0].FullName } else { "" }) `
+            -NativeExe "$staged\target\release\Scribe.exe" `
+            -OldSetup "${{ steps.old.outputs.setup }}" `
+            -OldMsi "${{ steps.old.outputs.msi }}" `
+            -OldTag "${{ steps.old.outputs.tag }}" `
+            -Version "${{ needs.build-windows.outputs.version }}" `
+            -ResultsPath "$env:RUNNER_TEMP\native-bridge-results.md" `
+            -Staged $staged
+
+      - name: Collect logs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $logs = "$env:RUNNER_TEMP\logs"
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          foreach ($dir in "$env:LOCALAPPDATA\com.natkins.scribe\logs") {
+            if (Test-Path $dir) { Copy-Item "$dir\*" $logs -Recurse -ErrorAction SilentlyContinue }
+          }
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-bridge-results
+          path: |
+            ${{ runner.temp }}/native-bridge-results.md
+            ${{ runner.temp }}/logs/
+            ${{ runner.temp }}/carry-over/
+          if-no-files-found: warn
+          retention-days: 14
+
   # The Linux and macOS (beta) bundles: each workflow builds them, installs and
   # launches them on a fresh runner and transcribes a clip, and keeps the
   # tested files as an artifact. Stable builds only: a beta is Windows only,
@@ -746,9 +850,14 @@ jobs:
   # One folder with every platform's tested files and one SHA256SUMS.txt over
   # all of them. Manual stable runs assemble it too, so the whole path short
   # of publishing can be tried from a branch.
+  # A native build waits for the bridge too; a Tauri build skips it.
   assemble:
     name: Assemble release files
-    needs: [build-windows, smoke-install, linux, macos]
+    needs: [build-windows, smoke-install, bridge, linux, macos]
+    if: >-
+      ${{ !cancelled() && needs.build-windows.result == 'success' && needs.smoke-install.result == 'success'
+      && needs.linux.result == 'success' && needs.macos.result == 'success'
+      && (needs.bridge.result == 'success' || (needs.bridge.result == 'skipped' && needs.build-windows.outputs.shell == 'tauri')) }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.build-windows.outputs.version }}
