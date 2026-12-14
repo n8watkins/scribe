@@ -6,7 +6,8 @@
 //! Each system module exports the same set of functions:
 //!
 //! - Focus and identity: `foreground_window`, `foreground_target`,
-//!   `paste_target_at_stop`, `is_own_window`, `is_console_window`,
+//!   `paste_target_at_stop` (a [`StopTarget`]), `follow_foreground`,
+//!   `is_own_window`, `is_console_window`,
 //!   `runs_elevated_above_us`, `ensure_foreign_focus`, `paste_unavailable`.
 //! - Keystrokes: `send_paste_shortcut`, `send_copy_shortcut`, `type_text`,
 //!   `can_capture_selection`.
@@ -41,6 +42,9 @@ pub use self::macos::*;
 mod linux;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use self::linux::*;
+
+mod stop_target;
+pub use self::stop_target::*;
 
 /// A top-level window, as the system identifies it (an HWND on Windows).
 /// Zero means "no window".

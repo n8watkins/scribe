@@ -187,22 +187,28 @@ pub fn foreground_target() -> Option<PasteTarget> {
 
 /// The app the user is in when they stop a dictation: the app in front, or,
 /// when that is Scribe, the app with the frontmost window below Scribe's,
-/// the first one [`ensure_foreign_focus`] tries before the paste. `None`
+/// the first one [`ensure_foreign_focus`] tries before the paste. Unknown
 /// when there is none.
-pub fn paste_target_at_stop() -> Option<PasteTarget> {
-    let own = own_pid();
-    let mut pid = frontmost_pid()?;
-    if pid == own {
-        pid = app_windows()
-            .into_iter()
-            .map(|window| window.owner)
-            .find(|owner| *owner != own)?;
-    }
-    Some(PasteTarget {
-        window: front_window_id(pid),
-        process_id: u32::try_from(pid).ok()?,
-    })
+pub fn paste_target_at_stop() -> super::StopTarget {
+    let target = || {
+        let own = own_pid();
+        let mut pid = frontmost_pid()?;
+        if pid == own {
+            pid = app_windows()
+                .into_iter()
+                .map(|window| window.owner)
+                .find(|owner| *owner != own)?;
+        }
+        Some(PasteTarget {
+            window: front_window_id(pid),
+            process_id: u32::try_from(pid).ok()?,
+        })
+    };
+    target().map_or(super::StopTarget::Unknown, super::StopTarget::App)
 }
+
+/// The stop reads the app in front directly here; nothing to follow.
+pub fn follow_foreground() {}
 
 /// True when the window (or the windowless app, for a negative id) is
 /// Scribe's own.

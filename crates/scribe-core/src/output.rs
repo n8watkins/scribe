@@ -2,7 +2,7 @@ use std::{thread, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::platform::PasteTarget;
+pub use crate::platform::{PasteTarget, StopTarget};
 use crate::{
     app_state::{AppEvent, AppStateSnapshot, AppStatus},
     backend::BackendState,
@@ -51,12 +51,17 @@ pub enum PasteBlock {
     /// The system can't send keystrokes to the app in front (a Wayland app
     /// on Linux). Holds the one-sentence reason.
     Unavailable(&'static str),
+    /// No app was in front at the stop: the desktop or the taskbar was, or no
+    /// window could be read even after the last word's grace
+    /// ([`StopTarget::NotAnApp`], [`StopTarget::Unknown`]).
+    NoApp,
 }
 
 impl PasteBlock {
     fn message(self) -> String {
         let reason = match self {
             PasteBlock::FocusChanged => "You switched windows, so Scribe didn't paste.",
+            PasteBlock::NoApp => "No app was in front when you stopped, so Scribe didn't paste.",
             PasteBlock::Elevated => {
                 "That window runs as administrator, which blocks Scribe from pasting."
             }
@@ -69,25 +74,29 @@ impl PasteBlock {
     }
 }
 
-/// Decides whether pasting into the window in front is safe. `pinned` is the
-/// app the user was in when they stopped the dictation
-/// ([`paste_target_at_stop`]; `None` when none could be read, so there is
-/// nothing to hold to), `current` is the window in front now
-/// (`None` when it can't be read), and `current_elevated` says whether it runs
-/// at a higher integrity level than Scribe. Windows of the same app count as
-/// the same target, so switching tabs or panes inside one app still pastes.
+/// Decides whether pasting into the window in front is safe. `pinned` is
+/// what the stop chose ([`paste_target_at_stop`]): an app, or no app (the
+/// desktop, the taskbar, or nothing readable), which never pastes; `None`
+/// when nothing was pinned at all (Paste last, Transform Selection), so there
+/// is nothing to hold to. `current` is the window in front now (`None` when
+/// it can't be read), and `current_elevated` says whether it runs at a higher
+/// integrity level than Scribe. Windows of the same app count as the same
+/// target, so switching tabs or panes inside one app still pastes.
 pub fn paste_block_reason(
-    pinned: Option<PasteTarget>,
+    pinned: Option<StopTarget>,
     current: Option<PasteTarget>,
     current_elevated: bool,
 ) -> Option<PasteBlock> {
+    if let Some(block) = pinned.and_then(no_app_block) {
+        return Some(block);
+    }
     if current_elevated {
         return Some(PasteBlock::Elevated);
     }
     match (pinned, current) {
         (None, _) => None,
         // A process id of 0 means unknown and never matches.
-        (Some(pinned), Some(current))
+        (Some(StopTarget::App(pinned)), Some(current))
             if pinned.window == current.window
                 || (pinned.process_id != 0 && pinned.process_id == current.process_id) =>
         {
@@ -97,19 +106,29 @@ pub fn paste_block_reason(
     }
 }
 
-/// The app the user is in right now: the window in front, or, when that is
-/// one of Scribe's own (the pill, the dashboard), the app window just below
-/// it, the one the paste's focus guard hands the focus back to
-/// (`platform::paste_target_at_stop`). `None` when there is none. Recorded
+/// The block for a stop that found no app to paste into, decided before the
+/// focus guard: no window is brought forward for a paste that won't happen.
+fn no_app_block(pinned: StopTarget) -> Option<PasteBlock> {
+    match pinned {
+        StopTarget::App(_) => None,
+        StopTarget::NotAnApp | StopTarget::Unknown => Some(PasteBlock::NoApp),
+    }
+}
+
+/// Where a dictation stopped now pastes (`platform::paste_target_at_stop`):
+/// the app in front, or, when that is one of Scribe's own (a click can
+/// activate the Tauri pill; the dashboard; the tray menu), the app the user
+/// was in before it, the one the paste's focus guard brings back. The desktop
+/// or the taskbar is no app, and so is a window that can't be read. Recorded
 /// when a dictation stops, so the text goes to the app the user stopped in,
 /// wherever they started.
-pub fn paste_target_at_stop() -> Option<PasteTarget> {
+pub fn paste_target_at_stop() -> StopTarget {
     platform::paste_target_at_stop()
 }
 
 /// Whether to skip the paste, checked after the focus guard so it sees the
 /// window the keystrokes would really go to.
-fn paste_block(pinned: Option<PasteTarget>) -> Option<PasteBlock> {
+fn paste_block(pinned: Option<StopTarget>) -> Option<PasteBlock> {
     if let Some(reason) = platform::paste_unavailable() {
         return Some(PasteBlock::Unavailable(reason));
     }
@@ -133,7 +152,7 @@ trait OutputPlatform {
     type Loan;
 
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
-    fn paste_block(&self, pinned: Option<PasteTarget>) -> Option<PasteBlock>;
+    fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
     fn type_text(&self, text: &str) -> Result<(), CommandError>;
     fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
     fn set_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
@@ -156,7 +175,7 @@ impl OutputPlatform for SystemOutput {
         platform::ensure_foreign_focus()
     }
 
-    fn paste_block(&self, pinned: Option<PasteTarget>) -> Option<PasteBlock> {
+    fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
         paste_block(pinned)
     }
 
@@ -411,7 +430,7 @@ fn paste_transcript_text(
     transcript: &Transcript,
     output_mode: OutputMode,
     paste_method: PasteMethod,
-    pinned: Option<PasteTarget>,
+    pinned: Option<StopTarget>,
     emit_events: bool,
 ) -> Result<OutputResult, CommandError> {
     let host = core.host().as_ref();
@@ -429,11 +448,17 @@ fn paste_transcript_text(
             emit_state_snapshot(core, snapshot)
         });
 
-        // The paste hotkey can fire while one of our own windows is focused;
-        // the transcript must never be typed into Scribe itself.
-        system.ensure_foreign_focus()?;
-
-        if let Some(block) = system.paste_block(pinned) {
+        // A stop that found no app never pastes. Otherwise: the paste hotkey
+        // can fire while one of our own windows is focused; the transcript
+        // must never be typed into Scribe itself.
+        let block = match pinned.and_then(no_app_block) {
+            Some(block) => Some(block),
+            None => {
+                system.ensure_foreign_focus()?;
+                system.paste_block(pinned)
+            }
+        };
+        if let Some(block) = block {
             system.set_private_clipboard_text(&transcript.text)?;
             return Ok(paste_skipped_result(
                 transcript,
@@ -541,7 +566,7 @@ fn copy_and_paste_transcript_text(
     core: &Core,
     system: &impl OutputPlatform,
     transcript: &Transcript,
-    pinned: Option<PasteTarget>,
+    pinned: Option<StopTarget>,
     emit_events: bool,
 ) -> Result<OutputResult, CommandError> {
     let host = core.host().as_ref();
@@ -565,8 +590,15 @@ fn copy_and_paste_transcript_text(
         // The paste hotkey can fire while one of our own windows is focused;
         // the transcript must never be typed into Scribe itself. The
         // clipboard copy above is kept either way so a manual paste still works.
-        system.ensure_foreign_focus()?;
-        if let Some(block) = system.paste_block(pinned) {
+        // A stop that found no app never pastes.
+        let block = match pinned.and_then(no_app_block) {
+            Some(block) => Some(block),
+            None => {
+                system.ensure_foreign_focus()?;
+                system.paste_block(pinned)
+            }
+        };
+        if let Some(block) = block {
             // The text is already on the clipboard, where this mode keeps it.
             return Ok(paste_skipped_result(
                 transcript,
@@ -1011,12 +1043,16 @@ mod tests {
         process_id: 200,
     };
 
+    fn app(target: PasteTarget) -> Option<StopTarget> {
+        Some(StopTarget::App(target))
+    }
+
     #[test]
     fn pastes_into_the_window_the_dictation_stopped_in() {
-        assert_eq!(paste_block_reason(Some(EDITOR), Some(EDITOR), false), None);
+        assert_eq!(paste_block_reason(app(EDITOR), Some(EDITOR), false), None);
         // Another window or tab of the same app still counts.
         assert_eq!(
-            paste_block_reason(Some(EDITOR), Some(EDITOR_OTHER_WINDOW), false),
+            paste_block_reason(app(EDITOR), Some(EDITOR_OTHER_WINDOW), false),
             None
         );
     }
@@ -1024,14 +1060,30 @@ mod tests {
     #[test]
     fn copies_instead_when_the_user_switched_apps_after_the_stop() {
         assert_eq!(
-            paste_block_reason(Some(EDITOR), Some(CHAT), false),
+            paste_block_reason(app(EDITOR), Some(CHAT), false),
             Some(PasteBlock::FocusChanged)
         );
         // An unreadable foreground window is treated as a switch, not a match.
         assert_eq!(
-            paste_block_reason(Some(EDITOR), None, false),
+            paste_block_reason(app(EDITOR), None, false),
             Some(PasteBlock::FocusChanged)
         );
+    }
+
+    /// A stop that found no app (the desktop or the taskbar in front, or no
+    /// window readable even after the grace) never pastes, whatever is in
+    /// front later.
+    #[test]
+    fn a_stop_with_no_app_in_front_never_pastes() {
+        for pinned in [StopTarget::NotAnApp, StopTarget::Unknown] {
+            for current in [Some(EDITOR), Some(CHAT), None] {
+                assert_eq!(
+                    paste_block_reason(Some(pinned), current, false),
+                    Some(PasteBlock::NoApp),
+                    "{pinned:?} with {current:?} in front"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1041,11 +1093,11 @@ mod tests {
             process_id: 0,
         };
         assert_eq!(
-            paste_block_reason(Some(unknown(10)), Some(unknown(20)), false),
+            paste_block_reason(app(unknown(10)), Some(unknown(20)), false),
             Some(PasteBlock::FocusChanged)
         );
         assert_eq!(
-            paste_block_reason(Some(unknown(10)), Some(unknown(10)), false),
+            paste_block_reason(app(unknown(10)), Some(unknown(10)), false),
             None
         );
     }
@@ -1059,7 +1111,7 @@ mod tests {
     #[test]
     fn never_pastes_into_an_elevated_window() {
         assert_eq!(
-            paste_block_reason(Some(EDITOR), Some(EDITOR), true),
+            paste_block_reason(app(EDITOR), Some(EDITOR), true),
             Some(PasteBlock::Elevated)
         );
         assert_eq!(
@@ -1074,6 +1126,7 @@ mod tests {
             PasteBlock::FocusChanged,
             PasteBlock::Elevated,
             PasteBlock::Unavailable("Scribe can't paste into Wayland apps yet."),
+            PasteBlock::NoApp,
         ] {
             assert!(block.message().ends_with(&format!(
                 "Copied. Press {} to paste.",
@@ -1507,7 +1560,7 @@ mod tests {
     enum Sys {
         EnsureForeignFocus,
         /// With the dictation's pinned target, so a path that drops it fails.
-        PasteBlock(Option<PasteTarget>),
+        PasteBlock(Option<StopTarget>),
         TypeText(String),
         SetPrivateClipboardText(String),
         SetClipboardText(String),
@@ -1575,7 +1628,7 @@ mod tests {
             self.record(Sys::EnsureForeignFocus)
         }
 
-        fn paste_block(&self, pinned: Option<PasteTarget>) -> Option<PasteBlock> {
+        fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
             let _ = self.record(Sys::PasteBlock(pinned));
             self.block
         }
@@ -1904,7 +1957,7 @@ mod tests {
         ] {
             let test = TestCore::new();
             to_ready(test.core.backend());
-            test.core.backend().set_paste_target(Some(EDITOR));
+            test.core.backend().set_paste_target(app(EDITOR));
             let system = FakeSystem::new(&test.host);
 
             handle_transcription_output_in(
@@ -1922,13 +1975,58 @@ mod tests {
                 .filter(|call| matches!(call, Sys::PasteBlock(_)))
                 .collect::<Vec<_>>();
             let expected = if checked {
-                vec![Sys::PasteBlock(Some(EDITOR))]
+                vec![Sys::PasteBlock(app(EDITOR))]
             } else {
                 Vec::new()
             };
             assert_eq!(checks, expected, "{output_mode:?}");
             assert_eq!(test.core.backend().take_paste_target(), None);
             test.core.shutdown();
+        }
+    }
+
+    /// A stop with no app in front (the desktop, the taskbar, nothing
+    /// readable): both paste paths leave the text on the clipboard with the
+    /// notice, and bring no window forward first.
+    #[test]
+    fn a_stop_with_no_app_in_front_copies_and_brings_nothing_forward() {
+        for pinned in [StopTarget::NotAnApp, StopTarget::Unknown] {
+            for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
+                let test = TestCore::new();
+                to_ready(test.core.backend());
+                test.core.backend().set_paste_target(Some(pinned));
+                let system = FakeSystem::new(&test.host);
+
+                let result = handle_transcription_output_in(
+                    &test.core,
+                    &system,
+                    &hello(),
+                    &settings(output_mode.clone(), PasteMethod::ClipboardPaste),
+                )
+                .unwrap()
+                .unwrap();
+
+                let case = format!("{pinned:?}, {output_mode:?}");
+                assert_eq!(result.status, OutputStatus::PasteSkipped, "{case}");
+                assert!(!result.pasted, "{case}");
+                assert!(result.message.starts_with("No app was in front"), "{case}");
+                let calls = system.calls();
+                assert!(
+                    !calls.iter().any(|call| matches!(
+                        call,
+                        Sys::EnsureForeignFocus | Sys::PasteBlock(_) | Sys::SendPasteShortcut
+                    )),
+                    "{case}: {calls:?}"
+                );
+                assert!(
+                    calls.iter().any(|call| matches!(
+                        call,
+                        Sys::SetPrivateClipboardText(_) | Sys::SetClipboardText(_)
+                    )),
+                    "{case}: the text is not on the clipboard: {calls:?}"
+                );
+                test.core.shutdown();
+            }
         }
     }
 

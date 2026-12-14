@@ -1036,7 +1036,14 @@ class Target:
     """A stand-in app window (target.ps1) in its own process."""
 
     def __init__(
-        self, name: str, work: Path, left: int, top: int = 40, paste_delay_ms: int = 0, game: bool = False
+        self,
+        name: str,
+        work: Path,
+        left: int,
+        top: int = 40,
+        paste_delay_ms: int = 0,
+        game: bool = False,
+        topmost: bool = True,
     ) -> None:
         self.name = name
         self.title = f"Scribe E2E target {name}"
@@ -1064,6 +1071,7 @@ class Target:
                 "-PasteDelayMs",
                 str(paste_delay_ms),
                 *(["-Game"] if game else []),
+                *([] if topmost else ["-NotTopMost"]),
             ]
         )
         data = json.loads(wait_until(f"target window {name} to open", lambda: info.exists() and info.read_text(), 60))
@@ -2416,26 +2424,46 @@ class Run:
     def pill_click_pastes_into_the_app(self) -> None:
         """A click on the pill stops the dictation, and the text goes to the
         app the user is in, even when the click made the pill Scribe's active
-        window: Scribe's own windows never count as where the text goes (the
-        app just below them does)."""
-        target = self.targets["A"]
-        sentinel = "clipboard before a stop from the pill"
-        self.prepare(target, sentinel)
-        self.use_clip("pill_stop")
-        previous, played = last_transcript(), clips_finished()
-        press("toggleDictation")
-        wait_recording()
-        pill = wait_until("the pill to show", self.pill_window, 10)
-        wait_clip_played(played)
-        click(*self.pill_center(pill))
-        transcript = wait_new_transcript(previous)
-        check_words(transcript["text"], key_words(CLIPS["pill_stop"]), "The transcript")
-        wait_until(
-            "the transcript in the app the user is in",
-            lambda: target.text.strip() == transcript["text"].strip(),
-            5,
-        )
-        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+        window and other always-on-top windows (the other stand-ins, like a
+        browser's picture-in-picture video) sit between the pill and that app
+        in the Z-order: the stop takes the app the foreground hook saw last,
+        never the next window down."""
+        plain = Target("Plain", self.work, 20, top=560, topmost=False)
+        try:
+            others = {name: target for name, target in self.targets.items()}
+            before = {name: target.text for name, target in others.items()}
+            sentinel = "clipboard before a stop from the pill"
+            self.prepare(plain, sentinel)
+            self.use_clip("pill_stop")
+            previous, played = last_transcript(), clips_finished()
+            stops_before = len(log_lines("Recording stopped: session"))
+            press("toggleDictation")
+            wait_recording()
+            pill = wait_until("the pill to show", self.pill_window, 10)
+            wait_clip_played(played)
+            click(*self.pill_center(pill))
+            pill_in_front = user32.GetForegroundWindow() == pill
+            print(f"The pill was the foreground window after the click: {pill_in_front}")
+            transcript = wait_new_transcript(previous)
+            check_words(transcript["text"], key_words(CLIPS["pill_stop"]), "The transcript")
+            stops = log_lines("Recording stopped: session")[stops_before:]
+            expected = f"pastes into window {hex(plain.form)} of process {window_pid(plain.form)}"
+            check(
+                len(stops) == 1 and expected in stops[0],
+                f"The stop did not choose the app the user was in ({expected}): {stops}",
+            )
+            wait_until(
+                "the transcript in the app the user is in",
+                lambda: plain.text.strip() == transcript["text"].strip(),
+                5,
+            )
+            stays(
+                "nothing pasted into the always-on-top windows",
+                lambda: all(target.text == before[name] for name, target in others.items()),
+            )
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+        finally:
+            plain.close()
 
     def paste_last(self) -> None:
         target = self.targets["B"]

@@ -25,7 +25,7 @@ Screenshots (dashboard, the floating pill while recording, any failure), app log
 - Each output mode: Save Only (saved to History, clipboard untouched), Copy to Clipboard, Copy + Paste, Auto Paste, and typed insertion (`direct_insert`, the clipboard sequence number never changes).
 - Switching apps mid-dictation: the text is pasted into the app in front when the dictation stops, and the app it started in gets nothing.
 - Switching apps after the stop, before the paste: the text is pasted into neither app and stays on the clipboard with the "didn't paste" notification.
-- A stop from the pill: the text is pasted into the app the user is in, never into Scribe's own windows.
+- A stop from the pill: the text is pasted into the app the user is in, never into Scribe's own windows, even with a picture-in-picture video (or another always-on-top window) open.
 - Paste the last transcript, and discard a dictation (nothing pasted, saved or copied).
 - Transform Selection against a stand-in OpenAI-compatible server on 127.0.0.1: the spoken instruction and the selection reach the server, the result replaces the selection, and the clipboard is restored.
 
@@ -85,6 +85,9 @@ These need real hardware, a client edition of Windows, or human judgement, which
 - Pick a microphone in the Audio view and dictate in your own voice, including a noisy room and a quiet one.
 - GPU (Vulkan) transcription speed on real graphics hardware (runners have no GPU), and the first dictation after 10 idle minutes.
 - Dictate into real apps: a browser text field, Slack or Discord, Word or Outlook, a terminal, and an app running as administrator.
+- Stop a dictation with the desktop or the taskbar in front: nothing is pasted, and the text stays on the clipboard with the "No app was in front" notification.
+- Stop a dictation in one Universal Windows app (Calculator, Settings) and switch to another before the paste: the paste is skipped.
+- Stop a dictation from the pill while a browser's picture-in-picture video plays: the text goes to the app you were in, not the video.
 - The floating pill, tray icon and notifications look right, including on a second monitor and at 125% and 150% display scaling.
 - Download, select, delete and retry a Whisper model from the Models view on a normal home connection.
 - Sleep and resume, and a long session with many dictations.
