@@ -2,6 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion as getAppVersion } from "@tauri-apps/api/app";
 import { forPlatform } from "../lib/platform";
 import {
+  PAUSED_UPDATES_LINE,
+  platformPaused,
+  showPlatformPausedNotice,
+} from "../lib/platformPause";
+import {
   ArrowUpRight,
   Check,
   Clock,
@@ -15,6 +20,7 @@ import {
   StickyNote,
 } from "lucide-react";
 import type { ViewName } from "../types";
+import { useUpdateSnapshot } from "../lib/updates";
 import { ReleaseHistory } from "../components/ReleaseNotes";
 import { takeAboutTab } from "../lib/aboutTab";
 import { CopyDiagnostics } from "../components/CopyDiagnostics";
@@ -88,6 +94,11 @@ export function AboutView({
   useEffect(() => {
     void getAppVersion().then(setVersion).catch(() => setVersion("unknown"));
   }, []);
+  // On macOS and Linux, "paused" only while the engine offers no version
+  // (the same state General > Updates follows); once it offers one, About
+  // points to General, where the download is.
+  const updateSnapshot = useUpdateSnapshot();
+  const showPaused = platformPaused() && !updateSnapshot?.available;
 
   const tabs: {
     id: string;
@@ -121,18 +132,38 @@ export function AboutView({
             <div className="about-block-head">
               <strong>Updates</strong>
             </div>
-            <small>Checking and installing updates is on General.</small>
-            <div className="about-block-actions">
-              <button
-                className="secondary-button about-update-button"
-                disabled={!setActiveView}
-                onClick={() => setActiveView?.("General")}
-                type="button"
-              >
-                Open General
-                <ArrowUpRight aria-hidden="true" size={15} />
-              </button>
-            </div>
+            {showPaused ? (
+              <>
+                <small>
+                  {PAUSED_UPDATES_LINE} This version keeps working as it is,
+                  and Scribe continues on Windows.
+                </small>
+                <div className="about-block-actions">
+                  <button
+                    className="secondary-button about-update-button"
+                    onClick={showPlatformPausedNotice}
+                    type="button"
+                  >
+                    Read the notice
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <small>Checking and installing updates is on General.</small>
+                <div className="about-block-actions">
+                  <button
+                    className="secondary-button about-update-button"
+                    disabled={!setActiveView}
+                    onClick={() => setActiveView?.("General")}
+                    type="button"
+                  >
+                    Open General
+                    <ArrowUpRight aria-hidden="true" size={15} />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="about-block">

@@ -7,6 +7,12 @@ import {
 } from "../backend";
 import { forPlatform } from "../lib/platform";
 import {
+  PAUSED_UPDATES_LINE,
+  platformPaused,
+  showPlatformPausedNotice,
+} from "../lib/platformPause";
+import { PlatformPausedLinks } from "./PlatformPausedNotice";
+import {
   checkForUpdates,
   installStatusFrom,
   installUpdate,
@@ -131,6 +137,38 @@ export function UpdatesPanel({
         : "You're on the latest version."
       : "Scribe checks GitHub for new versions.");
 
+  // macOS and Linux: Scribe is paused there. The engine still checks, but
+  // offers a version only when the feed lists a release for this system
+  // (`UpdateOs` in updates.rs), so this card shows until one does; then the
+  // usual card below offers the download.
+  if (platformPaused() && !effectiveUpdate?.updateAvailable) {
+    return (
+      <SectionPanel
+        icon={<RefreshCw aria-hidden="true" size={16} />}
+        title="Updates"
+      >
+        <div className="about-block updates-block">
+          <strong className="updates-status">{PAUSED_UPDATES_LINE}</strong>
+          <small className="about-autoinstall-hint">
+            This version keeps working as it is. Scribe continues on Windows,
+            and the macOS and Linux versions may come back later. If they
+            do, the update shows here.
+          </small>
+          <div className="about-block-actions">
+            <button
+              className="secondary-button about-update-button"
+              onClick={showPlatformPausedNotice}
+              type="button"
+            >
+              Read the notice
+            </button>
+          </div>
+          <PlatformPausedLinks />
+        </div>
+      </SectionPanel>
+    );
+  }
+
   return (
     <SectionPanel
       icon={<RefreshCw aria-hidden="true" size={16} />}
@@ -251,9 +289,9 @@ export function UpdatesPanel({
                     ? "This copy was installed with the MSI package, so Scribe doesn't install updates itself. Download the new MSI from the release and run it."
                     : "",
                   macos:
-                    "The macOS build is still in testing and doesn't install updates itself yet. Download the new version and drag it into Applications to replace this one.",
+                    "The macOS build doesn't install updates itself. Download the new version and drag it into Applications to replace this one.",
                   linux:
-                    "The Linux build is still in testing and doesn't install updates itself yet. Download the new .deb or AppImage and install it over this one.",
+                    "The Linux build doesn't install updates itself. Download the new .deb or AppImage and install it over this one.",
                 })}
               </small>
             )}

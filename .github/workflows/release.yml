@@ -792,6 +792,11 @@ jobs:
           # would have.
           tag="v$VERSION"
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
+          # Keep the `platforms` map: macOS and Linux copies (paused since
+          # 2026-12-13) are offered a version only when this map lists their
+          # system, and a flat feed (url and signature at the top) would be
+          # offered to no one but Windows (`UpdateOs` in
+          # crates/scribe-core/src/updates.rs).
           jq -n --arg version "$VERSION" --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg signature "$(tr -d '\r\n' < "release/$setup.sig")" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$setup" \
