@@ -1,12 +1,18 @@
-# Scribe on macOS (beta)
+# Scribe on macOS (paused)
+
+**Paused:** Scribe for macOS and Linux is paused (December 2026).
+The last version keeps working as it is, with no updates for now.
+The first time you open it, it shows a notice that says so (General and About can show it again).
+Scribe continues on Windows, and the macOS and Linux versions may come back later.
+Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 macOS 13.3 (Ventura) or later.
 One universal app runs natively on Apple Silicon and on Intel Macs.
 
-**Beta:** every release installs this build on a GitHub-hosted Mac, launches it and transcribes a speech clip on both Apple Silicon and Intel (under Rosetta), but it has had little hands-on use on real Macs.
+**Tested by machine only:** the last release installed this build on a GitHub-hosted Mac, launched it and transcribed a speech clip on both Apple Silicon and Intel (under Rosetta), but it has had little hands-on use on real Macs.
 Please report what you find in [Issues](https://github.com/n8watkins/scribe/issues), or follow the [testing checklist](testing-checklist.md).
 
-[Windows](windows.md) · [Linux (beta)](linux.md) · [Testing checklist](testing-checklist.md)
+[Windows](windows.md) · [Linux (paused)](linux.md) · [Testing checklist](testing-checklist.md)
 
 ## Install
 
@@ -49,9 +55,10 @@ If paste stops working after an update, turn **Scribe** off and on again in the 
 
 ## Update
 
-The macOS build is still in testing and doesn't install updates itself yet.
-**About → Check for updates** tells you when a new version is out, and **View releases** opens the download.
-To update, quit Scribe from its menu bar icon, download the new `.dmg`, drag Scribe into Applications again and choose **Replace**.
+There are no updates for macOS for now.
+Scribe still checks for updates, but offers a new version on macOS and Linux only when a release has a build for them again; until then General, under Updates, says updates are paused.
+If a new macOS version comes out, the card offers its download; the macOS build doesn't install updates itself.
+To update then, quit Scribe from its menu bar icon, download the new `.dmg`, drag Scribe into Applications again and choose **Replace**.
 Your settings, history and models stay.
 Each new version needs the first-open step above again, and maybe the Accessibility toggle.
 
@@ -84,7 +91,7 @@ Each new version needs the first-open step above again, and maybe the Accessibil
 | Menu bar icon, close to menu bar | Yes |
 | Launch at startup | Yes, through a Login Item (LaunchAgent); not yet confirmed on a real Mac |
 | GitHub backup | Yes; the token is kept in your login Keychain |
-| In-app updates | Not yet: About tells you about a new version and links to it |
+| In-app updates | No: paused, no updates for now; if a macOS release comes out, General > Updates links to it |
 
 ## Default hotkeys
 

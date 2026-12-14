@@ -79,3 +79,10 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* Links under a dialog's text (the macOS and Linux paused notice). */
+.modal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

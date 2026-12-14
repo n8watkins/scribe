@@ -146,7 +146,8 @@ Until step 4, the signing jobs read the repository secrets (an environment's job
 
 ## macOS and Linux
 
-The beta channel is Windows only for now.
-macOS and Linux copies check for updates and link to the release page; they do not install updates themselves, and the beta release has no package for them.
+The beta channel is Windows only.
+Scribe for macOS and Linux is paused (2026-12-13): their copies still check the stable feed, but are offered a version only when the feed lists a release for their system in its `platforms` map (macOS: `darwin-universal`, `darwin-aarch64` or `darwin-x86_64`; Linux: `linux-x86_64`, `linux-x86_64-appimage` or `linux-x86_64-deb`; `UpdateOs` in `crates/scribe-core/src/updates.rs`), which it does not today, and a feed without a `platforms` map offers them nothing; they never install updates themselves, and the beta release has no package for them.
 Their builds are unchanged: the Release workflow still builds and tests the macOS and Linux bundles for every stable release, and a beta run skips them.
-The engine code the beta channel adds runs on every system, and on macOS and Linux it never reads the beta feed; the pull request's macOS and Linux jobs build and test those bundles.
+The engine code the beta channel adds runs on every system, and on macOS and Linux it never reads the beta feed.
+Pull requests build and test Windows only (`AGENTS.md`, "CI: Windows only"): `macos.yml` and `linux.yml` run only when the Release workflow calls them for a stable release, so a change that touches macOS or Linux is first built and tested there at release time.
