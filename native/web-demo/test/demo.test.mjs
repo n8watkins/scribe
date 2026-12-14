@@ -215,16 +215,21 @@ describe("the demo in a browser", () => {
   test("the scripted dictation: the pill, the live words, the transcript in History", async () => {
     await call("dictate");
     await until({ dictation: "recording", pill: "shown" }, "the dictation starts with the pill");
-    // The live words grow while it records.
-    const seen = [];
-    for (let i = 0; i < 40 && Number((await state()).liveWords) < WORDS; i++) {
-      const n = Number((await state()).liveWords);
-      if (seen.at(-1) !== n) seen.push(n);
-      await untilData(new Function(`return (d) => Number(d.liveWords) > ${n} || d.dictation !== "recording"`)(), "more live words");
-    }
-    seen.push(Number((await state()).liveWords));
-    assert.ok(seen.length >= 3, `the live words grew step by step: ${seen.join(", ")}`);
-    assert.deepEqual([...seen].sort((a, b) => a - b), seen, `the live words only grow: ${seen.join(", ")}`);
+    // The live words grow step by step while it records. The page notes
+    // every count as it shows it (`data-live-words-seen`), so a fast or
+    // slow runner checks the same record, not what its polling caught.
+    await until({ liveWordsAtStop: String(WORDS) }, "the recording stops after every live word", 15_000);
+    const counts = (text) => text.split(" ").filter(Boolean).map(Number);
+    const { liveWordsPlan, liveWordsSeen } = await state();
+    const plan = counts(liveWordsPlan);
+    const seen = counts(liveWordsSeen);
+    assert.ok(plan.length >= 3, `the script sends its words in steps: ${liveWordsPlan}`);
+    assert.deepEqual(seen, plan, "every step of the script showed, in order");
+    assert.ok(
+      seen.every((count, i) => i === 0 || count > seen[i - 1]),
+      `the live words only grow: ${liveWordsSeen}`,
+    );
+    assert.equal(seen.at(-1), WORDS, "the last step shows every word");
     // Every word showed before the recording stopped, and the pill's box
     // held them all then (the text box shows only while recording). The
     // page notes both as it stops: a slow runner may not look in the 1.5 s
@@ -267,6 +272,7 @@ describe("the demo in a browser", () => {
           { dictation: "recording", pill: "shown", liveWords: String(Math.ceil(WORDS / 2)) },
           "the live scene holds the recording mid-sentence",
         );
+        await untilData((d) => d.liveWordsSeen === d.liveWordsPlan, "every step of the held script showed");
         await until({ pillFits: "true" }, "the live pill's box fits its text");
         await pillCheck(`${Math.ceil(WORDS / 2)} words`);
       }
