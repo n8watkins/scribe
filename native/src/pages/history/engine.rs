@@ -83,6 +83,8 @@ pub use scribe_core::db::transcript_audio_missing;
 /// The real engine's answers.
 pub struct CoreHistory(pub Core);
 
+// Not in the web demo (`native/web-demo`), which has no engine.
+#[cfg(not(target_arch = "wasm32"))]
 impl HistoryEngine for CoreHistory {
     fn settings(&self) -> Result<HistorySettings, CommandError> {
         let settings = self.0.backend().db()?.get_settings()?;

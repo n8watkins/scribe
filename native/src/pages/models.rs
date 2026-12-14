@@ -76,7 +76,7 @@ struct Inner {
     engine: Arc<dyn ModelsEngine>,
     model: Mutex<ModelsModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -109,15 +109,11 @@ impl ModelsController {
     /// The page on `engine`; `dictating` is the dictation's state as the
     /// page opens (the engine's `AppState` events move it after).
     pub fn new(engine: Arc<dyn ModelsEngine>, dictating: bool) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("models".into())
-            .spawn(move || {
-                for job in receive {
-                    contained("a queued job", job);
-                }
-            });
+        let spawned = crate::jobs::serve("models", receive, |job| {
+            contained("a queued job", job);
+        });
         if let Err(error) = spawned {
             log::warn!("The Models and language page's thread could not start: {error}");
         }
@@ -180,16 +176,14 @@ impl ModelsController {
     fn spawn(&self, name: &str, job: impl FnOnce(&dyn ModelsEngine) -> Shown + Send + 'static) {
         let engine = self.inner.engine.clone();
         let weak = Arc::downgrade(&self.inner);
-        let spawned = std::thread::Builder::new()
-            .name(format!("models-{name}"))
-            .spawn(move || {
-                contained("a command's thread", move || {
-                    let show = job(engine.as_ref());
-                    if let Some(inner) = weak.upgrade() {
-                        show(&ModelsController { inner });
-                    }
-                });
+        let spawned = crate::jobs::spawn(&format!("models-{name}"), move || {
+            contained("a command's thread", move || {
+                let show = job(engine.as_ref());
+                if let Some(inner) = weak.upgrade() {
+                    show(&ModelsController { inner });
+                }
             });
+        });
         if let Err(error) = spawned {
             log::warn!("The Models and language page could not start its {name} thread: {error}");
         }
@@ -350,24 +344,22 @@ impl ModelsController {
         let model = id.to_string();
         let engine = self.inner.engine.clone();
         let weak = Arc::downgrade(&self.inner);
-        let spawned = std::thread::Builder::new()
-            .name("models-delete".into())
-            .spawn(move || {
-                let answer = call("delete_model", || engine.delete(&model).map(|_| ()));
-                if let Err(error) = &answer {
-                    log_failed("delete_model", error);
-                }
-                let models = call("list_models", || engine.models());
-                if let Some(inner) = weak.upgrade() {
-                    contained("showing a delete", || {
-                        ModelsController { inner }.change_model(|m| {
-                            m.ended(&model, answer);
-                            m.listed(models);
-                        })
-                    });
-                }
-                done();
-            });
+        let spawned = crate::jobs::spawn("models-delete", move || {
+            let answer = call("delete_model", || engine.delete(&model).map(|_| ()));
+            if let Err(error) = &answer {
+                log_failed("delete_model", error);
+            }
+            let models = call("list_models", || engine.models());
+            if let Some(inner) = weak.upgrade() {
+                contained("showing a delete", || {
+                    ModelsController { inner }.change_model(|m| {
+                        m.ended(&model, answer);
+                        m.listed(models);
+                    })
+                });
+            }
+            done();
+        });
         if let Err(error) = spawned {
             log::warn!("The Models and language page could not start its delete thread: {error}");
         }

@@ -1,0 +1,161 @@
+//! Scribe's engine types for the web demo (see `Cargo.toml`). Every module
+//! here is the engine's own source: whole files where the engine keeps
+//! them free of its runtime, and items taken by name from the rest
+//! (`build.rs`). The one thing written here is [`core::Core`].
+#![allow(dead_code, unused_imports, clippy::all)]
+
+// Whole files: free of the engine's runtime.
+#[path = "../../../../crates/scribe-core/src/app_state.rs"]
+pub mod app_state;
+#[path = "../../../../crates/scribe-core/src/models.rs"]
+pub mod models;
+#[path = "../../../../crates/scribe-core/src/prompt_budget.rs"]
+pub mod prompt_budget;
+#[path = "../../../../crates/scribe-core/src/settings.rs"]
+pub mod settings;
+#[path = "../../../../crates/scribe-core/src/speech_engine.rs"]
+pub mod speech_engine;
+#[path = "../../../../crates/scribe-core/src/stats.rs"]
+pub mod stats;
+#[path = "../../../../crates/scribe-core/src/text_replace.rs"]
+pub mod text_replace;
+#[path = "../../../../crates/scribe-core/src/transcript.rs"]
+pub mod transcript;
+
+/// The engine itself is not in the demo: `Core` has no value, so the
+/// shell's adapters onto the real engine (`CoreHistory(Core)` and the like)
+/// still compile but can never be made. The demo's pages run on the
+/// shell's own fixture engines instead.
+pub mod core {
+    #[derive(Clone)]
+    pub enum Core {}
+}
+
+// Items taken by name from the engine's runtime files (`build.rs`).
+pub mod error {
+    use serde::Serialize;
+    include!(concat!(env!("OUT_DIR"), "/error.rs"));
+}
+
+pub mod audio {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize, Serialize};
+
+    use crate::mic_check::MicOff;
+    include!(concat!(env!("OUT_DIR"), "/audio.rs"));
+}
+
+pub mod dictation {
+    use chrono::{DateTime, Utc};
+    use serde::Serialize;
+
+    use crate::audio::{RecordingResult, RecordingResultStatus};
+    use crate::output::OutputResult;
+    use crate::transcript::Transcript;
+    include!(concat!(env!("OUT_DIR"), "/dictation.rs"));
+}
+
+pub mod events {
+    use serde::Serialize;
+
+    use crate::{
+        app_state::AppStateSnapshot,
+        audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
+        dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
+        hotkeys::HotkeyRegistrationFailure,
+        incremental::PartialTranscriptEvent,
+        mic_check::MicrophoneOffPayload,
+        model_manager::ModelDownloadProgress,
+        output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
+        replacements_file::ReplacementsInfo,
+        settings::AppSettings,
+        speech_engine::EngineStatus,
+        updates::UpdateSnapshot,
+    };
+    include!(concat!(env!("OUT_DIR"), "/events.rs"));
+}
+
+pub mod hotkeys {
+    use std::str::FromStr;
+
+    use serde::Serialize;
+
+    use crate::error::CommandError;
+    use crate::settings::{HotkeySettings, TriggerEdge};
+    include!(concat!(env!("OUT_DIR"), "/hotkeys.rs"));
+
+    /// The engine checks a set of shortcuts with the shortcut parser, which
+    /// belongs to its hotkey runtime and is not in the demo. The demo
+    /// accepts every set: its Hotkeys page shows the sample bindings and
+    /// registers nothing.
+    pub fn validate_hotkeys(_hotkeys: &HotkeySettings) -> Result<(), CommandError> {
+        Ok(())
+    }
+}
+
+pub mod incremental {
+    use serde::Serialize;
+    include!(concat!(env!("OUT_DIR"), "/incremental.rs"));
+}
+
+pub mod mic_check {
+    use serde::{Deserialize, Serialize};
+
+    use crate::error::CommandError;
+    include!(concat!(env!("OUT_DIR"), "/mic_check.rs"));
+}
+
+pub mod model_manager {
+    use serde::Serialize;
+
+    use crate::models::ModelStatus;
+    include!(concat!(env!("OUT_DIR"), "/model_manager.rs"));
+}
+
+pub mod output {
+    use serde::{Deserialize, Serialize};
+
+    use crate::settings::{OutputMode, PasteMethod};
+    include!(concat!(env!("OUT_DIR"), "/output.rs"));
+}
+
+pub mod process_info {
+    use serde::{Deserialize, Serialize};
+    include!(concat!(env!("OUT_DIR"), "/process_info.rs"));
+}
+
+pub mod replacements_file {
+    use serde::Serialize;
+
+    use crate::text_replace::TextReplacement;
+    include!(concat!(env!("OUT_DIR"), "/replacements_file.rs"));
+}
+
+pub mod gpu {
+    use serde::{Deserialize, Serialize};
+    include!(concat!(env!("OUT_DIR"), "/gpu.rs"));
+}
+
+pub mod db {
+    use crate::error::CommandError;
+    include!(concat!(env!("OUT_DIR"), "/db.rs"));
+}
+
+pub mod settings_store {
+    use serde_json::{Map, Value};
+
+    use crate::error::CommandError;
+    use crate::settings::AppSettings;
+    include!(concat!(env!("OUT_DIR"), "/settings_store.rs"));
+}
+
+pub mod updates {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize, Serialize};
+    include!(concat!(env!("OUT_DIR"), "/updates.rs"));
+}
+
+// Module names the shell's real engine adapters import from; the adapters
+// are not compiled into the demo (`#[cfg(not(target_arch = "wasm32"))]` on
+// each), so the names only need to exist.
+pub mod data_hygiene {}

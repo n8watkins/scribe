@@ -67,7 +67,7 @@ pub struct WordsWorker(Arc<Worker>);
 
 #[derive(Default)]
 struct Worker {
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<crate::jobs::Sender<Job>>>,
     left: Mutex<Option<String>>,
 }
 
@@ -146,19 +146,15 @@ fn save_patch(
     )
 }
 
-fn start_worker() -> Option<mpsc::Sender<Job>> {
-    let (send, receive) = mpsc::channel::<Job>();
-    let spawned = std::thread::Builder::new()
-        .name("words".into())
-        .spawn(move || {
-            // A job that panics ends only itself: the jobs queued behind it
-            // (an earlier opening's close-save among them) still run here.
-            for job in receive {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                    log::error!("A job on the Words page's thread panicked");
-                }
-            }
-        });
+fn start_worker() -> Option<crate::jobs::Sender<Job>> {
+    let (send, receive) = crate::jobs::channel::<Job>();
+    // A job that panics ends only itself: the jobs queued behind it (an
+    // earlier opening's close-save among them) still run here.
+    let spawned = crate::jobs::serve("words", receive, |job| {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+            log::error!("A job on the Words page's thread panicked");
+        }
+    });
     match spawned {
         Ok(_) => Some(send),
         Err(error) => {
@@ -296,15 +292,13 @@ impl WordsController {
         let running = self.inner.aside.clone();
         running.fetch_add(1, Ordering::SeqCst);
         let counted = running.clone();
-        let spawned = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let answer = call(engine.as_ref());
-                if let Some(inner) = weak.upgrade() {
-                    then(&WordsController { inner }, answer);
-                }
-                counted.fetch_sub(1, Ordering::SeqCst);
-            });
+        let spawned = crate::jobs::spawn(name, move || {
+            let answer = call(engine.as_ref());
+            if let Some(inner) = weak.upgrade() {
+                then(&WordsController { inner }, answer);
+            }
+            counted.fetch_sub(1, Ordering::SeqCst);
+        });
         match spawned {
             Ok(_) => true,
             Err(error) => {
@@ -592,18 +586,15 @@ impl WordsController {
                     moment
                 });
                 let weak = this.downgrade();
-                let _ = std::thread::Builder::new()
-                    .name("words-copied".into())
-                    .spawn(move || {
-                        std::thread::sleep(COPIED_FOR);
-                        if let Some(this) = weak.upgrade() {
-                            this.change(|m| {
-                                if m.copied == Some(moment) {
-                                    m.copied = None;
-                                }
-                            });
-                        }
-                    });
+                let _ = crate::jobs::after("words-copied", COPIED_FOR, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.change(|m| {
+                            if m.copied == Some(moment) {
+                                m.copied = None;
+                            }
+                        });
+                    }
+                });
             }
             Err(error) => log::warn!("Copy all failed ({})", error.code),
         }

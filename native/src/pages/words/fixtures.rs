@@ -22,13 +22,17 @@ use scribe_core::{
 };
 
 use super::engine::{Patch, WordsEngine, WordsSettings};
+use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Where the fixture's replacements.txt is said to be.
-pub const PATH: &str = r"C:\Users\you\AppData\Roaming\com.natkins.scribe\replacements.txt";
+pub const PATH: &str = not_in_demo!(
+    r"C:\Users\you\AppData\Roaming\com.natkins.scribe\replacements.txt",
+    r"C:\Users\Maya\AppData\Roaming\com.natkins.scribe\replacements.txt",
+);
 /// The model the fixture's settings name when Parakeet is not in use.
 pub const WHISPER_MODEL: &str = "small.en-q5_1";
 /// What the fixture's file picker hands over.
@@ -36,12 +40,21 @@ pub const PICKED_FILE: &str = "# a list from a file\nget hub -> GitHub\nclawed -
 
 /// The custom words of the scenes: today's fixture list, and one over the
 /// limit.
-pub const HINT: &str = "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity";
-pub const LONG_HINT: &str = "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini, Solara, Appturnity Studio, Windows Hello";
+pub const HINT: &str = not_in_demo!(
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity",
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds",
+);
+pub const LONG_HINT: &str = not_in_demo!(
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini, Solara, Appturnity Studio, Windows Hello",
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini, Solara, Windows Hello",
+);
 /// What "Keep what fits" saves from [`LONG_HINT`] (the `busy` scene): the
 /// words up to the last whole term within the limit. `words.ps1` requires
 /// exactly this save.
-pub const LONG_HINT_KEPT: &str = "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini";
+pub const LONG_HINT_KEPT: &str = not_in_demo!(
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini",
+    "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Supabase, Cloudflare, wrangler, Durable Objects, Slint, Traybay, Pulse, Parakeet, Kubernetes, PostgreSQL, Playwright, TypeScript, Cargo, Clippy, rustfmt, WebView2, winit, Segoe UI, Lucide, Vite, Vitest, React, Tailwind, shadcn, Drizzle, Turbopack, Next.js, Vercel, GitHub Actions, Dependabot, release-kit, devguard, pass-env, PowerShell, WSL, Ubuntu, Claude Code, Codex, ChatGPT, Gemini, Solara",
+);
 /// The paste box's text in the `paste` scene: one already there, two new,
 /// one not understood.
 pub const PASTE: &str = "nate builds -> n8builds\nget hub => GitHub\nnot a pair\nview ex = Vue X";
@@ -61,7 +74,10 @@ pub fn rows() -> Vec<TextReplacement> {
         row("super base", "Supabase"),
         row("t hub", "T-Hub"),
         row("scribe app", "Scribe"),
-        row("my email", "me@example.com"),
+        not_in_demo!(
+            row("my email", "me@example.com"),
+            row("my site", "n8builds.dev"),
+        ),
     ]
 }
 

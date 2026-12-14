@@ -138,6 +138,8 @@ pub trait WordsEngine: Send + Sync + 'static {
 /// The real engine's answers.
 pub struct CoreWords(pub Core);
 
+// Not in the web demo (`native/web-demo`), which has no engine.
+#[cfg(not(target_arch = "wasm32"))]
 impl WordsEngine for CoreWords {
     fn settings(&self) -> Result<WordsSettings, CommandError> {
         let settings = self.0.backend().db()?.get_settings()?;
