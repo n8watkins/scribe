@@ -306,11 +306,20 @@ pub fn runs_elevated_above_us(_process_id: u32) -> bool {
     false
 }
 
-/// Why Scribe can't paste into the app in front, if it can't. On Wayland
-/// this is also where the RemoteDesktop session opens, so the one-time
-/// permission dialog shows before Scribe borrows the clipboard (and an
-/// answer of no leaves the text copied instead).
+/// Why Scribe can't paste into the app in front, if it can't, from what is
+/// already known (the session, the X display, the portal's version and a
+/// stored answer): it never opens the portal's permission dialog
+/// ([`prepare_paste`] does, once the paste will go ahead).
 pub fn paste_unavailable() -> Option<&'static str> {
+    current_path().err()
+}
+
+/// Gets the paste ready once Scribe knows it will paste (after
+/// [`paste_unavailable`] and the stop's checks): on Wayland this is where the
+/// RemoteDesktop session opens, so the one-time permission dialog shows
+/// before Scribe borrows the clipboard (and an answer of no leaves the text
+/// copied instead), and never for a stop that won't paste.
+pub fn prepare_paste() -> Option<&'static str> {
     match current_path() {
         Ok(InsertPath::Portal) => match portal::prepare(false) {
             Ok(()) => None,

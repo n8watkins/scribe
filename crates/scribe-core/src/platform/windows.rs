@@ -79,10 +79,14 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
     }
 
     // Refocusing another window is allowed because our process currently
-    // owns the foreground window. Only an app: a stop that found the desktop
-    // never gets this far (`output::guarded_paste_block`).
-    let candidate = window_behind_scribe(foreground)
-        .filter(|window| window_kind_of(*window) == WindowKind::App);
+    // owns the foreground window. Only an app (`super::app_to_refocus`): a
+    // remembered desktop gives way to the first app below.
+    let remembered = foreground::last_window().map(|window| {
+        let kind = window_kind_of(window);
+        (window.0 as WindowId, kind)
+    });
+    let candidate = super::app_to_refocus(remembered, stacked_below(foreground))
+        .map(|window| HWND(window as *mut _));
     if let Some(candidate) = candidate {
         if unsafe { SetForegroundWindow(candidate) }.as_bool() {
             // The target needs time to take keyboard focus before SendInput.
@@ -98,23 +102,32 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
     ))
 }
 
-/// The window behind Scribe's own (`top`), for both the stop
-/// ([`paste_target_at_stop`]) and the focus guard ([`ensure_foreign_focus`])
-/// (`super::window_behind_scribe`): the newest window the foreground hook
-/// remembers that still fits; without one, the first window below `top` that
-/// takes a paste, is not minimized and is not always on top.
+/// The window behind Scribe's own (`top`) for the stop
+/// ([`paste_target_at_stop`]), by the same rule the focus guard
+/// ([`ensure_foreign_focus`]) uses (`super::window_behind_scribe`): the newest
+/// window the foreground hook remembers that still fits; without one, the
+/// first app window below `top` that takes a paste, is not minimized and is
+/// not always on top.
 fn window_behind_scribe(top: HWND) -> Option<HWND> {
     let remembered = foreground::last_window().map(|window| window.0 as WindowId);
-    let below = std::iter::successors(Some(top), |window| unsafe {
+    super::window_behind_scribe(remembered, stacked_below(top)).map(|window| HWND(window as *mut _))
+}
+
+/// The windows below `top` in the Z-order, top first, as the walk behind
+/// Scribe's window sees them: only an app window takes a paste (not Start or
+/// Search, which stay "visible" but cloaked once closed, nor the desktop).
+fn stacked_below(top: HWND) -> impl Iterator<Item = StackedWindow> {
+    std::iter::successors(Some(top), |window| unsafe {
         GetWindow(*window, GW_HWNDNEXT).ok()
     })
     .skip(1)
     .map(|window| StackedWindow {
         window: window.0 as WindowId,
-        takes_paste: is_paste_target(window) && !unsafe { IsIconic(window) }.as_bool(),
+        takes_paste: window_kind_of(window) == WindowKind::App
+            && is_paste_target(window)
+            && !unsafe { IsIconic(window) }.as_bool(),
         topmost: is_topmost(window),
-    });
-    super::window_behind_scribe(remembered, below).map(|window| HWND(window as *mut _))
+    })
 }
 
 /// Whether a paste could go to `window`, for the foreground hook to remember
@@ -690,6 +703,11 @@ pub fn send_copy_shortcut(console: bool) -> Result<(), CommandError> {
 /// Windows can always send input; elevated windows are handled by
 /// `runs_elevated_above_us`.
 pub fn paste_unavailable() -> Option<&'static str> {
+    None
+}
+
+/// Nothing to get ready before a paste here.
+pub fn prepare_paste() -> Option<&'static str> {
     None
 }
 

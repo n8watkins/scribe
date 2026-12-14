@@ -38,10 +38,16 @@ pub enum WindowKind {
     /// icon passes through on its way to Scribe's menu.
     Taskbar,
     /// A passing piece of the Windows shell that is in front only between
-    /// two apps: the Alt+Tab and Task View switchers, the window Windows
-    /// stages a switch in, Start, Search and the Action Center. Never where
-    /// the text goes; in front at a stop, the user is on the way to an app.
+    /// two apps: the Alt+Tab and Task View switchers, and the window Windows
+    /// stages a switch in. Never where the text goes; in front at a stop, the
+    /// user is on the way to an app.
     Passing,
+    /// Start or Windows Search (a top-level `Windows.UI.Core.CoreWindow`; a
+    /// Universal app's sits inside its `ApplicationFrameWindow`). In front, it
+    /// takes the text like an app (a dictation into the search box), but once
+    /// closed it stays "visible" and cloaked, so it is never remembered as
+    /// where the user was, nor brought back.
+    StartOrSearch,
 }
 
 /// The kind of a window from whether Scribe owns it and its class name.
@@ -55,12 +61,10 @@ pub fn window_kind(own: bool, class_name: &str) -> WindowKind {
         | "Shell_SecondaryTrayWnd"
         | "NotifyIconOverflowWindow"
         | "TopLevelWindowForOverflowXamlIsland" => WindowKind::Taskbar,
-        "MultitaskingViewFrame"
-        | "XamlExplorerHostIslandWindow"
-        | "ForegroundStaging"
-        // A top-level CoreWindow is the shell's (Start, Search, the Action
-        // Center); a Universal app's sits inside its `ApplicationFrameWindow`.
-        | "Windows.UI.Core.CoreWindow" => WindowKind::Passing,
+        "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging" => {
+            WindowKind::Passing
+        }
+        "Windows.UI.Core.CoreWindow" => WindowKind::StartOrSearch,
         _ => WindowKind::App,
     }
 }
@@ -69,17 +73,18 @@ pub fn window_kind(own: bool, class_name: &str) -> WindowKind {
 /// was in before a Scribe window came in front. Apps and the desktop are
 /// remembered; the taskbar is not (a click on Scribe's tray icon goes through
 /// it, and the app before it is the one the user means), nor are the shell's
-/// passing windows or Scribe's own.
+/// passing windows, Start and Search, or Scribe's own.
 pub fn remembered_by_the_hook(kind: WindowKind) -> bool {
     matches!(kind, WindowKind::App | WindowKind::Desktop)
 }
 
-/// Whether a window in front at the paste counts as the user's window for the
-/// check against the stop's target. Only an app does: the desktop or the
-/// taskbar in front means the user left the app, even when the app is File
-/// Explorer, whose process also draws the desktop and the taskbar.
+/// Whether a window takes the text when it is itself in front (at the stop,
+/// and at the paste for the check against the stop's target): an app, and
+/// Start or Search. Not the desktop or the taskbar: with either in front the
+/// user left the app, even when the app is File Explorer, whose process also
+/// draws the desktop and the taskbar.
 pub fn in_front_for_the_paste(kind: WindowKind) -> bool {
-    kind == WindowKind::App
+    matches!(kind, WindowKind::App | WindowKind::StartOrSearch)
 }
 
 /// A window the foreground hook remembers, with its process then: a window
@@ -150,7 +155,7 @@ pub fn choose_stop_target(
         foreground
     };
     match seen.kind {
-        WindowKind::App => StopTarget::App(seen.target),
+        WindowKind::App | WindowKind::StartOrSearch => StopTarget::App(seen.target),
         WindowKind::Desktop | WindowKind::Taskbar => StopTarget::NotAnApp,
         WindowKind::Own | WindowKind::Passing => StopTarget::Unknown,
     }
@@ -160,7 +165,9 @@ pub fn choose_stop_target(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StackedWindow {
     pub window: WindowId,
-    /// Not Scribe's, visible, titled, not a tool window, not cloaked.
+    /// An app window (not Start or Search, not the desktop) that is not
+    /// Scribe's, visible, titled, not a tool window, not cloaked and not
+    /// minimized.
     pub takes_paste: bool,
     /// Always on top (`WS_EX_TOPMOST`), like a browser's picture-in-picture
     /// video.
@@ -186,6 +193,22 @@ pub fn window_behind_scribe(
             .find(|window| window.takes_paste && !window.topmost)
             .map(|window| window.window)
     })
+}
+
+/// The app the paste's focus guard brings forward when Scribe's own window is
+/// in front: the window behind Scribe's ([`window_behind_scribe`]) when the
+/// hook remembers an app; when it remembers the desktop, the first app below
+/// instead, as before the hook. A dictation whose stop found the desktop is
+/// never pasted, so this only serves a paste with no stop: Paste last from
+/// the dashboard right after a click on the desktop.
+pub fn app_to_refocus(
+    remembered: Option<(WindowId, WindowKind)>,
+    below: impl IntoIterator<Item = StackedWindow>,
+) -> Option<WindowId> {
+    let remembered_app = remembered
+        .filter(|(_, kind)| *kind == WindowKind::App)
+        .map(|(window, _)| window);
+    window_behind_scribe(remembered_app, below)
 }
 
 /// The class of a Universal Windows app's frame. Every such app runs inside
@@ -357,7 +380,6 @@ mod tests {
             "MultitaskingViewFrame",
             "XamlExplorerHostIslandWindow",
             "ForegroundStaging",
-            "Windows.UI.Core.CoreWindow",
         ] {
             let kind = window_kind(false, class);
             assert_eq!(kind, WindowKind::Passing, "{class}");
@@ -374,12 +396,62 @@ mod tests {
         assert_eq!(window_kind(false, UWP_FRAME_CLASS), WindowKind::App);
     }
 
+    const SEARCH: PasteTarget = PasteTarget {
+        window: 0x40,
+        process_id: 400,
+    };
+
+    /// The review's case: a dictation into Start's or Search's box. In front
+    /// at the stop it is where the text goes (and the paste check counts it),
+    /// but it is never remembered as where the user was, so a closed one
+    /// (cloaked, still "visible") is never brought back.
+    #[test]
+    fn start_or_search_in_front_takes_the_text_but_is_never_remembered() {
+        let kind = window_kind(false, "Windows.UI.Core.CoreWindow");
+        assert_eq!(kind, WindowKind::StartOrSearch);
+        assert_eq!(
+            choose_stop_target(seen(SEARCH, kind), None),
+            StopTarget::App(SEARCH)
+        );
+        assert!(in_front_for_the_paste(kind));
+        assert!(!remembered_by_the_hook(kind));
+    }
+
+    /// Paste last from the dashboard right after a click on the desktop: the
+    /// hook remembers the desktop, and the focus guard brings forward the
+    /// first app below instead of giving up.
+    #[test]
+    fn a_remembered_desktop_refocuses_the_first_app_below() {
+        let desktop = (0x50, WindowKind::Desktop);
+        let editor = StackedWindow {
+            window: EDITOR.window,
+            takes_paste: true,
+            topmost: false,
+        };
+        assert_eq!(app_to_refocus(Some(desktop), [editor]), Some(EDITOR.window));
+        assert_eq!(app_to_refocus(Some(desktop), []), None);
+        // A remembered app is brought back, whatever is below.
+        assert_eq!(
+            app_to_refocus(Some((0x60, WindowKind::App)), [editor]),
+            Some(0x60)
+        );
+        // And the stop, with the desktop behind Scribe's window, is no app.
+        assert_eq!(
+            choose_stop_target(
+                seen(PILL, WindowKind::Own),
+                seen(EDITOR, WindowKind::Desktop)
+            ),
+            StopTarget::NotAnApp
+        );
+    }
+
     /// File Explorer's process also draws the desktop and the taskbar: with
     /// either in front at the paste, the user left the app, whatever the
     /// process says.
     #[test]
-    fn only_an_app_in_front_counts_for_the_paste_check() {
+    fn only_an_app_or_start_in_front_counts_for_the_paste_check() {
         assert!(in_front_for_the_paste(WindowKind::App));
+        assert!(in_front_for_the_paste(WindowKind::StartOrSearch));
         for kind in [
             WindowKind::Desktop,
             WindowKind::Taskbar,
@@ -421,6 +493,38 @@ mod tests {
             Some(remembered(0x10, 100))
         );
         assert_eq!(recent.newest(|_| false), None);
+    }
+
+    /// The review's case: a window is often activated a moment before it is
+    /// shown or titled. The hook keeps it by kind alone, and whether it fits
+    /// is asked only when it is read back, by when it does.
+    #[test]
+    fn a_window_remembered_before_it_shows_answers_once_it_does() {
+        let mut recent = RecentWindows::default();
+        recent.remember(remembered(0x10, 100));
+        // Activated, not yet shown: at the moment it doesn't fit.
+        recent.remember(remembered(0x20, 200));
+        let shown = std::cell::Cell::new(false);
+        let fits = |window: Remembered| window.window != 0x20 || shown.get();
+        assert_eq!(recent.newest(fits), Some(remembered(0x10, 100)));
+        shown.set(true);
+        assert_eq!(recent.newest(fits), Some(remembered(0x20, 200)));
+        // What is kept at all is decided by kind alone.
+        assert!(remembered_by_the_hook(window_kind(
+            false,
+            "Chrome_WidgetWin_1"
+        )));
+        for class in [
+            "Shell_TrayWnd",
+            "MultitaskingViewFrame",
+            "Windows.UI.Core.CoreWindow",
+        ] {
+            assert!(
+                !remembered_by_the_hook(window_kind(false, class)),
+                "{class}"
+            );
+        }
+        assert!(!remembered_by_the_hook(window_kind(true, "anything")));
     }
 
     #[test]

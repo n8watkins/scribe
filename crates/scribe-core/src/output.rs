@@ -121,8 +121,10 @@ fn no_app_block(pinned: StopTarget) -> Option<PasteBlock> {
 
 /// Whether a paste goes ahead, with the focus guard between the checks that
 /// need no window and the one that does: a system that can't paste at all
-/// says so first (its reason is the true one, whatever the stop found), then
-/// a stop that found no app, and only then is the user's app brought forward
+/// says so first (its reason is the true one, whatever the stop found, read
+/// from what is already known), then a stop that found no app; only then is
+/// the paste got ready (on Wayland the portal's permission dialog may show,
+/// never for a paste that won't happen), and the user's app brought forward
 /// and checked against the stop's target.
 fn guarded_paste_block<S: OutputPlatform>(
     system: &S,
@@ -133,6 +135,9 @@ fn guarded_paste_block<S: OutputPlatform>(
     }
     if let Some(block) = pinned.and_then(no_app_block) {
         return Ok(Some(block));
+    }
+    if let Some(reason) = system.prepare_paste() {
+        return Ok(Some(PasteBlock::Unavailable(reason)));
     }
     system.ensure_foreign_focus()?;
     Ok(system.paste_block(pinned))
@@ -173,6 +178,7 @@ trait OutputPlatform {
     type Loan;
 
     fn paste_unavailable(&self) -> Option<&'static str>;
+    fn prepare_paste(&self) -> Option<&'static str>;
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
     fn type_text(&self, text: &str) -> Result<(), CommandError>;
@@ -195,6 +201,10 @@ impl OutputPlatform for SystemOutput {
 
     fn paste_unavailable(&self) -> Option<&'static str> {
         platform::paste_unavailable()
+    }
+
+    fn prepare_paste(&self) -> Option<&'static str> {
+        platform::prepare_paste()
     }
 
     fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
@@ -1607,6 +1617,9 @@ mod tests {
         block: Option<PasteBlock>,
         /// What `paste_unavailable` answers (a system that can't paste).
         unavailable: Option<&'static str>,
+        /// How many times the paste was got ready (`prepare_paste`: on
+        /// Wayland, the portal's permission dialog).
+        prepared: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeSystem {
@@ -1617,7 +1630,12 @@ mod tests {
                 failing: None,
                 block: None,
                 unavailable: None,
+                prepared: Default::default(),
             }
+        }
+
+        fn times_prepared(&self) -> usize {
+            self.prepared.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         fn unable_to_paste(mut self, reason: &'static str) -> Self {
@@ -1660,6 +1678,12 @@ mod tests {
 
         fn paste_unavailable(&self) -> Option<&'static str> {
             self.unavailable
+        }
+
+        fn prepare_paste(&self) -> Option<&'static str> {
+            self.prepared
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
         }
 
         fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
@@ -2072,7 +2096,7 @@ mod tests {
         system: impl FnOnce(&Arc<RecordingHost>) -> FakeSystem,
         pinned: StopTarget,
         output_mode: OutputMode,
-    ) -> (OutputResult, Vec<Sys>) {
+    ) -> (OutputResult, Vec<Sys>, usize) {
         let test = TestCore::new();
         to_ready(test.core.backend());
         test.core.backend().set_paste_target(Some(pinned));
@@ -2086,7 +2110,31 @@ mod tests {
         .unwrap()
         .unwrap();
         test.core.shutdown();
-        (result, system.calls())
+        (result, system.calls(), system.times_prepared())
+    }
+
+    /// On Wayland, getting the paste ready can show the portal's permission
+    /// dialog: only a paste that will go ahead gets that far, never a stop
+    /// that found no app or a system that can't paste at all.
+    #[test]
+    fn the_paste_is_got_ready_only_when_it_will_go_ahead() {
+        for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
+            for (pinned, ready) in [
+                (StopTarget::NotAnApp, 0),
+                (StopTarget::Unknown, 0),
+                (StopTarget::Untracked, 1),
+                (StopTarget::App(EDITOR), 1),
+            ] {
+                let (_, _, prepared) = output_with(FakeSystem::new, pinned, output_mode.clone());
+                assert_eq!(prepared, ready, "{pinned:?}, {output_mode:?}");
+            }
+            let (_, _, prepared) = output_with(
+                |host| FakeSystem::new(host).unable_to_paste("No portal."),
+                StopTarget::Untracked,
+                output_mode.clone(),
+            );
+            assert_eq!(prepared, 0, "a system that can't paste, {output_mode:?}");
+        }
     }
 
     /// A system that can't tell windows apart (Linux on Wayland through the
@@ -2094,7 +2142,7 @@ mod tests {
     #[test]
     fn a_stop_on_a_system_that_cant_tell_windows_still_pastes() {
         for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
-            let (result, calls) =
+            let (result, calls, _) =
                 output_with(FakeSystem::new, StopTarget::Untracked, output_mode.clone());
             assert!(result.pasted, "{output_mode:?}: {result:?}");
             assert!(
@@ -2119,7 +2167,7 @@ mod tests {
             StopTarget::Untracked,
         ] {
             for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
-                let (result, calls) = output_with(
+                let (result, calls, _) = output_with(
                     |host| FakeSystem::new(host).unable_to_paste(REASON),
                     pinned,
                     output_mode.clone(),

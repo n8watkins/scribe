@@ -8,7 +8,8 @@
 //! - Focus and identity: `foreground_window`, `foreground_target`,
 //!   `paste_target_at_stop` (a [`StopTarget`]), `follow_foreground`,
 //!   `is_own_window`, `is_console_window`,
-//!   `runs_elevated_above_us`, `ensure_foreign_focus`, `paste_unavailable`.
+//!   `runs_elevated_above_us`, `ensure_foreign_focus`, `paste_unavailable`,
+//!   `prepare_paste`.
 //! - Keystrokes: `send_paste_shortcut`, `send_copy_shortcut`, `type_text`,
 //!   `can_capture_selection`.
 //! - Clipboard: `ClipboardSnapshot`, `save_clipboard_snapshot`,

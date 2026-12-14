@@ -18,12 +18,12 @@
 //! there; this one must run from the start whether or not a pill ever shows,
 //! and off the UI thread, so it is its own.
 //!
-//! It keeps the last few windows (`RecentWindows`), each with its process,
-//! and only those a paste could go to: an app window that is shown, titled,
-//! not a tool window, not cloaked and not minimized, or the desktop. The
-//! shell's passing windows (Alt+Tab, Start, Search) and the taskbar are not
-//! kept. When one is read back, it must still fit and still belong to the
-//! same process, or the one before it answers.
+//! It keeps the last few windows (`RecentWindows`), each with its process:
+//! app windows and the desktop, never the taskbar, the shell's switchers
+//! (Alt+Tab, Task View), Start or Search. When one is read back, it must be
+//! one a paste could go to by then (an app window that is shown, titled, not
+//! a tool window, not cloaked and not minimized, or the desktop) and still
+//! belong to the same process, or the one before it answers.
 
 use std::{
     sync::{Mutex, Once, PoisonError},
@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
-use super::super::{RecentWindows, Remembered, WindowId};
+use super::super::{remembered_by_the_hook, RecentWindows, Remembered, WindowId};
 
 static RECENT: Mutex<RecentWindows> = Mutex::new(RecentWindows::new());
 static STARTED: Once = Once::new();
@@ -104,8 +104,12 @@ fn remember(window: HWND) {
     if window.is_invalid() {
         return;
     }
+    // Only what a window is, not yet how it looks: a window is often
+    // activated a moment before it is shown or titled, and checking that
+    // here would lose it for good. `last_window` checks the rest when it reads
+    // a window back.
     let process_id = process_of(window);
-    if process_id == 0 || !super::fits_behind_scribe(window) {
+    if process_id == 0 || !remembered_by_the_hook(super::window_kind_of(window)) {
         return;
     }
     RECENT

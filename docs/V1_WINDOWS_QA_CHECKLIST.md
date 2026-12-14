@@ -88,6 +88,8 @@ These need real hardware, a client edition of Windows, or human judgement, which
 - Stop a dictation with the desktop or the taskbar in front: nothing is pasted, and the text stays on the clipboard with the "No app was in front" notification.
 - Stop a dictation in one Universal Windows app (Calculator, Settings) and switch to another before the paste: the paste is skipped.
 - Stop a dictation from the pill while a browser's picture-in-picture video plays: the text goes to the app you were in, not the video.
+- Dictate into the Start menu's or Windows Search's box: the text is pasted there.
+- Click the desktop, open the dashboard, and use Paste last: the text goes into the app window below, not an error.
 - The floating pill, tray icon and notifications look right, including on a second monitor and at 125% and 150% display scaling.
 - Download, select, delete and retry a Whisper model from the Models view on a normal home connection.
 - Sleep and resume, and a long session with many dictations.

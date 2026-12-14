@@ -243,6 +243,11 @@ pub fn paste_unavailable() -> Option<&'static str> {
     (!accessibility_granted()).then_some(ACCESSIBILITY_NEEDED)
 }
 
+/// Nothing to get ready before a paste here.
+pub fn prepare_paste() -> Option<&'static str> {
+    None
+}
+
 /// When Scribe is the app in front, activates the app with the frontmost
 /// window below it, so a paste from the dashboard lands in the app the user
 /// was in.
