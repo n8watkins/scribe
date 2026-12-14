@@ -38,6 +38,7 @@ The shell itself changed only in ways that leave the Windows app as it was:
 - `native/src/clock.rs`: `std::time::Instant` in the app, the browser's clock in the demo.
 - `FixtureHistory::add`, `set_transcripts` and `transcripts`, so the demo loads its own history and the scripted dictation's transcript lands in History.
 - The one `cfg` line above each page's real engine adapter.
+- `pages::history::show::bind_with`: `bind` with a call after each change is drawn; the app's `bind` passes nothing, and the demo notes what History's page shows for its tests.
 
 ## Pages
 
@@ -74,7 +75,7 @@ Serve `native/web-demo/www` with any static server to try it; `www/index.html` i
 Its plain grey buttons are there for testing only: the build page at n8builds.dev supplies its own controls and calls the same functions.
 The reference page puts the pill at its real size centered below the window, never over it, since on Windows the pill floats near the screen's bottom outside the window; the website places it the same way, with room for its tallest size (320 by 150).
 
-The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `live-words`, `live-words-at-stop`, `pill`, `pill-fits`, `pill-fits-at-stop`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
+The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `history-records`, `history-first`, `live-words`, `live-words-at-stop`, `pill`, `pill-fits`, `pill-fits-at-stop`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
 No Slint API reaches the page.
 
 The CI workflow `.github/workflows/web-demo.yml` builds and tests it on every change to `native/` or the engine, and attaches the pack and the pictures to the run.
@@ -96,7 +97,7 @@ notices/OFL-Inter.txt, LICENSE-DejaVu.txt  the bundled fonts' licenses
 
 On a release tag (`v*`), the workflow's `publish` job uploads the pack to the R2 bucket `n8builds-demos` as `scribe/<version>/<pack files>`, served at `https://demos.n8builds.dev/`.
 A version folder that is already there is left as it is, never overwritten.
-`scribe/latest.json` (`{ version, path, demo }`) moves only when the tag is the newest stable one (`.github/scripts/beta/stable-latest.mjs` against every `v*` tag): never for a beta or release candidate, and never for a patch on an older line from a `release/*` branch.
+`scribe/latest.json` (`{ version, path, demo }`) moves only when the tag is the newest stable one (`.github/scripts/beta/stable-latest.mjs` against the published, non-prerelease releases, as `release.yml` decides GitHub's "latest"): never for a beta or release candidate, and never for a patch on an older line from a `release/*` branch.
 A re-run of the job puts `latest.json` again even when the version folder is already there, so a run that stopped between the two completes.
 It uses R2's S3 API (`scripts/publish-demo.mjs`, Pulse's script with `--latest` added) with the secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `CLOUDFLARE_ACCOUNT_ID` of the GitHub environment `demo-publish`, where the owner approves each run.
 

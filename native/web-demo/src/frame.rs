@@ -261,22 +261,12 @@ impl Frame {
             Page::History => {
                 let player: Arc<dyn ClipPlayer> = Arc::new(NoAudio);
                 let controller = HistoryController::new(e.history.clone(), player);
-                crate::pages::history::show::bind(ui, &controller, Rc::new(Shell));
-                // `bind`'s own hook, and what the page shows for the page's
-                // tests (`data-history-records`, `data-history-first`).
-                let weak_ui = ui.as_weak();
-                let weak = controller.downgrade();
-                controller.on_change(move || {
-                    let weak = weak.clone();
-                    let _ = weak_ui.upgrade_in_event_loop(move |ui| {
-                        if let Some(controller) = weak.upgrade() {
-                            let view = controller.model().view();
-                            crate::pages::history::show::show(&ui, &view);
-                            crate::sample::page_state("historyRecords", &view.records);
-                            let first = view.rows.first().map(|row| row.clamp_text.as_str());
-                            crate::sample::page_state("historyFirst", first.unwrap_or(""));
-                        }
-                    });
+                // What the page shows, for the page's tests
+                // (`data-history-records`, `data-history-first`).
+                crate::pages::history::show::bind_with(ui, &controller, Rc::new(Shell), |view| {
+                    crate::sample::page_state("historyRecords", &view.records);
+                    let first = view.rows.first().map(|row| row.clamp_text.as_str());
+                    crate::sample::page_state("historyFirst", first.unwrap_or(""));
                 });
                 controller.start();
                 controller.set_tab(self.history_tab.get());

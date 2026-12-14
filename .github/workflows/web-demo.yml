@@ -154,17 +154,23 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # latest.json moves only for the newest stable tag: not for a beta or
-      # release candidate, and not for a patch on an older line (a
+      # latest.json moves only for the newest stable release: not for a beta
+      # or release candidate, and not for a patch on an older line (a
       # release/* branch's v0.17.1 after v0.18.0), the stable feed's rule.
-      - name: Is this the newest stable tag?
+      # It compares with published, non-prerelease releases, as release.yml
+      # does for GitHub's "latest" (a pushed tag whose release never went
+      # out does not count); the tag's own release need not exist yet.
+      - name: Is this the newest stable release?
         id: latest
         env:
           TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           if [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' > "$RUNNER_TEMP/tags.txt"
-            newest=$(node .github/scripts/beta/stable-latest.mjs "$TAG" < "$RUNNER_TEMP/tags.txt")
+            gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 1000 \
+              --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/stable-tags.txt"
+            newest=$(node .github/scripts/beta/stable-latest.mjs "$TAG" < "$RUNNER_TEMP/stable-tags.txt")
           else
             newest=false
           fi

@@ -288,7 +288,7 @@ describe("the demo in a browser", () => {
     }
   });
 
-  test("real clicks: the sidebar opens pages, the title bar's Start dictates", async () => {
+  test("real clicks: the sidebar opens pages, the title bar's Start, Stop and Discard", async () => {
     await call("reset");
     await until({ scene: "home", page: "Home", dictation: "idle" }, "reset");
     // The sidebar's entries: 36 px apart under the search field.
@@ -300,15 +300,40 @@ describe("the demo in a browser", () => {
       await until({ page: want }, `the sidebar entry at y ${y}`);
     }
     await picture("click-sidebar");
-    // The title bar's Start (top right, 1068 by 60 in the window): a
-    // dictation starts; the same button, now Stop, ends it.
-    await click(1068, 60);
+    // While idle the title bar's right holds Start (1068 by 60 in the
+    // window); while recording, Stop (about x 942-1010) and Discard (about
+    // x 1019-1103) take its place.
+    const START = [1068, 60];
+    const STOP = [976, 60];
+    const DISCARD = [1061, 60];
+    const counts = async () => {
+      const s = await state();
+      return { dictations: Number(s.dictations), history: Number(s.history) };
+    };
+    // Start, then Stop: the recording is transcribed and saved.
+    const before = await counts();
+    await click(...START);
     await until({ dictation: "recording", pill: "shown" }, "the title bar's Start");
     await untilData((d) => Number(d.liveWords) > 0, "live words after Start");
     await picture("click-start");
-    await click(1068, 60);
-    await untilData((d) => d.dictation !== "recording", "the title bar's Stop");
+    await click(...STOP);
+    await untilData((d) => d.dictation === "transcribing" || d.dictation === "ready", "the title bar's Stop");
+    await until(
+      { dictations: String(before.dictations + 1), history: String(before.history + 1) },
+      "Stop saves one more dictation",
+      15_000,
+    );
     await until({ dictation: "idle" }, "back to idle after Stop", 15_000);
+    // Start, then Discard: the recording is dropped, nothing is saved.
+    const kept = await counts();
+    await click(...START);
+    await until({ dictation: "recording", pill: "shown" }, "the title bar's Start again");
+    await untilData((d) => Number(d.liveWords) > 0, "live words before Discard");
+    await click(...DISCARD);
+    // Discard ends the script at once (no transcribing step), so idle here
+    // means nothing more will be saved.
+    await until({ dictation: "idle" }, "the title bar's Discard");
+    assert.deepEqual(await counts(), kept, "Discard saves nothing");
   });
 
   test("at phone width the page never scrolls sideways", async () => {

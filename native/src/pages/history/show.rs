@@ -172,6 +172,19 @@ pub fn show(ui: &ScribeWindow, view: &HistoryView) {
 /// each change of the model drawn. Every callback holds the controller
 /// weakly, so the page's state goes when the window drops the controller.
 pub fn bind(ui: &ScribeWindow, controller: &HistoryController, shell: Rc<dyn PageShell>) {
+    bind_with(ui, controller, shell, |_| {});
+}
+
+/// `bind`, with `after_show` called with the view after each change of the
+/// model is drawn (not for the first view, which `bind` draws itself): the
+/// web demo notes a little of it for its tests.
+pub fn bind_with(
+    ui: &ScribeWindow,
+    controller: &HistoryController,
+    shell: Rc<dyn PageShell>,
+    after_show: impl Fn(&HistoryView) + Send + Sync + 'static,
+) {
+    let after_show = std::sync::Arc::new(after_show);
     let data = ui.global::<HistoryData>();
     data.set_query("".into());
     data.set_from(day(None));
@@ -185,9 +198,12 @@ pub fn bind(ui: &ScribeWindow, controller: &HistoryController, shell: Rc<dyn Pag
     let weak = controller.downgrade();
     controller.on_change(move || {
         let weak = weak.clone();
+        let after_show = after_show.clone();
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
             if let Some(controller) = weak.upgrade() {
-                show(&ui, &controller.model().view());
+                let view = controller.model().view();
+                show(&ui, &view);
+                after_show(&view);
             }
         });
     });
