@@ -18,7 +18,10 @@ param(
   [int]$Left = 20,
   [int]$Top = 20,
   [int]$PasteDelayMs = 0,
-  [switch]$Game
+  [switch]$Game,
+  # An ordinary app window, not always on top: the other stand-ins (always on
+  # top) then sit above it like a browser's picture-in-picture video.
+  [switch]$NotTopMost
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -31,7 +34,7 @@ $form.Top = $Top
 $form.Width = 480
 $form.Height = 240
 # Stays above Scribe's dashboard so a focusing click always lands here.
-$form.TopMost = $true
+$form.TopMost = -not $NotTopMost
 
 $box = New-Object System.Windows.Forms.TextBox
 $box.Multiline = $true
