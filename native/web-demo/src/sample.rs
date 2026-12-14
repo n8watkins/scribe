@@ -151,6 +151,9 @@ pub struct Demo {
     hold_live: Cell<bool>,
     /// The live words sent so far.
     words_shown: Cell<usize>,
+    /// Every live-word count sent in this dictation, in order (for the
+    /// page's tests, `data-live-words-seen`).
+    words_seen: RefCell<Vec<usize>>,
     /// When the last live word showed.
     all_words_at: Cell<Option<Instant>>,
     /// The waveform's clock.
@@ -217,6 +220,29 @@ extern "C" {
     fn page_failed(message: &str);
 }
 
+/// The live-word counts a scripted dictation sends, one a step, in order:
+/// the last a step before the recording's time is up. Held (the `live`
+/// scene), it stops at half the words, mid-sentence.
+fn live_plan(words: usize, hold: bool) -> Vec<usize> {
+    let steps = (RECORD_FOR.as_millis() / 700) as usize - 1;
+    let most = if hold { words.div_ceil(2) } else { words };
+    let mut plan: Vec<usize> = (1..=steps)
+        .map(|step| (words * step / steps).min(most))
+        .collect();
+    plan.dedup();
+    plan.retain(|&count| count > 0);
+    plan
+}
+
+/// Counts as the page's data writes them: `3 7 10`.
+fn joined(counts: &[usize]) -> String {
+    counts
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Starts the demo: the window on Home, the pill hidden until a dictation.
 pub fn run() -> Result<(), slint::PlatformError> {
     std::panic::set_hook(Box::new(|info| {
@@ -260,6 +286,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         since: Cell::new(Instant::now()),
         hold_live: Cell::new(false),
         words_shown: Cell::new(0),
+        words_seen: RefCell::new(Vec::new()),
         all_words_at: Cell::new(None),
         voice_ms: Cell::new(0),
         made: Cell::new(0),
@@ -409,7 +436,13 @@ impl Demo {
         self.phase.set(Phase::Recording);
         self.since.set(Instant::now());
         self.words_shown.set(0);
+        self.words_seen.borrow_mut().clear();
         self.all_words_at.set(None);
+        // For the page's tests: the live-word counts the script will send
+        // (`data-live-words-plan`), and those it has sent so far.
+        let plan = live_plan(SAMPLE_TEXT.split_whitespace().count(), self.hold_live.get());
+        page_state("liveWordsPlan", &joined(&plan));
+        page_state("liveWordsSeen", "");
         page_state("liveWordsAtStop", "");
         page_state("pillFitsAtStop", "");
         self.dictation_state(AppStatus::Recording);
@@ -484,26 +517,26 @@ impl Demo {
         // The live words, a few more every 700 ms, as the incremental
         // transcription sends them; the last of them a step before the
         // recording stops, so the pill grows to them while it is recording
-        // (the text box shows only then).
+        // (the text box shows only then). One step a tick at most: a page
+        // whose timers run late still shows every step, only later.
         let words: Vec<&str> = SAMPLE_TEXT.split_whitespace().collect();
-        let steps = (RECORD_FOR.as_millis() / 700) as usize - 1;
+        let plan = live_plan(words.len(), self.hold_live.get());
         let step = (elapsed.as_millis() / 700) as usize;
-        let most = if self.hold_live.get() {
-            // The `live` scene: held mid-sentence, the waveform still moving.
-            words.len().div_ceil(2)
-        } else {
-            words.len()
-        };
-        let count = (words.len() * step / steps).min(most);
-        if count > self.words_shown.get() {
+        let shown = self.words_shown.get();
+        let next = plan.iter().position(|&count| count > shown);
+        if let Some(index) = next.filter(|&index| step > index) {
+            let count = plan[index];
             self.words_shown.set(count);
             self.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {
                 session_id: SESSION.into(),
                 text: words[..count].join(" "),
-                segments: step as u32,
+                segments: index as u32 + 1,
                 finalized: false,
             }));
             page_state("liveWords", &count.to_string());
+            let mut seen = self.words_seen.borrow_mut();
+            seen.push(count);
+            page_state("liveWordsSeen", &joined(&seen));
             if count == words.len() {
                 self.all_words_at.set(Some(Instant::now()));
             }
