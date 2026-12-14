@@ -79,6 +79,7 @@ import {
 } from "./views/pages";
 import { SettingsSearch } from "./components/SettingsSearch";
 import { WhatsNewBanner } from "./components/ReleaseNotes";
+import { PlatformPausedNotice } from "./components/PlatformPausedNotice";
 import { requestAboutTab } from "./lib/aboutTab";
 import scribeIcon from "./assets/scribe-icon.png";
 
@@ -948,6 +949,7 @@ function App() {
         ) : null}
       </main>
       </div>
+      <PlatformPausedNotice />
     </div>
   );
 }
