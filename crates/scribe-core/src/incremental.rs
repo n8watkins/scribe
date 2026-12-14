@@ -106,9 +106,12 @@ struct Segmenter {
     samples: Vec<f32>,
     speech_detected: bool,
     trailing_silence_samples: usize,
-    /// Samples of the buffered segment in chunks loud enough for speech.
-    speech_samples: usize,
-    /// How much speech the segment taken last held, in ms: what tells a
+    /// Where in `samples` the chunks with sound are (at or above
+    /// [`SILENCE_RMS_THRESHOLD`]), as sample ranges, neighbors merged. Kept
+    /// by position so a cut anywhere splits the count exactly, whatever the
+    /// capture's chunk size.
+    sound: Vec<std::ops::Range<usize>>,
+    /// How much sound the segment taken last held, in ms: what tells a
     /// near-silent segment (see [`NEAR_SILENT_SPEECH_MS`]).
     taken_speech_ms: u64,
     /// Pause length that finalizes a segment, or `None` to disable pause-based
@@ -118,11 +121,12 @@ struct Segmenter {
     max_ms: u64,
 }
 
-/// A segment with less speech than this (chunks at or above
-/// [`AUTO_STOP_SPEECH_RMS`], added up) is near-silent: a click, a breath or
-/// a cough that started a segment. Whisper given such a segment tends to
-/// echo its prompt, the text so far, and only such a segment's text may be
-/// dropped as an echo. 500 ms because two real words take more: at a brisk
+/// A segment with less sound than this (chunks at or above
+/// [`SILENCE_RMS_THRESHOLD`], added up) is near-silent: a click, a breath
+/// or a cough that started a segment. Counted at the silence level, not the
+/// speech level, so a quiet speaker's reply is not taken for near-silence.
+/// Whisper given such a segment tends to echo its prompt, the text so far,
+/// and only such a segment's text may be dropped as an echo. 500 ms because two real words take more: at a brisk
 /// 180 words a minute a word lasts about 330 ms, most of it voiced, while
 /// the noises that start an empty segment are tens to a couple of hundred
 /// ms.
@@ -135,7 +139,7 @@ impl Segmenter {
             samples: Vec::new(),
             speech_detected: false,
             trailing_silence_samples: 0,
-            speech_samples: 0,
+            sound: Vec::new(),
             taken_speech_ms: 0,
             pause_ms,
             max_ms,
@@ -155,11 +159,17 @@ impl Segmenter {
             return None;
         }
 
+        let start = self.samples.len();
         self.samples.extend_from_slice(chunk);
+        if rms >= SILENCE_RMS_THRESHOLD {
+            match self.sound.last_mut() {
+                Some(last) if last.end == start => last.end = self.samples.len(),
+                _ => self.sound.push(start..self.samples.len()),
+            }
+        }
         if rms >= AUTO_STOP_SPEECH_RMS {
             self.speech_detected = true;
             self.trailing_silence_samples = 0;
-            self.speech_samples += chunk.len();
         } else if rms >= SILENCE_RMS_THRESHOLD {
             // Not speech, but not silent either: the silence run is broken.
             self.trailing_silence_samples = 0;
@@ -185,6 +195,7 @@ impl Segmenter {
             let keep = ((self.sample_rate as u64 * SILENCE_KEEP_MS) / 1_000) as usize;
             let drop = self.samples.len().saturating_sub(keep);
             self.samples.drain(..drop);
+            self.sound = sound_from(&self.sound, drop);
             self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
         }
 
@@ -199,7 +210,7 @@ impl Segmenter {
         } else {
             self.samples.clear();
             self.trailing_silence_samples = 0;
-            self.speech_samples = 0;
+            self.sound.clear();
             None
         }
     }
@@ -207,8 +218,9 @@ impl Segmenter {
     fn take_segment(&mut self) -> Vec<f32> {
         self.speech_detected = false;
         self.trailing_silence_samples = 0;
-        self.taken_speech_ms = audio::duration_ms(self.speech_samples, self.sample_rate);
-        self.speech_samples = 0;
+        self.taken_speech_ms =
+            audio::duration_ms(sound_before(&self.sound, usize::MAX), self.sample_rate);
+        self.sound.clear();
         std::mem::take(&mut self.samples)
     }
 
@@ -223,24 +235,37 @@ impl Segmenter {
         let cut = quietest_cut(&self.samples, self.sample_rate);
         let rest = self.samples.split_off(cut);
         let segment = std::mem::replace(&mut self.samples, rest);
-        // The speech count is split at the cut, by the same measure, 20 ms
-        // at a time, over the part that stays.
+        // The sound recorded by position is split exactly at the cut.
+        self.taken_speech_ms = audio::duration_ms(sound_before(&self.sound, cut), self.sample_rate);
+        self.sound = sound_from(&self.sound, cut);
+        // Whether the part that stays holds speech, which lets it end at a
+        // pause: measured on it 20 ms at a time.
         let window = ((self.sample_rate as u64 * 20 / 1_000) as usize).max(1);
-        let rest_speech: usize = self
+        self.speech_detected = self
             .samples
             .chunks(window)
-            .filter(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS)
-            .map(<[f32]>::len)
-            .sum();
-        self.speech_detected = rest_speech > 0;
-        self.taken_speech_ms = audio::duration_ms(
-            self.speech_samples.saturating_sub(rest_speech),
-            self.sample_rate,
-        );
-        self.speech_samples = rest_speech;
+            .any(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS);
         self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
         segment
     }
+}
+
+/// Samples of sound before index `end`.
+fn sound_before(sound: &[std::ops::Range<usize>], end: usize) -> usize {
+    sound
+        .iter()
+        .map(|range| range.end.min(end).saturating_sub(range.start))
+        .sum()
+}
+
+/// The sound at or after index `start`, moved to count from it: what stays
+/// when the samples before `start` are taken away.
+fn sound_from(sound: &[std::ops::Range<usize>], start: usize) -> Vec<std::ops::Range<usize>> {
+    sound
+        .iter()
+        .filter(|range| range.end > start)
+        .map(|range| range.start.max(start) - start..range.end - start)
+        .collect()
 }
 
 /// How far back from the length cap to look for a quiet point to cut at.
@@ -353,10 +378,16 @@ fn append_segment(joined: &mut String, text: &str, echo_droppable: bool) {
     if echo_droppable && is_echo(joined, piece) {
         return;
     }
+    // A continuation starts in lowercase; a capital starts a new sentence
+    // ("today. Next, the budget") and the period stays.
     if let Some(mark @ (',' | ';')) = dropped_lead {
-        if ends_with_sentence_period(joined) {
-            joined.pop();
-            joined.push(mark);
+        if piece.chars().next().is_some_and(char::is_lowercase) {
+            if ends_with_abbreviation(joined) {
+                joined.push(mark); // "etc., and so on"
+            } else if ends_with_sentence_period(joined) {
+                joined.pop();
+                joined.push(mark); // "Monday, and then"
+            }
         }
     }
     let attach = starts_with_contraction(piece)
@@ -410,21 +441,39 @@ fn last_comparable_words<'a>(
     last
 }
 
+/// Abbreviations whose period is never a sentence's end: it stays when a
+/// comma follows ("etc., and so on").
+const ABBREVIATIONS: [&str; 24] = [
+    "etc", "inc", "ltd", "mr", "mrs", "ms", "dr", "dept", "prof", "vs", "jan", "feb", "mar", "apr",
+    "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "jr", "sr",
+];
+
+/// The stem of the text's last word when that word ends with one ".".
+fn last_word_before_period(text: &str) -> Option<&str> {
+    let stem = text.split_whitespace().next_back()?.strip_suffix('.')?;
+    (!stem.ends_with('.')).then_some(stem)
+}
+
+/// Whether `text` ends with one of [`ABBREVIATIONS`] and its period.
+fn ends_with_abbreviation(text: &str) -> bool {
+    last_word_before_period(text).is_some_and(|stem| {
+        let stem = stem.to_lowercase();
+        ABBREVIATIONS.contains(&stem.as_str())
+    })
+}
+
 /// Whether `text` ends with a sentence's period: a single "." after a word
-/// of 3 or more characters with no other dot ("Monday."), not an ellipsis,
-/// an initial ("J."), "Mr." or "U.S.".
+/// of 3 or more letters or digits with no other dot ("Monday."), not an
+/// ellipsis, an initial ("J."), "U.S." or one of [`ABBREVIATIONS`].
 fn ends_with_sentence_period(text: &str) -> bool {
-    let Some(word) = text.split_whitespace().next_back() else {
-        return false;
-    };
-    let Some(stem) = word.strip_suffix('.') else {
-        return false;
-    };
-    !stem.contains('.') && stem.chars().count() >= 3 && stem.chars().all(char::is_alphanumeric)
+    !ends_with_abbreviation(text)
+        && last_word_before_period(text).is_some_and(|stem| {
+            stem.chars().count() >= 3 && stem.chars().all(char::is_alphanumeric)
+        })
 }
 
 /// Whether `piece` starts with an English contraction ending ("'s", "'re",
-/// "'t", "'ll", "'ve", "'d", "'m"), straight or curly apostrophe, followed by
+/// "'t", "'ll", "'ve", "'d", "'m", "n't"), straight or curly apostrophe, followed by
 /// neither a letter or digit ("'sup") nor a quote ("'S' is for snake").
 fn starts_with_contraction(piece: &str) -> bool {
     let start: String = piece
@@ -433,7 +482,7 @@ fn starts_with_contraction(piece: &str) -> bool {
         .flat_map(char::to_lowercase)
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
         .collect();
-    ["'s", "'re", "'t", "'ll", "'ve", "'d", "'m"]
+    ["'s", "'re", "'t", "'ll", "'ve", "'d", "'m", "n't"]
         .iter()
         .any(|ending| {
             start.strip_prefix(ending).is_some_and(|rest| {
@@ -1340,19 +1389,61 @@ mod tests {
             .collect();
         assert_eq!(marks, [true, false]);
 
-        // At the cap, the speech is split between the segment cut and the
-        // audio that stays: 24.5 s and 0.5 s of speech after it, each to
-        // within the 20 ms window the part that stays is measured in.
+        // At the cap, the speech is split exactly between the segment cut
+        // and the audio that stays: 24.5 s, and 0.5 s after it.
         let mut segmenter = new_segmenter();
         let mut audio = speech(24_500);
         audio.extend(silence(60));
         audio.extend(speech(500));
         assert_eq!(feed(&mut segmenter, &audio).len(), 1);
-        let cut_speech = segmenter.taken_speech_ms;
-        assert!((24_480..=24_500).contains(&cut_speech), "{cut_speech}");
+        assert_eq!(segmenter.taken_speech_ms, 24_500);
         segmenter.take_tail().expect("tail contains speech");
-        let rest_speech = segmenter.taken_speech_ms;
-        assert!((500..=520).contains(&rest_speech), "{rest_speech}");
+        assert_eq!(segmenter.taken_speech_ms, 500);
+    }
+
+    /// A quiet speaker: a reply whose level sits between the silence level
+    /// (0.015) and the speech level (0.03), after one louder syllable, is
+    /// not near-silent. Counted at the speech level it had 40 ms.
+    #[test]
+    fn a_soft_reply_is_not_near_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(dir.path(), "soft", RATE, in_memory, None);
+        let soft = 0.02;
+        assert!(SILENCE_RMS_THRESHOLD < soft && soft < AUTO_STOP_SPEECH_RMS);
+        let mut audio = speech(40);
+        audio.extend(vec![soft; RATE as usize * 700 / 1_000]);
+        audio.extend(silence(TEST_PAUSE_MS as usize + 100));
+        for chunk in audio.chunks(CHUNK) {
+            link.push_chunk(chunk);
+        }
+        let segments = segments_sent(&msg_rx);
+        assert_eq!(segments.len(), 1);
+        assert!(!segments[0].near_silent);
+        assert_eq!(link.segmenter.taken_speech_ms, 740);
+    }
+
+    /// Capture chunks larger than the 20 ms the cut measures in (100 ms
+    /// here): the sound is split at the cut by position, so each part
+    /// gets exactly its own and the two add up to all of it.
+    #[test]
+    fn the_cap_cut_splits_the_sound_exactly_with_large_chunks() {
+        let chunk = RATE as usize / 10;
+        let mut segmenter = Segmenter::new(RATE, Some(TEST_PAUSE_MS), TEST_MAX_MS);
+        // 22 s of speech, a 200 ms gap, then speech past the cap to 25.1 s.
+        let mut audio = speech(22_000);
+        audio.extend(silence(200));
+        audio.extend(speech(2_900));
+        let cuts: Vec<Vec<f32>> = audio
+            .chunks(chunk)
+            .filter_map(|part| segmenter.push_chunk(part))
+            .collect();
+        assert_eq!(cuts.len(), 1);
+        // Cut in the middle of the gap.
+        assert_eq!(cuts[0].len(), RATE as usize * 22_100 / 1_000);
+        assert_eq!(segmenter.taken_speech_ms, 22_000);
+        segmenter.take_tail().expect("tail contains speech");
+        assert_eq!(segmenter.taken_speech_ms, 2_900);
     }
 
     /// A "." directly before a letter or digit is part of what follows and
@@ -1383,13 +1474,33 @@ mod tests {
             "I think they're right."
         );
         assert_eq!(join(&["We", "don't know."]), "We don't know.");
+        assert_eq!(join(&["We do", "n't know."]), "We don't know.");
     }
 
-    /// A segment that starts with "," or ";" continues the sentence the
-    /// one before closed: the period becomes that mark. An initial,
-    /// "Mr." or "U.S." keeps its period.
+    /// A segment that starts with "," or ";" and goes on in lowercase
+    /// continues the sentence the one before closed: the period becomes that
+    /// mark. An abbreviation keeps its period and takes the mark after it; a
+    /// capital starts a new sentence and the period stays. An initial or
+    /// "U.S." keeps its period.
     #[test]
     fn a_continued_sentence_takes_its_comma_back() {
+        assert_eq!(
+            join(&["We met on Monday.", ", and then we left."]),
+            "We met on Monday, and then we left."
+        );
+        assert_eq!(join(&["We met Mrs.", ", Smith."]), "We met Mrs. Smith.");
+        assert_eq!(
+            join(&["Apples, pears, etc.", ", and so on."]),
+            "Apples, pears, etc., and so on."
+        );
+        assert_eq!(
+            join(&["That's all for today.", ", Next, the budget."]),
+            "That's all for today. Next, the budget."
+        );
+        assert_eq!(
+            join(&["We meet in Jan.", ", or later."]),
+            "We meet in Jan., or later."
+        );
         assert_eq!(
             join(&["It rained all Monday.", "; we stayed in."]),
             "It rained all Monday; we stayed in."
