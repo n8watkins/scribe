@@ -135,10 +135,13 @@ const demo = {
   // it floats near the screen's bottom; it is at most 320 by 150).
   canvas: { id: "canvas", width: 1120, height: 760 },
   pill: { box: "pill", canvas: "pill-canvas", maxWidth: 320, maxHeight: 150 },
-  exports: ["default (init)", "set_scene", "reset", "dictate", "set_theme"],
+  // `default` (init) starts the demo; `start` is the same, and a second
+  // call does nothing.
+  exports: ["default (init)", "start", "set_scene", "reset", "dictate", "set_theme"],
   scenes,
   looks: ["midnight", "ocean", "slate", "emerald", "violet", "daylight"],
-  data: ["ready", "failed", "scene", "page", "theme", "dictation", "dictations", "pill"],
+  // The canvas's `data-` attributes.
+  data: ["ready", "failed", "scene", "page", "theme", "dictation", "dictations", "history", "live-words", "pill", "pill-fits"],
   events: ["scribe-demo-ready", "scribe-demo-error"],
   poster: { light: "poster-light.png", dark: "poster-dark.png", source: posterSource },
   notices: [

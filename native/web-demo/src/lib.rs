@@ -34,6 +34,8 @@ pub mod ui {
 // The shell's own modules, by path.
 #[path = "../../src/clock.rs"]
 pub mod clock;
+#[path = "../../src/demo_text.rs"]
+pub mod demo_text;
 #[path = "../../src/friendly_error.rs"]
 pub mod friendly_error;
 #[path = "../../src/jobs.rs"]
@@ -84,9 +86,16 @@ mod sample;
 use wasm_bindgen::prelude::*;
 
 /// Starts the demo: the main window in `<canvas id="canvas">` and the pill
-/// in `<canvas id="pill">`, on Home.
+/// in `<canvas id="pill-canvas">`, on Home. Loading the module runs it; a
+/// second call does nothing.
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
+    thread_local! {
+        static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if STARTED.with(|started| started.replace(true)) {
+        return Ok(());
+    }
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Warn);
     sample::run().map_err(|e| JsValue::from_str(&e.to_string()))

@@ -42,7 +42,7 @@ struct Inner {
     engine: Arc<dyn AppearanceEngine>,
     model: Mutex<AppearanceModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -67,7 +67,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl AppearanceController {
     pub fn new(engine: Arc<dyn AppearanceEngine>) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
         let spawned = crate::jobs::serve("appearance", receive, |job| job());
         if let Err(error) = spawned {

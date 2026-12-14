@@ -1,13 +1,20 @@
 // Publishes a packed web demo (package-demo.mjs) to the R2 bucket every
 // desktop app's demo goes to (docs/WEB-DEMO.md; the same script as Pulse's
-// apps/pulse-web-demo/scripts/publish-demo.mjs and Traybay's, unchanged
-// but for this comment):
+// apps/pulse-web-demo/scripts/publish-demo.mjs and Traybay's, but for
+// `--latest`, which those can take over):
 //
 //   node scripts/publish-demo.mjs --app scribe --version 0.20.0 \
-//     --dir <pack folder> --bucket n8builds-demos [--dry-run]
+//     --dir <pack folder> --bucket n8builds-demos [--latest] [--dry-run]
 //
 //   <app>/<version>/<pack files>   immutable: a version is never overwritten
-//   <app>/latest.json              { version, path, demo }, uploaded last
+//   <app>/latest.json              { version, path, demo }, uploaded last,
+//                                  and only with --latest: the release job
+//                                  passes it for the newest stable tag, never
+//                                  for a beta or an older line's patch
+//
+// A version folder that is already there is left as it is; with --latest
+// the run still puts latest.json, so re-running a release job whose upload
+// finished but whose latest.json did not completes it.
 //
 // The script is app-agnostic on purpose: another app's release job copies it
 // and the workflow job and changes only --app. --dry-run prints each key,
@@ -54,21 +61,27 @@ function walk(dir) {
 /**
  * The uploads, in the order they run: every versioned file (demo.json
  * last among them, as the marker that the version is complete), then
- * latest.json. `latest` is the file latest.json is read from.
+ * latest.json. `latest` is the file latest.json is read from; without it
+ * latest.json is left alone. `exists`: the version is already there, so
+ * only latest.json (if any) is put.
  */
-export function plan({ app, version, dir, latest }) {
+export function plan({ app, version, dir, latest, exists = false }) {
   if (!/^[a-z][a-z0-9-]*$/.test(app)) throw new Error(`bad app name: ${app}`);
   if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`bad version: ${version}`);
   const rel = walk(dir).map((f) => relative(dir, f).split(sep).join("/")).sort();
   if (!rel.includes("demo.json")) throw new Error(`no demo.json in ${dir}`);
   const ordered = [...rel.filter((f) => f !== "demo.json"), "demo.json"];
-  const uploads = ordered.map((f) => ({
-    key: `${app}/${version}/${f}`,
-    file: join(dir, ...f.split("/")),
-    type: contentType(f),
-    cache: IMMUTABLE,
-  }));
-  uploads.push({ key: `${app}/latest.json`, file: latest, type: "application/json", cache: LATEST_CACHE });
+  const uploads = exists
+    ? []
+    : ordered.map((f) => ({
+        key: `${app}/${version}/${f}`,
+        file: join(dir, ...f.split("/")),
+        type: contentType(f),
+        cache: IMMUTABLE,
+      }));
+  if (latest) {
+    uploads.push({ key: `${app}/latest.json`, file: latest, type: "application/json", cache: LATEST_CACHE });
+  }
   return uploads;
 }
 
@@ -127,10 +140,11 @@ export function s3Env(env) {
 }
 
 function parse(argv) {
-  const o = { dryRun: false };
+  const o = { dryRun: false, latest: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") o.dryRun = true;
+    else if (a === "--latest") o.latest = true;
     else if (["--app", "--version", "--dir", "--bucket"].includes(a)) o[a.slice(2)] = argv[++i];
     else throw new Error(`unknown argument: ${a}`);
   }
@@ -147,11 +161,14 @@ function main() {
   if (demo.version !== o.version) {
     throw new Error(`demo.json says version ${demo.version}, but the tag says ${o.version}`);
   }
-  const latest = join(mkdtempSync(join(tmpdir(), "publish-demo-")), "latest.json");
-  writeFileSync(latest, latestBody({ app: o.app, version: o.version, demo }));
-  const uploads = plan({ app: o.app, version: o.version, dir: o.dir, latest });
+  let latest;
+  if (o.latest) {
+    latest = join(mkdtempSync(join(tmpdir(), "publish-demo-")), "latest.json");
+    writeFileSync(latest, latestBody({ app: o.app, version: o.version, demo }));
+  }
 
   if (o.dryRun) {
+    const uploads = plan({ app: o.app, version: o.version, dir: o.dir, latest });
     console.log(`dry run: ${uploads.length} uploads to ${o.bucket}`);
     for (const u of uploads) console.log(`${u.key}\t${u.type}\t${u.cache}`);
     return;
@@ -160,8 +177,9 @@ function main() {
   const { env, endpoint } = s3Env(process.env);
   const aws = process.env.AWS_BIN ?? "aws";
   const marker = `${o.app}/${o.version}/demo.json`;
-  // Versions are immutable: stop when the marker is there. Anything but a
-  // clear 404 also stops, so a 403 or a network error never reads as "free".
+  // Versions are immutable: a marker that is there keeps the folder as it
+  // is. Anything but a clear 404 stops, so a 403 or a network error never
+  // reads as "free".
   let exists = true;
   try {
     execFileSync(aws, headArgs({ endpoint, bucket: o.bucket, key: marker }), {
@@ -173,7 +191,9 @@ function main() {
     if (is404(err)) exists = false;
     else throw new Error(`could not check ${marker}:\n${err || e.message}`);
   }
-  if (exists) throw new Error(`${marker} already exists: versions are immutable, bump the version`);
+  if (exists) console.log(`${marker} is already there: the version folder is left as it is`);
+  const uploads = plan({ app: o.app, version: o.version, dir: o.dir, latest, exists });
+  if (uploads.length === 0) console.log("nothing to put (no --latest)");
 
   for (const u of uploads) {
     console.log(`put ${u.key} (${u.type})`);

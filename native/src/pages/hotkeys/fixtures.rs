@@ -22,6 +22,7 @@ use scribe_core::{
 
 use super::engine::HotkeysEngine;
 use super::model::ACTIONS;
+use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -222,7 +223,10 @@ impl HotkeysEngine for FixtureHotkeys {
     fn rebind(&self, action: HotkeyAction, shortcut: &str) -> Result<HotkeyStatus, CommandError> {
         self.record(format!("rebind {}={shortcut}", action.event_name()))?;
         if std::mem::take(&mut lock(&self.state).panic_next) {
-            panic!("the fixture's rebind panics, as asked");
+            panic!(
+                "{}",
+                not_in_demo!("the fixture's rebind panics, as asked", "the rebind panics")
+            );
         }
         let mut state = lock(&self.state);
         let previous = state.hotkeys.clone();

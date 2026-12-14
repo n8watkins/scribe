@@ -74,7 +74,7 @@ Serve `native/web-demo/www` with any static server to try it; `www/index.html` i
 Its plain grey buttons are there for testing only: the build page at n8builds.dev supplies its own controls and calls the same functions.
 The reference page puts the pill at its real size centered below the window, never over it, since on Windows the pill floats near the screen's bottom outside the window; the website places it the same way, with room for its tallest size (320 by 150).
 
-The page talks to the demo through four functions (`set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `pill`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
+The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `live-words`, `pill`, `pill-fits`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
 No Slint API reaches the page.
 
 The CI workflow `.github/workflows/web-demo.yml` builds and tests it on every change to `native/` or the engine, and attaches the pack and the pictures to the run.
@@ -94,15 +94,25 @@ notices/MadeWithSlint-logo-*.svg Slint's badges, unchanged
 notices/OFL-Inter.txt, LICENSE-DejaVu.txt  the bundled fonts' licenses
 ```
 
-On a release tag (`v*`), the workflow's `publish` job uploads the pack to the R2 bucket `n8builds-demos` as `scribe/<version>/<pack files>`, then `scribe/latest.json` (`{ version, path, demo }`), served at `https://demos.n8builds.dev/`.
-A version that is already there is refused, never overwritten.
-It uses R2's S3 API (`scripts/publish-demo.mjs`, the same script as Pulse's) with the secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `CLOUDFLARE_ACCOUNT_ID` of the GitHub environment `demo-publish`, where the owner approves each run.
-That environment and its secrets are the owner's to create; until they exist the job cannot run.
+On a release tag (`v*`), the workflow's `publish` job uploads the pack to the R2 bucket `n8builds-demos` as `scribe/<version>/<pack files>`, served at `https://demos.n8builds.dev/`.
+A version folder that is already there is left as it is, never overwritten.
+`scribe/latest.json` (`{ version, path, demo }`) moves only when the tag is the newest stable one (`.github/scripts/beta/stable-latest.mjs` against every `v*` tag): never for a beta or release candidate, and never for a patch on an older line from a `release/*` branch.
+A re-run of the job puts `latest.json` again even when the version folder is already there, so a run that stopped between the two completes.
+It uses R2's S3 API (`scripts/publish-demo.mjs`, Pulse's script with `--latest` added) with the secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `CLOUDFLARE_ACCOUNT_ID` of the GitHub environment `demo-publish`, where the owner approves each run.
+
+The job is off until the owner switches it on, so a release tag before then neither creates an unprotected `demo-publish` environment nor turns the release run red.
+To switch it on, the owner:
+
+1. creates the environment `demo-publish`, with himself as required reviewer and a deployment tag rule `v*`;
+2. adds the three secrets to it;
+3. sets the repository variable `DEMO_PUBLISH` to `true` (Settings, Secrets and variables, Actions, Variables).
+
+Until the variable is `true` the job is skipped; the pack is still built, tested and kept with each run.
 
 ## Slint's license
 
 Scribe uses Slint under the Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0 (`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md` in Slint 1.19.1, and <https://slint.dev/terms-and-conditions#royalty-free>).
 It defines a Web Application as "a computer program that is designed to run in the sandbox environment provided by a web browser", and grants use "as part of a Desktop, Mobile, or Web Application".
 Its attribution option (b) is the Slint badge "on a public webpage ... in such a way that it can be easily found by any visitor to that page", so the build page shows the badge near the demo.
-It does not permit an application "that exposes the APIs, in part or in total, of the Software", which is why the page gets only the demo's own four functions.
+It does not permit an application "that exposes the APIs, in part or in total, of the Software", which is why the page gets only the demo's own functions.
 `notices/SLINT.md` in the pack says the same for the website.

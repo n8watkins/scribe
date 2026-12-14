@@ -71,7 +71,7 @@ const NATIVE_ONLY_EXTRA = [/^\.github\/workflows\/native-proofs\.yml$/, /^docs\/
 export const NATIVE_READS = [/^app\/e2e\/windows\//, /^app\/src-tauri\/tests\/fixtures\//];
 
 // The lock files the Rust audit reads.
-const AUDITED_LOCKS = ["Cargo.lock", "cli/Cargo.lock", "native/Cargo.lock"];
+const AUDITED_LOCKS = ["Cargo.lock", "cli/Cargo.lock", "native/Cargo.lock", "native/web-demo/Cargo.lock"];
 
 /** The files that belong to one page, by the layout every page follows. */
 export function pagePatterns(page) {

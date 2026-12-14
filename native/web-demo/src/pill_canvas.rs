@@ -178,14 +178,25 @@ impl Pill {
                     }
                 });
         }
+        if view.layout == Layout::Text {
+            // After this frame's layout, as `pill_window`'s `refresh` does
+            // (and React, which waits for a frame).
+            let weak = Rc::downgrade(self);
+            Timer::single_shot(Duration::ZERO, move || {
+                if let Some(pill) = weak.upgrade() {
+                    pill.grow();
+                }
+            });
+        }
     }
 
-    /// The text layout grows with its text, up to its most.
-    fn grow(&self) {
+    /// The text layout's height for its text, between its least and its
+    /// most; None when the pill shows no text box.
+    fn desired(&self) -> Option<f32> {
         let view = self.model.borrow_mut().view();
         let has_text = view.confirming || view.recording;
         if self.sized.get() != Some(Layout::Text) || !self.shown.get() || !has_text {
-            return;
+            return None;
         }
         let chrome = if view.confirming {
             8.0 + 2.0 + 20.0 + (11.0 * 1.3 + 8.0) + 6.0
@@ -198,12 +209,25 @@ impl Pill {
             self.ui.get_live_natural()
         };
         let natural = browser_text_height(slint_height);
-        let desired = (chrome + natural).clamp(Layout::Text.size().1, TEXT_MAX_HEIGHT);
-        if (desired - self.height.get()).abs() < 2.0 {
-            return;
+        Some((chrome + natural).clamp(Layout::Text.size().1, TEXT_MAX_HEIGHT))
+    }
+
+    /// The text layout grows with its text, up to its most.
+    fn grow(&self) {
+        if let Some(desired) = self.desired()
+            && (desired - self.height.get()).abs() >= 2.0
+        {
+            self.height.set(desired);
+            self.show(true);
         }
-        self.height.set(desired);
-        self.show(true);
+        // For the page and its tests: whether the pill's box holds its text
+        // (`data-pill-fits`, "none" when it shows no text box).
+        let fits = match self.desired() {
+            None => "none",
+            Some(desired) if (desired - self.height.get()).abs() < 2.0 => "true",
+            Some(_) => "false",
+        };
+        crate::sample::page_state("pillFits", fits);
     }
 
     /// The pill's size, and whether its canvas shows.

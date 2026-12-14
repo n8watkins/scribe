@@ -26,6 +26,7 @@ use scribe_core::{
 use super::engine::{
     Dashboard, Fix, Gpu, HomeEngine, HotkeyHealth, Microphone, Model, Replacements,
 };
+use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -79,7 +80,11 @@ pub fn settings() -> AppSettings {
         output_mode: OutputMode::AutoPaste,
         paste_method: PasteMethod::ClipboardPaste,
         gpu_acceleration: GpuAcceleration::Auto,
-        vocabulary_prompt: "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity".into(),
+        vocabulary_prompt: not_in_demo!(
+            "Scribe, Tauri, whisper.cpp, Vulkan, n8builds, Appturnity",
+            "Scribe, Tauri, whisper.cpp, Vulkan, n8builds",
+        )
+        .into(),
         incremental_transcription_enabled: true,
         notes_analysis_enabled: true,
         // Today's fixture has neither, so its cell says Off.
@@ -327,7 +332,11 @@ impl FixtureHome {
                 }
             }
         };
-        assert!(!panics, "the fixture home engine panics on {call}");
+        assert!(
+            !panics,
+            "{} {call}",
+            not_in_demo!("the fixture home engine panics on", "the engine panics on")
+        );
         let mut fail = lock(&self.fail_next);
         match fail.take() {
             Some((failing, message)) if call.starts_with(failing.as_str()) => {

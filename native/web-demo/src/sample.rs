@@ -63,6 +63,8 @@ const RECORD_FOR: Duration = Duration::from_millis(4200);
 const TRANSCRIBE_FOR: Duration = Duration::from_millis(900);
 /// How long "Done" shows before Idle.
 const READY_FOR: Duration = Duration::from_millis(1500);
+/// How long every live word shows before the recording stops.
+const LAST_WORDS_FOR: Duration = Duration::from_millis(1500);
 /// The session's id, as the engine names one.
 const SESSION: &str = "demo-session";
 
@@ -149,6 +151,8 @@ pub struct Demo {
     hold_live: Cell<bool>,
     /// The live words sent so far.
     words_shown: Cell<usize>,
+    /// When the last live word showed.
+    all_words_at: Cell<Option<Instant>>,
     /// The waveform's clock.
     voice_ms: Cell<u64>,
     /// How many dictations the script has made (each a new transcript).
@@ -251,6 +255,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         since: Cell::new(Instant::now()),
         hold_live: Cell::new(false),
         words_shown: Cell::new(0),
+        all_words_at: Cell::new(None),
         voice_ms: Cell::new(0),
         made: Cell::new(0),
         ticker: Timer::default(),
@@ -303,7 +308,12 @@ impl Demo {
             // Home reads the settings from its engine too: keep it on the
             // one set every page reads.
             with_engines(&self.frame, |e| {
-                e.home.edit(|state| state.settings = settings.clone())
+                let vocabulary = e.words.stored().vocabulary;
+                e.home.edit(|state| {
+                    state.settings = settings.clone();
+                    // The Words page keeps the custom words.
+                    state.settings.vocabulary_prompt = vocabulary;
+                });
             });
             self.frame.apply_settings(settings);
             self.pill.set_settings(PillSettings::from(settings));
@@ -394,6 +404,7 @@ impl Demo {
         self.phase.set(Phase::Recording);
         self.since.set(Instant::now());
         self.words_shown.set(0);
+        self.all_words_at.set(None);
         self.dictation_state(AppStatus::Recording);
         self.on_event(&CoreEvent::RecordingStarted(RecordingSessionInfo {
             session_id: SESSION.into(),
@@ -464,9 +475,11 @@ impl Demo {
             rms,
         }));
         // The live words, a few more every 700 ms, as the incremental
-        // transcription sends them.
+        // transcription sends them; the last of them a step before the
+        // recording stops, so the pill grows to them while it is recording
+        // (the text box shows only then).
         let words: Vec<&str> = SAMPLE_TEXT.split_whitespace().collect();
-        let steps = (RECORD_FOR.as_millis() / 700) as usize;
+        let steps = (RECORD_FOR.as_millis() / 700) as usize - 1;
         let step = (elapsed.as_millis() / 700) as usize;
         let most = if self.hold_live.get() {
             // The `live` scene: held mid-sentence, the waveform still moving.
@@ -483,8 +496,18 @@ impl Demo {
                 segments: step as u32,
                 finalized: false,
             }));
+            page_state("liveWords", &count.to_string());
+            if count == words.len() {
+                self.all_words_at.set(Some(Instant::now()));
+            }
         }
-        if !self.hold_live.get() && elapsed >= RECORD_FOR {
+        // It stops once its time is up and every word has shown for a
+        // while, even on a page whose timers run late.
+        let all_shown = self
+            .all_words_at
+            .get()
+            .is_some_and(|at| at.elapsed() >= LAST_WORDS_FOR);
+        if !self.hold_live.get() && elapsed >= RECORD_FOR && all_shown {
             self.to_transcribing();
         }
     }
@@ -595,6 +618,7 @@ impl Demo {
             },
         );
         page_state("dictations", &self.made.get().to_string());
+        page_state("liveWords", &self.words_shown.get().to_string());
         page_state("history", &self.frame.engines().history.count().to_string());
     }
 }

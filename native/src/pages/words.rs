@@ -67,7 +67,7 @@ pub struct WordsWorker(Arc<Worker>);
 
 #[derive(Default)]
 struct Worker {
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<crate::jobs::Sender<Job>>>,
     left: Mutex<Option<String>>,
 }
 
@@ -146,8 +146,8 @@ fn save_patch(
     )
 }
 
-fn start_worker() -> Option<mpsc::Sender<Job>> {
-    let (send, receive) = mpsc::channel::<Job>();
+fn start_worker() -> Option<crate::jobs::Sender<Job>> {
+    let (send, receive) = crate::jobs::channel::<Job>();
     // A job that panics ends only itself: the jobs queued behind it (an
     // earlier opening's close-save among them) still run here.
     let spawned = crate::jobs::serve("words", receive, |job| {
@@ -586,18 +586,15 @@ impl WordsController {
                     moment
                 });
                 let weak = this.downgrade();
-                let _ = std::thread::Builder::new()
-                    .name("words-copied".into())
-                    .spawn(move || {
-                        std::thread::sleep(COPIED_FOR);
-                        if let Some(this) = weak.upgrade() {
-                            this.change(|m| {
-                                if m.copied == Some(moment) {
-                                    m.copied = None;
-                                }
-                            });
-                        }
-                    });
+                let _ = crate::jobs::after("words-copied", COPIED_FOR, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.change(|m| {
+                            if m.copied == Some(moment) {
+                                m.copied = None;
+                            }
+                        });
+                    }
+                });
             }
             Err(error) => log::warn!("Copy all failed ({})", error.code),
         }

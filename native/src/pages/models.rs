@@ -76,7 +76,7 @@ struct Inner {
     engine: Arc<dyn ModelsEngine>,
     model: Mutex<ModelsModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -109,7 +109,7 @@ impl ModelsController {
     /// The page on `engine`; `dictating` is the dictation's state as the
     /// page opens (the engine's `AppState` events move it after).
     pub fn new(engine: Arc<dyn ModelsEngine>, dictating: bool) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
         let spawned = crate::jobs::serve("models", receive, |job| {
             contained("a queued job", job);

@@ -21,6 +21,12 @@ if [ "$locked" != "$cli" ]; then
   exit 1
 fi
 
+# Panic messages name their source file: name it from the repository and
+# the crate, never the build machine's folders.
+repo=$(cd ../.. && pwd)
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home/registry/src=crates --remap-path-prefix=$repo=scribe"
+
 # Not stripped here: wasm-bindgen reads the wasm's feature section, and
 # wasm-opt strips afterwards.
 CARGO_PROFILE_RELEASE_STRIP=false \

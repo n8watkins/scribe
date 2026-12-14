@@ -52,7 +52,7 @@ struct Inner {
     engine: Arc<dyn HomeEngine>,
     model: Mutex<HomeModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
     debounce: Duration,
     /// The one thread that waits out the debounce.
     debouncer: Arc<Debouncer>,
@@ -206,7 +206,7 @@ impl HomeController {
     /// With a time zone and a debounce of its own (the tests and pictures:
     /// a fixed zone and none).
     pub fn with(engine: Arc<dyn HomeEngine>, zone: Zone, debounce: Duration) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
         // Each job is contained (`contained`), so a panic in one never ends
         // the thread and the jobs after it still run.

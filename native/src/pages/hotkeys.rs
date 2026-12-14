@@ -50,7 +50,7 @@ struct Inner {
     engine: Arc<dyn HotkeysEngine>,
     model: Mutex<HotkeysModel>,
     changed: Mutex<Option<Hook>>,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
 }
 
 impl Drop for Inner {
@@ -116,7 +116,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl HotkeysController {
     pub fn new(engine: Arc<dyn HotkeysEngine>) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
         let spawned = crate::jobs::serve("hotkeys", receive, |job| {
             contained("a queued job", job);

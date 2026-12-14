@@ -69,6 +69,29 @@ describe("the demo's crates", () => {
   });
 });
 
+describe("the demo's build", () => {
+  // The fixture engines' test wording stays in the app's build only
+  // (`native/src/demo_text.rs`, and no info or warning logs in the demo).
+  test("the wasm holds none of the fixtures' test wording", () => {
+    const wasm = readFileSync(`${DEMO}www/pkg/scribe_web_demo_bg.wasm`);
+    const found = [
+      "invented",
+      "Appturnity",
+      "example.com",
+      String.raw`C:\Users\you\AppData`,
+      "Fixture ",
+      "fixture-llm",
+      "fixture-clips",
+      "fixture's",
+      "fixture home",
+      "lorem",
+      // The build machine's folders (build-web-demo.sh remaps them).
+      ".cargo/registry",
+    ].filter((text) => wasm.includes(Buffer.from(text)));
+    assert.deepEqual(found, []);
+  });
+});
+
 describe("the demo in a browser", () => {
   let server;
   let browser;
@@ -115,23 +138,57 @@ describe("the demo in a browser", () => {
       assert.fail(`${what}: wanted ${JSON.stringify(want)}, have ${JSON.stringify(await state())}`);
     }
   };
+  /** Waits until `check(dataset)` holds in the page. */
+  const untilData = async (check, what, timeout = 8_000) => {
+    try {
+      await page.waitForFunction(
+        (source) => new Function("d", `return (${source})(d)`)(document.getElementById("canvas").dataset),
+        check.toString(),
+        { timeout },
+      );
+    } catch {
+      assert.fail(`${what}: have ${JSON.stringify(await state())}`);
+    }
+  };
+  /** Two of the browser's frames: what the demo last changed is drawn. */
+  const drawn = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const picture = async (name) => {
     step += 1;
     if (!PICTURES) return;
-    await page.waitForTimeout(400);
+    await drawn();
     await page.locator("#stage").screenshot({ path: `${PICTURES}/${String(step).padStart(2, "0")}-${name}.png` });
   };
   /** `set_scene` and the other exports, as the page calls them. */
   const call = async (fn, arg) => {
     await page.evaluate(async ([m, f, a]) => (await import(m))[f](a), [MODULE, fn, arg]);
-    await page.waitForTimeout(300);
   };
   /** A real click at (x, y) in the window's logical pixels. */
   const click = async (x, y) => {
     const box = await canvas().boundingBox();
     await page.mouse.click(box.x + x, box.y + y);
-    await page.waitForTimeout(400);
   };
+  /**
+   * The pill floats outside the window, as on Windows, never over it; its
+   * canvas settles at its box's size (the pill's real size), grown past its
+   * least height for `what`.
+   */
+  const pillCheck = async (what) => {
+    try {
+      await page.waitForFunction(() => {
+        const box = document.getElementById("pill").getBoundingClientRect();
+        const c = document.getElementById("pill-canvas").getBoundingClientRect();
+        return Math.abs(c.width - box.width) < 1 && Math.abs(c.height - box.height) < 1;
+      });
+    } catch {
+      assert.fail("the pill's canvas fills its box");
+    }
+    const win = await canvas().boundingBox();
+    const pill = await page.locator("#pill").boundingBox();
+    assert.ok(pill.y >= win.y + win.height, `the pill (${JSON.stringify(pill)}) is below the window (${JSON.stringify(win)})`);
+    assert.ok(pill.height > 80, `the pill grew past its least height for ${what} (${pill.height} px)`);
+  };
+  /** The scripted dictation's words. */
+  const WORDS = 18;
 
   test("starts on Home, in Midnight, with the sample history", async () => {
     const s = await state();
@@ -142,29 +199,48 @@ describe("the demo in a browser", () => {
     assert.equal(s.history, "12");
     await picture("home");
     if (POSTERS) {
-      await page.waitForTimeout(400);
+      await drawn();
       await canvas().screenshot({ path: `${POSTERS}/poster-dark.png` });
     }
+  });
+
+  test("a second start does nothing", async () => {
+    await call("start");
+    const s = await state();
+    assert.equal(s.page, "Home");
+    assert.equal(s.history, "12");
+    assert.equal(await page.locator("canvas").count(), 2, "still the window's and the pill's canvas");
   });
 
   test("the scripted dictation: the pill, the live words, the transcript in History", async () => {
     await call("dictate");
     await until({ dictation: "recording", pill: "shown" }, "the dictation starts with the pill");
-    await page.waitForTimeout(1600);
-    // The pill floats outside the window, as on Windows, never over it, and
-    // its canvas is its box's size (the pill's real size).
-    const win = await canvas().boundingBox();
-    const pill = await page.locator("#pill").boundingBox();
-    const pillCanvas = await page.locator("#pill-canvas").boundingBox();
-    assert.ok(pill.y >= win.y + win.height, `the pill (${JSON.stringify(pill)}) is below the window (${JSON.stringify(win)})`);
-    assert.ok(Math.abs(pillCanvas.width - pill.width) < 1 && Math.abs(pillCanvas.height - pill.height) < 1, "the pill's canvas fills its box");
-    await picture("dictating-live-words");
+    // The live words grow while it records.
+    const seen = [];
+    for (let i = 0; i < 40 && Number((await state()).liveWords) < WORDS; i++) {
+      const n = Number((await state()).liveWords);
+      if (seen.at(-1) !== n) seen.push(n);
+      await untilData(new Function(`return (d) => Number(d.liveWords) > ${n} || d.dictation !== "recording"`)(), "more live words");
+    }
+    seen.push(Number((await state()).liveWords));
+    assert.ok(seen.length >= 3, `the live words grew step by step: ${seen.join(", ")}`);
+    assert.deepEqual([...seen].sort((a, b) => a - b), seen, `the live words only grow: ${seen.join(", ")}`);
+    // Every word is there while it still records, and the pill's box holds
+    // them all (the text box shows only while recording). The recording
+    // stops 1.5 s later, so its picture is the held live scene's, below.
+    await until({ dictation: "recording", liveWords: String(WORDS) }, "every live word while recording");
+    await until({ pillFits: "true" }, "the pill's box fits its text");
+    await pillCheck(`${WORDS} words`);
     // Transcribing lasts under a second: wait for the transcript itself.
     await until({ dictation: "ready", dictations: "1", history: "13" }, "the transcript is saved", 20_000);
+    await until({ pillFits: "true" }, "the pill's box fits the transcript");
     await picture("dictation-done");
     await until({ dictation: "idle" }, "back to idle", 15_000);
     await call("set_scene", "history");
     await until({ page: "History", scene: "history" }, "History");
+    // The page itself lists it first, not only the engine.
+    await until({ historyRecords: "1-13 of 13 local records" }, "History's page counts the new record");
+    await untilData((d) => (d.historyFirst ?? "").startsWith("Remind me to send Maya"), "History's first row is the new transcript");
     await picture("history-with-the-new-transcript");
   });
 
@@ -186,8 +262,13 @@ describe("the demo in a browser", () => {
       const { page: shown } = await state();
       assert.equal(shown, PAGES[s.id], `scene ${s.id} shows ${PAGES[s.id]}`);
       if (s.id === "live") {
-        await until({ dictation: "recording", pill: "shown" }, "the live scene holds the recording");
-        await page.waitForTimeout(3000);
+        // Held mid-sentence: half the words, still recording.
+        await until(
+          { dictation: "recording", pill: "shown", liveWords: String(Math.ceil(WORDS / 2)) },
+          "the live scene holds the recording mid-sentence",
+        );
+        await until({ pillFits: "true" }, "the live pill's box fits its text");
+        await pillCheck(`${Math.ceil(WORDS / 2)} words`);
       }
       await picture(`scene-${s.id}`);
     }
@@ -201,7 +282,7 @@ describe("the demo in a browser", () => {
       await until({ theme }, `the ${theme} button`);
       await picture(`theme-${theme}`);
       if (POSTERS && theme === "daylight") {
-        await page.waitForTimeout(400);
+        await drawn();
         await canvas().screenshot({ path: `${POSTERS}/poster-light.png` });
       }
     }
@@ -209,6 +290,7 @@ describe("the demo in a browser", () => {
 
   test("real clicks: the sidebar opens pages, the title bar's Start dictates", async () => {
     await call("reset");
+    await until({ scene: "home", page: "Home", dictation: "idle" }, "reset");
     // The sidebar's entries: 36 px apart under the search field.
     for (const [y, want] of [
       [138, "History"],
@@ -218,11 +300,20 @@ describe("the demo in a browser", () => {
       await until({ page: want }, `the sidebar entry at y ${y}`);
     }
     await picture("click-sidebar");
+    // The title bar's Start (top right, 1068 by 60 in the window): a
+    // dictation starts; the same button, now Stop, ends it.
+    await click(1068, 60);
+    await until({ dictation: "recording", pill: "shown" }, "the title bar's Start");
+    await untilData((d) => Number(d.liveWords) > 0, "live words after Start");
+    await picture("click-start");
+    await click(1068, 60);
+    await untilData((d) => d.dictation !== "recording", "the title bar's Stop");
+    await until({ dictation: "idle" }, "back to idle after Stop", 15_000);
   });
 
   test("at phone width the page never scrolls sideways", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(500);
+    await drawn();
     const { scroll, client } = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
       client: document.documentElement.clientWidth,
@@ -230,11 +321,18 @@ describe("the demo in a browser", () => {
     assert.ok(scroll <= client, `the page is ${scroll} px wide in a ${client} px viewport`);
     await call("dictate");
     await until({ dictation: "recording", pill: "shown" }, "the dictation at phone width");
-    await page.waitForTimeout(1500);
-    if (PICTURES) await page.screenshot({ path: `${PICTURES}/phone-dictating.png`, fullPage: true });
+    await untilData((d) => Number(d.liveWords) >= 6, "live words at phone width");
+    if (PICTURES) {
+      await drawn();
+      await page.screenshot({ path: `${PICTURES}/phone-dictating.png`, fullPage: true });
+    }
     await until({ dictation: "idle" }, "back to idle at phone width", 30_000);
     await call("set_scene", "history");
-    if (PICTURES) await page.screenshot({ path: `${PICTURES}/phone-history.png`, fullPage: true });
+    await until({ page: "History", scene: "history" }, "History at phone width");
+    if (PICTURES) {
+      await drawn();
+      await page.screenshot({ path: `${PICTURES}/phone-history.png`, fullPage: true });
+    }
     await page.setViewportSize({ width: 1280, height: 900 });
   });
 

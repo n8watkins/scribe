@@ -234,6 +234,16 @@ impl Frame {
         let e = &self.engines;
         let open = match page {
             Page::Home => {
+                // Home counts what Words holds now: a visitor's own words
+                // and replacements (an import, an added row) included, as
+                // the real engine's one store would.
+                let info = e.words.info();
+                let vocabulary = e.words.stored().vocabulary;
+                e.home.edit(|state| {
+                    state.replacements.rows = info.rows.len();
+                    state.replacements.skipped = info.skipped_lines.len();
+                    state.settings.vocabulary_prompt = vocabulary;
+                });
                 // No debounce: its waiting thread cannot run in a page, and
                 // the demo's events come a few at a time.
                 let controller =
@@ -252,6 +262,22 @@ impl Frame {
                 let player: Arc<dyn ClipPlayer> = Arc::new(NoAudio);
                 let controller = HistoryController::new(e.history.clone(), player);
                 crate::pages::history::show::bind(ui, &controller, Rc::new(Shell));
+                // `bind`'s own hook, and what the page shows for the page's
+                // tests (`data-history-records`, `data-history-first`).
+                let weak_ui = ui.as_weak();
+                let weak = controller.downgrade();
+                controller.on_change(move || {
+                    let weak = weak.clone();
+                    let _ = weak_ui.upgrade_in_event_loop(move |ui| {
+                        if let Some(controller) = weak.upgrade() {
+                            let view = controller.model().view();
+                            crate::pages::history::show::show(&ui, &view);
+                            crate::sample::page_state("historyRecords", &view.records);
+                            let first = view.rows.first().map(|row| row.clamp_text.as_str());
+                            crate::sample::page_state("historyFirst", first.unwrap_or(""));
+                        }
+                    });
+                });
                 controller.start();
                 controller.set_tab(self.history_tab.get());
                 Open::History(controller)

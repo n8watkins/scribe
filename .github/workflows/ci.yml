@@ -262,9 +262,11 @@ jobs:
           key: ${{ steps.cargo-audit.outputs.cache-primary-key }}
 
       # Every lock file of what this repository builds, the native shell's
-      # included (its own workspace, native/Cargo.lock).
+      # included (its own workspace, native/Cargo.lock), and the web demo's
+      # (native/web-demo/Cargo.lock, which n8builds.dev serves).
       - name: Audit Rust dependencies
         run: |
           cargo audit --file Cargo.lock
           cargo audit --file cli/Cargo.lock
           cargo audit --file native/Cargo.lock
+          cargo audit --file native/web-demo/Cargo.lock

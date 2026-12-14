@@ -109,6 +109,49 @@ updates:
       - dependency-name: "*"
         update-types: [version-update:semver-major]
 
+  # The web demo (native/web-demo): its own Cargo workspace and lock, and its
+  # test runner. Slint is left out: the demo must build with the Slint
+  # release native/Cargo.lock has (package-demo.mjs and the demo's tests
+  # check it), so it moves with the native shell, by hand.
+  - package-ecosystem: cargo
+    directory: /native/web-demo
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      safe-updates:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "slint"
+      - dependency-name: "slint-build"
+      - dependency-name: "i-slint-*"
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: npm
+    directory: /native/web-demo
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      safe-updates:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

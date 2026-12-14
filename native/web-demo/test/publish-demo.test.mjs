@@ -57,6 +57,19 @@ test("every versioned file, demo.json last of them, then latest.json", () => {
   assert.equal(u.at(-1).cache, LATEST_CACHE);
 });
 
+test("latest.json only when asked: never for a beta or an older line's patch", () => {
+  const u = plan({ app: "scribe", version: "1.2.3", dir: fakePack() });
+  assert.equal(u.length, 9);
+  assert.ok(u.every((x) => x.key.startsWith("scribe/1.2.3/")));
+});
+
+test("a version that is there is left alone; a re-run still puts latest.json", () => {
+  const dir = fakePack();
+  assert.deepEqual(plan({ app: "scribe", version: "1.2.3", dir, exists: true }), []);
+  const u = plan({ app: "scribe", version: "1.2.3", dir, exists: true, latest: "/tmp/latest.json" });
+  assert.deepEqual(u.map((x) => x.key), ["scribe/latest.json"]);
+});
+
 test("content types", () => {
   assert.equal(contentType("a.wasm"), "application/wasm");
   assert.equal(contentType("a.js"), "text/javascript");

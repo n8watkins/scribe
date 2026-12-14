@@ -29,6 +29,7 @@ use scribe_core::{
 };
 
 use super::engine::{Change, ModelsEngine, ModelsSettings};
+use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -158,7 +159,11 @@ fn mark_downloaded(model: &mut ModelInfo, bytes: u64) {
     model.source = Some(ModelSource::AppData);
     model.size_bytes = Some(bytes);
     model.local_path = Some(format!(
-        r"C:\Users\you\AppData\Roaming\Scribe\models\{}",
+        r"{}\{}",
+        not_in_demo!(
+            r"C:\Users\you\AppData\Roaming\Scribe\models",
+            r"C:\Users\Maya\AppData\Roaming\Scribe\models",
+        ),
         model.filename
     ));
 }
