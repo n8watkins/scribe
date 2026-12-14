@@ -27,6 +27,10 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 /// The app version whose "What's new" card was last dismissed (or skipped on
 /// a fresh install). Its own key, so whole-settings saves never overwrite it.
 const WHATS_NEW_SEEN_KEY: &str = "whats_new_seen_version";
+/// The app version in which the macOS and Linux "Scribe is paused" notice was
+/// closed (the Tauri app on those systems only). Its own key, like
+/// [`WHATS_NEW_SEEN_KEY`].
+const PLATFORM_PAUSED_SEEN_KEY: &str = "platform_paused_notice_seen_version";
 
 pub struct Database {
     conn: Connection,
@@ -1140,6 +1144,19 @@ impl Database {
         self.upsert_setting(WHATS_NEW_SEEN_KEY, version)
     }
 
+    /// The version in which the "Scribe for macOS and Linux is paused"
+    /// notice was closed, or `None` while it has never been closed.
+    pub fn platform_paused_notice_seen_version(&self) -> Result<Option<String>, CommandError> {
+        self.get_setting_value(PLATFORM_PAUSED_SEEN_KEY)
+    }
+
+    pub fn set_platform_paused_notice_seen_version(
+        &self,
+        version: &str,
+    ) -> Result<(), CommandError> {
+        self.upsert_setting(PLATFORM_PAUSED_SEEN_KEY, version)
+    }
+
     /// True once settings have been saved at least once (any install that
     /// has been used), false on a fresh install that still runs on defaults.
     pub fn has_saved_settings(&self) -> Result<bool, CommandError> {
@@ -1526,6 +1543,22 @@ mod tests {
             Some("en".to_string()),
         )
         .unwrap()
+    }
+
+    /// The macOS and Linux paused notice remembers the version it was
+    /// closed in, under its own key, so saving settings never clears it.
+    #[test]
+    fn platform_paused_notice_is_remembered_apart_from_settings() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(db.platform_paused_notice_seen_version().unwrap(), None);
+        db.set_platform_paused_notice_seen_version("0.20.1")
+            .unwrap();
+        db.save_settings(&AppSettings::default()).unwrap();
+        assert_eq!(
+            db.platform_paused_notice_seen_version().unwrap().as_deref(),
+            Some("0.20.1")
+        );
+        assert_eq!(db.whats_new_seen_version().unwrap(), None);
     }
 
     #[test]

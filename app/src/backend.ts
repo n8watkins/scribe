@@ -935,6 +935,17 @@ export function dismissWhatsNew(version: string): Promise<void> {
   return invoke("dismiss_whats_new", { version });
 }
 
+/** Whether the "Scribe for macOS and Linux is paused" notice should show:
+ * on macOS and Linux until it was closed once, never on Windows. */
+export function platformPausedNoticePending(): Promise<boolean> {
+  return invoke("platform_paused_notice_pending");
+}
+
+/** Remembers that the paused notice was closed. */
+export function dismissPlatformPausedNotice(): Promise<void> {
+  return invoke("dismiss_platform_paused_notice");
+}
+
 /** Runs the notes-analysis prompt over a transcript via the configured
  * local LLM server; returns the transcript with its stored analysis. */
 export function analyzeNote(transcriptId: string): Promise<Transcript> {

@@ -6,6 +6,7 @@ pub mod commands;
 pub mod engine_shutdown;
 pub mod instance_guard;
 pub mod pill_window;
+pub mod platform_pause;
 pub mod tauri_host;
 pub mod tray;
 pub mod update_fallback;
@@ -807,6 +808,8 @@ pub fn run() {
             commands::data::open_replacements_file,
             commands::data::whats_new_pending,
             commands::data::dismiss_whats_new,
+            commands::data::platform_paused_notice_pending,
+            commands::data::dismiss_platform_paused_notice,
             commands::data::collect_diagnostics,
             // sync
             commands::sync::analyze_note,
@@ -987,7 +990,7 @@ mod command_list_tests {
     /// registered on main before the commands moved into
     /// src/commands/<domain>.rs. The windows call commands by name, so the
     /// registered set must stay exactly this.
-    const COMMANDS: [&str; 86] = [
+    const COMMANDS: [&str; 88] = [
         "add_replacements",
         "analyze_note",
         "bind_portal_shortcuts",
@@ -1003,6 +1006,7 @@ mod command_list_tests {
         "copy_transcript",
         "delete_model",
         "delete_transcript",
+        "dismiss_platform_paused_notice",
         "dismiss_whats_new",
         "download_model",
         "export_transcripts",
@@ -1047,6 +1051,7 @@ mod command_list_tests {
         "paste_transcript",
         "patch_settings",
         "pick_data_dir",
+        "platform_paused_notice_pending",
         "preview_transcript_import",
         "probe_gpu_devices",
         "rebind_hotkey",
