@@ -11,6 +11,10 @@
       "path": "Cargo.lock",
       "pattern": "^name = \"scribe-core\"\\r?\\nversion = \"([^\"]+)\""
     },
+    {
+      "path": "native/Cargo.lock",
+      "pattern": "^name = \"scribe-core\"\\r?\\nversion = \"([^\"]+)\""
+    },
     "app/package.json",
     "app/package-lock.json"
   ],
