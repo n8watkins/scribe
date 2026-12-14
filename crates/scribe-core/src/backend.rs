@@ -55,9 +55,13 @@ pub struct Backend {
     started: std::time::SystemTime,
     #[cfg(test)]
     test_started: Mutex<Option<std::time::SystemTime>>,
-    /// The window that had focus when the current dictation started, so its
-    /// text goes back there and nowhere else. Taken once by the output step.
-    paste_target: Mutex<Option<output::PasteTarget>>,
+    /// What the stop of the current dictation found in front, so its text
+    /// goes there and nowhere else (or, with no app, nowhere). Set by the
+    /// stop, taken once by the output step. One slot for the whole engine is
+    /// enough only because the dictation worker runs start, stop and output
+    /// one at a time (`dictation_worker`): a dictation's stop and its output
+    /// can't interleave with another's.
+    paste_target: Mutex<Option<output::StopTarget>>,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
@@ -83,6 +87,12 @@ pub struct Backend {
     /// Tests: the dictation stops dead there, as a kill would stop it.
     #[cfg(test)]
     pub(crate) test_kill_at: Mutex<Option<crate::dictation::KillAt>>,
+    /// Tests: what [`Backend::paste_target_at_stop`] reads in place of the
+    /// desktop, which unit tests never read: each read takes the first entry
+    /// while more than one is left, then reads the last one again. Empty
+    /// (until a test says): unknown.
+    #[cfg(test)]
+    pub(crate) test_foreground: Mutex<Vec<output::StopTarget>>,
 }
 
 impl BackendState {
@@ -107,6 +117,8 @@ impl BackendState {
             #[cfg(test)]
             test_voice_detector_hold: Mutex::new(None),
             #[cfg(test)]
+            test_foreground: Mutex::new(Vec::new()),
+            #[cfg(test)]
             test_kill_at: Mutex::new(None),
             dirs,
             started: std::time::SystemTime::now(),
@@ -128,16 +140,39 @@ impl BackendState {
 }
 
 impl Backend {
-    /// Records where the dictation that is starting should paste. `None`
-    /// means "no window to hold it to" (Scribe itself had focus).
-    pub fn set_paste_target(&self, target: Option<output::PasteTarget>) {
+    /// Records where the dictation that is stopping should paste. `None`
+    /// clears it: a dictation starting, so nothing carries over.
+    pub fn set_paste_target(&self, target: Option<output::StopTarget>) {
         if let Ok(mut slot) = self.paste_target.lock() {
             *slot = target;
         }
     }
 
-    /// Takes the paste target recorded at dictation start (consumed once).
-    pub fn take_paste_target(&self) -> Option<output::PasteTarget> {
+    /// What the user has in front right now, for a stop to pin
+    /// ([`output::paste_target_at_stop`]); in unit tests, what the test says.
+    #[cfg(not(test))]
+    pub(crate) fn paste_target_at_stop(&self) -> output::StopTarget {
+        output::paste_target_at_stop()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paste_target_at_stop(&self) -> output::StopTarget {
+        let mut reads = self
+            .test_foreground
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reads.len() > 1 {
+            reads.remove(0)
+        } else {
+            reads
+                .first()
+                .copied()
+                .unwrap_or(output::StopTarget::Unknown)
+        }
+    }
+
+    /// Takes the paste target recorded at the dictation's stop (consumed once).
+    pub fn take_paste_target(&self) -> Option<output::StopTarget> {
         self.paste_target
             .lock()
             .ok()
