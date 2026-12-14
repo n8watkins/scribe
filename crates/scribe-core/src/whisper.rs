@@ -401,7 +401,6 @@ fn parse_output_text(output_txt_path: &Path, stdout: &[u8]) -> Result<String, Co
 /// special tokens it interleaves (`[_BEG_]`, `[_TT_123]`, …) are skipped. Returns
 /// an empty vec on any parse problem, so the caller can fall back to plain text.
 pub(crate) fn parse_cli_words(json_full: &str) -> Vec<crate::filler::TimedWord> {
-    use crate::filler::TimedWord;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json_full) else {
         return Vec::new();
     };
@@ -409,17 +408,15 @@ pub(crate) fn parse_cli_words(json_full: &str) -> Vec<crate::filler::TimedWord> 
         return Vec::new();
     };
 
-    let mut words: Vec<TimedWord> = Vec::new();
+    let mut words = Vec::new();
     for segment in segments {
         let Some(tokens) = segment.get("tokens").and_then(|t| t.as_array()) else {
             continue;
         };
         for token in tokens {
             let raw = token.get("text").and_then(|t| t.as_str()).unwrap_or("");
-            let starts_word = raw.starts_with(' ');
-            let trimmed = raw.trim();
             // Skip whisper's special tokens ([_BEG_], [_TT_..], [_EOT_], …).
-            if trimmed.is_empty() || trimmed.starts_with("[_") {
+            if raw.trim().starts_with("[_") {
                 continue;
             }
             let offsets = token.get("offsets");
@@ -432,19 +429,33 @@ pub(crate) fn parse_cli_words(json_full: &str) -> Vec<crate::filler::TimedWord> 
                 .and_then(|v| v.as_i64())
                 .unwrap_or(from);
 
-            match words.last_mut() {
-                // Continuation sub-word/punctuation: append, extend the end time.
-                // max() guards a stray token whose `to` is stale/zero from
-                // shrinking the word's end below its start (negative duration).
-                Some(last) if !starts_word => {
-                    last.text.push_str(trimmed);
-                    last.end_ms = to.max(last.end_ms);
-                }
-                _ => words.push(TimedWord::new(trimmed.to_string(), from, to)),
-            }
+            push_token(&mut words, raw, from, to);
         }
     }
     words
+}
+
+/// Adds one Whisper token to a list of timed words. Whisper's tokens are
+/// sub-word pieces: a token whose text starts with a space begins a new
+/// word, and any other one ("stration", "'re", ",") continues the word
+/// before it. So "orche" + "stration" make one word, "orchestration",
+/// never two. Shared by the whisper-cli and whisper-server parses, which
+/// both get tokens.
+pub(crate) fn push_token(words: &mut Vec<crate::filler::TimedWord>, raw: &str, from: i64, to: i64) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    match words.last_mut() {
+        // Continuation sub-word/punctuation: append, extend the end time.
+        // max() guards a stray token whose `to` is stale/zero from
+        // shrinking the word's end below its start (negative duration).
+        Some(last) if !raw.starts_with(' ') => {
+            last.text.push_str(trimmed);
+            last.end_ms = to.max(last.end_ms);
+        }
+        _ => words.push(crate::filler::TimedWord::new(trimmed, from, to)),
+    }
 }
 
 /// Shared transcript normalization so the warm-server path and the CLI path
