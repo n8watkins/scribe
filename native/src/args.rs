@@ -95,6 +95,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
 pub const NO_DIALOG_ENV: &str = "SCRIBE_NATIVE_NO_DIALOG";
 
 impl Args {
+    /// `--self-test-transcribe <audio.wav> <result.json>`, the release's
+    /// install test (`smoke-install` in `.github/workflows/release.yml`), as
+    /// the Tauri app takes it: the copy starts as it does for a user,
+    /// downloads the selected model if it is missing, transcribes the file
+    /// through the normal path, writes the outcome as JSON and exits with 0
+    /// on a transcript and 1 otherwise (`scribe_core::self_test`). Read from
+    /// [`Args::rest`], where it stays, as the Tauri app reads it from the
+    /// whole command line; an incomplete flag is no self-test.
+    pub fn self_test(&self) -> Option<scribe_core::self_test::SelfTestRequest> {
+        scribe_core::self_test::parse_args(self.rest.iter().cloned())
+    }
+
     /// Whether a refusal may be shown in a message box: only when somebody
     /// started the shell by hand. Never with `--no-dialog` or
     /// `--exit-after-ms`, never when [`NO_DIALOG_ENV`] is set, and never on
@@ -199,6 +211,55 @@ mod tests {
             parse_line("scribe-native --exit-after-ms soon").exit_after_ms,
             None
         );
+    }
+
+    #[test]
+    fn the_self_test_takes_the_tauri_apps_flag_and_its_two_paths() {
+        use std::path::PathBuf;
+        // As release.yml's smoke test starts the installed exe.
+        let args = parse(
+            [
+                "C:\\Program Files\\Scribe\\Scribe.exe",
+                "--self-test-transcribe",
+                "C:\\a b\\jfk.wav",
+                "C:\\temp\\scribe-self-test.json",
+            ]
+            .map(OsString::from),
+        );
+        let request = args.self_test().expect("a self-test");
+        assert_eq!(request.audio, PathBuf::from("C:\\a b\\jfk.wav"));
+        assert_eq!(
+            request.result,
+            PathBuf::from("C:\\temp\\scribe-self-test.json")
+        );
+        // Not a test copy's flag: the installed exe run this way is still
+        // the installed copy, on the real data, as the Tauri app is.
+        assert_eq!(args.data_dir, None);
+        assert!(!args.proof_screen && !args.frame_proof);
+        // Nor a remote command for a running copy.
+        assert_eq!(
+            scribe_core::remote_command::RemoteCommand::parse(&args.rest),
+            None
+        );
+        // The shell's own flags around it are still the shell's.
+        let args =
+            parse_line("scribe-native --data-dir /tmp/a --self-test-transcribe a.wav r.json");
+        assert_eq!(args.data_dir, Some(OsString::from("/tmp/a")));
+        assert_eq!(args.self_test().unwrap().audio, PathBuf::from("a.wav"));
+    }
+
+    #[test]
+    fn a_plain_or_incomplete_launch_is_no_self_test() {
+        for line in [
+            "scribe-native",
+            "scribe-native --minimized",
+            "scribe-native --self-test-transcribe",
+            "scribe-native --self-test-transcribe a.wav",
+            "scribe-native --self-test-transcribe --minimized r.json",
+            "scribe-native toggle",
+        ] {
+            assert_eq!(parse_line(line).self_test(), None, "{line}");
+        }
     }
 
     #[test]

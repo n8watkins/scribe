@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use scribe_core::{
     autostart, before_native, diagnostics, host::Host, paths::Paths, rebrand::LogPaths,
-    remote_command::RemoteCommand, updates,
+    remote_command::RemoteCommand, self_test, updates,
 };
 use scribe_desktop::{
     instance::{self, Acquired, LaunchGate, SecondLaunch},
@@ -257,6 +257,10 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // and settings ("Install updates automatically", "Get beta versions"),
     // and in a test copy only with `--updates`.
     let updates_on = copy.updates(args);
+    // `--self-test-transcribe <audio> <result>` (the release's install
+    // test): transcribe one file through the normal path, write the outcome
+    // and exit, as the Tauri app does. Plain launches never take it.
+    let self_test_run = args.self_test();
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
         return AfterStop::Exit(1);
@@ -336,8 +340,12 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
 
     // Started by a sign-in entry: wait out of sight, as the Tauri app does.
     // (Only the installed copy writes that entry, `host::sign_in_for_this_copy`.)
+    // A self-test run has no use for the window either: it exits once the
+    // file is transcribed.
     if autostart::launched_at_sign_in(&args.rest) {
         log::info!("Started at sign-in; the window stays hidden");
+    } else if self_test_run.is_some() {
+        log::info!("A self-test run; the window stays hidden");
     } else if let Err(error) = match &screen {
         Screen::Main(window) => window.open_without_focus(),
         Screen::Proofs(proofs) => proofs.open(),
@@ -384,8 +392,12 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // on), then a check every six hours, as the Tauri setup's
     // `updates::spawn`. In the installed copy always; in a test copy only
     // with `--updates`, since the install is a real setup run over the
-    // installed Scribe. No plugin fallback in this shell.
-    if updates_on {
+    // installed Scribe. No plugin fallback in this shell. Not in a self-test
+    // run, which exits once its file is transcribed (as the Tauri app).
+    if let Some(request) = self_test_run {
+        log::info!("Starting self-test run; no update check in it");
+        self_test::spawn(&core, request);
+    } else if updates_on {
         updates::spawn(&core);
     } else {
         log::info!("Update checks at launch are off in this copy (start it with --updates)");

@@ -105,6 +105,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
         "run",
         &[
             "let updates_on = copy.updates(args);",
+            "let self_test_run = args.self_test();",
             "NativeHost::new(paths, flavor, state, port, copy.hotkeys(args))",
             "host.for_copy(copy)",
             "sign_in_for_this_copy(flavor, copy)",
@@ -114,8 +115,14 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "EngineShutdown::new(",
             "pill_window::start_on(",
             "window.start_updates(core.clone(), updates_on);",
+            // A self-test run (the release's install test) keeps the window
+            // hidden, and starts after the engine, in place of the launch
+            // update check.
+            "} else if self_test_run.is_some() {",
             "open_without_focus()",
-            "if updates_on {",
+            "if let Some(request) = self_test_run {",
+            "self_test::spawn(&core, request);",
+            "} else if updates_on {",
             "updates::spawn(&core);",
             "START.setup_done();",
             "SECOND_LAUNCHES.open()",
