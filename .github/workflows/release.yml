@@ -4,27 +4,33 @@ on:
   push:
     tags:
       - "v*"
-  # A manual run builds, signs nothing and publishes nothing: the whole path
-  # short of publishing, tried from any branch. (Scribe Dev, the separate
-  # app this used to build and publish, was retired on 2026-12-07 in favor
-  # of the beta channel, docs/BETA.md.)
+  # A manual run from a branch builds, signs with a throwaway key and
+  # publishes nothing: the whole path short of publishing. A manual run on a
+  # release tag is a release run like the tag push (the owner's approval,
+  # the updater key, publishing), so the gate lets it through only with the
+  # inputs a tag push takes (.github/scripts/beta/release-inputs.mjs).
+  # (Scribe Dev, the separate app this used to build and publish, was
+  # retired on 2026-12-07 in favor of the beta channel, docs/BETA.md.)
   workflow_dispatch:
     inputs:
       # Which app the Windows setup and MSI carry (docs/NATIVE-PHASE4.md,
       # "The release pipeline at the switch"): the Tauri app, as every
       # release so far, or the native shell (native/), packaged by the
-      # route proved in native-installer.yml. A tag run takes the default.
-      # macOS and Linux build the Tauri app either way.
+      # route proved in native-installer.yml. A tag push takes the default,
+      # and a manual run on a tag may not pick another (the gate refuses
+      # it). macOS and Linux build the Tauri app either way.
       windows_shell:
         description: "The Windows app: tauri or native"
         type: choice
         options: [tauri, native]
         default: tauri
-      # For Windows-only proof runs (agents never run the macOS and Linux
-      # workflows by hand, and a manual run of this one would): the `linux`
-      # and `macos` jobs are skipped and assemble takes the Windows files
-      # alone. Read only in a manual run: a tag push and beta.yml's call
-      # never pass it, so a real release always builds all three systems.
+      # For Windows-only proof runs from a branch (agents never run the
+      # macOS and Linux workflows by hand, and a manual run of this one
+      # would): the `linux` and `macos` jobs are skipped and assemble takes
+      # the Windows files alone. Read only in a manual run on a branch: a
+      # tag push and beta.yml's call never pass it, every job ignores it on
+      # a tag, and the gate refuses a manual run on a tag that sets it, so a
+      # release always builds all three systems.
       skip_macos_linux:
         description: "Windows-only proof run: skip the macOS and Linux builds"
         type: boolean
@@ -63,7 +69,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}-${{ inputs.windows_shell || 'tauri' }}
+  # One group per release tag, whatever the inputs, so a manual run on a tag
+  # never runs beside the tag push's; on a branch the native and Tauri proof
+  # runs have a group each.
+  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}${{ github.ref_type != 'tag' && format('-{0}', inputs.windows_shell || 'tauri') || '' }}
   cancel-in-progress: false
 
 env:
@@ -88,6 +97,15 @@ jobs:
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
+      # Before anything else: a manual run on a tag is a release run, so it
+      # takes the tag push's inputs (no Windows-only run, the default app).
+      - name: A manual run on a release tag builds what the tag push builds
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SKIP_MACOS_LINUX: ${{ inputs.skip_macos_linux }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell }}
+        run: node .github/scripts/beta/release-inputs.mjs
       - name: A release tag waits for the owner
         env:
           GH_TOKEN: ${{ github.token }}
@@ -848,11 +866,12 @@ jobs:
   # tested files as an artifact. Stable builds only: a beta is Windows only,
   # since macOS and Linux copies do not install their own updates and the
   # beta release carries only the Windows setup.
-  # A manual run with skip_macos_linux (a Windows-only proof run) skips both.
+  # A manual run from a branch with skip_macos_linux (a Windows-only proof
+  # run) skips both; on a tag nothing skips them.
   linux:
     name: Linux
     needs: gate
-    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux)
+    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag')
     uses: ./.github/workflows/linux.yml
     with:
       release: true
@@ -860,7 +879,7 @@ jobs:
   macos:
     name: macOS
     needs: gate
-    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux)
+    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag')
     uses: ./.github/workflows/macos.yml
     with:
       release: true
@@ -869,7 +888,7 @@ jobs:
   # all of them. Manual stable runs assemble it too, so the whole path short
   # of publishing can be tried from a branch.
   # A native build waits for the bridge too; a Tauri build skips it. A
-  # Windows-only proof run (skip_macos_linux, manual runs only) assembles
+  # Windows-only proof run (skip_macos_linux, manual runs from a branch) assembles
   # the Windows files alone.
   assemble:
     name: Assemble release files
@@ -877,12 +896,12 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.build-windows.result == 'success' && needs.smoke-install.result == 'success'
       && ((needs.linux.result == 'success' && needs.macos.result == 'success')
-        || (github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && needs.linux.result == 'skipped' && needs.macos.result == 'skipped'))
+        || (github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag' && needs.linux.result == 'skipped' && needs.macos.result == 'skipped'))
       && (needs.bridge.result == 'success' || (needs.bridge.result == 'skipped' && needs.build-windows.outputs.shell == 'tauri')) }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.build-windows.outputs.version }}
-      WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux }}
+      WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag' }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
