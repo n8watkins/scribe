@@ -150,11 +150,16 @@ The switch itself is making `native` the default.
    - "Stage and validate release candidate" is unchanged: the setup is still `Scribe_<version>_x64-setup.exe` and the MSI `Scribe_<version>_x64_en-US.msi`.
    - Keep `app/src-tauri/tauri.conf.json`'s `version` as the single version (release-kit bumps it); `stage.ps1` reads everything else from it.
 2. **`smoke-install`**: unchanged in what it runs: the native shell takes the Tauri app's `--self-test-transcribe <audio> <result>` (`Args::self_test`, the engine's shared `self_test`), with the same JSON and exit codes, the window hidden and no update check.
+   Otherwise it starts as the installed copy does, as the Tauri app's self-test does: it takes the global hotkeys and adds the tray icon and the pill.
    The launch check still waits for the engine's "Update check (native): skipped" line in `logs\Scribe.log`, and for a native build also for the native shell's start line ("started (native shell") as the installed copy.
 3. **A new required job, the bridge** ("Native setup over the newest release"): `native/installer/bridge.ps1` against the candidate's own setup and MSI, over the newest published release (a beta has no MSI, so its MSI scenario is skipped).
    `assemble` waits for it, so nothing is signed or published without it (`docs/NATIVE-PHASE3.md`, risk 7).
-4. **`linux`, `macos`, `assemble`**: unchanged.
-5. **Signing (`sign-real`, `sign-throwaway`)**: unchanged.
+   It takes `-NoMsi` for a beta; any other build must give `-Msi`.
+4. **`linux`, `macos`, `assemble`**: the same builds, with conditions that name results:
+   - `assemble` runs only when the Windows build and both install tests passed, macOS and Linux passed, and the bridge passed (or was skipped in a Tauri build).
+   - A manual run from a branch may set `skip_macos_linux` (a Windows-only proof run): `linux` and `macos` are skipped and `assemble` takes the Windows files alone.
+     On a tag every job ignores it, and the gate refuses a manual run on a tag that sets it or picks another `windows_shell` than the tag push's (`.github/scripts/beta/release-inputs.mjs`); a tag has one concurrency group whatever the inputs.
+5. **Signing (`sign-real`, `sign-throwaway`)**: the same steps; their condition now names `build-windows` and `assemble` succeeding, since the skipped bridge of a Tauri build would otherwise skip them (as `feed` and `publish` already did).
    `tauri signer sign --app-version <version>` signs any file; the spike proved the plugin's check accepts a native setup signed this way.
 6. **`feed`**: unchanged in shape.
    `latest.json` keeps one entry, `platforms."windows-x86_64"`, with the native setup's URL and its signature.

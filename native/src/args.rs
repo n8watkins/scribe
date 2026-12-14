@@ -97,7 +97,9 @@ pub const NO_DIALOG_ENV: &str = "SCRIBE_NATIVE_NO_DIALOG";
 impl Args {
     /// `--self-test-transcribe <audio.wav> <result.json>`, the release's
     /// install test (`smoke-install` in `.github/workflows/release.yml`), as
-    /// the Tauri app takes it: the copy starts as it does for a user,
+    /// the Tauri app takes it: the copy starts as it does for a user (the
+    /// installed copy takes the global hotkeys and adds the tray icon, as
+    /// the Tauri app's self-test does; only the window stays hidden),
     /// downloads the selected model if it is missing, transcribes the file
     /// through the normal path, writes the outcome as JSON and exits with 0
     /// on a transcript and 1 otherwise (`scribe_core::self_test`). Read from
