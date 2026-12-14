@@ -594,13 +594,9 @@ pub fn start_recording(
             // Where the text goes is decided at the stop
             // (`stop_recording_with_reason`): the user may start in one app
             // and stop in another. Nothing from an earlier dictation carries
-            // over. From the first dictation on, Scribe follows which app is
-            // in front, so a stop made from one of its own windows knows
-            // where the user was (`platform::follow_foreground`; once per
-            // process, never in unit tests, which don't read the desktop).
+            // over. (Which app the user is in is followed from the engine's
+            // start: `Core::new`.)
             state.set_paste_target(None);
-            #[cfg(not(test))]
-            crate::platform::follow_foreground();
             let snapshot = state.transition_app_state(AppEvent::StartRecording)?;
             parts.publish(&snapshot);
             // Load the speech model while the person speaks, if it isn't
@@ -1107,6 +1103,9 @@ fn describe_paste_target(target: StopTarget) -> String {
         ),
         StopTarget::NotAnApp => "nothing (the desktop or the taskbar was in front)".to_string(),
         StopTarget::Unknown => "nothing (no window could be read)".to_string(),
+        StopTarget::Untracked => {
+            "whatever app is in front (this system can't tell windows apart)".to_string()
+        }
     }
 }
 

@@ -8,8 +8,8 @@ mod mic_state;
 pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
-    app_process, choose_stop_target, window_kind, PasteTarget, SeenWindow, StackedWindow,
-    StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
+    app_process, choose_stop_target, in_front_for_the_paste, window_kind, PasteTarget, SeenWindow,
+    StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
 };
 use crate::error::CommandError;
 use std::{collections::HashMap, ffi::c_void, mem::size_of, thread, time::Duration};
@@ -38,8 +38,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
-    GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 /// Every modifier whose held state would otherwise combine with injected
@@ -79,8 +79,11 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
     }
 
     // Refocusing another window is allowed because our process currently
-    // owns the foreground window.
-    if let Some(candidate) = window_to_refocus(foreground) {
+    // owns the foreground window. Only an app: a stop that found the desktop
+    // never gets this far (`output::guarded_paste_block`).
+    let candidate = window_behind_scribe(foreground)
+        .filter(|window| window_kind_of(*window) == WindowKind::App);
+    if let Some(candidate) = candidate {
         if unsafe { SetForegroundWindow(candidate) }.as_bool() {
             // The target needs time to take keyboard focus before SendInput.
             thread::sleep(Duration::from_millis(100));
@@ -95,25 +98,41 @@ pub fn ensure_foreign_focus() -> Result<(), CommandError> {
     ))
 }
 
-/// The window to bring back when Scribe's own (`top`) is in front: the app
-/// the foreground hook saw last, the one a stop made now would choose
-/// ([`paste_target_at_stop`]); without one (no dictation has started the hook
-/// yet, or that window closed), the first window below `top` that takes a
-/// paste and is not always on top (`super::window_to_refocus`).
-fn window_to_refocus(top: HWND) -> Option<HWND> {
-    let last_app = foreground::last_window()
-        .filter(|window| window_kind_of(*window) == WindowKind::App)
-        .map(|window| window.0 as WindowId);
+/// The window behind Scribe's own (`top`), for both the stop
+/// ([`paste_target_at_stop`]) and the focus guard ([`ensure_foreign_focus`])
+/// (`super::window_behind_scribe`): the newest window the foreground hook
+/// remembers that still fits; without one, the first window below `top` that
+/// takes a paste, is not minimized and is not always on top.
+fn window_behind_scribe(top: HWND) -> Option<HWND> {
+    let remembered = foreground::last_window().map(|window| window.0 as WindowId);
     let below = std::iter::successors(Some(top), |window| unsafe {
         GetWindow(*window, GW_HWNDNEXT).ok()
     })
     .skip(1)
     .map(|window| StackedWindow {
         window: window.0 as WindowId,
-        takes_paste: is_paste_target(window),
+        takes_paste: is_paste_target(window) && !unsafe { IsIconic(window) }.as_bool(),
         topmost: is_topmost(window),
     });
-    super::window_to_refocus(last_app, below).map(|window| HWND(window as *mut _))
+    super::window_behind_scribe(remembered, below).map(|window| HWND(window as *mut _))
+}
+
+/// Whether a paste could go to `window`, for the foreground hook to remember
+/// it and to answer with it later: still open and not minimized (focusing a
+/// minimized window leaves it minimized, and the paste goes nowhere visible),
+/// and either an app window that takes a paste (shown, titled, not a tool
+/// window, not cloaked: Start and Search stay "visible" but cloaked once
+/// closed) or the desktop. Not the taskbar, nor the shell's passing windows
+/// (`super::remembered_by_the_hook`).
+fn fits_behind_scribe(window: HWND) -> bool {
+    if !unsafe { IsWindow(window) }.as_bool() || unsafe { IsIconic(window) }.as_bool() {
+        return false;
+    }
+    let kind = window_kind_of(window);
+    if !super::remembered_by_the_hook(kind) {
+        return false;
+    }
+    kind == WindowKind::Desktop || is_paste_target(window)
 }
 
 fn is_topmost(window: HWND) -> bool {
@@ -166,37 +185,43 @@ fn target_of(window: HWND) -> PasteTarget {
     }
 }
 
+/// The app window in front, for the paste's check against the stop's target.
+/// `None` for anything else (Scribe's own, the desktop, the taskbar, the
+/// shell's passing windows: `super::in_front_for_the_paste`), which never
+/// matches a target, so the paste is skipped; File Explorer's process draws
+/// the desktop and the taskbar too, and they must not pass as Explorer.
 pub fn foreground_target() -> Option<PasteTarget> {
     let foreground = unsafe { GetForegroundWindow() };
-    if foreground.is_invalid() || is_own_hwnd(foreground) {
+    if foreground.is_invalid() || !in_front_for_the_paste(window_kind_of(foreground)) {
         return None;
     }
     Some(target_of(foreground))
 }
 
 /// Starts following the foreground for [`paste_target_at_stop`], once per
-/// process (`foreground::follow`). Called when a dictation starts.
+/// process (`foreground::follow`). Called when the engine starts.
 pub fn follow_foreground() {
     foreground::follow();
 }
 
 /// Where a dictation stopped now pastes (`super::choose_stop_target`): the
 /// app in front; when Scribe's own window is in front (a click can activate
-/// the Tauri pill; the dashboard; the tray menu), the app the foreground hook
-/// saw last, the same one [`ensure_foreign_focus`] brings back before the
-/// paste; the desktop or the taskbar is not an app; no window is unknown.
+/// the Tauri pill; the dashboard; the tray menu), the window behind it
+/// ([`window_behind_scribe`]), the same one [`ensure_foreign_focus`] brings
+/// back before the paste; the desktop or the taskbar is not an app; no
+/// window, or a passing shell window (Alt+Tab), is unknown.
 pub fn paste_target_at_stop() -> StopTarget {
     let seen = |window: HWND| SeenWindow {
         target: target_of(window),
         kind: window_kind_of(window),
     };
-    let foreground = unsafe { GetForegroundWindow() };
-    let foreground = (!foreground.is_invalid()).then(|| seen(foreground));
-    let last = foreground
+    let top = unsafe { GetForegroundWindow() };
+    let foreground = (!top.is_invalid()).then(|| seen(top));
+    let behind = foreground
         .filter(|window| window.kind == WindowKind::Own)
-        .and_then(|_| foreground::last_window())
+        .and_then(|_| window_behind_scribe(top))
         .map(seen);
-    choose_stop_target(foreground, last)
+    choose_stop_target(foreground, behind)
 }
 
 /// The current foreground window as a plain HWND value.

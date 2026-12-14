@@ -54,6 +54,13 @@ struct Inner {
 
 impl Core {
     pub fn new(host: Arc<dyn Host>, parts: CoreParts) -> Self {
+        // From the start, Scribe follows which app is in front, so a stop
+        // made from one of its own windows (the dashboard's Stop, the tray
+        // menu, the Tauri pill) knows where the user was, even for the first
+        // dictation (`platform::follow_foreground`; once per process; never
+        // in unit tests, which don't read the desktop).
+        #[cfg(not(test))]
+        crate::platform::follow_foreground();
         Self(Arc::new(Inner {
             host,
             parts,

@@ -1,8 +1,8 @@
-//! The last window the user was in before one of Scribe's own came in front,
+//! The last windows the user was in before one of Scribe's own came in front,
 //! from Windows' foreground events: a stop made while Scribe's window is in
 //! front (a click that activated the Tauri pill, the dashboard, the tray
 //! menu) pastes there, and the paste's focus guard brings that same window
-//! back (`super::ensure_foreign_focus`).
+//! back (`super::window_behind_scribe`).
 //!
 //! The Z-order can't tell this: every always-on-top window (a browser's
 //! picture-in-picture video) sits above every other, so walking down from
@@ -11,33 +11,39 @@
 //! One out-of-context `EVENT_SYSTEM_FOREGROUND` hook, on a thread of its own
 //! with a message loop and nothing else: no polling, nothing loaded into other
 //! processes, and the events of Scribe's own windows are not delivered at all
-//! (`WINEVENT_SKIPOWNPROCESS`). Both shells also follow the foreground for
-//! their pill, on their UI thread and only once the pill has shown, to restyle
-//! it there; this one must run from the first dictation whether or not a pill
-//! ever shows, and off the UI thread, so it is its own.
+//! (`WINEVENT_SKIPOWNPROCESS`). It starts with the engine (`Core::new`), so it
+//! has seen the app the user was in even when the first dictation is started
+//! from Scribe's own window. Both shells also follow the foreground for their
+//! pill, on their UI thread and only once the pill has shown, to restyle it
+//! there; this one must run from the start whether or not a pill ever shows,
+//! and off the UI thread, so it is its own.
+//!
+//! It keeps the last few windows (`RecentWindows`), each with its process,
+//! and only those a paste could go to: an app window that is shown, titled,
+//! not a tool window, not cloaked and not minimized, or the desktop. The
+//! shell's passing windows (Alt+Tab, Start, Search) and the taskbar are not
+//! kept. When one is read back, it must still fit and still belong to the
+//! same process, or the one before it answers.
 
 use std::{
-    sync::{
-        atomic::{AtomicIsize, Ordering},
-        Once,
-    },
+    sync::{Mutex, Once, PoisonError},
     thread,
 };
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, IsWindow, IsWindowVisible,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
     EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
-/// The last foreground window the hook remembered
-/// (`stop_target::remembered_by_the_hook`), as an HWND value; 0 for none.
-static LAST: AtomicIsize = AtomicIsize::new(0);
+use super::super::{RecentWindows, Remembered, WindowId};
+
+static RECENT: Mutex<RecentWindows> = Mutex::new(RecentWindows::new());
 static STARTED: Once = Once::new();
 
-/// Starts following the foreground, once per process. Called when a
-/// dictation starts; the window in front then is the first one remembered.
+/// Starts following the foreground, once per process. The window in front
+/// then is the first one remembered.
 pub fn follow() {
     STARTED.call_once(|| {
         remember(unsafe { GetForegroundWindow() });
@@ -87,23 +93,38 @@ unsafe extern "system" fn on_foreground_change(
     remember(window);
 }
 
+fn process_of(window: HWND) -> u32 {
+    let mut process_id = 0u32;
+    // SAFETY: a plain query; a closed window's handle leaves it at 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
+    process_id
+}
+
 fn remember(window: HWND) {
     if window.is_invalid() {
         return;
     }
-    if super::super::remembered_by_the_hook(super::window_kind_of(window)) {
-        LAST.store(window.0 as isize, Ordering::Relaxed);
+    let process_id = process_of(window);
+    if process_id == 0 || !super::fits_behind_scribe(window) {
+        return;
     }
+    RECENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remember(Remembered {
+            window: window.0 as WindowId,
+            process_id,
+        });
 }
 
-/// The window the hook remembers, while it is still open and shown.
+/// The newest remembered window that still fits and still belongs to the
+/// process it did then (a closed window's handle can come back for another).
 pub fn last_window() -> Option<HWND> {
-    let value = LAST.load(Ordering::Relaxed);
-    if value == 0 {
-        return None;
-    }
-    let window = HWND(value as *mut _);
-    // SAFETY: plain queries; a closed window's handle just fails them.
-    let open = unsafe { IsWindow(window).as_bool() && IsWindowVisible(window).as_bool() };
-    open.then_some(window)
+    let recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
+    recent
+        .newest(|kept| {
+            let window = HWND(kept.window as *mut _);
+            process_of(window) == kept.process_id && super::fits_behind_scribe(window)
+        })
+        .map(|kept| HWND(kept.window as *mut _))
 }

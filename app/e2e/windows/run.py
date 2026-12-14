@@ -113,6 +113,7 @@ CLIPS = {
     "switch": "Send the invoice to the accounting department today.",
     "switch_after_stop": "Move the dentist appointment to Friday morning.",
     "pill_stop": "Pick up the dry cleaning before six tonight.",
+    "scribe_window_stop": "Water the tomato plants on the back porch.",
     "discard": "This sentence should never be pasted anywhere at all.",
     "instruction": "Make this text uppercase, please.",
     "slow_app": "The busy spreadsheet finally opened after lunch.",
@@ -2465,6 +2466,57 @@ class Run:
         finally:
             plain.close()
 
+    def scribe_window_in_front_at_the_stop(self) -> None:
+        """The user dictates into an app, brings Scribe's own window in front
+        (as Alt+Tab to the dashboard would, here by the Open Dashboard
+        hotkey), and stops there: the stop takes the app the user was in,
+        found by the foreground hook, not "no app", and the focus guard
+        brings that same app back for the paste. The always-on-top stand-ins
+        above it get nothing."""
+        plain = Target("Behind", self.work, 20, top=560, topmost=False)
+        try:
+            others = dict(self.targets)
+            before = {name: target.text for name, target in others.items()}
+            sentinel = "clipboard before a stop from Scribe's own window"
+            self.prepare(plain, sentinel)
+            self.use_clip("scribe_window_stop")
+            previous, played = last_transcript(), clips_finished()
+            stops_before = len(log_lines("Recording stopped: session"))
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            scribe = window_pid(self.app.main_window() or self.dashboard)
+            press("openDashboard")
+            in_front = wait_until(
+                "Scribe's own window in front",
+                lambda: (h := user32.GetForegroundWindow()) and window_pid(h) == scribe and h,
+                10,
+            )
+            print(f"Scribe's window in front before the stop: {hex(in_front)}")
+            press("toggleDictation")
+            transcript = wait_new_transcript(previous)
+            check_words(transcript["text"], key_words(CLIPS["scribe_window_stop"]), "The transcript")
+            stops = log_lines("Recording stopped: session")[stops_before:]
+            expected = f"pastes into window {hex(plain.form)} of process {window_pid(plain.form)}"
+            check(
+                len(stops) == 1 and expected in stops[0],
+                f"The stop did not choose the app the user was in ({expected}): {stops}",
+            )
+            wait_until(
+                "the transcript in the app the user was in",
+                lambda: plain.text.strip() == transcript["text"].strip(),
+                5,
+            )
+            stays(
+                "nothing pasted into the always-on-top windows",
+                lambda: all(target.text == before[name] for name, target in others.items()),
+            )
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+        finally:
+            plain.close()
+            # The native window may have been built anew by the hotkey.
+            self.dashboard = wait_until("the dashboard window", self.app.main_window, 10)
+
     def paste_last(self) -> None:
         target = self.targets["B"]
         sentinel = "clipboard before paste last"
@@ -4374,6 +4426,10 @@ class Run:
                     (
                         "Over a normal window: a stop from the pill pastes into the app the user is in",
                         self.pill_click_pastes_into_the_app,
+                    ),
+                    (
+                        "Scribe's own window in front at the stop: the text goes to the app the user was in",
+                        self.scribe_window_in_front_at_the_stop,
                     ),
                     ("Over a normal window: a drag moves the pill and the dictation goes on", self.pill_drag_over_a_window_moves_it),
                     # Native only: it proves the native pill's foreground

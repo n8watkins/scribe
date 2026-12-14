@@ -235,27 +235,48 @@ pub fn foreground_target() -> Option<PasteTarget> {
 
 /// The app the user is in when they stop a dictation: the active window, or,
 /// when that is Scribe's own, the app window below it, the one
-/// [`ensure_foreign_focus`] activates before the paste. Unknown when there is
-/// none (or no X display).
+/// [`ensure_foreign_focus`] activates before the paste
+/// ([`stop_target_from`]).
 pub fn paste_target_at_stop() -> super::StopTarget {
-    let target = || {
-        let display = x11::Display::open()?;
-        let active = display.active_window()?;
-        let own = std::process::id();
-        let window = if display.window_pid(active) == own {
-            display
-                .windows_top_down()
-                .into_iter()
-                .find(|window| *window != active && display.window_pid(*window) != own)?
-        } else {
-            active
-        };
+    let display = x11::Display::open();
+    let active = display.as_ref().and_then(|display| {
+        let window = display.active_window()?;
         Some(PasteTarget {
             window: window as WindowId,
             process_id: display.window_pid(window),
         })
+    });
+    stop_target_from(active, std::process::id(), || {
+        let display = display.as_ref()?;
+        let active = active?.window;
+        let window = display.windows_top_down().into_iter().find(|window| {
+            *window as WindowId != active && display.window_pid(*window) != std::process::id()
+        })?;
+        Some(PasteTarget {
+            window: window as WindowId,
+            process_id: display.window_pid(window),
+        })
+    })
+}
+
+/// The stop's target from what X says. `active` is the active window (`None`:
+/// no X display, or X knows of no active window, as on Wayland with a Wayland
+/// app in front, or under a window manager without `_NET_ACTIVE_WINDOW`):
+/// then this system can't tell windows apart, and the paste goes unguarded
+/// as it always did (`Untracked`), never blocked as "no app". With Scribe's
+/// own window active, `app_below` finds the app below it; none is unknown.
+fn stop_target_from(
+    active: Option<PasteTarget>,
+    own_process: u32,
+    app_below: impl FnOnce() -> Option<PasteTarget>,
+) -> super::StopTarget {
+    let Some(active) = active else {
+        return super::StopTarget::Untracked;
     };
-    target().map_or(super::StopTarget::Unknown, super::StopTarget::App)
+    if active.process_id == own_process {
+        return app_below().map_or(super::StopTarget::Unknown, super::StopTarget::App);
+    }
+    super::StopTarget::App(active)
 }
 
 /// The stop reads the active window directly here; nothing to follow.
@@ -557,6 +578,46 @@ pub fn microphone_id(device_name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::StopTarget;
+
+    const OWN: u32 = 1;
+    const EDITOR: PasteTarget = PasteTarget {
+        window: 0x10,
+        process_id: 100,
+    };
+    const PILL: PasteTarget = PasteTarget {
+        window: 0x20,
+        process_id: OWN,
+    };
+
+    /// GNOME on Wayland with a Wayland app in front (the portal pastes), or
+    /// a window manager without `_NET_ACTIVE_WINDOW`: no window to hold the
+    /// paste to, so it is not blocked, and nothing below is even looked for.
+    #[test]
+    fn without_an_active_x_window_the_stop_is_untracked_not_unknown() {
+        assert_eq!(
+            stop_target_from(None, OWN, || panic!("looked below no window")),
+            StopTarget::Untracked
+        );
+    }
+
+    #[test]
+    fn an_active_x_window_is_the_stop_target() {
+        assert_eq!(
+            stop_target_from(Some(EDITOR), OWN, || None),
+            StopTarget::App(EDITOR)
+        );
+        // Scribe's own window active: the app below it, and without one,
+        // unknown (X does tell windows apart here).
+        assert_eq!(
+            stop_target_from(Some(PILL), OWN, || Some(EDITOR)),
+            StopTarget::App(EDITOR)
+        );
+        assert_eq!(
+            stop_target_from(Some(PILL), OWN, || None),
+            StopTarget::Unknown
+        );
+    }
 
     #[test]
     fn recognizes_terminals_by_window_class() {

@@ -14,9 +14,15 @@ pub enum StopTarget {
     /// text stays on the clipboard and the user is told.
     NotAnApp,
     /// No window could be read (Alt+Tab in the middle of a switch, the lock
-    /// screen), even after the last word's grace: the text stays on the
-    /// clipboard and the user is told, never pasted wherever it lands later.
+    /// screen), even after the last word's grace, on a system that does tell
+    /// windows apart: the text stays on the clipboard and the user is told,
+    /// never pasted wherever it lands later.
     Unknown,
+    /// This system can't tell windows apart at all (Linux on Wayland, an X
+    /// window manager without `_NET_ACTIVE_WINDOW`): there is nothing to hold
+    /// the paste to, so it goes wherever the keystrokes land, as it always
+    /// did there.
+    Untracked,
 }
 
 /// What kind of window is in front, as far as the stop cares.
@@ -31,6 +37,11 @@ pub enum WindowKind {
     /// The taskbar and its notification area, which a click on Scribe's tray
     /// icon passes through on its way to Scribe's menu.
     Taskbar,
+    /// A passing piece of the Windows shell that is in front only between
+    /// two apps: the Alt+Tab and Task View switchers, the window Windows
+    /// stages a switch in, Start, Search and the Action Center. Never where
+    /// the text goes; in front at a stop, the user is on the way to an app.
+    Passing,
 }
 
 /// The kind of a window from whether Scribe owns it and its class name.
@@ -44,6 +55,12 @@ pub fn window_kind(own: bool, class_name: &str) -> WindowKind {
         | "Shell_SecondaryTrayWnd"
         | "NotifyIconOverflowWindow"
         | "TopLevelWindowForOverflowXamlIsland" => WindowKind::Taskbar,
+        "MultitaskingViewFrame"
+        | "XamlExplorerHostIslandWindow"
+        | "ForegroundStaging"
+        // A top-level CoreWindow is the shell's (Start, Search, the Action
+        // Center); a Universal app's sits inside its `ApplicationFrameWindow`.
+        | "Windows.UI.Core.CoreWindow" => WindowKind::Passing,
         _ => WindowKind::App,
     }
 }
@@ -51,10 +68,55 @@ pub fn window_kind(own: bool, class_name: &str) -> WindowKind {
 /// Whether the foreground hook remembers a window as the last one the user
 /// was in before a Scribe window came in front. Apps and the desktop are
 /// remembered; the taskbar is not (a click on Scribe's tray icon goes through
-/// it, and the app before it is the one the user means), nor are Scribe's own
-/// windows.
+/// it, and the app before it is the one the user means), nor are the shell's
+/// passing windows or Scribe's own.
 pub fn remembered_by_the_hook(kind: WindowKind) -> bool {
     matches!(kind, WindowKind::App | WindowKind::Desktop)
+}
+
+/// Whether a window in front at the paste counts as the user's window for the
+/// check against the stop's target. Only an app does: the desktop or the
+/// taskbar in front means the user left the app, even when the app is File
+/// Explorer, whose process also draws the desktop and the taskbar.
+pub fn in_front_for_the_paste(kind: WindowKind) -> bool {
+    kind == WindowKind::App
+}
+
+/// A window the foreground hook remembers, with its process then: a window
+/// handle Windows gives again to a new window after the old one closed then
+/// belongs to another process, and no longer counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remembered {
+    pub window: WindowId,
+    pub process_id: u32,
+}
+
+/// The last few windows the user was in, newest first. More than one, so
+/// when the newest has since closed, been minimized or been hidden, the one
+/// before it still answers.
+#[derive(Debug, Default)]
+pub struct RecentWindows(std::collections::VecDeque<Remembered>);
+
+impl RecentWindows {
+    /// How many windows are kept.
+    pub const KEPT: usize = 8;
+
+    pub const fn new() -> Self {
+        Self(std::collections::VecDeque::new())
+    }
+
+    /// Puts `window` first (once: a window seen again moves up).
+    pub fn remember(&mut self, window: Remembered) {
+        self.0.retain(|kept| kept.window != window.window);
+        self.0.push_front(window);
+        self.0.truncate(Self::KEPT);
+    }
+
+    /// The newest window that still `fits` (still open, in the same process,
+    /// shown, not minimized: the caller asks the system).
+    pub fn newest(&self, fits: impl Fn(Remembered) -> bool) -> Option<Remembered> {
+        self.0.iter().copied().find(|window| fits(*window))
+    }
 }
 
 /// A window as the stop sees it.
@@ -65,17 +127,23 @@ pub struct SeenWindow {
 }
 
 /// The stop's target. `foreground` is the window in front (`None`: none
-/// could be read); `last` is the last window the foreground hook saw before
-/// any of Scribe's own came in front (`None`: none, or it has closed since).
-/// When Scribe's own window is in front (a click can activate the Tauri pill;
-/// the dashboard; the tray menu), `last` is where the user was.
-pub fn choose_stop_target(foreground: Option<SeenWindow>, last: Option<SeenWindow>) -> StopTarget {
+/// could be read); `behind` is the window behind Scribe's
+/// ([`window_behind_scribe`]: the one the foreground hook saw last, else the
+/// first app below in the Z-order). When Scribe's own window is in front (a
+/// click can activate the Tauri pill; the dashboard; the tray menu), `behind`
+/// is where the user was. A passing shell window in front (Alt+Tab, Start) is
+/// unknown, so the stop reads again after the last word's grace, by when the
+/// user has usually landed in an app.
+pub fn choose_stop_target(
+    foreground: Option<SeenWindow>,
+    behind: Option<SeenWindow>,
+) -> StopTarget {
     let Some(foreground) = foreground else {
         return StopTarget::Unknown;
     };
     let seen = if foreground.kind == WindowKind::Own {
-        match last {
-            Some(last) => last,
+        match behind {
+            Some(behind) => behind,
             None => return StopTarget::Unknown,
         }
     } else {
@@ -84,7 +152,7 @@ pub fn choose_stop_target(foreground: Option<SeenWindow>, last: Option<SeenWindo
     match seen.kind {
         WindowKind::App => StopTarget::App(seen.target),
         WindowKind::Desktop | WindowKind::Taskbar => StopTarget::NotAnApp,
-        WindowKind::Own => StopTarget::Unknown,
+        WindowKind::Own | WindowKind::Passing => StopTarget::Unknown,
     }
 }
 
@@ -99,18 +167,20 @@ pub struct StackedWindow {
     pub topmost: bool,
 }
 
-/// The window the paste's focus guard brings forward when one of Scribe's
-/// own is in front: the one the foreground hook remembers (`last_app`, an
-/// app window still open), which is the one the stop chose; without one, the
-/// first window below that takes a paste and is not always on top. Every
-/// always-on-top window sits above every other in the Z-order, so walking
-/// down from Scribe's always-on-top pill meets a picture-in-picture video
-/// before the app the user was in; it never counts.
-pub fn window_to_refocus(
-    last_app: Option<WindowId>,
+/// The window behind Scribe's own, one rule for both the stop (where the text
+/// goes) and the paste's focus guard (which window it brings forward), so the
+/// two always agree: the newest window the foreground hook remembers that
+/// still fits (`remembered`); without one (the hook has seen nothing yet, or
+/// every window it saw has closed or been minimized since), the first window
+/// below that takes a paste and is not always on top. Every always-on-top
+/// window sits above every other in the Z-order, so walking down from
+/// Scribe's always-on-top pill meets a picture-in-picture video before the
+/// app the user was in; it never counts.
+pub fn window_behind_scribe(
+    remembered: Option<WindowId>,
     below: impl IntoIterator<Item = StackedWindow>,
 ) -> Option<WindowId> {
-    last_app.or_else(|| {
+    remembered.or_else(|| {
         below
             .into_iter()
             .find(|window| window.takes_paste && !window.topmost)
@@ -247,15 +317,132 @@ mod tests {
         };
         // The hook's window wins, whatever the Z-order says.
         assert_eq!(
-            window_to_refocus(Some(EDITOR.window), [pip, hidden, editor]),
+            window_behind_scribe(Some(EDITOR.window), [pip, hidden, editor]),
             Some(EDITOR.window)
         );
         // Without it, the walk passes over the always-on-top window.
         assert_eq!(
-            window_to_refocus(None, [pip, hidden, editor]),
+            window_behind_scribe(None, [pip, hidden, editor]),
             Some(EDITOR.window)
         );
-        assert_eq!(window_to_refocus(None, [pip, hidden]), None);
+        assert_eq!(window_behind_scribe(None, [pip, hidden]), None);
+    }
+
+    /// The review's case: Scribe started, and the first dictation is started
+    /// and stopped from its own dashboard, before the hook has seen any app.
+    /// The stop takes the app below (the walk), the same window the focus
+    /// guard brings forward, rather than giving up as unknown.
+    #[test]
+    fn a_first_stop_from_scribes_window_with_nothing_remembered_takes_the_app_below() {
+        let editor = StackedWindow {
+            window: EDITOR.window,
+            takes_paste: true,
+            topmost: false,
+        };
+        let behind = window_behind_scribe(None, [editor]);
+        assert_eq!(behind, Some(EDITOR.window));
+        let behind = behind.map(|_| SeenWindow {
+            target: EDITOR,
+            kind: WindowKind::App,
+        });
+        assert_eq!(
+            choose_stop_target(seen(PILL, WindowKind::Own), behind),
+            StopTarget::App(EDITOR)
+        );
+    }
+
+    #[test]
+    fn the_shells_passing_windows_are_never_the_target() {
+        for class in [
+            "MultitaskingViewFrame",
+            "XamlExplorerHostIslandWindow",
+            "ForegroundStaging",
+            "Windows.UI.Core.CoreWindow",
+        ] {
+            let kind = window_kind(false, class);
+            assert_eq!(kind, WindowKind::Passing, "{class}");
+            assert!(!remembered_by_the_hook(kind), "{class}");
+            // In front at a stop (Alt+Tab mid-switch): unknown, so the stop
+            // reads again after the grace.
+            assert_eq!(
+                choose_stop_target(seen(EDITOR, kind), None),
+                StopTarget::Unknown,
+                "{class}"
+            );
+        }
+        // A Universal app's frame is still an app.
+        assert_eq!(window_kind(false, UWP_FRAME_CLASS), WindowKind::App);
+    }
+
+    /// File Explorer's process also draws the desktop and the taskbar: with
+    /// either in front at the paste, the user left the app, whatever the
+    /// process says.
+    #[test]
+    fn only_an_app_in_front_counts_for_the_paste_check() {
+        assert!(in_front_for_the_paste(WindowKind::App));
+        for kind in [
+            WindowKind::Desktop,
+            WindowKind::Taskbar,
+            WindowKind::Passing,
+            WindowKind::Own,
+        ] {
+            assert!(!in_front_for_the_paste(kind), "{kind:?}");
+        }
+    }
+
+    fn remembered(window: WindowId, process_id: u32) -> Remembered {
+        Remembered { window, process_id }
+    }
+
+    /// The newest window that still fits answers: one closed, minimized,
+    /// hidden or whose handle now belongs to another process is passed over
+    /// for the one before it.
+    #[test]
+    fn the_newest_remembered_window_that_still_fits_answers() {
+        let mut recent = RecentWindows::default();
+        recent.remember(remembered(0x10, 100));
+        recent.remember(remembered(0x20, 200));
+        recent.remember(remembered(0x30, 300));
+        assert_eq!(recent.newest(|_| true), Some(remembered(0x30, 300)));
+        // 0x30 minimized or closed since.
+        assert_eq!(
+            recent.newest(|window| window.window != 0x30),
+            Some(remembered(0x20, 200))
+        );
+        // 0x20's handle reused by process 999: only the process the hook saw
+        // counts, so it does not fit either.
+        let now_owned_by = |window: Remembered| match window.window {
+            0x30 => None,
+            0x20 => Some(999),
+            _ => Some(100),
+        };
+        assert_eq!(
+            recent.newest(|window| now_owned_by(window) == Some(window.process_id)),
+            Some(remembered(0x10, 100))
+        );
+        assert_eq!(recent.newest(|_| false), None);
+    }
+
+    #[test]
+    fn a_window_seen_again_moves_up_and_only_the_last_few_are_kept() {
+        let mut recent = RecentWindows::default();
+        recent.remember(remembered(0x10, 100));
+        recent.remember(remembered(0x20, 200));
+        recent.remember(remembered(0x10, 100));
+        assert_eq!(recent.newest(|_| true), Some(remembered(0x10, 100)));
+        assert_eq!(
+            recent.newest(|window| window.window != 0x10),
+            Some(remembered(0x20, 200))
+        );
+        for window in 0..(RecentWindows::KEPT as WindowId + 5) {
+            recent.remember(remembered(0x1000 + window, 1));
+        }
+        assert_eq!(recent.0.len(), RecentWindows::KEPT);
+        assert_eq!(
+            recent.newest(|window| window.window < 0x1000),
+            None,
+            "the oldest were dropped"
+        );
     }
 
     #[test]

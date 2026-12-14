@@ -94,7 +94,9 @@ pub fn paste_block_reason(
         return Some(PasteBlock::Elevated);
     }
     match (pinned, current) {
-        (None, _) => None,
+        // Nothing pinned, or a system that can't tell windows apart: nothing
+        // to hold the paste to.
+        (None | Some(StopTarget::Untracked), _) => None,
         // A process id of 0 means unknown and never matches.
         (Some(StopTarget::App(pinned)), Some(current))
             if pinned.window == current.window
@@ -108,11 +110,32 @@ pub fn paste_block_reason(
 
 /// The block for a stop that found no app to paste into, decided before the
 /// focus guard: no window is brought forward for a paste that won't happen.
+/// A system that can't tell windows apart (`StopTarget::Untracked`) has no
+/// such block: its pastes go ahead unguarded, as they always did.
 fn no_app_block(pinned: StopTarget) -> Option<PasteBlock> {
     match pinned {
-        StopTarget::App(_) => None,
+        StopTarget::App(_) | StopTarget::Untracked => None,
         StopTarget::NotAnApp | StopTarget::Unknown => Some(PasteBlock::NoApp),
     }
+}
+
+/// Whether a paste goes ahead, with the focus guard between the checks that
+/// need no window and the one that does: a system that can't paste at all
+/// says so first (its reason is the true one, whatever the stop found), then
+/// a stop that found no app, and only then is the user's app brought forward
+/// and checked against the stop's target.
+fn guarded_paste_block<S: OutputPlatform>(
+    system: &S,
+    pinned: Option<StopTarget>,
+) -> Result<Option<PasteBlock>, CommandError> {
+    if let Some(reason) = system.paste_unavailable() {
+        return Ok(Some(PasteBlock::Unavailable(reason)));
+    }
+    if let Some(block) = pinned.and_then(no_app_block) {
+        return Ok(Some(block));
+    }
+    system.ensure_foreign_focus()?;
+    Ok(system.paste_block(pinned))
 }
 
 /// Where a dictation stopped now pastes (`platform::paste_target_at_stop`):
@@ -127,11 +150,9 @@ pub fn paste_target_at_stop() -> StopTarget {
 }
 
 /// Whether to skip the paste, checked after the focus guard so it sees the
-/// window the keystrokes would really go to.
+/// window the keystrokes would really go to (`guarded_paste_block` has
+/// already asked whether this system can paste at all).
 fn paste_block(pinned: Option<StopTarget>) -> Option<PasteBlock> {
-    if let Some(reason) = platform::paste_unavailable() {
-        return Some(PasteBlock::Unavailable(reason));
-    }
     let current = platform::foreground_target();
     let elevated = current
         .map(|target| platform::runs_elevated_above_us(target.process_id))
@@ -151,6 +172,7 @@ trait OutputPlatform {
     /// The transcript lent to the clipboard for one paste.
     type Loan;
 
+    fn paste_unavailable(&self) -> Option<&'static str>;
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
     fn type_text(&self, text: &str) -> Result<(), CommandError>;
@@ -170,6 +192,10 @@ struct SystemOutput;
 impl OutputPlatform for SystemOutput {
     type Snapshot = platform::ClipboardSnapshot;
     type Loan = platform::ClipboardLoan;
+
+    fn paste_unavailable(&self) -> Option<&'static str> {
+        platform::paste_unavailable()
+    }
 
     fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
         platform::ensure_foreign_focus()
@@ -448,16 +474,9 @@ fn paste_transcript_text(
             emit_state_snapshot(core, snapshot)
         });
 
-        // A stop that found no app never pastes. Otherwise: the paste hotkey
-        // can fire while one of our own windows is focused; the transcript
-        // must never be typed into Scribe itself.
-        let block = match pinned.and_then(no_app_block) {
-            Some(block) => Some(block),
-            None => {
-                system.ensure_foreign_focus()?;
-                system.paste_block(pinned)
-            }
-        };
+        // The paste hotkey can fire while one of our own windows is focused;
+        // the transcript must never be typed into Scribe itself.
+        let block = guarded_paste_block(system, pinned)?;
         if let Some(block) = block {
             system.set_private_clipboard_text(&transcript.text)?;
             return Ok(paste_skipped_result(
@@ -590,14 +609,7 @@ fn copy_and_paste_transcript_text(
         // The paste hotkey can fire while one of our own windows is focused;
         // the transcript must never be typed into Scribe itself. The
         // clipboard copy above is kept either way so a manual paste still works.
-        // A stop that found no app never pastes.
-        let block = match pinned.and_then(no_app_block) {
-            Some(block) => Some(block),
-            None => {
-                system.ensure_foreign_focus()?;
-                system.paste_block(pinned)
-            }
-        };
+        let block = guarded_paste_block(system, pinned)?;
         if let Some(block) = block {
             // The text is already on the clipboard, where this mode keeps it.
             return Ok(paste_skipped_result(
@@ -1103,6 +1115,20 @@ mod tests {
     }
 
     #[test]
+    fn a_system_that_cant_tell_windows_pastes_unguarded() {
+        // Linux on Wayland, or an X window manager without an active window:
+        // the paste goes ahead as it always did, whatever is in front.
+        let untracked = Some(StopTarget::Untracked);
+        assert_eq!(paste_block_reason(untracked, Some(CHAT), false), None);
+        assert_eq!(paste_block_reason(untracked, None, false), None);
+        // Elevation is still checked.
+        assert_eq!(
+            paste_block_reason(untracked, Some(CHAT), true),
+            Some(PasteBlock::Elevated)
+        );
+    }
+
+    #[test]
     fn without_a_pinned_window_any_target_is_fine() {
         assert_eq!(paste_block_reason(None, Some(CHAT), false), None);
         assert_eq!(paste_block_reason(None, None, false), None);
@@ -1579,6 +1605,8 @@ mod tests {
         calls: Mutex<Vec<(Sys, usize)>>,
         failing: Option<std::mem::Discriminant<Sys>>,
         block: Option<PasteBlock>,
+        /// What `paste_unavailable` answers (a system that can't paste).
+        unavailable: Option<&'static str>,
     }
 
     impl FakeSystem {
@@ -1588,7 +1616,13 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 failing: None,
                 block: None,
+                unavailable: None,
             }
+        }
+
+        fn unable_to_paste(mut self, reason: &'static str) -> Self {
+            self.unavailable = Some(reason);
+            self
         }
 
         /// Fails every call of the kind `call` names (its text is ignored).
@@ -1623,6 +1657,10 @@ mod tests {
     impl OutputPlatform for FakeSystem {
         type Snapshot = ();
         type Loan = ();
+
+        fn paste_unavailable(&self) -> Option<&'static str> {
+            self.unavailable
+        }
 
         fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
             self.record(Sys::EnsureForeignFocus)
@@ -2026,6 +2064,76 @@ mod tests {
                     "{case}: the text is not on the clipboard: {calls:?}"
                 );
                 test.core.shutdown();
+            }
+        }
+    }
+
+    fn output_with(
+        system: impl FnOnce(&Arc<RecordingHost>) -> FakeSystem,
+        pinned: StopTarget,
+        output_mode: OutputMode,
+    ) -> (OutputResult, Vec<Sys>) {
+        let test = TestCore::new();
+        to_ready(test.core.backend());
+        test.core.backend().set_paste_target(Some(pinned));
+        let system = system(&test.host);
+        let result = handle_transcription_output_in(
+            &test.core,
+            &system,
+            &hello(),
+            &settings(output_mode, PasteMethod::ClipboardPaste),
+        )
+        .unwrap()
+        .unwrap();
+        test.core.shutdown();
+        (result, system.calls())
+    }
+
+    /// A system that can't tell windows apart (Linux on Wayland through the
+    /// portal) pastes as before: the focus guard runs, and the paste goes.
+    #[test]
+    fn a_stop_on_a_system_that_cant_tell_windows_still_pastes() {
+        for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
+            let (result, calls) =
+                output_with(FakeSystem::new, StopTarget::Untracked, output_mode.clone());
+            assert!(result.pasted, "{output_mode:?}: {result:?}");
+            assert!(
+                calls.contains(&Sys::PasteBlock(Some(StopTarget::Untracked))),
+                "{output_mode:?}: {calls:?}"
+            );
+            assert!(
+                calls.contains(&Sys::SendPasteShortcut),
+                "{output_mode:?}: {calls:?}"
+            );
+        }
+    }
+
+    /// A system that can't paste at all says so, whatever the stop found:
+    /// its reason, not "no app was in front", and no window brought forward.
+    #[test]
+    fn a_system_that_cant_paste_gives_its_own_reason_first() {
+        const REASON: &str = "Scribe can't paste into Wayland apps yet.";
+        for pinned in [
+            StopTarget::Unknown,
+            StopTarget::NotAnApp,
+            StopTarget::Untracked,
+        ] {
+            for output_mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
+                let (result, calls) = output_with(
+                    |host| FakeSystem::new(host).unable_to_paste(REASON),
+                    pinned,
+                    output_mode.clone(),
+                );
+                let case = format!("{pinned:?}, {output_mode:?}");
+                assert_eq!(result.status, OutputStatus::PasteSkipped, "{case}");
+                assert!(result.message.starts_with(REASON), "{case}: {result:?}");
+                assert!(
+                    !calls.iter().any(|call| matches!(
+                        call,
+                        Sys::EnsureForeignFocus | Sys::PasteBlock(_) | Sys::SendPasteShortcut
+                    )),
+                    "{case}: {calls:?}"
+                );
             }
         }
     }
