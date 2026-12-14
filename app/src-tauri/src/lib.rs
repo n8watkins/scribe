@@ -661,13 +661,8 @@ pub fn run() {
                 ));
             }
             // The launch check (and install), then a check every six hours.
-            // Not in a self-test run, which exits at once. Never on macOS or
-            // Linux, where Scribe is paused and the feed is Windows' alone
-            // (platform_pause).
-            let self_test_run = self_test::parse_args(std::env::args()).is_some();
-            if !platform_pause::checks_for_updates(platform_pause::Os::current()) {
-                log::info!("Update checks are off: Scribe for macOS and Linux is paused");
-            } else if !self_test_run {
+            // Not in a self-test run, which exits at once.
+            if self_test::parse_args(std::env::args()).is_none() {
                 updates::spawn(&core);
             }
 

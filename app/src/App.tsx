@@ -80,7 +80,6 @@ import {
 import { SettingsSearch } from "./components/SettingsSearch";
 import { WhatsNewBanner } from "./components/ReleaseNotes";
 import { PlatformPausedNotice } from "./components/PlatformPausedNotice";
-import { platformPaused } from "./lib/platformPause";
 import { requestAboutTab } from "./lib/aboutTab";
 import scribeIcon from "./assets/scribe-icon.png";
 
@@ -366,12 +365,8 @@ function App() {
   // A check whenever the window regains focus, beside the engine's launch
   // check and six-hourly poll. Honors "Automatically check for updates" (the
   // engine checks the stored setting too); manual checks in General still
-  // work when it's off. Failures (offline, rate limit) are ignored. None on
-  // macOS and Linux, where Scribe is paused and never checks.
+  // work when it's off. Failures (offline, rate limit) are ignored.
   useEffect(() => {
-    if (platformPaused()) {
-      return;
-    }
     const onFocus = () => {
       if (autoUpdateCheckRef.current) {
         void checkForUpdates(true).catch(() => {});

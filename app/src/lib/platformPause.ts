@@ -4,8 +4,10 @@ import { currentPlatform, type Platform } from "./platform";
  * Scribe for macOS and Linux is paused (the owner's decision, 2026-12-13):
  * Scribe goes on as a Windows app, and this app on macOS and Linux keeps
  * working as it is, with no updates for now. The backend agrees
- * (`app/src-tauri/src/platform_pause.rs`): it never checks the update feed
- * there and remembers when the notice was closed.
+ * (`app/src-tauri/src/platform_pause.rs`): it remembers that the notice was
+ * closed, so the notice shows once ever, and the engine offers these
+ * systems a version only when the feed lists a release for them
+ * (`UpdateOs` in crates/scribe-core/src/updates.rs).
  */
 
 /** Scribe's page on the website. */
@@ -26,8 +28,8 @@ export const PAUSED_TITLE = "Scribe for macOS and Linux is paused";
 export const PAUSED_PARAGRAPHS = [
   "Scribe is focusing on Windows for now, so the macOS and Linux versions are paused.",
   "This version keeps working as it is. Your dictations, history and settings stay on this computer.",
-  "There will be no updates for macOS or Linux for now, so Scribe no longer checks for them.",
-  "Scribe continues on Windows, and the macOS and Linux versions may come back later. The website and the releases page will say when.",
+  "There will be no updates for macOS or Linux for now. If they come back, Scribe will tell you here.",
+  "Scribe continues on Windows, and the macOS and Linux versions may come back later.",
 ];
 
 /** The one line General > Updates and About show in place of updates. */

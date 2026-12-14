@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   pending: true,
+  snapshot: null as unknown,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -32,13 +33,14 @@ function commands(): string[] {
 
 beforeEach(() => {
   mocks.pending = true;
+  mocks.snapshot = null;
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation((command: string) => {
     switch (command) {
       case "platform_paused_notice_pending":
         return Promise.resolve(mocks.pending);
       case "update_state":
-        return Promise.resolve(null);
+        return Promise.resolve(mocks.snapshot);
       default:
         return Promise.resolve(undefined);
     }
@@ -72,7 +74,9 @@ describe("the paused notice's wording", () => {
   it("says what the owner asked it to say", () => {
     expect(PAUSED_TITLE).toBe("Scribe for macOS and Linux is paused");
     expect(all).toContain("This version keeps working as it is.");
-    expect(all).toContain("There will be no updates for macOS or Linux for now");
+    expect(all).toContain(
+      "There will be no updates for macOS or Linux for now. If they come back, Scribe will tell you here.",
+    );
     expect(all).toContain("Scribe continues on Windows");
     expect(all).toContain("may come back later");
   });
@@ -159,6 +163,53 @@ describe("General > Updates on a paused system", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Read the notice" }));
     expect(screen.getByRole("dialog", { name: PAUSED_TITLE })).toBeInTheDocument();
+  });
+
+  // The way back: the engine offers a version only when the feed lists a
+  // release for this system, and then the usual card offers the download.
+  for (const [platform, hint] of [
+    ["macos", "drag it into Applications"],
+    ["linux", "Download the new .deb or AppImage"],
+  ] as const) {
+    it(`offers the download on ${platform} once a release for it is out`, async () => {
+      window.__SCRIBE_PLATFORM__ = platform;
+      await act(async () => {
+        render(
+          <UpdatesPanel
+            autoCheckEnabled
+            autoUpdateInfo={{
+              currentVersion: "0.20.0",
+              latestVersion: "0.22.0",
+              updateAvailable: true,
+              releaseUrl: "https://github.com/n8watkins/scribe/releases/latest",
+              releaseNotes: null,
+            }}
+          />,
+        );
+      });
+      expect(screen.queryByText(PAUSED_UPDATES_LINE)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Download v0.22.0" })).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(hint))).toBeInTheDocument();
+    });
+  }
+
+  it("keeps the paused card while the newest version is not offered", async () => {
+    window.__SCRIBE_PLATFORM__ = "linux";
+    await act(async () => {
+      render(
+        <UpdatesPanel
+          autoUpdateInfo={{
+            currentVersion: "0.20.0",
+            latestVersion: "0.20.0",
+            updateAvailable: false,
+            releaseUrl: "https://github.com/n8watkins/scribe/releases/latest",
+            releaseNotes: null,
+          }}
+        />,
+      );
+    });
+    expect(screen.getByText(PAUSED_UPDATES_LINE)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
   });
 
   it("keeps the check on Windows", async () => {

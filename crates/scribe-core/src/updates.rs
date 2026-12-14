@@ -19,8 +19,10 @@
 //! healthy, the next start checks for a newer version before it builds any
 //! window and installs it, even with automatic installs off.
 //!
-//! On macOS and Linux the feed carries no package for them, so the engine
-//! only checks and tells the interface a new version is out.
+//! On macOS and Linux the engine only checks and tells the interface a new
+//! version is out, and only when the feed lists a release for that system
+//! ([`UpdateOs`]): Scribe for macOS and Linux is paused (2026-12-13) and the
+//! feed lists Windows alone, so they are offered nothing until one comes.
 //!
 //! The beta channel (`docs/BETA.md`): a stable Windows copy that installs
 //! updates itself and has "Get beta versions" on also reads the beta feed,
@@ -408,17 +410,63 @@ fn failure(message: impl Into<String>) -> CommandError {
     CommandError::new("update_check_failed", message)
 }
 
+/// The system a copy runs on, as the feed's offer to it depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOs {
+    Windows,
+    Macos,
+    Linux,
+}
+
+impl UpdateOs {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Macos
+        } else {
+            Self::Linux
+        }
+    }
+
+    /// The feed entry a release for this system is listed under, or `None`
+    /// on Windows, which is offered every newer version as before. Scribe
+    /// for macOS and Linux is paused (2026-12-13) and the feed lists only
+    /// `windows-x86_64`, so a paused copy is offered nothing until a
+    /// release lists its system again under one of these names (the
+    /// updater plugin's: the universal macOS app, the x86_64 Linux build).
+    fn feed_target(self) -> Option<&'static str> {
+        match self {
+            Self::Windows => None,
+            Self::Macos => Some("darwin-universal"),
+            Self::Linux => Some("linux-x86_64"),
+        }
+    }
+}
+
+/// Whether the feed offers an update to a copy on `os` whose version is
+/// older: on Windows always, elsewhere only when the feed lists a release
+/// for that system.
+fn offered_to(feed: &Feed, os: UpdateOs) -> bool {
+    match os.feed_target() {
+        None => true,
+        Some(target) => feed.release_for(&[target]).is_ok(),
+    }
+}
+
 fn result_from_feed(
     feed: &Feed,
     channel: Channel,
     current: &str,
+    os: UpdateOs,
 ) -> Result<UpdateCheckResult, CommandError> {
     let current_version = n8_update::parse_version(current)
         .map_err(|error| failure(format!("This copy's version is not readable. {error}")))?;
     Ok(UpdateCheckResult {
         current_version: current.to_string(),
         latest_version: feed.version.to_string(),
-        update_available: n8_update::is_newer(&feed.version, &current_version),
+        update_available: n8_update::is_newer(&feed.version, &current_version)
+            && offered_to(feed, os),
         release_url: channel.release_url().to_string(),
         release_notes: clean_notes(feed.notes.as_deref()),
     })
@@ -1588,7 +1636,7 @@ pub fn check_now(core: &Core, background: bool) -> Result<UpdateCheckResult, Com
         read_feeds(&source, core_reads_beta(core), &source.limits).map_err(|e| e.to_string());
     match native {
         Ok(Found { feed, channel }) => {
-            let result = result_from_feed(&feed, channel, &current)?;
+            let result = result_from_feed(&feed, channel, &current, UpdateOs::current())?;
             if let Some(version) =
                 remember_check(core, &feed, channel, result.update_available, background)
             {
@@ -2239,6 +2287,7 @@ mod tests {
             &feed(r#"{"version":"0.17.0","notes":" Fixes. ","platforms":{}}"#),
             Channel::Stable,
             "0.16.3",
+            UpdateOs::Windows,
         )
         .unwrap();
         assert_eq!(
@@ -2257,12 +2306,12 @@ mod tests {
     fn the_same_or_an_older_feed_is_not_an_update() {
         let latest = feed(r#"{"version":"0.16.3","platforms":{}}"#);
         assert!(
-            !result_from_feed(&latest, Channel::Stable, "0.16.3")
+            !result_from_feed(&latest, Channel::Stable, "0.16.3", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
         assert!(
-            !result_from_feed(&latest, Channel::Stable, "0.17.0")
+            !result_from_feed(&latest, Channel::Stable, "0.17.0", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
@@ -2274,22 +2323,22 @@ mod tests {
     fn dev_versions_compare_as_semver() {
         let dev = feed(r#"{"version":"0.16.4-70","platforms":{}}"#);
         assert!(
-            result_from_feed(&dev, Channel::Stable, "0.16.4-57")
+            result_from_feed(&dev, Channel::Stable, "0.16.4-57", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
         assert!(
-            !result_from_feed(&dev, Channel::Stable, "0.16.4-70")
+            !result_from_feed(&dev, Channel::Stable, "0.16.4-70", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
         assert!(
-            !result_from_feed(&dev, Channel::Stable, "0.16.4")
+            !result_from_feed(&dev, Channel::Stable, "0.16.4", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
         assert!(
-            result_from_feed(&dev, Channel::Stable, "0.16.3")
+            result_from_feed(&dev, Channel::Stable, "0.16.3", UpdateOs::Windows)
                 .unwrap()
                 .update_available
         );
@@ -2298,7 +2347,76 @@ mod tests {
     #[test]
     fn an_unreadable_running_version_is_an_error() {
         let latest = feed(r#"{"version":"0.16.3","platforms":{}}"#);
-        assert!(result_from_feed(&latest, Channel::Stable, "dev").is_err());
+        assert!(result_from_feed(&latest, Channel::Stable, "dev", UpdateOs::Windows).is_err());
+    }
+
+    /// The feed release.yml writes today: Windows' setup alone.
+    const WINDOWS_ONLY: &str = r#"{"version":"0.21.0","platforms":{"windows-x86_64":{"url":"https://example.com/s.exe","signature":"s"}}}"#;
+
+    fn offers(json: &str, os: UpdateOs) -> bool {
+        result_from_feed(&feed(json), Channel::Stable, "0.20.0", os)
+            .unwrap()
+            .update_available
+    }
+
+    /// Scribe for macOS and Linux is paused: a newer version with no
+    /// release for their system is not offered to them.
+    #[test]
+    fn a_newer_version_without_this_systems_release_is_not_offered() {
+        assert!(!offers(WINDOWS_ONLY, UpdateOs::Macos));
+        assert!(!offers(WINDOWS_ONLY, UpdateOs::Linux));
+        // An empty list offers them nothing either.
+        assert!(!offers(
+            r#"{"version":"0.21.0","platforms":{}}"#,
+            UpdateOs::Macos
+        ));
+        let result = result_from_feed(
+            &feed(WINDOWS_ONLY),
+            Channel::Stable,
+            "0.20.0",
+            UpdateOs::Linux,
+        )
+        .unwrap();
+        // The check still answers: the newest version is named, not offered.
+        assert_eq!(result.latest_version, "0.21.0");
+    }
+
+    /// The way back: a release that lists the system again is offered.
+    #[test]
+    fn a_newer_version_with_this_systems_release_is_offered() {
+        let both = r#"{"version":"0.21.0","platforms":{
+            "windows-x86_64":{"url":"https://example.com/s.exe","signature":"s"},
+            "darwin-universal":{"url":"https://example.com/s.app.tar.gz","signature":"s"},
+            "linux-x86_64":{"url":"https://example.com/s.AppImage","signature":"s"}}}"#;
+        assert!(offers(both, UpdateOs::Macos));
+        assert!(offers(both, UpdateOs::Linux));
+        // Each system needs its own entry.
+        let mac_only = r#"{"version":"0.21.0","platforms":{
+            "darwin-universal":{"url":"https://example.com/s.app.tar.gz","signature":"s"}}}"#;
+        assert!(offers(mac_only, UpdateOs::Macos));
+        assert!(!offers(mac_only, UpdateOs::Linux));
+        // Never an older or the same version.
+        assert!(
+            !result_from_feed(&feed(both), Channel::Stable, "0.21.0", UpdateOs::Macos)
+                .unwrap()
+                .update_available
+        );
+    }
+
+    /// Windows is offered every newer version, whatever the feed lists, as
+    /// before the pause.
+    #[test]
+    fn windows_is_offered_every_newer_version_as_before() {
+        assert!(offers(WINDOWS_ONLY, UpdateOs::Windows));
+        assert!(offers(
+            r#"{"version":"0.21.0","platforms":{}}"#,
+            UpdateOs::Windows
+        ));
+        assert!(offers(
+            r#"{"version":"0.21.0","platforms":{"linux-x86_64":{"url":"https://example.com/s","signature":"s"}}}"#,
+            UpdateOs::Windows
+        ));
+        assert_eq!(UpdateOs::current() == UpdateOs::Windows, cfg!(windows));
     }
 
     #[test]
@@ -2644,6 +2762,7 @@ mod tests {
                 &feed(&format!(r#"{{"version":"{offered}","platforms":{{}}}}"#)),
                 Channel::Stable,
                 running,
+                UpdateOs::Windows,
             )
             .unwrap();
             result.update_available.then_some(offered)

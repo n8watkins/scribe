@@ -41,9 +41,10 @@ export function PlatformPausedLinks() {
 }
 
 /**
- * "Scribe for macOS and Linux is paused", inside Scribe's own window: once,
- * at the first start of this version on macOS and Linux (until it is
- * closed), and again whenever About or General > Updates asks for it. It
+ * "Scribe for macOS and Linux is paused", inside Scribe's own window, on
+ * macOS and Linux: once ever, from the first start until it is closed (no
+ * later version shows it again), and again whenever About or General >
+ * Updates asks for it. It
  * never opens a window or takes the focus from another app: it is part of
  * the dashboard page and shows when the user opens Scribe. Windows never
  * renders it.
