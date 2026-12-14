@@ -11,12 +11,18 @@
 //! predict, one more glyph doubles it to 4096 (another 212,992 bytes, the
 //! step that failed the proof on main).
 //!
-//! Drawing about 4000 small glyphs once, before the trips, takes that `Vec`
-//! to its working size first: 8192 nodes (851,968 bytes) with the pages'
-//! glyphs beside them. The trips' own glyphs then only replace the small
-//! ones (the cache's weight is pixels, and these weigh a few dozen bytes
-//! each), so the count stays far below 8192 and the judged window measures
-//! only what the trips themselves keep.
+//! Drawing about 3900 small glyphs once (about 650 characters at six sizes),
+//! before the trips, takes that `Vec` to 8192 nodes (851,968 bytes; run
+//! 49181116645 shows the block grow from 425,984 during this request and
+//! stay through all 40 trips). The trips' own glyphs then only replace the
+//! small ones, and the `Vec` grows again only if the cache ever holds more
+//! than 8192 glyphs at once: within its 1 MiB that needs glyphs of under
+//! 128 bytes on average, where the pages' own peak is about 2048. The
+//! judged window then measures only what the trips themselves keep.
+//!
+//! The cache and its doubling are Slint's and bounded (not a leak): in the
+//! app the same 0.2 MB step happens once, whenever enough text has been
+//! drawn.
 #![forbid(unsafe_code)]
 
 use slint::ComponentHandle;

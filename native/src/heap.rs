@@ -5,7 +5,8 @@
 //! held (live) or only kept by the allocator.
 //!
 //! [`Counting`] wraps the system allocator; the binary installs it
-//! (`main.rs`). Each call adds or takes its size from one relaxed atomic.
+//! (`main.rs`). Each call adds or takes its size from relaxed atomics (the
+//! total and its size class); [`detail`] says where the bytes are.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -71,8 +72,17 @@ pub fn live_bytes() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
 
-// ---- diagnostic (temporary): where a step in the live count comes from ----
+// ---- where the live count is: by size, and the large blocks ----
+//
+// For the memory proofs' reports (`heap detail`, `scripts/round_trips.ps1`):
+// a step in the live count shows here as one block that grew, with its
+// size, what it grew from, its thread and when. The round-trip proof's
+// 0.2 MB step was found this way (a 212,992-byte block that doubled from
+// 106,496: Slint's glyph cache, `glyph_warm.rs`). The live count of each
+// power-of-two size class costs two more relaxed atomics an allocation;
+// blocks of 16 KiB or more, which are rare, take a short lock.
 
+/// Size classes: class `b` holds sizes from 2^(b-1) up to 2^b - 1.
 const BUCKETS: usize = 40;
 static BUCKET_BYTES: [AtomicUsize; BUCKETS] = [const { AtomicUsize::new(0) }; BUCKETS];
 static BUCKET_COUNT: [AtomicUsize; BUCKETS] = [const { AtomicUsize::new(0) }; BUCKETS];
