@@ -68,6 +68,8 @@ Betas, like stable releases, are published only on the owner's word, which he gi
    gh workflow run beta.yml -R n8watkins/scribe --ref main -f commit=<sha> -f version=0.18.0-rc.1 -f dry_run=false
    ```
 
+   Add `-f windows_shell=native` to either for a beta whose setup carries the native app instead of the Tauri one (`docs/NATIVE-PHASE4.md`, "The release pipeline at the switch"); its build also installs the setup over the newest published release before anything is signed.
+
 The Beta workflow (`.github/workflows/beta.yml`) refuses:
 
 - a version that is not `X.Y.Z-rc.N`, that is not newer than the stable release, that is older than the beta the feed names, or whose `X.Y.Z` is not newer than the commit's own version;
