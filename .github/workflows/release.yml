@@ -949,7 +949,9 @@ jobs:
   sign-real:
     name: Sign with the updater key
     needs: [build-windows, assemble]
-    if: github.ref_type == 'tag' && (inputs.flavor || 'stable') == 'stable'
+    # Explicit results: a skipped job further up (the bridge in a Tauri
+    # build) would otherwise skip this one too.
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.assemble.result == 'success' && github.ref_type == 'tag' && (inputs.flavor || 'stable') == 'stable' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -1002,7 +1004,8 @@ jobs:
   sign-throwaway:
     name: Sign with a throwaway key
     needs: [build-windows, assemble]
-    if: github.ref_type != 'tag' && (inputs.flavor || 'stable') == 'stable'
+    # As sign-real: explicit results, so a skipped bridge does not skip it.
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.assemble.result == 'success' && github.ref_type != 'tag' && (inputs.flavor || 'stable') == 'stable' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
