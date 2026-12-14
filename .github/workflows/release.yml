@@ -20,6 +20,15 @@ on:
         type: choice
         options: [tauri, native]
         default: tauri
+      # For Windows-only proof runs (agents never run the macOS and Linux
+      # workflows by hand, and a manual run of this one would): the `linux`
+      # and `macos` jobs are skipped and assemble takes the Windows files
+      # alone. Read only in a manual run: a tag push and beta.yml's call
+      # never pass it, so a real release always builds all three systems.
+      skip_macos_linux:
+        description: "Windows-only proof run: skip the macOS and Linux builds"
+        type: boolean
+        default: false
   # The Beta workflow (beta.yml) builds a beta version with this workflow's
   # Windows build and install test, from the commit and version it checked.
   # Nothing here signs or publishes a beta: beta.yml does both, in its own
@@ -839,10 +848,11 @@ jobs:
   # tested files as an artifact. Stable builds only: a beta is Windows only,
   # since macOS and Linux copies do not install their own updates and the
   # beta release carries only the Windows setup.
+  # A manual run with skip_macos_linux (a Windows-only proof run) skips both.
   linux:
     name: Linux
     needs: gate
-    if: (inputs.flavor || 'stable') == 'stable'
+    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux)
     uses: ./.github/workflows/linux.yml
     with:
       release: true
@@ -850,7 +860,7 @@ jobs:
   macos:
     name: macOS
     needs: gate
-    if: (inputs.flavor || 'stable') == 'stable'
+    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux)
     uses: ./.github/workflows/macos.yml
     with:
       release: true
@@ -858,17 +868,21 @@ jobs:
   # One folder with every platform's tested files and one SHA256SUMS.txt over
   # all of them. Manual stable runs assemble it too, so the whole path short
   # of publishing can be tried from a branch.
-  # A native build waits for the bridge too; a Tauri build skips it.
+  # A native build waits for the bridge too; a Tauri build skips it. A
+  # Windows-only proof run (skip_macos_linux, manual runs only) assembles
+  # the Windows files alone.
   assemble:
     name: Assemble release files
     needs: [build-windows, smoke-install, bridge, linux, macos]
     if: >-
       ${{ !cancelled() && needs.build-windows.result == 'success' && needs.smoke-install.result == 'success'
-      && needs.linux.result == 'success' && needs.macos.result == 'success'
+      && ((needs.linux.result == 'success' && needs.macos.result == 'success')
+        || (github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && needs.linux.result == 'skipped' && needs.macos.result == 'skipped'))
       && (needs.bridge.result == 'success' || (needs.bridge.result == 'skipped' && needs.build-windows.outputs.shell == 'tauri')) }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.build-windows.outputs.version }}
+      WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -876,11 +890,13 @@ jobs:
           path: parts/windows
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: env.WINDOWS_ONLY != 'true'
         with:
           name: scribe-linux
           path: parts/linux
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: env.WINDOWS_ONLY != 'true'
         with:
           name: scribe-macos
           path: parts/macos
@@ -889,7 +905,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
-          for part in windows linux macos; do
+          parts=(windows linux macos)
+          required=("Scribe_${VERSION}_x64-setup.exe" Scribe-macos-universal.dmg Scribe-linux-x86_64.AppImage Scribe-linux-amd64.deb)
+          if [ "$WINDOWS_ONLY" = "true" ]; then
+            echo "::notice::A Windows-only proof run: no macOS or Linux files were built or assembled."
+            parts=(windows)
+            required=("Scribe_${VERSION}_x64-setup.exe")
+          fi
+          for part in "${parts[@]}"; do
             (cd "parts/$part" && sha256sum --check --quiet SHA256SUMS.txt)
             # The Windows list is written on Windows, with CRLF line ends.
             while read -r _ name; do
@@ -903,7 +926,6 @@ jobs:
           done
           # The setup's signature and latest.json come after this, from the
           # signing jobs and "The update feed".
-          required=("Scribe_${VERSION}_x64-setup.exe" Scribe-macos-universal.dmg Scribe-linux-x86_64.AppImage Scribe-linux-amd64.deb)
           for name in "${required[@]}"; do
             test -s "release/$name" || { echo "Missing $name" >&2; exit 1; }
           done
