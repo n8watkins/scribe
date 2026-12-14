@@ -189,16 +189,20 @@ fn detail_out(ptr: usize, size: usize) {
 /// before the count was turned on).
 fn count_out(size: usize) {
     let class = &CLASSES[bucket(size)];
-    let _ = class
-        .bytes
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-            Some(b.saturating_sub(size))
-        });
-    let _ = class
-        .count
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| {
-            Some(c.saturating_sub(1))
-        });
+    take_down_to_zero(&class.bytes, size);
+    take_down_to_zero(&class.count, 1);
+}
+
+fn take_down_to_zero(counter: &AtomicUsize, n: usize) {
+    let mut now = counter.load(Ordering::Relaxed);
+    while let Err(seen) = counter.compare_exchange_weak(
+        now,
+        now.saturating_sub(n),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    ) {
+        now = seen;
+    }
 }
 
 #[cfg(windows)]
