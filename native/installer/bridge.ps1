@@ -40,9 +40,11 @@
 # Keep this file ASCII.
 param(
   [Parameter(Mandatory)] [string] $Setup,
-  # The native MSI; empty for a build without one (a beta builds the setup
-  # only), which skips the MSI scenario.
+  # The native MSI: required unless -NoMsi says the build has none.
   [string] $Msi = "",
+  # A build without a native MSI (a beta builds the setup only): the MSI
+  # scenario is skipped. Said explicitly, so an empty -Msi never skips it.
+  [switch] $NoMsi,
   # The native exe the setup carries, to recognise it once installed.
   [Parameter(Mandatory)] [string] $NativeExe,
   [Parameter(Mandatory)] [string] $OldSetup,
@@ -56,6 +58,8 @@ param(
 )
 
 if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and deletes its data" }
+if ($NoMsi -and $Msi) { throw "-Msi and -NoMsi together: give one" }
+if (-not $NoMsi -and -not $Msi) { throw "No native MSI: give -Msi, or -NoMsi for a build that has none (a beta)" }
 . (Join-Path $PSScriptRoot "..\..\spikes\bundle-bridge\scripts\common.ps1")
 
 $identifier = "com.natkins.scribe"
@@ -577,9 +581,9 @@ Check "after uninstall, the other tool is still running (pid $($tool.Id))" (& $t
 # ---- MSI --------------------------------------------------------------------
 # A beta builds the setup only (WiX takes no pre-release version), so it has
 # no MSI scenario.
-if (-not $Msi) {
-  Scenario "MSI: none (this build has no native MSI)"
-  Note "no native MSI was given (a beta builds the setup only): the MSI scenario is skipped"
+if ($NoMsi) {
+  Scenario "MSI: none (-NoMsi: this build has no native MSI)"
+  Note "the build has no native MSI (a beta builds the setup only): the MSI scenario is skipped"
 } else {
   Scenario "MSI $OldTag -> native $Version (AUTOLAUNCHAPP, --minimized)"
   Clean-All

@@ -828,9 +828,10 @@ jobs:
           $msiExpected = if ("${{ needs.build-windows.outputs.flavor }}" -eq "beta") { 0 } else { 1 }
           if ($msi.Count -ne $msiExpected) { throw "Expected $msiExpected MSI(s) in the candidate, found $($msi.Count)" }
           $staged = (Resolve-Path staged).Path
-          ./native/installer/bridge.ps1 `
+          # The MSI, or -NoMsi for a beta, which has none.
+          $msiArgs = if ($msiExpected -eq 1) { @{ Msi = $msi[0].FullName } } else { @{ NoMsi = $true } }
+          ./native/installer/bridge.ps1 @msiArgs `
             -Setup $setup[0].FullName `
-            -Msi $(if ($msi.Count) { $msi[0].FullName } else { "" }) `
             -NativeExe "$staged\target\release\Scribe.exe" `
             -OldSetup "${{ steps.old.outputs.setup }}" `
             -OldMsi "${{ steps.old.outputs.msi }}" `
