@@ -2092,28 +2092,55 @@ class Run:
     def windows_is_not_paused(self) -> None:
         """Scribe for macOS and Linux is paused (app/src-tauri/src/platform_pause.rs),
         never Windows: the real dashboard here shows no paused notice, the
-        backend says none is pending, General > Updates is not the paused card,
-        and the update check is not refused as paused."""
+        backend says none is pending, General > Updates is the usual card with
+        its check, and the update check answers as this build always has."""
         commands = self.commands or AppCommands(self.app.debug_port)
+        # textContent: the window may be hidden in the tray by now.
+        page_text = "document.body.textContent"
         try:
             check(
                 commands.invoke("platform_paused_notice_pending") is False,
                 "Windows says the macOS and Linux paused notice is pending",
             )
-            # textContent: the window may be hidden in the tray by now.
-            text = commands.evaluate("document.body.textContent")
+            # The dashboard rendered: its sidebar lists the pages.
+            text = wait_until(
+                "the dashboard to render its sidebar",
+                lambda: (lambda t: t if t and "Models & language" in t and "Hotkeys" in t else None)(
+                    commands.evaluate(page_text)
+                ),
+                30,
+                0.25,
+            )
             check(
                 "Scribe for macOS and Linux is paused" not in text,
                 "the Windows dashboard shows the macOS and Linux paused notice",
             )
-            check(
-                "Updates are paused on macOS and Linux" not in text,
-                "the Windows dashboard says updates are paused",
+            # Open General, as a click on its sidebar item does.
+            opened = commands.evaluate(
+                "(() => { const item = [...document.querySelectorAll('button.nav-item')]"
+                ".find((b) => b.textContent.trim() === 'General'); item?.click(); return !!item; })()"
             )
-            reply = commands.try_invoke("update_check", {"background": False}) or {}
+            check(opened is True, "the sidebar has no General item")
+            text = wait_until(
+                "General > Updates to show its Check for updates button",
+                lambda: (lambda t: t if t and "Check for updates" in t else None)(commands.evaluate(page_text)),
+                30,
+                0.25,
+            )
             check(
-                "update_checks_paused" not in str(reply.get("error")),
-                f"Windows refused the update check as paused: {reply.get('error')}",
+                "Updates are paused" not in text,
+                "General > Updates on Windows says updates are paused",
+            )
+            # This build never checks (no test feed at this launch), and says
+            # so with its own code, as it did before the pause.
+            reply = commands.try_invoke("update_check", {"background": False}) or {}
+            try:
+                code = json.loads(reply.get("error") or "{}").get("code")
+            except (ValueError, AttributeError):
+                code = None
+            check(
+                reply.get("ok") is False and code == "update_checks_off",
+                f"the update check did not answer update_checks_off: {reply}",
             )
         finally:
             if commands is not self.commands:
