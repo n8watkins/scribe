@@ -23,7 +23,7 @@ Each platform has a guide with install steps, permissions, what works there and 
 
 - **macOS:** the app is not notarized (Scribe has no Apple Developer ID), so the first open needs **Open Anyway** in System Settings → Privacy & Security; the [macOS guide](docs/install/macos.md#the-first-open-scribe-is-not-notarized) has every step.
 - **Linux:** hotkeys and pasting work on X11 and on Wayland; on Wayland your desktop asks once for permission, and desktops without the portals get a copy fallback or a command to bind ([details](docs/install/linux.md#x11-and-wayland)).
-- **Updates:** there are none for macOS and Linux for now, and those builds no longer check for them.
+- **Updates:** there are none for macOS and Linux for now; those builds still check, and General, under Updates, tells you if a version for them comes out.
 
 ## Why is the taskbar or Task Manager icon wrong or old?
 
@@ -34,7 +34,7 @@ The app icon **is** the Scribe mic logo in every build. If the **window** icon l
 ## How do updates work? Can I install one from the app, or dismiss it?
 
 Yes to both, on Windows.
-Scribe for macOS and Linux is paused, so those builds get no updates and no longer check for them.
+Scribe for macOS and Linux is paused, so those builds get no updates for now; they still check, and offer a new version only when a release has a build for their system again.
 
 - **Notification:** Scribe checks for new releases shortly after launch, every six hours, and whenever you refocus the window. When one is found you get an **OS notification** (even when minimized) plus an **"Update available"** chip in the top-right.
 - **Install from the app:** **About → "Check for updates"**, then click the **"Install update"** button that appears; *that* one downloads, installs, and restarts. ("Check for updates" alone only checks.)

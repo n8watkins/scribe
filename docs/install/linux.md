@@ -1,17 +1,18 @@
 # Scribe on Linux (paused)
 
 **Paused:** Scribe for macOS and Linux is paused (December 2026).
-The last version keeps working as it is, with no updates for now, and it no longer checks for them.
+The last version keeps working as it is, with no updates for now.
+The first time you open it, it shows a notice that says so (General and About can show it again).
 Scribe continues on Windows, and the macOS and Linux versions may come back later.
 Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 x86_64 desktops with glibc 2.35 or later: Ubuntu 22.04 and later, Debian 12 and later, and other current distributions through the AppImage.
 Scribe works in **X11 and Wayland sessions**; see [X11 and Wayland](#x11-and-wayland) for what your desktop gives it.
 
-**Beta:** every release installs the `.deb` with apt and runs the AppImage on a fresh Ubuntu 24.04 machine on GitHub, launches each one and transcribes a speech clip, but it has had little hands-on use on real Linux desktops.
+**Tested by machine only:** the last release installed the `.deb` with apt and ran the AppImage on a fresh Ubuntu 24.04 machine on GitHub, launched each one and transcribed a speech clip, but it has had little hands-on use on real Linux desktops.
 Please report what you find in [Issues](https://github.com/n8watkins/scribe/issues), or follow the [testing checklist](testing-checklist.md).
 
-[Windows](windows.md) · [macOS (beta)](macos.md) · [Testing checklist](testing-checklist.md)
+[Windows](windows.md) · [macOS (paused)](macos.md) · [Testing checklist](testing-checklist.md)
 
 ## Install
 
@@ -55,8 +56,9 @@ Keep the AppImage in one place, for example `~/Applications`.
 
 ## Update
 
-The Linux build is still in testing and doesn't install updates itself yet.
-**About → Check for updates** tells you when a new version is out, and **View releases** opens the download.
+There are no updates for Linux for now.
+Scribe still checks for updates, but offers a new version on macOS and Linux only when a release has a build for them again; until then General, under Updates, says updates are paused.
+If a new Linux version comes out, the card offers its download; the Linux build doesn't install updates itself:
 
 - **.deb:** download the new `.deb` and run `sudo apt install ./Scribe-linux-amd64.deb` again.
 - **AppImage:** quit Scribe, replace the old file with the new one (same name and place), and start it again.
@@ -153,7 +155,7 @@ Scribe has to be running: the command hands the action to it and exits.
 | Tray icon, close to tray | Yes, through AppIndicator; not yet confirmed on a real desktop (see Known limits) |
 | Launch at startup | Yes, through an autostart entry; not yet confirmed on a real desktop |
 | GitHub backup | Yes; the token is kept in your keyring through the Secret Service (GNOME Keyring or KWallet) |
-| In-app updates | Not yet: About tells you about a new version and links to it |
+| In-app updates | No: paused, no updates for now; if a Linux release comes out, General > Updates links to it |
 
 ## Default hotkeys
 
