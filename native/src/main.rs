@@ -57,6 +57,11 @@ static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let mut args = args::parse(std::env::args_os());
+    // A proof run's memory reports say where the heap's bytes are
+    // (`heap::detail`); the app itself pays nothing for it.
+    if args.frame_proof {
+        scribe_native::heap::track_detail();
+    }
     let flavor = built_flavor();
     // Which copy this is, decided once (`this_copy`): the installed Scribe
     // (the exe an installer put in place, run plainly), or a test copy. The
