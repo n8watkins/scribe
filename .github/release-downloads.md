@@ -3,15 +3,16 @@
 | System | File |
 |---|---|
 | Windows 10 and 11 | `Scribe_<version>_x64-setup.exe` (recommended) or `Scribe_<version>_x64_en-US.msi` |
-| macOS 13.3 or later, Apple Silicon and Intel (beta) | `Scribe-macos-universal.dmg` |
-| Linux x86_64 (beta) | `Scribe-linux-amd64.deb` for Ubuntu 22.04+ and Debian 12+, or `Scribe-linux-x86_64.AppImage` |
+| macOS 13.3 or later, Apple Silicon and Intel (paused) | `Scribe-macos-universal.dmg` |
+| Linux x86_64 (paused) | `Scribe-linux-amd64.deb` for Ubuntu 22.04+ and Debian 12+, or `Scribe-linux-x86_64.AppImage` |
 
 `SHA256SUMS.txt` lists a checksum for every file.
 Install guides: [Windows](https://github.com/n8watkins/scribe/blob/main/docs/install/windows.md), [macOS](https://github.com/n8watkins/scribe/blob/main/docs/install/macos.md), [Linux](https://github.com/n8watkins/scribe/blob/main/docs/install/linux.md).
 
-**The macOS and Linux builds are betas.**
-They pass the same automated install, launch and transcription checks as Windows, but have not yet been tried on many real Macs and Linux desktops.
-Please report what works and what doesn't in [Issues](https://github.com/n8watkins/scribe/issues); the [testing checklist](https://github.com/n8watkins/scribe/blob/main/docs/install/testing-checklist.md) says what to check.
+**Scribe for macOS and Linux is paused.**
+Scribe continues on Windows, and the macOS and Linux versions may come back later.
+This is the last macOS and Linux version for now: it keeps working as it is, and it tells you the platform is paused the first time you open it.
+There will be no updates for macOS or Linux for now; if they come back, Scribe will tell you in General, under Updates.
 
 **macOS: the app is not notarized.**
 Scribe has no Apple Developer ID, so the app is ad-hoc signed and macOS blocks it the first time you open it.
@@ -24,4 +25,4 @@ The AppImage needs FUSE 2 (`sudo apt install libfuse2t64` on Ubuntu 24.04, `libf
 Global hotkeys and pasting work on X11; on a Wayland session they only reach X11 (XWayland) apps for now, and elsewhere Scribe copies the text for you to paste.
 
 **Updates:** Windows installs update themselves.
-macOS and Linux installs don't yet: About tells you when a new version is out; download it from the [latest release](https://github.com/n8watkins/scribe/releases/latest) and install it over the old one.
+macOS and Linux get no updates for now: Scribe still checks, but offers a new version there only when a release has a macOS or Linux build again.

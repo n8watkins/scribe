@@ -3,7 +3,7 @@
 Windows 10 and 11, x64.
 This is Scribe's main platform: every feature works here, and in-app updates install themselves.
 
-[macOS (beta)](macos.md) · [Linux (beta)](linux.md) · [Testing checklist](testing-checklist.md)
+[macOS (paused)](macos.md) · [Linux (paused)](linux.md) · [Testing checklist](testing-checklist.md)
 
 ## Install
 

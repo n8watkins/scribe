@@ -1,4 +1,6 @@
-# Testing checklist for the macOS and Linux betas
+# Testing checklist for the macOS and Linux builds
+
+Scribe for macOS and Linux is paused (December 2026), so this checklist applies to their last version and to any later one if they come back.
 
 For anyone trying Scribe on a real Mac or Linux machine.
 It takes about 30 minutes.

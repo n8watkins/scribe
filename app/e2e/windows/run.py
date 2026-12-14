@@ -902,6 +902,7 @@ NATIVE_SKIPS = {
     "launch_at_startup_entry": "the native shell writes the sign-in entry only as the installed copy (native/README.md)",
     "plugin_sign_in_entry_is_migrated": "it migrates the entry Tauri's autostart plugin wrote, and the native shell writes its entry only as the installed copy; native coverage gap (docs/NATIVE-PHASE3.md)",
     "notify_and_link_commands": "it calls the web view's notify and open_link commands, which the native shell does not have (its notices are its own, tests/toasts.rs); a Windows notification from the native shell is a native coverage gap",
+    "windows_is_not_paused": "it reads the Tauri dashboard and calls its commands; the paused notice is the Tauri app's on macOS and Linux only, and the native shell is Windows only (docs/PARITY.md)",
     "open_logs_folder_shows_a_window": "it calls the web view's open_logs_folder command; on the native shell the only way in is the Your data page's button, and this runner presses keys and reads windows but drives no UI Automation to reach a button; native coverage gap",
     "hotkeys_connect": "it reaches the web view's hotkey commands and state stream; the default hotkeys below load into the native shell through its settings and a restart instead",
     "rebind_and_taken_key": "it rebinds through the web view's rebind_hotkey command; rebinding to a key another app holds is a native coverage gap (hotkeys.ps1 does not press one)",
@@ -2084,6 +2085,63 @@ class Run:
                     check("invalid_url" in str(error), f"open_link refused {link!r} for another reason: {error}")
                 else:
                     raise CheckFailed(f"open_link opened {link!r}")
+        finally:
+            if commands is not self.commands:
+                commands.close()
+
+    def windows_is_not_paused(self) -> None:
+        """Scribe for macOS and Linux is paused (app/src-tauri/src/platform_pause.rs),
+        never Windows: the real dashboard here shows no paused notice, the
+        backend says none is pending, General > Updates is the usual card with
+        its check, and the update check answers as this build always has."""
+        commands = self.commands or AppCommands(self.app.debug_port)
+        # textContent: the window may be hidden in the tray by now.
+        page_text = "document.body.textContent"
+        try:
+            check(
+                commands.invoke("platform_paused_notice_pending") is False,
+                "Windows says the macOS and Linux paused notice is pending",
+            )
+            # The dashboard rendered: its sidebar lists the pages.
+            text = wait_until(
+                "the dashboard to render its sidebar",
+                lambda: (lambda t: t if t and "Models & language" in t and "Hotkeys" in t else None)(
+                    commands.evaluate(page_text)
+                ),
+                30,
+                0.25,
+            )
+            check(
+                "Scribe for macOS and Linux is paused" not in text,
+                "the Windows dashboard shows the macOS and Linux paused notice",
+            )
+            # Open General, as a click on its sidebar item does.
+            opened = commands.evaluate(
+                "(() => { const item = [...document.querySelectorAll('button.nav-item')]"
+                ".find((b) => b.textContent.trim() === 'General'); item?.click(); return !!item; })()"
+            )
+            check(opened is True, "the sidebar has no General item")
+            text = wait_until(
+                "General > Updates to show its Check for updates button",
+                lambda: (lambda t: t if t and "Check for updates" in t else None)(commands.evaluate(page_text)),
+                30,
+                0.25,
+            )
+            check(
+                "Updates are paused" not in text,
+                "General > Updates on Windows says updates are paused",
+            )
+            # This build never checks (no test feed at this launch), and says
+            # so with its own code, as it did before the pause.
+            reply = commands.try_invoke("update_check", {"background": False}) or {}
+            try:
+                code = json.loads(reply.get("error") or "{}").get("code")
+            except (ValueError, AttributeError):
+                code = None
+            check(
+                reply.get("ok") is False and code == "update_checks_off",
+                f"the update check did not answer update_checks_off: {reply}",
+            )
         finally:
             if commands is not self.commands:
                 commands.close()
@@ -4233,6 +4291,7 @@ class Run:
                     ("Launch at startup writes and removes this copy's own sign-in entry", self.launch_at_startup_entry),
                     ("Launch at startup: an entry the autostart plugin wrote is switched off and on", self.plugin_sign_in_entry_is_migrated),
                     ("The notify command shows a notification and open_link refuses anything but https", self.notify_and_link_commands),
+                    ("Windows shows no macOS and Linux paused notice and still checks for updates", self.windows_is_not_paused),
                     ("Open logs folder shows the folder in File Explorer", self.open_logs_folder_shows_a_window),
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
