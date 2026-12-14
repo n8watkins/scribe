@@ -429,28 +429,33 @@ impl UpdateOs {
         }
     }
 
-    /// The feed entry a release for this system is listed under, or `None`
-    /// on Windows, which is offered every newer version as before. Scribe
-    /// for macOS and Linux is paused (2026-12-13) and the feed lists only
-    /// `windows-x86_64`, so a paused copy is offered nothing until a
-    /// release lists its system again under one of these names (the
-    /// updater plugin's: the universal macOS app, the x86_64 Linux build).
-    fn feed_target(self) -> Option<&'static str> {
+    /// The feed entries a release for this system may be listed under, or
+    /// `None` on Windows, which is offered every newer version as before.
+    /// Scribe for macOS and Linux is paused (2026-12-13) and the feed lists
+    /// only `windows-x86_64`, so a paused copy is offered nothing until a
+    /// release lists its system again. This build is the last these copies
+    /// get, so it accepts every name the Tauri updater and tauri-action
+    /// write: per architecture (`darwin-aarch64`, `darwin-x86_64`), the
+    /// universal macOS app, and the Linux bundle variants.
+    fn feed_targets(self) -> Option<&'static [&'static str]> {
         match self {
             Self::Windows => None,
-            Self::Macos => Some("darwin-universal"),
-            Self::Linux => Some("linux-x86_64"),
+            Self::Macos => Some(&["darwin-universal", "darwin-aarch64", "darwin-x86_64"]),
+            Self::Linux => Some(&["linux-x86_64", "linux-x86_64-appimage", "linux-x86_64-deb"]),
         }
     }
 }
 
 /// Whether the feed offers an update to a copy on `os` whose version is
-/// older: on Windows always, elsewhere only when the feed lists a release
-/// for that system.
+/// older: on Windows always, elsewhere only when the feed's `platforms` map
+/// lists a release for that system. A flat feed (one `url` and `signature`,
+/// no `platforms` map) answers every target in `n8-update`, so it is told
+/// apart by asking it for no target at all, and offers nothing off Windows.
 fn offered_to(feed: &Feed, os: UpdateOs) -> bool {
-    match os.feed_target() {
+    match os.feed_targets() {
         None => true,
-        Some(target) => feed.release_for(&[target]).is_ok(),
+        Some(_) if feed.platform(&[]).is_ok() => false,
+        Some(targets) => feed.release_for(targets).is_ok(),
     }
 }
 
@@ -2401,6 +2406,44 @@ mod tests {
                 .unwrap()
                 .update_available
         );
+    }
+
+    /// The names the Tauri updater and tauri-action write per architecture
+    /// and bundle are offered too.
+    #[test]
+    fn per_architecture_and_bundle_names_are_offered() {
+        let entry = |name: &str| {
+            format!(
+                r#"{{"version":"0.21.0","platforms":{{"{name}":{{"url":"https://example.com/s","signature":"s"}}}}}}"#
+            )
+        };
+        for name in ["darwin-universal", "darwin-aarch64", "darwin-x86_64"] {
+            assert!(offers(&entry(name), UpdateOs::Macos), "{name}");
+            assert!(
+                !offers(&entry(name), UpdateOs::Linux),
+                "{name} offered to Linux"
+            );
+        }
+        for name in ["linux-x86_64", "linux-x86_64-appimage", "linux-x86_64-deb"] {
+            assert!(offers(&entry(name), UpdateOs::Linux), "{name}");
+            assert!(
+                !offers(&entry(name), UpdateOs::Macos),
+                "{name} offered to macOS"
+            );
+        }
+        // Another architecture is not this one's.
+        assert!(!offers(&entry("linux-aarch64"), UpdateOs::Linux));
+    }
+
+    /// A flat feed (one `url` and `signature`, no `platforms` map) answers
+    /// every target in n8-update, so off Windows it offers nothing; Windows
+    /// is offered it as before.
+    #[test]
+    fn a_flat_feed_without_platforms_is_offered_to_windows_only() {
+        let flat = r#"{"version":"0.21.0","url":"https://example.com/s.exe","signature":"s"}"#;
+        assert!(!offers(flat, UpdateOs::Macos));
+        assert!(!offers(flat, UpdateOs::Linux));
+        assert!(offers(flat, UpdateOs::Windows));
     }
 
     /// Windows is offered every newer version, whatever the feed lists, as

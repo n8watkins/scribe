@@ -8,7 +8,8 @@
 //! `platform_paused_notice_pending`, and closing the notice stores the
 //! version it was closed in. That version is only a record (it shows in
 //! the database for support); any stored value means "closed", so a later
-//! version never shows the notice again.
+//! version never shows the notice again. A future paused build that must
+//! show a new notice needs a new database key, not this one.
 //!
 //! Update checks go on as before. The engine offers a macOS or Linux copy a
 //! newer version only when the feed lists a release for its system

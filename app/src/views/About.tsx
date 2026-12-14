@@ -20,6 +20,7 @@ import {
   StickyNote,
 } from "lucide-react";
 import type { ViewName } from "../types";
+import { useUpdateSnapshot } from "../lib/updates";
 import { ReleaseHistory } from "../components/ReleaseNotes";
 import { takeAboutTab } from "../lib/aboutTab";
 import { CopyDiagnostics } from "../components/CopyDiagnostics";
@@ -93,6 +94,11 @@ export function AboutView({
   useEffect(() => {
     void getAppVersion().then(setVersion).catch(() => setVersion("unknown"));
   }, []);
+  // On macOS and Linux, "paused" only while the engine offers no version
+  // (the same state General > Updates follows); once it offers one, About
+  // points to General, where the download is.
+  const updateSnapshot = useUpdateSnapshot();
+  const showPaused = platformPaused() && !updateSnapshot?.available;
 
   const tabs: {
     id: string;
@@ -126,7 +132,7 @@ export function AboutView({
             <div className="about-block-head">
               <strong>Updates</strong>
             </div>
-            {platformPaused() ? (
+            {showPaused ? (
               <>
                 <small>
                   {PAUSED_UPDATES_LINE} This version keeps working as it is,

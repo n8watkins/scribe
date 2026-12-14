@@ -28,7 +28,7 @@ export const PAUSED_TITLE = "Scribe for macOS and Linux is paused";
 export const PAUSED_PARAGRAPHS = [
   "Scribe is focusing on Windows for now, so the macOS and Linux versions are paused.",
   "This version keeps working as it is. Your dictations, history and settings stay on this computer.",
-  "There will be no updates for macOS or Linux for now. If they come back, Scribe will tell you here.",
+  "There will be no updates for macOS or Linux for now. If they come back, Scribe will offer the update in General, under Updates.",
   "Scribe continues on Windows, and the macOS and Linux versions may come back later.",
 ];
 

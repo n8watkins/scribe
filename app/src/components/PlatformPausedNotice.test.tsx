@@ -75,7 +75,7 @@ describe("the paused notice's wording", () => {
     expect(PAUSED_TITLE).toBe("Scribe for macOS and Linux is paused");
     expect(all).toContain("This version keeps working as it is.");
     expect(all).toContain(
-      "There will be no updates for macOS or Linux for now. If they come back, Scribe will tell you here.",
+      "There will be no updates for macOS or Linux for now. If they come back, Scribe will offer the update in General, under Updates.",
     );
     expect(all).toContain("Scribe continues on Windows");
     expect(all).toContain("may come back later");
@@ -237,6 +237,29 @@ describe("About on a paused system", () => {
     expect(screen.queryByRole("button", { name: /Open General/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Read the notice" }));
     expect(screen.getByRole("dialog", { name: PAUSED_TITLE })).toBeInTheDocument();
+  });
+
+  it("points to General, not 'paused', once a version for this system is offered", async () => {
+    window.__SCRIBE_PLATFORM__ = "macos";
+    mocks.snapshot = {
+      currentVersion: "0.20.0",
+      installInApp: false,
+      manualReason: "platform",
+      betaChannel: false,
+      lastChecked: null,
+      available: {
+        version: "0.22.0",
+        notes: null,
+        releaseUrl: "https://github.com/n8watkins/scribe/releases/latest",
+        announced: true,
+      },
+      activity: { kind: "idle" },
+    };
+    await act(async () => {
+      render(<AboutView setActiveView={() => {}} />);
+    });
+    expect(await screen.findByRole("button", { name: /Open General/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Updates are paused/)).not.toBeInTheDocument();
   });
 
   it("keeps Open General on Windows", async () => {

@@ -152,7 +152,7 @@ export function UpdatesPanel({
           <small className="about-autoinstall-hint">
             This version keeps working as it is. Scribe continues on Windows,
             and the macOS and Linux versions may come back later. If they
-            do, Scribe will tell you here.
+            do, the update shows here.
           </small>
           <div className="about-block-actions">
             <button
