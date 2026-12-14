@@ -192,6 +192,10 @@ export function page_state(name, value) {
   const canvas = document.getElementById("canvas");
   if (canvas && canvas.dataset[name] !== value) canvas.dataset[name] = value;
 }
+export function page_copy(to, from) {
+  const canvas = document.getElementById("canvas");
+  if (canvas) canvas.dataset[to] = canvas.dataset[from] ?? "";
+}
 export function page_ready() {
   const canvas = document.getElementById("canvas");
   if (!canvas) return;
@@ -208,6 +212,7 @@ export function page_failed(message) {
 extern "C" {
     pub fn page_pill(on: bool, width: f32, height: f32);
     pub fn page_state(name: &str, value: &str);
+    fn page_copy(to: &str, from: &str);
     fn page_ready();
     fn page_failed(message: &str);
 }
@@ -405,6 +410,8 @@ impl Demo {
         self.since.set(Instant::now());
         self.words_shown.set(0);
         self.all_words_at.set(None);
+        page_state("liveWordsAtStop", "");
+        page_state("pillFitsAtStop", "");
         self.dictation_state(AppStatus::Recording);
         self.on_event(&CoreEvent::RecordingStarted(RecordingSessionInfo {
             session_id: SESSION.into(),
@@ -513,6 +520,11 @@ impl Demo {
     }
 
     fn to_transcribing(&self) {
+        // For the page and its tests: the live words, and whether the pill's
+        // box held them, as the recording ended (a slow page may not look
+        // in the 1.5 s every word shows).
+        page_state("liveWordsAtStop", &self.words_shown.get().to_string());
+        page_copy("pillFitsAtStop", "pillFits");
         self.phase.set(Phase::Transcribing);
         self.since.set(Instant::now());
         self.dictation_state(AppStatus::Transcribing);

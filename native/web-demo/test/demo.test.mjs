@@ -225,11 +225,11 @@ describe("the demo in a browser", () => {
     seen.push(Number((await state()).liveWords));
     assert.ok(seen.length >= 3, `the live words grew step by step: ${seen.join(", ")}`);
     assert.deepEqual([...seen].sort((a, b) => a - b), seen, `the live words only grow: ${seen.join(", ")}`);
-    // Every word is there while it still records, and the pill's box holds
-    // them all (the text box shows only while recording). The recording
-    // stops 1.5 s later, so its picture is the held live scene's, below.
-    await until({ dictation: "recording", liveWords: String(WORDS) }, "every live word while recording");
-    await until({ pillFits: "true" }, "the pill's box fits its text");
+    // Every word showed before the recording stopped, and the pill's box
+    // held them all then (the text box shows only while recording). The
+    // page notes both as it stops: a slow runner may not look in the 1.5 s
+    // every word shows. The recording's picture is the held live scene's.
+    await until({ liveWordsAtStop: String(WORDS), pillFitsAtStop: "true" }, "every live word, fitting the pill, as it stopped", 15_000);
     await pillCheck(`${WORDS} words`);
     // Transcribing lasts under a second: wait for the transcript itself.
     await until({ dictation: "ready", dictations: "1", history: "13" }, "the transcript is saved", 20_000);

@@ -74,7 +74,7 @@ Serve `native/web-demo/www` with any static server to try it; `www/index.html` i
 Its plain grey buttons are there for testing only: the build page at n8builds.dev supplies its own controls and calls the same functions.
 The reference page puts the pill at its real size centered below the window, never over it, since on Windows the pill floats near the screen's bottom outside the window; the website places it the same way, with room for its tallest size (320 by 150).
 
-The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `live-words`, `pill`, `pill-fits`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
+The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `live-words`, `live-words-at-stop`, `pill`, `pill-fits`, `pill-fits-at-stop`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
 No Slint API reaches the page.
 
 The CI workflow `.github/workflows/web-demo.yml` builds and tests it on every change to `native/` or the engine, and attaches the pack and the pictures to the run.

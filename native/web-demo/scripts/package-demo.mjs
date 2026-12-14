@@ -141,7 +141,7 @@ const demo = {
   scenes,
   looks: ["midnight", "ocean", "slate", "emerald", "violet", "daylight"],
   // The canvas's `data-` attributes.
-  data: ["ready", "failed", "scene", "page", "theme", "dictation", "dictations", "history", "live-words", "pill", "pill-fits"],
+  data: ["ready", "failed", "scene", "page", "theme", "dictation", "dictations", "history", "live-words", "live-words-at-stop", "pill", "pill-fits", "pill-fits-at-stop"],
   events: ["scribe-demo-ready", "scribe-demo-error"],
   poster: { light: "poster-light.png", dark: "poster-dark.png", source: posterSource },
   notices: [
