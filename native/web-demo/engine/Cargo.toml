@@ -1,0 +1,39 @@
+# The engine's types for the web demo, named `scribe_core` as the native
+# shell's code names them, and built for the browser (wasm32). Not an
+# engine: nothing here records, transcribes, stores or reaches the network.
+#
+# It is made of the engine's own source, never a hand-kept copy: the
+# modules that are free of the engine's runtime are compiled whole from
+# crates/scribe-core/src (src/lib.rs), and the event payload types that live
+# in the runtime's files are taken out of them by name at every build
+# (build.rs). What is written here is only what the runtime is not
+# compiled for: `core::Core`, a type with no value, so the shell's real
+# engine adapters still type-check but can never be made.
+[package]
+name = "scribe-web-engine"
+description = "Scribe's engine types for the web demo, from the engine's own source. Not an engine."
+version = "0.0.0"
+# The engine's edition: its files are compiled here as they are.
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "scribe_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+# The browser's random numbers for a new transcript's id.
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+unicode-segmentation = "1.13"
+log = "0.4"
+# The global-shortcut types the hotkey types name; on wasm32 the crate is
+# its no-op platform.
+global-hotkey = "0.8"
+
+[build-dependencies]
+syn = { version = "2", features = ["full", "parsing", "printing"] }
+quote = "1"

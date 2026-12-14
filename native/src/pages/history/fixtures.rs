@@ -23,6 +23,7 @@ use scribe_core::{
 
 use super::engine::{HistoryEngine, HistorySettings, SearchQuery, transcript_audio_missing};
 use super::player::{ClipPlayer, tone_wav};
+use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -103,14 +104,23 @@ pub fn transcript(index: usize) -> Transcript {
         paste_method: None,
         transcription_latency_ms: Some(280 + ((index as u32 * 97) % 400)),
         // Every third entry has a clip, the newest included.
-        audio_path: index
-            .is_multiple_of(3)
-            .then(|| format!("fixture-clips/fx{:05}.wav", index + 1)),
-        is_note,
-        analysis: analysed.then(|| {
-            "A short invented summary of the note.\n\n- One invented action item".to_string()
+        audio_path: index.is_multiple_of(3).then(|| {
+            format!(
+                "{}/fx{:05}.wav",
+                not_in_demo!("fixture-clips", "clips"),
+                index + 1
+            )
         }),
-        analysis_model: analysed.then(|| "fixture-llm".to_string()),
+        is_note,
+        // The web demo writes its own summaries (`native/web-demo/src/data.rs`).
+        analysis: analysed.then(|| {
+            not_in_demo!(
+                "A short invented summary of the note.\n\n- One invented action item",
+                ""
+            )
+            .to_string()
+        }),
+        analysis_model: analysed.then(|| not_in_demo!("fixture-llm", "").to_string()),
         analysis_created_at: analysed.then(|| created_at + chrono::Duration::minutes(1)),
         created_at,
         text,
@@ -196,6 +206,22 @@ impl FixtureHistory {
 
     pub fn count(&self) -> usize {
         lock(&self.transcripts).len()
+    }
+
+    /// A transcript the engine just saved (the web demo's scripted
+    /// dictation, `native/web-demo`).
+    pub fn add(&self, transcript: Transcript) {
+        lock(&self.transcripts).insert(0, transcript);
+    }
+
+    /// Transcripts of the caller's own from now on (the web demo's history,
+    /// written for a public page, `native/web-demo/src/data.rs`).
+    pub fn set_transcripts(&self, transcripts: Vec<Transcript>) {
+        *lock(&self.transcripts) = transcripts;
+    }
+
+    pub fn transcripts(&self) -> Vec<Transcript> {
+        lock(&self.transcripts).clone()
     }
 
     fn record(&self, call: String) -> Result<(), CommandError> {
@@ -375,8 +401,8 @@ impl HistoryEngine for FixtureHistory {
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or_else(|| not_found(id))?;
-        t.analysis = Some("A fresh invented summary.".into());
-        t.analysis_model = Some("fixture-llm".into());
+        t.analysis = Some(not_in_demo!("A fresh invented summary.", "").into());
+        t.analysis_model = Some(not_in_demo!("fixture-llm", "").into());
         Ok(t.clone())
     }
 

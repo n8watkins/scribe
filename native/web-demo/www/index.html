@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scribe web demo</title>
+<style>
+  /* The page the tests drive, and what the build page at n8builds.dev does
+     with the demo: the window over a poster, a row of scenes, the themes,
+     and the pill on a canvas of its own below the window. Its plain buttons
+     are for testing; the build page draws controls of its own. */
+  html, body { margin: 0; background: #0b0e14; font: 14px system-ui, sans-serif; color: #e6edf3; }
+  body { overflow-x: hidden; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 12px 8px 0; }
+  nav button { font: inherit; padding: 4px 10px; }
+  /* The window at its real logical size (1120 by 760, its preferred size
+     on Windows). On a narrower screen the frame scales down with CSS, and
+     #stage takes the scaled size, so the page never scrolls sideways. */
+  #stage { position: relative; margin: 16px auto; overflow: hidden; }
+  /* The frame is the window and, below it, room for the pill at its
+     tallest (150 px, `TEXT_MAX_HEIGHT`) and a gap either side. */
+  #frame { position: absolute; left: 0; top: 0; width: 1120px; height: 942px; transform-origin: top left; }
+  /* Shown until the demo has drawn, and for good when it cannot run. */
+  #poster { position: absolute; left: 0; top: 0; width: 1120px; height: 760px; object-fit: cover; border-radius: 8px; }
+  #frame:has(#canvas[data-ready="true"]) #poster { visibility: hidden; }
+  #canvas { position: absolute; left: 0; top: 0; display: block; outline: none; border-radius: 8px; }
+  /* Slint hands winit the window's layout limits, and winit writes them
+     into the canvas's inline style; the window's size comes from Rust, so
+     none of them may bind here. */
+  #canvas, #pill-canvas { min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important; }
+  /* The pill: on Windows it floats near the screen's bottom, outside the
+     window, so here it sits centered below the window, never over it, at
+     its real size; shown and sized by the demo (`data-` and CSS variables). */
+  #pill { position: absolute; left: calc(50% - var(--pill-w, 158px) / 2); top: 776px;
+          width: var(--pill-w, 158px); height: var(--pill-h, 56px); visibility: hidden; pointer-events: none; }
+  #pill.shown { visibility: visible; pointer-events: auto; }
+  #pill-canvas { position: absolute; left: 0; bottom: 0; display: block; outline: none; background: transparent; }
+</style>
+</head>
+<body>
+<nav id="scenes" aria-label="Scenes">
+  <button data-scene="home">Home</button>
+  <button data-scene="dictate">Dictate</button>
+  <button data-scene="live">Live words</button>
+  <button data-scene="history">History</button>
+  <button data-scene="notes">Notes</button>
+  <button data-scene="models">Models</button>
+  <button data-scene="words">Words</button>
+  <button data-scene="themes">Themes</button>
+</nav>
+<nav id="themes" aria-label="Themes">
+  <button data-theme="midnight">Midnight</button>
+  <button data-theme="ocean">Ocean</button>
+  <button data-theme="slate">Slate</button>
+  <button data-theme="emerald">Emerald</button>
+  <button data-theme="violet">Violet</button>
+  <button data-theme="daylight">Daylight</button>
+  <button id="reset">Reset</button>
+</nav>
+<div id="stage">
+  <div id="frame">
+    <img id="poster" src="pkg/poster.png" alt="Scribe's window on sample data.">
+    <canvas id="canvas" width="1120" height="760"></canvas>
+    <div id="pill"><canvas id="pill-canvas" width="158" height="56"></canvas></div>
+  </div>
+</div>
+<script type="module">
+  const canvas = document.getElementById("canvas");
+  const fail = (e) => {
+    canvas.style.visibility = "hidden";
+    canvas.dataset.failed = "true";
+    canvas.dispatchEvent(new CustomEvent("scribe-demo-error", { bubbles: true, detail: String(e) }));
+  };
+  let demo;
+  try {
+    demo = await import("./pkg/scribe_web_demo.js");
+    await demo.default();
+  } catch (e) {
+    // winit on the web leaves its event loop with an exception on purpose.
+    if (!String(e).includes("Using exceptions for control flow")) fail(e);
+  }
+  for (const b of document.querySelectorAll("#scenes button")) {
+    b.addEventListener("click", () => demo?.set_scene(b.dataset.scene));
+  }
+  for (const b of document.querySelectorAll("#themes button[data-theme]")) {
+    b.addEventListener("click", () => demo?.set_theme(b.dataset.theme));
+  }
+  document.getElementById("reset").addEventListener("click", () => demo?.reset());
+  const stage = document.getElementById("stage");
+  const frame = document.getElementById("frame");
+  const fit = () => {
+    const width = document.documentElement.clientWidth;
+    const s = Math.min(1, (width - 16) / 1120);
+    frame.style.transform = s < 1 ? `scale(${s})` : "";
+    stage.style.width = `${1120 * s}px`;
+    stage.style.height = `${942 * s}px`;
+  };
+  fit();
+  addEventListener("resize", fit);
+</script>
+</body>
+</html>

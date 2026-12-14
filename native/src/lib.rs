@@ -7,11 +7,14 @@
 //! except `win` (the Windows calls) and Slint's generated `ui`.
 
 pub mod args;
+pub mod clock;
 pub mod data_folder;
+pub mod demo_text;
 pub mod engine;
 pub mod friendly_error;
 pub mod heap;
 pub mod host;
+pub mod jobs;
 pub mod nav;
 pub mod pages;
 pub mod pill;

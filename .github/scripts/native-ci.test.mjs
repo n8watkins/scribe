@@ -121,6 +121,7 @@ test("the lock runs the Rust audit, not the app's other jobs", () => {
   assert.equal(r.app, false);
   assert.equal(r.rustAudit, true);
   assert.equal(r.shared, true);
+  assert.equal(run(["native/web-demo/Cargo.lock"]).rustAudit, true);
 });
 
 test("Markdown under native/ and the native docs run no proof and skip the app", () => {

@@ -54,7 +54,7 @@ struct Inner {
     /// Which play is current, so a clip that ended after another started
     /// does not reset the row.
     play_token: AtomicU64,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<crate::jobs::Sender<Job>>,
     debounce: Duration,
     /// The debounce waits still running, so `wait_idle` waits for the load
     /// each of them may queue, not for a guess at how long they take.
@@ -100,15 +100,9 @@ impl HistoryController {
         zone: Zone,
         debounce: Duration,
     ) -> Self {
-        let (send, receive) = mpsc::channel::<Job>();
+        let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
-        let spawned = std::thread::Builder::new()
-            .name("history".into())
-            .spawn(move || {
-                for job in receive {
-                    job();
-                }
-            });
+        let spawned = crate::jobs::serve("history", receive, |job| job());
         if let Err(error) = spawned {
             log::warn!("The History page's thread could not start: {error}");
         }
@@ -247,7 +241,7 @@ impl HistoryController {
         });
         let query = lock(&self.inner.model).query_at(offset);
         let engine = &self.inner.engine;
-        let began = std::time::Instant::now();
+        let began = crate::clock::Instant::now();
         let mut result = engine.search(&query);
         // A page past the end (rows deleted elsewhere): the one before it.
         if let Ok(found) = &result

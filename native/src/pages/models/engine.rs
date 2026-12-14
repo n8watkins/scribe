@@ -166,6 +166,8 @@ pub trait ModelsEngine: Send + Sync + 'static {
 /// The real engine's answers.
 pub struct CoreModels(pub Core);
 
+// Not in the web demo (`native/web-demo`), which has no engine.
+#[cfg(not(target_arch = "wasm32"))]
 impl ModelsEngine for CoreModels {
     fn settings(&self) -> Result<ModelsSettings, CommandError> {
         let settings = self.0.backend().db()?.get_settings()?;

@@ -1,0 +1,13 @@
+{
+  "about": "The demo's scenes: the states the build page's story puts the window in (the React demo's scenes in n8builds-web: home, dictate, live, models, history, notes, themes; plus words). set_scene(id) shows one; the release's demo.json lists the ids. Each is handled in src/sample.rs (Demo::set_scene).",
+  "scenes": [
+    { "id": "home", "title": "Home" },
+    { "id": "dictate", "title": "A dictation" },
+    { "id": "live", "title": "Live words" },
+    { "id": "history", "title": "History" },
+    { "id": "notes", "title": "Notes" },
+    { "id": "models", "title": "Models and language" },
+    { "id": "words", "title": "Words" },
+    { "id": "themes", "title": "Themes" }
+  ]
+}
