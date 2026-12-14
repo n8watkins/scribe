@@ -135,8 +135,9 @@ The installed native app's first start on the Tauri app's data copies the databa
 
 ## The release pipeline at the switch
 
-`release.yml` is not edited by any draft.
-At the switch it changes as follows; macOS and Linux keep building the Tauri app exactly as today.
+`release.yml` and `beta.yml` take an input, `windows_shell`: `tauri` (the default, which a tag run takes) or `native`.
+With `native` the Windows build is as follows; macOS and Linux keep building the Tauri app exactly as today.
+The switch itself is making `native` the default.
 
 1. **`build-windows`**, after "Build reviewed whisper.cpp source with Vulkan" (unchanged; it already writes the ten engine files into `app/src-tauri/resources/bin/windows`):
    - Keep the frontend, Rust format, clippy and backend test steps: they cover the engine the native shell links.
@@ -148,11 +149,10 @@ At the switch it changes as follows; macOS and Linux keep building the Tauri app
    - Add `native/scripts/exe-resources.ps1 -Flavor stable -Version <version>` on the staged exe.
    - "Stage and validate release candidate" is unchanged: the setup is still `Scribe_<version>_x64-setup.exe` and the MSI `Scribe_<version>_x64_en-US.msi`.
    - Keep `app/src-tauri/tauri.conf.json`'s `version` as the single version (release-kit bumps it); `stage.ps1` reads everything else from it.
-2. **`smoke-install`**: the installed native exe has no `--self-test-transcribe` (a Tauri app flag).
-   Either the native shell gains the same flag (a lane in `native/src/args.rs` and `main.rs`), or the smoke test transcribes through the dictation-state interface and the CLI as `native/scripts/dictation.ps1` does.
-   The launch check reads the native shell's log line ("started (native shell") instead of the Tauri one.
-3. **A new required job, the bridge**: `native/installer/bridge.ps1` against the candidate's own setup and MSI (built with the release's flags, as the installer job already builds it), over the newest published release.
-   The candidate build refuses a commit whose bridge job is not green (`docs/NATIVE-PHASE3.md`, risk 7).
+2. **`smoke-install`**: unchanged in what it runs: the native shell takes the Tauri app's `--self-test-transcribe <audio> <result>` (`Args::self_test`, the engine's shared `self_test`), with the same JSON and exit codes, the window hidden and no update check.
+   The launch check still waits for the engine's "Update check (native): skipped" line in `logs\Scribe.log`, and for a native build also for the native shell's start line ("started (native shell") as the installed copy.
+3. **A new required job, the bridge** ("Native setup over the newest release"): `native/installer/bridge.ps1` against the candidate's own setup and MSI, over the newest published release (a beta has no MSI, so its MSI scenario is skipped).
+   `assemble` waits for it, so nothing is signed or published without it (`docs/NATIVE-PHASE3.md`, risk 7).
 4. **`linux`, `macos`, `assemble`**: unchanged.
 5. **Signing (`sign-real`, `sign-throwaway`)**: unchanged.
    `tauri signer sign --app-version <version>` signs any file; the spike proved the plugin's check accepts a native setup signed this way.
