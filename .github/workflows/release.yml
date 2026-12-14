@@ -167,11 +167,19 @@ jobs:
           Set-Content -Path (Join-Path $stage "flavor.txt") -Value $flavor -NoNewline
 
       # The SBOM covers what ships: the app's npm packages and the Rust crates
-      # of the workspace Cargo.lock (see sbom-source.ps1). CI's "Release SBOM"
-      # job runs the same three steps on every pull request.
+      # of the workspace Cargo.lock, and of native/Cargo.lock when the Windows
+      # app is the native one (see sbom-source.ps1). CI's "Release SBOM" job
+      # runs the same three steps on every pull request, with the native lock.
       - name: Stage the SBOM source
         shell: pwsh
-        run: ./.github/scripts/sbom-source.ps1 -Out "$env:RUNNER_TEMP\scribe"
+        run: |
+          # The native shell's crates (native/Cargo.lock) ship only when the
+          # Windows app is the native one.
+          if ("${{ steps.metadata.outputs.shell }}" -eq "native") {
+            ./.github/scripts/sbom-source.ps1 -Out "$env:RUNNER_TEMP\scribe"
+          } else {
+            ./.github/scripts/sbom-source.ps1 -Out "$env:RUNNER_TEMP\scribe" -WithoutNative
+          }
 
       - name: Generate source SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
