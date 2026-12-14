@@ -55,6 +55,14 @@ on:
         description: "Build, install-test, sign with a throwaway key and write the feed, but publish nothing"
         type: boolean
         default: true
+      # Which app the beta's setup carries (release.yml's input of the same
+      # name): the Tauri app, or the native shell, which release.yml also
+      # installs over the newest published release before anything is signed.
+      windows_shell:
+        description: "The Windows app: tauri or native"
+        type: choice
+        options: [tauri, native]
+        default: tauri
 
 permissions:
   contents: read
@@ -225,6 +233,7 @@ jobs:
       flavor: beta
       ref: ${{ needs.check.outputs.sha }}
       version: ${{ inputs.version }}
+      windows_shell: ${{ inputs.windows_shell }}
 
   # The only job that can read the updater key, and only in a real run (from
   # main, not a dry run): it names the environment `release`, so GitHub holds

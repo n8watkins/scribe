@@ -9,6 +9,17 @@ on:
   # app this used to build and publish, was retired on 2026-12-07 in favor
   # of the beta channel, docs/BETA.md.)
   workflow_dispatch:
+    inputs:
+      # Which app the Windows setup and MSI carry (docs/NATIVE-PHASE4.md,
+      # "The release pipeline at the switch"): the Tauri app, as every
+      # release so far, or the native shell (native/), packaged by the
+      # route proved in native-installer.yml. A tag run takes the default.
+      # macOS and Linux build the Tauri app either way.
+      windows_shell:
+        description: "The Windows app: tauri or native"
+        type: choice
+        options: [tauri, native]
+        default: tauri
   # The Beta workflow (beta.yml) builds a beta version with this workflow's
   # Windows build and install test, from the commit and version it checked.
   # Nothing here signs or publishes a beta: beta.yml does both, in its own
@@ -27,6 +38,11 @@ on:
         description: "The beta version, such as 0.18.0-rc.1"
         type: string
         required: true
+      windows_shell:
+        description: "The Windows app: tauri or native"
+        type: string
+        required: false
+        default: tauri
 
 # The owner approves every stable release in GitHub (docs/BETA.md, "The
 # owner's approval"). The updater key is a secret of the environment
@@ -38,7 +54,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}
+  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}-${{ inputs.windows_shell || 'tauri' }}
   cancel-in-progress: false
 
 env:
@@ -85,10 +101,13 @@ jobs:
     name: Build release candidate
     needs: gate
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The native build adds the native shell's checks, tests and release
+    # build to the engine's.
+    timeout-minutes: ${{ (inputs.windows_shell || 'tauri') == 'native' && 120 || 60 }}
     outputs:
       version: ${{ steps.metadata.outputs.version }}
       flavor: ${{ steps.metadata.outputs.flavor }}
+      shell: ${{ steps.metadata.outputs.shell }}
     steps:
       # The Beta workflow names the commit; every other run builds its own.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +120,13 @@ jobs:
         env:
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
           BETA_VERSION: ${{ inputs.version }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell || 'tauri' }}
         run: |
+          if ($env:WINDOWS_SHELL -notin @("tauri", "native")) {
+            throw "Unknown Windows app '$env:WINDOWS_SHELL': tauri or native"
+          }
+          "shell=$env:WINDOWS_SHELL" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "The Windows setup carries the $env:WINDOWS_SHELL app."
           $packageVersion = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
           $tauriVersion = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargoVersion = (Select-String -Path app/src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"$' | Select-Object -First 1).Matches.Groups[1].Value
@@ -264,6 +289,53 @@ jobs:
       - name: Run backend tests
         run: cargo test --locked --workspace
 
+      # The native shell (native/, a workspace of its own) is checked as
+      # native-proofs.yml's shell job checks it, with that job's cache.
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        if: steps.metadata.outputs.shell == 'native'
+        with:
+          shared-key: native
+          workspaces: native
+          save-if: false
+
+      # A release bumps the engine crate's version, which native/Cargo.lock
+      # records, so `--locked` alone would refuse after every release. A
+      # plain resolve brings that path entry up to date; the check after it
+      # keeps `--locked` meaning something: apart from the version lines of
+      # Scribe's own two crates, the lock must be exactly the committed one.
+      - name: Resolve the native lock for Scribe's own crates
+        if: steps.metadata.outputs.shell == 'native'
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: The resolve changed nothing but Scribe's own versions
+        if: steps.metadata.outputs.shell == 'native'
+        shell: bash
+        run: |
+          own_versions_masked() {
+            # The runner may check text files out with CRLF line ends.
+            tr -d '\r' | awk '
+              own { own = 0; if ($0 ~ /^version = /) { print "version = <own>"; next } }
+              /^name = "(scribe-core|scribe-desktop)"$/ { own = 1 }
+              { print }
+            '
+          }
+          if ! diff <(git show HEAD:native/Cargo.lock | own_versions_masked) <(own_versions_masked < native/Cargo.lock); then
+            echo "::error::native/Cargo.lock is out of date beyond Scribe's own versions: remake it as native/README.md says and commit it"
+            exit 1
+          fi
+
+      - name: Check the native shell's formatting
+        if: steps.metadata.outputs.shell == 'native'
+        run: cargo fmt --manifest-path native/Cargo.toml --check
+
+      - name: Run clippy on the native shell
+        if: steps.metadata.outputs.shell == 'native'
+        run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Run the native shell's tests
+        if: steps.metadata.outputs.shell == 'native'
+        run: cargo test --manifest-path native/Cargo.toml --locked
+
       - name: Build reviewed whisper.cpp source with Vulkan
         shell: pwsh
         run: |
@@ -304,6 +376,7 @@ jobs:
       # artifacts, and the next step signs the installer on its own, so no
       # build script, proc macro or npm package can read the key.
       - name: Build installers
+        if: steps.metadata.outputs.shell == 'tauri'
         working-directory: app
         shell: pwsh
         env:
@@ -321,6 +394,61 @@ jobs:
           }
           npm run tauri -- build @bundles @configs
 
+      # The native app, built as native-installer.yml proves it: the stable
+      # flavor (Scribe, com.natkins.scribe; a beta too is stable Scribe
+      # stamped with the beta version, as the Tauri beta is) and the
+      # release's version, which the exe reports (native/build.rs). No
+      # feature: the installed exe runs on the real data because the setup
+      # put it in place (native/src/this_copy.rs). The GitHub App's client
+      # id, as the Tauri build takes it.
+      - name: Build the native exe
+        if: steps.metadata.outputs.shell == 'native'
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_NATIVE_VERSION: ${{ steps.metadata.outputs.version }}
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
+
+      # The exe beside the engine files the step above built (no file may be
+      # missing) and a tauri.conf.json derived from the real one
+      # (native/installer/stage.ps1).
+      - name: Stage the native exe for tauri bundle
+        if: steps.metadata.outputs.shell == 'native'
+        shell: pwsh
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources app/src-tauri/resources -Version "${{ steps.metadata.outputs.version }}" -Out "$env:RUNNER_TEMP\native-bundle"
+
+      # Reads the file, runs nothing.
+      - name: The staged exe carries the stable flavor's version information, icon and manifest
+        if: steps.metadata.outputs.shell == 'native'
+        shell: pwsh
+        run: ./native/scripts/exe-resources.ps1 -Exe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe" -Flavor stable -Version "${{ steps.metadata.outputs.version }}"
+
+      # The Tauri CLI's packaging-only command (route A of
+      # spikes/bundle-bridge/RESULTS.md), without the updater key, as the
+      # Tauri build above. A beta builds the setup only, as there.
+      - name: Build installers (native)
+        if: steps.metadata.outputs.shell == 'native'
+        working-directory: ${{ runner.temp }}/native-bundle
+        shell: pwsh
+        run: |
+          $bundles = if ("${{ steps.metadata.outputs.flavor }}" -eq "beta") { "nsis" } else { "nsis,msi" }
+          node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles $bundles --no-sign
+          if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+
+      # What the bridge job installs over the newest release: the exe the
+      # setup carries (to recognise it once installed) and the engine files
+      # it ships.
+      - name: Upload the staged native exe and engine files
+        if: steps.metadata.outputs.shell == 'native'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: scribe-native-staged
+          path: |
+            ${{ runner.temp }}/native-bundle/target/release/Scribe.exe
+            ${{ runner.temp }}/native-bundle/resources/
+          if-no-files-found: error
+          retention-days: 7
+
       # The end-to-end test input (the e2e-audio feature) and the update test
       # input (the test-updates feature: a feed and key from the environment,
       # plain HTTP on 127.0.0.1) must never ship: no executable of this build
@@ -328,7 +456,14 @@ jobs:
       - name: Check the build has no test input
         shell: pwsh
         run: |
-          $exes = @(Get-ChildItem target/release -Filter *.exe -File)
+          # The native build's executables (the shell and its proof
+          # programs) are in the native workspace's own target folder; the
+          # setup carries a copy of the shell's, checked below.
+          $built = if ("${{ steps.metadata.outputs.shell }}" -eq "native") { "native/target/release" } else { "target/release" }
+          $exes = @(Get-ChildItem $built -Filter *.exe -File)
+          if ("${{ steps.metadata.outputs.shell }}" -eq "native") {
+            $exes += @(Get-Item "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe")
+          }
           if ($exes.Count -eq 0) { throw "No executable was built" }
           foreach ($exe in $exes) {
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe.FullName))
@@ -340,10 +475,14 @@ jobs:
 
       # Nor the e2e updater config (a throwaway key, plain HTTP to a local
       # test server): the app must trust the production key and nothing else.
+      # The native exe carries the key as the engine's updates::PUBLIC_KEY,
+      # which a test keeps equal to tauri.conf.json's; checked on the exe
+      # the setup carries.
       - name: Check the build has the production updater config
         shell: pwsh
         run: |
-          ./.github/scripts/check-updater-config.ps1 -Exe "target/release/Scribe.exe" -Mode release
+          $exe = if ("${{ steps.metadata.outputs.shell }}" -eq "native") { "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe" } else { "target/release/Scribe.exe" }
+          ./.github/scripts/check-updater-config.ps1 -Exe $exe -Mode release
 
       # Nothing is signed here: this job runs the whole build and never sees
       # the updater key. The setup is signed after every platform is built
@@ -354,8 +493,11 @@ jobs:
         shell: pwsh
         run: |
           $stage = "$env:RUNNER_TEMP\scribe-release"
-          $nsisDir = "target/release/bundle/nsis"
-          $msiDir = "target/release/bundle/msi"
+          # Tauri's build writes the bundles under the workspace's target
+          # folder; the native app's `tauri bundle` under its staged folder.
+          $bundle = if ("${{ steps.metadata.outputs.shell }}" -eq "native") { "$env:RUNNER_TEMP/native-bundle/target/release/bundle" } else { "target/release/bundle" }
+          $nsisDir = "$bundle/nsis"
+          $msiDir = "$bundle/msi"
           $beta = "${{ steps.metadata.outputs.flavor }}" -eq "beta"
           $setup = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe")
           $msi = @(Get-ChildItem -Path $msiDir -Filter "*.msi" -ErrorAction SilentlyContinue)
@@ -532,6 +674,14 @@ jobs:
             if ($skipped -and ((Get-Date) - $started).TotalSeconds -ge 10) { break }
           }
           if (-not $skipped) { throw "The launch smoke test did not skip the update check:`n$(& $readLaunchLog)" }
+          # The installed app is the one this release builds: the native
+          # shell names itself in its start line (native/src/main.rs), as
+          # the installed copy.
+          if ("${{ needs.build-windows.outputs.shell }}" -eq "native") {
+            $launchLog = & $readLaunchLog
+            if ($launchLog -notmatch "Scribe ${{ needs.build-windows.outputs.version }} started \(native shell") { throw "The launch did not start the native shell:`n$launchLog" }
+            if ($launchLog -notmatch "This is the installed copy") { throw "The native shell did not start as the installed copy:`n$launchLog" }
+          }
           Stop-Process -Id $app.Id -Force
           # The single-instance guard would hand a later launch to this copy.
           if (-not $app.WaitForExit(30000)) { throw "Scribe did not stop after the launch smoke test" }
