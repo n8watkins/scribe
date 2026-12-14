@@ -71,6 +71,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);
   [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   public static IntPtr Find(uint pid, string title) {
     IntPtr found = IntPtr.Zero;
@@ -353,10 +354,13 @@ function Dump-Tree($h, $name) {
 # Waits until the window's thread takes a message again (WM_NULL, sent):
 # while it is busy, UI Automation gets no answer to the window's WM_GETOBJECT
 # and falls back to Windows' own provider for the bare window, which has
-# none of Slint's elements. Gives the milliseconds it waited.
+# none of Slint's elements. Gives the milliseconds it waited: the thread
+# was busy for at least that long (each try waits up to 250 ms). A window
+# that is gone fails at once (SendMessageTimeout then returns at once too).
 function Wait-Responsive($h, [int]$seconds = 60) {
   $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [IntPtr]::Zero
   while ([W]::SendMessageTimeout($h, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero, 0, 250, [ref]$r) -eq [IntPtr]::Zero) {
+    if (-not [W]::IsWindow($h)) { throw "the window is gone (it closed or the shell exited)" }
     if ($sw.Elapsed.TotalSeconds -gt $seconds) { throw "the window's thread took no message for $seconds s" }
   }
   [int]$sw.ElapsedMilliseconds
@@ -720,6 +724,9 @@ try {
     # window takes no message meanwhile, and UI Automation then reads the
     # bare window without the editor. Read the editor once its thread
     # answers, until every character has arrived or a minute has passed.
+    # Each read can itself wait up to a minute for the thread, so the worst
+    # case before the verdict is about 120 s. How long the window stayed
+    # frozen is reported on a line of its own below, apart from the verdict.
     $sw = [Diagnostics.Stopwatch]::StartNew(); $busy = 0; $reads = 0; $text = ""
     while ($true) {
       $busy = [math]::Max($busy, (Wait-Responsive $h)); $reads++
@@ -731,7 +738,13 @@ try {
     $report.text.nonAscii = $text
     $report.text.nonAsciiWait = [ordered]@{ ms = [int]$sw.ElapsedMilliseconds; longestBusyMs = $busy; reads = $reads }
     [void](Shot-Client $h "text-non-ascii")
-    Check "C" "non-ascii" "Characters outside ASCII arrive" (Verdict ($text -ceq $want)) "the characters of 'cafe naive' with accents and two Chinese characters, sent as Unicode key events (not through an input method), read back as '$text' after $($sw.ElapsedMilliseconds) ms and $reads reads (the window's thread was busy for at most $busy ms at a time); whether their glyphs are drawn is in text-non-ascii.png"
+    Check "C" "non-ascii" "Characters outside ASCII arrive" (Verdict ($text -ceq $want)) "the characters of 'cafe naive' with accents and two Chinese characters, sent as Unicode key events (not through an input method), read back as '$text' after $($sw.ElapsedMilliseconds) ms and $reads reads (the window's thread was busy for at least $busy ms at its longest); whether their glyphs are drawn is in text-non-ascii.png"
+    # The freeze itself, reported apart from the verdict: a window that
+    # stops answering for seconds while it takes a fallback font is worth
+    # seeing even when the characters arrive.
+    $frozen = if ($busy -gt 3000) { "FROZE" } else { "ok" }
+    $report.text.nonAsciiFreeze = [ordered]@{ result = $frozen; longestBusyMs = $busy }
+    Note "non-ASCII input: $frozen, the window's thread was busy for at least $busy ms at its longest (flagged over 3000 ms)"
   }
 
   Try-Check "C" "dead-keys" "Dead keys compose an accented letter" {

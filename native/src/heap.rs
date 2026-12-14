@@ -5,12 +5,13 @@
 //! held (live) or only kept by the allocator.
 //!
 //! [`Counting`] wraps the system allocator; the binary installs it
-//! (`main.rs`). Each call adds or takes its size from relaxed atomics (the
-//! total and its size class); [`detail`] says where the bytes are.
+//! (`main.rs`). Each call adds or takes its size from one relaxed atomic.
+//! A proof run (`--frame-proof`) also turns on [`track_detail`], which
+//! [`detail`] reads: where the bytes are.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -18,15 +19,16 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 pub struct Counting;
 
 // SAFETY: every call goes straight to the system allocator with the
-// caller's arguments; the counter only adds and takes the sizes.
+// caller's arguments; the counters only add and take the sizes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's layout, unchanged.
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
             LIVE.fetch_add(layout.size(), Ordering::Relaxed);
-            count_in(layout.size());
-            big_in(p as usize, layout.size(), 0);
+            if DETAIL.load(Ordering::Relaxed) {
+                detail_in(p as usize, layout.size(), 0);
+            }
         }
         p
     }
@@ -36,30 +38,45 @@ unsafe impl GlobalAlloc for Counting {
         let p = unsafe { System.alloc_zeroed(layout) };
         if !p.is_null() {
             LIVE.fetch_add(layout.size(), Ordering::Relaxed);
-            count_in(layout.size());
-            big_in(p as usize, layout.size(), 0);
+            if DETAIL.load(Ordering::Relaxed) {
+                detail_in(p as usize, layout.size(), 0);
+            }
         }
         p
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        big_out(ptr as usize, layout.size());
+        if DETAIL.load(Ordering::Relaxed) {
+            detail_out(ptr as usize, layout.size());
+        }
         // SAFETY: a pointer this allocator gave out, with its layout.
         unsafe { System.dealloc(ptr, layout) };
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        count_out(layout.size());
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // The old block leaves the table before the system can hand its
+        // address to another thread's allocation, and comes back if the
+        // realloc fails (the block is then unchanged).
+        let detail = DETAIL.load(Ordering::Relaxed);
+        let old = if detail {
+            big_out(ptr as usize, layout.size())
+        } else {
+            None
+        };
         // SAFETY: as the caller asked, with the same pointer and layout.
         let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if !p.is_null() {
-            big_out(ptr as usize, layout.size());
+        if p.is_null() {
+            if let Some(old) = old {
+                big_put(old);
+            }
+        } else {
             LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
             LIVE.fetch_add(new_size, Ordering::Relaxed);
-            count_out(layout.size());
-            count_in(new_size);
-            big_in(p as usize, new_size, layout.size());
+            if detail {
+                count_out(layout.size());
+                detail_in(p as usize, new_size, layout.size());
+            }
         }
         p
     }
@@ -78,14 +95,38 @@ pub fn live_bytes() -> usize {
 // a step in the live count shows here as one block that grew, with its
 // size, what it grew from, its thread and when. The round-trip proof's
 // 0.2 MB step was found this way (a 212,992-byte block that doubled from
-// 106,496: Slint's glyph cache, `glyph_warm.rs`). The live count of each
-// power-of-two size class costs two more relaxed atomics an allocation;
-// blocks of 16 KiB or more, which are rare, take a short lock.
+// 106,496: Slint's glyph cache, `glyph_warm.rs`).
+//
+// Off unless a proof run turns it on (`track_detail`, at startup with
+// `--frame-proof`): the shipped app pays one relaxed load and a branch an
+// allocation. On, every allocation adds to its power-of-two size class
+// (one cache line each), and blocks of 16 KiB or more, which are rare,
+// take a short lock on a table of 512.
+
+static DETAIL: AtomicBool = AtomicBool::new(false);
+
+/// Turns on the size classes and the table of large blocks, for a proof
+/// run. They count from here on: a block made before and freed after is
+/// taken from its class only down to zero.
+pub fn track_detail() {
+    DETAIL.store(true, Ordering::Relaxed);
+}
 
 /// Size classes: class `b` holds sizes from 2^(b-1) up to 2^b - 1.
 const BUCKETS: usize = 40;
-static BUCKET_BYTES: [AtomicUsize; BUCKETS] = [const { AtomicUsize::new(0) }; BUCKETS];
-static BUCKET_COUNT: [AtomicUsize; BUCKETS] = [const { AtomicUsize::new(0) }; BUCKETS];
+
+#[repr(align(64))]
+struct Bucket {
+    bytes: AtomicUsize,
+    count: AtomicUsize,
+}
+
+static CLASSES: [Bucket; BUCKETS] = [const {
+    Bucket {
+        bytes: AtomicUsize::new(0),
+        count: AtomicUsize::new(0),
+    }
+}; BUCKETS];
 const LARGE: usize = 16 * 1024;
 const SLOTS: usize = 512;
 
@@ -99,36 +140,65 @@ struct Big {
     seq: u64,
 }
 
+const EMPTY: Big = Big {
+    ptr: 0,
+    size: 0,
+    from: 0,
+    thread: 0,
+    ms: 0,
+    seq: 0,
+};
+
 struct Table(core::cell::UnsafeCell<[Big; SLOTS]>);
 // SAFETY: every access holds LOCK.
 unsafe impl Sync for Table {}
-static TABLE: Table = Table(core::cell::UnsafeCell::new(
-    [Big {
-        ptr: 0,
-        size: 0,
-        from: 0,
-        thread: 0,
-        ms: 0,
-        seq: 0,
-    }; SLOTS],
-));
-static LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TABLE: Table = Table(core::cell::UnsafeCell::new([EMPTY; SLOTS]));
+static LOCK: AtomicBool = AtomicBool::new(false);
+static SEQ: AtomicU64 = AtomicU64::new(0);
+/// Large blocks not listed because the table was full.
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
 
 fn bucket(size: usize) -> usize {
     (usize::BITS - size.leading_zeros()).min(BUCKETS as u32 - 1) as usize
 }
 
-fn count_in(size: usize) {
-    let b = bucket(size);
-    BUCKET_BYTES[b].fetch_add(size, Ordering::Relaxed);
-    BUCKET_COUNT[b].fetch_add(1, Ordering::Relaxed);
+fn detail_in(ptr: usize, size: usize, from: usize) {
+    let class = &CLASSES[bucket(size)];
+    class.bytes.fetch_add(size, Ordering::Relaxed);
+    class.count.fetch_add(1, Ordering::Relaxed);
+    if size >= LARGE {
+        let (ms, thread) = now_ms_and_thread();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        big_put(Big {
+            ptr,
+            size,
+            from,
+            thread,
+            ms,
+            seq,
+        });
+    }
 }
 
+fn detail_out(ptr: usize, size: usize) {
+    count_out(size);
+    let _ = big_out(ptr, size);
+}
+
+/// Takes a block from its size class, down to zero (it may have been made
+/// before the count was turned on).
 fn count_out(size: usize) {
-    let b = bucket(size);
-    BUCKET_BYTES[b].fetch_sub(size, Ordering::Relaxed);
-    BUCKET_COUNT[b].fetch_sub(1, Ordering::Relaxed);
+    let class = &CLASSES[bucket(size)];
+    let _ = class
+        .bytes
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+            Some(b.saturating_sub(size))
+        });
+    let _ = class
+        .count
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| {
+            Some(c.saturating_sub(1))
+        });
 }
 
 #[cfg(windows)]
@@ -146,6 +216,8 @@ fn now_ms_and_thread() -> (u64, u32) {
     (0, 0)
 }
 
+/// Runs `f` on the table under LOCK. `f` must not allocate: an allocation
+/// of 16 KiB or more would come back here and wait for the lock forever.
 fn with_table<R>(f: impl FnOnce(&mut [Big; SLOTS]) -> R) -> R {
     while LOCK
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -159,35 +231,30 @@ fn with_table<R>(f: impl FnOnce(&mut [Big; SLOTS]) -> R) -> R {
     r
 }
 
-fn big_in(ptr: usize, size: usize, from: usize) {
-    if size < LARGE {
-        return;
-    }
-    let (ms, thread) = now_ms_and_thread();
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    with_table(|t| {
-        if let Some(slot) = t.iter_mut().find(|b| b.ptr == 0) {
-            *slot = Big {
-                ptr,
-                size,
-                from,
-                thread,
-                ms,
-                seq,
-            };
+fn big_put(big: Big) {
+    let listed = with_table(|t| match t.iter_mut().find(|b| b.ptr == 0) {
+        Some(slot) => {
+            *slot = big;
+            true
         }
+        None => false,
     });
+    if !listed {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-fn big_out(ptr: usize, size: usize) {
+fn big_out(ptr: usize, size: usize) -> Option<Big> {
     if size < LARGE {
-        return;
+        return None;
     }
     with_table(|t| {
-        if let Some(slot) = t.iter_mut().find(|b| b.ptr == ptr) {
+        t.iter_mut().find(|b| b.ptr == ptr).map(|slot| {
+            let big = *slot;
             slot.ptr = 0;
-        }
-    });
+            big
+        })
+    })
 }
 
 #[cfg(windows)]
@@ -224,21 +291,29 @@ fn thread_name(_: u32) -> String {
 
 /// The live count by size, and every live block of 16 KiB or more: its
 /// size, what it grew from (a realloc), its thread, when and in what order
-/// it was made. One `;`-separated line.
+/// it was made. One `;`-separated line; says so when [`track_detail`] is
+/// off.
 pub fn detail() -> String {
     let (now, me) = now_ms_and_thread();
     let mut out = format!("live {} at {now} ms, UI thread {me}", live_bytes());
-    for b in 0..BUCKETS {
-        let c = BUCKET_COUNT[b].load(Ordering::Relaxed);
+    if !DETAIL.load(Ordering::Relaxed) {
+        out.push_str("; detail is off (a proof run turns it on)");
+        return out;
+    }
+    for (b, class) in CLASSES.iter().enumerate() {
+        let c = class.count.load(Ordering::Relaxed);
         if c > 0 {
             let lo = if b == 0 { 0 } else { 1usize << (b - 1) };
             out.push_str(&format!(
                 "; b{lo}+ {c}x {}",
-                BUCKET_BYTES[b].load(Ordering::Relaxed)
+                class.bytes.load(Ordering::Relaxed)
             ));
         }
     }
-    let mut bigs: Vec<Big> = with_table(|t| t.iter().filter(|b| b.ptr != 0).copied().collect());
+    // A copy of the table taken under the lock without allocating (see
+    // `with_table`), read after it is let go.
+    let copy: [Big; SLOTS] = with_table(|t| *t);
+    let mut bigs: Vec<Big> = copy.iter().filter(|b| b.ptr != 0).copied().collect();
     bigs.sort_by_key(|b| b.seq);
     for b in bigs {
         out.push_str(&format!(
@@ -249,6 +324,12 @@ pub fn detail() -> String {
             thread_name(b.thread),
             b.ms,
             b.seq
+        ));
+    }
+    let dropped = DROPPED.load(Ordering::Relaxed);
+    if dropped > 0 {
+        out.push_str(&format!(
+            "; {dropped} large blocks not listed (the table of {SLOTS} was full)"
         ));
     }
     out

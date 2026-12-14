@@ -11,14 +11,22 @@
 //! predict, one more glyph doubles it to 4096 (another 212,992 bytes, the
 //! step that failed the proof on main).
 //!
+//! The cache's lookup is a hash table of the nodes' indices too
+//! (`hashbrown`, 9 bytes a bucket), which steps the same way: a new table of
+//! twice the buckets once it is 7/8 full.
+//!
 //! Drawing about 3900 small glyphs once (about 650 characters at six sizes),
-//! before the trips, takes that `Vec` to 8192 nodes (851,968 bytes; run
-//! 49181116645 shows the block grow from 425,984 during this request and
-//! stay through all 40 trips). The trips' own glyphs then only replace the
-//! small ones, and the `Vec` grows again only if the cache ever holds more
-//! than 8192 glyphs at once: within its 1 MiB that needs glyphs of under
-//! 128 bytes on average, where the pages' own peak is about 2048. The
-//! judged window then measures only what the trips themselves keep.
+//! before the trips, takes both to their working size first: the `Vec` to
+//! 8192 nodes (851,968 bytes) and the hash table to 8192 buckets (73,744
+//! bytes). Run 49181116645 shows both made during this request and kept
+//! through all 40 trips. With the pages' glyphs beside the small ones the
+//! cache holds about 6000 entries after the warm-up; the trips' glyphs
+//! then mostly replace small ones. The first thing to step again is the
+//! hash table, at 7168 entries (7/8 of 8192, about 1200 above that): a
+//! new table of 147,472 bytes. The `Vec` steps at 8192. Within the cache's
+//! 1 MiB that many entries need small glyphs on average (under 128 bytes
+//! for 8192), and the pages' own peak is about 2048. The judged window then
+//! measures only what the trips themselves keep.
 //!
 //! The cache and its doubling are Slint's and bounded (not a leak): in the
 //! app the same 0.2 MB step happens once, whenever enough text has been
