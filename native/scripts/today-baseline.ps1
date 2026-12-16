@@ -101,6 +101,16 @@ if ($LASTEXITCODE -ne 0) { throw "Writing the WebView2 debugging config failed" 
 # (`scribe-words-fixtures`).
 $wordsFixtures = Join-Path (Split-Path $HistoryFixtures) "words-fixtures.json"
 
+# About's release notes are compared on a frozen changelog, CHANGELOG.md as
+# 0.20.0 shipped it (native/tests/about-data, the native fixture engine's
+# `FROZEN_CHANGELOG`), so a release's notes change neither side's pictures.
+# Today's app bundles CHANGELOG.md when it is built (`releaseNotes.ts`), so
+# the runner's copy is replaced for these builds and put back after. Only
+# About reads the whole changelog; the "What's new" line asks it only for
+# the update screens' fixture version, 0.19.0, which both copies have.
+Copy-Item "native/tests/about-data/changelog-0.20.0.md" "CHANGELOG.md" -Force
+try {
+
 # 100%, the runner's own display scale, at Standard's 1120 x 760.
 $exe = Build-App ""
 Capture-Frame $exe "100" "1" 1120 760 @("--update-states", $UpdateStates, "--general", "--appearance", "--about", "--github-backup", "--your-data", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--models", "--local-ai")
@@ -116,3 +126,7 @@ Capture-Frame $exe "150" "1.5" 960 660 @("--update-states", $UpdateStates, "--ge
 # About's tabs only, at Standard's 1120 x 760.
 $exe = Build-App "1.25"
 Capture-Frame $exe "125" "1.25" 1120 760 @("--only-history", "--update-states", $UpdateStates, "--general", "--about", "--github-backup", "--transcribe", "--dictation-page", "--hotkeys", "--words", $wordsFixtures, "--developer", "--microphone", "--home", "--models", "--local-ai")
+}
+finally {
+  git checkout -- CHANGELOG.md
+}

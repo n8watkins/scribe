@@ -1,6 +1,9 @@
 # The Stage 4 proofs of the native About page (docs/NATIVE-PHASE3.md), on a
 # hosted Windows runner: the release exe's real window on the fixture About
-# engine (`--frame-proof`: the bundled changelog, today's fixture version
+# engine (`--frame-proof`: the frozen changelog, CHANGELOG.md as 0.20.0
+# shipped it in native/tests/about-data, which today's app is built with
+# for the look too (today-baseline.ps1), so a release's notes move neither
+# the memory nor the pictures; today's fixture version
 # 0.8.0, a diagnostics report that reads nothing, a clipboard and a browser
 # that only take notes, every command written to about-calls.txt), driven
 # with real keys and mouse (SendInput), and Setup's buttons also through UI
@@ -326,8 +329,8 @@ function Run-Proofs {
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {
-    # How long the tab takes to show the bundled changelog, from the click
-    # to the window answering again (every release is built at once).
+    # How long the tab takes to show the frozen changelog, from the click
+    # to the window answering again.
     Fresh-About $h
     $w = [Diagnostics.Stopwatch]::StartNew()
     Click-El (Tab-Of $h "Release notes")
@@ -434,7 +437,7 @@ function Run-Proofs {
     $detailsAt = Center (Tab-Of $hm "App details")
     $notesAt = Center (Tab-Of $hm "Release notes")
     Click-At $notesAt[0] $notesAt[1]; Mouse-Away; Start-Sleep -Seconds 2
-    $m3 = Heap-Sample "About open, Release notes (the bundled changelog), first"
+    $m3 = Heap-Sample "About open, Release notes (the frozen changelog), first"
     # Back on App details: what the list's rows and their elements gave
     # back while the page is still open.
     Click-At $detailsAt[0] $detailsAt[1]; Mouse-Away; Start-Sleep -Seconds 2
@@ -537,7 +540,10 @@ function Box-Pairs([string]$scene, $g, $n) {
     }
     "releases" {
       $p.list = @($n.'ReleaseList 0', $g.releaseList)
-      for ($i = 0; $i -lt @($g.releases).Count; $i++) { $p["release $i"] = @($n."ReleaseItem $i", $g.releases[$i]) }
+      # Each release from its heading's row down to the next release's
+      # (tests/about_pictures.rs measures the rows past the list's bottom by
+      # scrolling it: the list builds only the rows in view).
+      for ($i = 0; $i -lt @($g.releases).Count; $i++) { $p["release $i"] = @($n."Release $i", $g.releases[$i]) }
       $p.releasesOnGitHub = @($n.'Releases on GitHub (Button)', $g.releasesAll)
     }
     "features" { for ($i = 0; $i -lt @($g.features).Count; $i++) { $p["feature $i"] = @($n."FeatureCard $i", $g.features[$i]) } }
@@ -573,13 +579,13 @@ function Run-Look {
   $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
   $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
   $pairs = New-Object System.Collections.ArrayList
-  $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @(); $excused = @()
+  $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @()
   # Boxes each scene compares, written as the sum of its parts (a total
   # typed by hand said 10 for releases, whose parts are 11: run
   # 48238010466): the tab strip, the card and the four tabs, then details'
-  # lead, four blocks and two buttons; releases' list, three releases
-  # (less those excused) and its button; features' lead and six cards;
-  # setup's lead, three steps and three buttons.
+  # lead, four blocks and two buttons; releases' list, three releases (each
+  # measured whole, also past the list's bottom) and its button; features'
+  # lead and six cards; setup's lead, three steps and three buttons.
   $common = 1 + 1 + 4
   $BOX_COUNT = @{ details = $common + 1 + 4 + 2; releases = $common + 1 + 3 + 1; features = $common + 1 + 6; setup = $common + 1 + 3 + 3 }
   foreach ($theme in @("midnight", "daylight")) {
@@ -620,12 +626,6 @@ function Run-Look {
         $eb = [ordered]@{}
         foreach ($k in $parts.Keys) {
           $nb2 = $parts[$k][0]; $t = $parts[$k][1]
-          # The native list builds only the releases in its view; today's
-          # page gives its first three whatever the list shows. A release
-          # today lays out past the list's bottom is excused, with why.
-          if (-not $nb2 -and $t -and $k -like "release *" -and $g.releaseList -and ($t[1] + $t[3]) -gt ($g.releaseList[1] + $g.releaseList[3])) {
-            $excused += "$scene $k (today's ends past the list's bottom; the native list builds only the releases in view)"; continue
-          }
           if (-not $nb2 -or -not $t) { $unmeasured += "$scene $k"; continue }
           $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
           $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
@@ -649,11 +649,11 @@ function Run-Look {
   $over = @(foreach ($p in $pairs) { if ($p.differing) { foreach ($k in $p.differing.Keys) { if ($p.differing[$k].percent -gt 10) { "$($p.scene) $($p.theme) $k $($p.differing[$k].percent)%" } } } })
   Check "L" "about-look-$pct" "The About page beside today's, at $pct%, every region within 10% of pixels apart" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8 -and $over.Count -eq 0)) "share of pixels more than 24 of 255 apart in a channel, per region: $said$(if ($over.Count) { '; over 10%: ' + ($over -join ', ') })"
   $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; (@($boxes[$s].Keys) | ForEach-Object { "$s $_ $($boxes[$s][$_].apart -join '/')" }) -join "; " }) -join "; "
-  # Each scene compared as many boxes as it should, less those excused.
-  $counts = @(foreach ($s in $BOX_COUNT.Keys) { $want = $BOX_COUNT[$s] - @($excused | Where-Object { $_ -like "$s *" }).Count; $got = if ($boxes[$s]) { @($boxes[$s].Keys).Count } else { 0 }; [ordered]@{ scene = $s; want = $want; got = $got } })
+  # Each scene compared as many boxes as it should.
+  $counts = @(foreach ($s in $BOX_COUNT.Keys) { $want = $BOX_COUNT[$s]; $got = if ($boxes[$s]) { @($boxes[$s].Keys).Count } else { 0 }; [ordered]@{ scene = $s; want = $want; got = $got } })
   $short = @($counts | Where-Object { $_.got -ne $_.want })
   $countSaid = ($counts | ForEach-Object { "$($_.scene) $($_.got) of $($_.want)" }) -join ", "
-  Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $short.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); boxes compared: $countSaid; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($excused.Count) { '; excused: ' + ($excused -join ', ') })$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
+  Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $short.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); boxes compared: $countSaid; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
   Stop-Shell
 }
 

@@ -14,14 +14,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model as _, ModelRc, VecModel};
 
 use super::AboutController;
 use super::model::{AboutModel, CopyState, Release, Tab, release_date};
 use crate::nav::Page;
-use crate::ui::{AboutData, AboutRelease, AboutTarget, DiagnosticsState, ScribeWindow};
-use crate::update_ui::NoteLine;
-use crate::update_view;
+use crate::ui::{AboutData, AboutRow, AboutTarget, DiagnosticsState, ScribeWindow};
+use crate::update_ui::NoteKind;
+use crate::update_view::{self, Note};
 
 /// The page a button opens.
 pub fn page_of(target: AboutTarget) -> Page {
@@ -33,37 +33,26 @@ pub fn page_of(target: AboutTarget) -> Page {
     }
 }
 
-/// A release's notes as the update screens draw them.
-fn note_lines(notes: &str) -> ModelRc<NoteLine> {
-    update_view::note_model(&update_view::parse_notes(notes))
+/// A note's kind as Slint draws it.
+fn note_kind(note: &Note) -> NoteKind {
+    match note {
+        Note::Heading(_) => NoteKind::Heading,
+        Note::Paragraph(_) => NoteKind::Paragraph,
+        Note::Bullet(_) => NoteKind::Bullet,
+    }
 }
 
 /// A release's notes as plain text, one block a line, for a screen reader.
-fn plain_text(notes: &str) -> String {
-    update_view::parse_notes(notes)
+fn plain_text(notes: &[Note]) -> String {
+    notes
         .iter()
         .map(|note| match note {
-            update_view::Note::Heading(text)
-            | update_view::Note::Paragraph(text)
-            | update_view::Note::Bullet(text) => update_view::strip_inline(text),
+            Note::Heading(text) | Note::Paragraph(text) | Note::Bullet(text) => {
+                update_view::strip_inline(text)
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn release(model: &AboutModel, release: &Release) -> AboutRelease {
-    AboutRelease {
-        version: release.version.as_str().into(),
-        date: release
-            .date
-            .as_deref()
-            .map(release_date)
-            .unwrap_or_default()
-            .into(),
-        installed: model.installed(release),
-        notes: note_lines(&release.notes),
-        text: plain_text(&release.notes).into(),
-    }
 }
 
 /// Draws `model`, the release list included.
@@ -72,26 +61,54 @@ pub fn show(ui: &ScribeWindow, model: &AboutModel) {
     show_state(ui, model);
 }
 
-/// How many releases' rows [`ReleaseRows`] keeps built: more than a
-/// window shows at once at any size.
-const ROWS_KEPT: usize = 16;
+/// How many rows [`ReleaseRows`] keeps built: more than a window shows at
+/// once at any size (a row is at least one 19.5 px line).
+const ROWS_KEPT: usize = 128;
 
-/// The release list for Slint, each release's notes (its lines, words and
-/// characters) built only when the list asks for its row, which the list
-/// does only for the rows in view. Building every release at once cost
-/// about 18 MB over App details on Windows (run 48436929232), much of it
-/// still held after the page closed. The rows built last are kept, so a
-/// row asked for again is the same row.
+/// One row of the list: a release's heading, or one line of its notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAt {
+    Head(usize),
+    Line(usize, usize),
+}
+
+/// The release list for Slint, a row per release heading and per line of
+/// notes, each row (a line's words and characters) built only when the
+/// list asks for it, which the list does only for the rows in view.
+/// Building every release at once cost about 18 MB over App details on
+/// Windows (run 48436929232); a row per release still built all of a
+/// release longer than the list (22.82 MB open on 0.21.0's notes, job
+/// 153659240690). The rows built last are kept, so a row asked for again is
+/// the same row.
 struct ReleaseRows {
     releases: Vec<Release>,
+    /// Each release's notes, parsed (text only; their words are built
+    /// with their row).
+    notes: Vec<Vec<Note>>,
+    rows: Vec<RowAt>,
     model: AboutModel,
-    built: std::cell::RefCell<std::collections::VecDeque<(usize, AboutRelease)>>,
+    built: std::cell::RefCell<std::collections::VecDeque<(usize, AboutRow)>>,
 }
 
 /// Every release of `model`, its rows built as they come into view.
 fn release_rows(model: &AboutModel) -> ReleaseRows {
+    let notes: Vec<Vec<Note>> = model
+        .releases
+        .iter()
+        .map(|release| update_view::parse_notes(&release.notes))
+        .collect();
+    let rows = notes
+        .iter()
+        .enumerate()
+        .flat_map(|(release, lines)| {
+            std::iter::once(RowAt::Head(release))
+                .chain((0..lines.len()).map(move |line| RowAt::Line(release, line)))
+        })
+        .collect();
     ReleaseRows {
         releases: model.releases.clone(),
+        notes,
+        rows,
         model: AboutModel {
             releases: Vec::new(),
             ..model.clone()
@@ -100,19 +117,59 @@ fn release_rows(model: &AboutModel) -> ReleaseRows {
     }
 }
 
+impl ReleaseRows {
+    fn make(&self, row: usize) -> Option<AboutRow> {
+        Some(match *self.rows.get(row)? {
+            RowAt::Head(at) => {
+                let release = &self.releases[at];
+                AboutRow {
+                    head: true,
+                    version: release.version.as_str().into(),
+                    date: release
+                        .date
+                        .as_deref()
+                        .map(release_date)
+                        .unwrap_or_default()
+                        .into(),
+                    installed: self.model.installed(release),
+                    text: plain_text(&self.notes[at]).into(),
+                    first: row == 0,
+                    ..Default::default()
+                }
+            }
+            RowAt::Line(at, index) => {
+                let lines = &self.notes[at];
+                let line = &lines[index];
+                AboutRow {
+                    line: update_view::note_model(std::slice::from_ref(line))
+                        .row_data(0)
+                        .unwrap_or_default(),
+                    starts: index == 0,
+                    previous: index
+                        .checked_sub(1)
+                        .map(|before| note_kind(&lines[before]))
+                        .unwrap_or_default(),
+                    last: index + 1 == lines.len(),
+                    ..Default::default()
+                }
+            }
+        })
+    }
+}
+
 impl slint::Model for ReleaseRows {
-    type Data = AboutRelease;
+    type Data = AboutRow;
 
     fn row_count(&self) -> usize {
-        self.releases.len()
+        self.rows.len()
     }
 
-    fn row_data(&self, row: usize) -> Option<AboutRelease> {
+    fn row_data(&self, row: usize) -> Option<AboutRow> {
         let mut built = self.built.borrow_mut();
         if let Some((_, found)) = built.iter().find(|(at, _)| *at == row) {
             return Some(found.clone());
         }
-        let made = release(&self.model, self.releases.get(row)?);
+        let made = self.make(row)?;
         if built.len() == ROWS_KEPT {
             built.pop_front();
         }
@@ -127,7 +184,7 @@ impl slint::Model for ReleaseRows {
 
 fn show_releases(ui: &ScribeWindow, model: &AboutModel) {
     ui.global::<AboutData>()
-        .set_releases(ModelRc::new(release_rows(model)));
+        .set_rows(ModelRc::new(release_rows(model)));
 }
 
 /// Everything but the release list.
@@ -148,7 +205,7 @@ fn show_state(ui: &ScribeWindow, model: &AboutModel) {
 /// window until it is shown again.
 pub fn unbind(ui: &ScribeWindow) {
     ui.global::<AboutData>()
-        .set_releases(ModelRc::new(VecModel::<AboutRelease>::default()));
+        .set_rows(ModelRc::new(VecModel::<AboutRow>::default()));
 }
 
 /// Wires the open page to `controller`: what it shows follows the model
@@ -227,26 +284,76 @@ mod tests {
     use super::{ROWS_KEPT, release_rows};
     use crate::pages::about::engine::BUNDLED_CHANGELOG;
     use crate::pages::about::model::AboutModel;
+    use crate::update_ui::NoteKind;
+    use crate::update_view::parse_notes;
 
     #[test]
     fn release_rows_are_built_only_when_asked_and_a_few_are_kept() {
         let mut model = AboutModel::default();
         model.loaded("0.8.0".into(), BUNDLED_CHANGELOG);
         let rows = release_rows(&model);
-        assert_eq!(rows.row_count(), model.releases.len());
+        let lines: usize = model
+            .releases
+            .iter()
+            .map(|r| parse_notes(&r.notes).len())
+            .sum();
+        assert_eq!(rows.row_count(), model.releases.len() + lines);
         assert!(rows.row_count() > ROWS_KEPT, "the test needs a long list");
         assert!(rows.built.borrow().is_empty(), "nothing built before asked");
 
         let first = rows.row_data(0).unwrap();
+        assert!(first.head && first.first);
         assert_eq!(first.version.as_str(), model.releases[0].version);
-        // Asked again, the same row (its notes are the same model).
-        assert!(rows.row_data(0).unwrap().notes == first.notes);
-        assert_eq!(rows.built.borrow().len(), 1);
+        // Asked again, the same row (a line's words are the same model).
+        let line = rows.row_data(1).unwrap();
+        assert!(!line.head && line.starts);
+        assert!(rows.row_data(1).unwrap().line.words == line.line.words);
+        assert_eq!(rows.built.borrow().len(), 2);
 
         for row in 0..rows.row_count() {
             rows.row_data(row).unwrap();
         }
         assert_eq!(rows.built.borrow().len(), ROWS_KEPT);
         assert!(rows.row_data(rows.row_count()).is_none());
+    }
+
+    #[test]
+    fn each_release_is_its_heading_then_its_lines_last_one_marked() {
+        let mut model = AboutModel::default();
+        model.loaded("0.8.0".into(), BUNDLED_CHANGELOG);
+        let rows = release_rows(&model);
+        let mut at = 0;
+        for (i, release) in model.releases.iter().enumerate() {
+            let notes = parse_notes(&release.notes);
+            let head = rows.row_data(at).unwrap();
+            assert!(head.head, "{} starts with its heading", release.version);
+            assert_eq!(head.version.as_str(), release.version);
+            assert_eq!(head.first, i == 0);
+            assert_eq!(head.installed, release.version == "0.8.0");
+            assert!(!head.last);
+            for (n, _) in notes.iter().enumerate() {
+                let line = rows.row_data(at + 1 + n).unwrap();
+                assert!(!line.head && !line.first);
+                assert_eq!(line.starts, n == 0, "{} line {n}", release.version);
+                assert_eq!(
+                    line.last,
+                    n + 1 == notes.len(),
+                    "{} line {n}",
+                    release.version
+                );
+                if n > 0 {
+                    assert_eq!(line.previous, super::note_kind(&notes[n - 1]));
+                }
+                assert_ne!(line.line.text.as_str(), "");
+            }
+            at += 1 + notes.len();
+        }
+        assert_eq!(at, rows.row_count());
+        // The bundled changelog's headings are New, Fixed and the like.
+        assert!(
+            (0..rows.row_count())
+                .filter_map(|r| rows.row_data(r))
+                .any(|r| !r.head && r.line.kind == NoteKind::Heading)
+        );
     }
 }

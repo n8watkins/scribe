@@ -20,18 +20,33 @@ import {
     Theme, IconName, Card, Tabs, Button, ButtonKind, Badge, BadgeKind, Label, WrapLabel, Icon,
     ScrollArea, Pressable, FocusRing,
 } from "../kit/kit.slint";
-import { NoteLine, ReleaseNotes } from "../update/mod.slint";
+import { NoteKind, NoteLine, NoteLineView, NoteGaps, NoteSpaces, NoteSpacing } from "../update/mod.slint";
 
-// One release of the bundled changelog.
-export struct AboutRelease {
+// One row of the release list: a release's heading (its version, date and
+// "Installed"), or one line of its notes. The list is a row per heading and
+// per line, so it builds only the lines in view: a release longer than the
+// list (0.21.0) is no longer built whole.
+export struct AboutRow {
+    // The release's heading rather than a line of its notes.
+    head: bool,
+    // The heading: its version, "Dec 8, 2026" (empty when the changelog
+    // gives no date), whether it is the running version (`release.version
+    // === version`), and the release's notes as plain text, for a screen
+    // reader. Empty on a line's row.
     version: string,
-    // "Dec 8, 2026", or empty when the changelog gives no date.
     date: string,
-    // The running version (`release.version === version`).
     installed: bool,
-    notes: [NoteLine],
-    // The notes as plain text, for a screen reader.
     text: string,
+    // The list's first row (2 px above it, not 10).
+    first: bool,
+    // A line: the line, whether it is its release's first (4 px under the
+    // heading) and else the kind of the line before it, which sets the
+    // space above it as `ReleaseNotes` does; whether it is its release's
+    // last (12 px under it, then the release's faint line).
+    line: NoteLine,
+    starts: bool,
+    previous: NoteKind,
+    last: bool,
 }
 
 // Copy diagnostics' button (`CopyDiagnostics`): idle, copying (off,
@@ -48,7 +63,9 @@ export global AboutData {
     callback tab-changed(int);
     // "0.20.0" (shown as "v0.20.0"); "..." until it is read.
     in property <string> version: "...";
-    in property <[AboutRelease]> releases;
+    // The release list, a row per release heading and per line of notes
+    // (`AboutRow`), newest first.
+    in property <[AboutRow]> rows;
     in property <DiagnosticsState> diagnostics;
     // Why the last copy failed (today's `error`, role alert), or empty.
     in property <string> diagnostics-error;
@@ -281,70 +298,85 @@ component SlintAttribution {
     }
 }
 
-// One release in the list (`.release-history-item`): its version (14 px
-// bold), its date (12 px, muted, on the version's baseline) and
-// "Installed" for the running one, then its notes; 10 px above (2 px for
-// the first), 12 px under, a faint line at the bottom.
-component ReleaseItem {
-    in property <AboutRelease> release;
-    in property <bool> first;
-    // A link in the notes took the focus: where it is on the window.
-    callback reveal(y: length, height: length);
+// A release's heading (`.release-history-head`): its version (14 px bold),
+// its date (12 px, muted, on the version's baseline) and "Installed" for
+// the running one. The list's item a screen reader reads for the release:
+// named by its version, date and "Installed", its notes as its
+// description (each line of them is drawn in a row of its own).
+component ReleaseHead {
+    in property <AboutRow> entry;
     property <length> version-line: 14px * Theme.line-height;
     property <length> date-line: 12px * Theme.line-height;
     // The date on the version's baseline.
     property <length> date-y: Baseline.of(14px, root.version-line) - Baseline.of(12px, root.date-line);
     accessible-role: list-item;
-    accessible-label: root.release.version + (root.release.date != "" ? ", " + root.release.date : "") + (root.release.installed ? ", Installed" : "");
-    accessible-description: root.release.text;
+    accessible-label: root.entry.version + (root.entry.date != "" ? ", " + root.entry.date : "") + (root.entry.installed ? ", Installed" : "");
+    accessible-description: root.entry.text;
+    // As tall as the version's line, or the date's when its baseline puts
+    // it lower (at 125% in Segoe UI).
+    height: max(root.version-line, root.entry.date != "" ? root.date-y + root.date-line : 0px);
+    version := Label {
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        text: root.entry.version;
+        font-size: 14px;
+        font-weight: Theme.weight-strong;
+        color: Theme.p.text;
+    }
+    date := Label {
+        x: version.width + 8px;
+        y: root.date-y;
+        width: root.entry.date != "" ? self.preferred-width : 0px;
+        visible: root.entry.date != "";
+        text: root.entry.date;
+        font-size: 12px;
+        color: Theme.p.text-muted;
+    }
+    if root.entry.installed: Badge {
+        x: root.entry.date != "" ? date.x + date.width + 8px : version.width + 8px;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        text: "Installed";
+        kind: BadgeKind.selected;
+    }
+}
+
+// One row of the list (`.release-history-item`, cut into rows): a
+// release's heading, 10 px above it (2 px for the list's first), or one
+// line of its notes, 4 px under the heading for the first and as the notes
+// space their lines for the others (`NoteGaps`). Under a release's last
+// line, 12 px, then a faint line at the bottom. 2 px in from each side.
+component ReleaseRow {
+    in property <AboutRow> entry;
+    // The notes' spaces, measured once for the list (`NoteSpacing`).
+    in property <NoteSpaces> body-spaces;
+    in property <NoteSpaces> heading-spaces;
+    // A link in the notes took the focus: where it is on the window.
+    callback reveal(y: length, height: length);
     preferred-height: layout.preferred-height;
     min-height: layout.min-height;
     max-height: layout.preferred-height;
     layout := VerticalLayout {
-        padding-top: root.first ? 2px : 10px;
-        padding-bottom: 12px + Theme.hairline;
+        padding-top: root.entry.head ? (root.entry.first ? 2px : 10px) : 0px;
+        padding-bottom: root.entry.last ? 12px + Theme.hairline : 0px;
         padding-left: 2px;
         padding-right: 2px;
-        // `.release-history-head { margin-bottom: 4px }`.
-        spacing: 4px;
-        // As tall as the version's line, or the date's when its baseline
-        // puts it lower (at 125% in Segoe UI).
-        head := Rectangle {
-            height: max(root.version-line, root.release.date != "" ? root.date-y + root.date-line : 0px);
-            version := Label {
-                x: 0;
-                y: 0;
-                width: self.preferred-width;
-                text: root.release.version;
-                font-size: 14px;
-                font-weight: Theme.weight-strong;
-                color: Theme.p.text;
-            }
-            date := Label {
-                x: version.width + 8px;
-                y: root.date-y;
-                width: root.release.date != "" ? self.preferred-width : 0px;
-                visible: root.release.date != "";
-                text: root.release.date;
-                font-size: 12px;
-                color: Theme.p.text-muted;
-            }
-            if root.release.installed: Badge {
-                x: root.release.date != "" ? date.x + date.width + 8px : version.width + 8px;
-                y: (head.height - self.height) / 2;
-                width: self.preferred-width;
-                text: "Installed";
-                kind: BadgeKind.selected;
-            }
+        if root.entry.head: ReleaseHead {
+            entry: root.entry;
         }
-        ReleaseNotes {
-            lines: root.release.notes;
+        // `.release-history-head { margin-bottom: 4px }` over the first.
+        if !root.entry.head: NoteLineView {
+            line: root.entry.line;
+            above: root.entry.starts ? 4px : NoteGaps.above(root.entry.line.kind, root.entry.previous);
+            body-spaces: root.body-spaces;
+            heading-spaces: root.heading-spaces;
             reveal(y, height) => {
                 root.reveal(y, height);
             }
         }
     }
-    Rectangle {
+    if root.entry.last: Rectangle {
         x: 0;
         y: root.height - Theme.hairline;
         width: root.width;
@@ -358,10 +390,16 @@ component ReleaseItem {
 // `Flickable` and which has these five lengths) a virtual list, its rows
 // made as they scroll into view and dropped as they leave. With the rich
 // release notes (one element per word) every release at once cost about
-// 280 MB on Windows. Today's scroll bar (`ScrollArea`'s, drawn the same
-// way) in the 10 px gutter, which Chromium rounds to whole device pixels
-// (12 at 125%, not 12.5).
+// 280 MB on Windows; a row per release still built the whole of a release
+// longer than the list (0.21.0's notes, 22.82 MB open, job 153659240690),
+// so a row is one heading or one line. Its `content-height` is Slint's
+// estimate from the rows built so far, which changes as rows come into
+// view. Today's scroll bar (`ScrollArea`'s, drawn the same way) in the
+// 10 px gutter, which Chromium rounds to whole device pixels (12 at 125%,
+// not 12.5).
 component ListView {
+    // The wheel, a drag or the scroll bar moved the list.
+    callback moved-by-user();
     in-out property <length> content-y <=> flick.content-y;
     in-out property <length> content-height <=> flick.content-height;
     in-out property <length> content-width <=> flick.content-width;
@@ -377,6 +415,9 @@ component ListView {
         y: 0;
         width: root.width - root.gutter;
         height: root.height;
+        flicked => {
+            root.moved-by-user();
+        }
         @children
     }
     if root.scrolls: Rectangle {
@@ -404,6 +445,7 @@ component ListView {
             }
             moved => {
                 if self.pressed && root.travel > 0 {
+                    root.moved-by-user();
                     flick.content-y = -clamp(self.start + (self.mouse-y - self.grab) * (root.content-height - flick.height) / root.travel, 0px, root.content-height - flick.height);
                 }
             }
@@ -419,6 +461,15 @@ component ReleaseList {
     property <length> step: 40px;
     property <bool> scrolls: area.content-height > area.visible-height + 0.5px;
     property <length> bottom: -(area.content-height - area.visible-height);
+    // End keeps the list at its bottom: the rows built there change the
+    // list's estimated height, and with it where the bottom is, until the
+    // last rows are in view. Any other move lets go.
+    property <bool> pinned;
+    changed bottom => {
+        if root.pinned {
+            area.content-y = root.bottom;
+        }
+    }
     accessible-role: list;
     accessible-label: "Release notes";
     forward-focus: stop;
@@ -431,6 +482,7 @@ component ReleaseList {
             if !root.scrolls {
                 return reject;
             }
+            root.pinned = event.text == Key.End;
             if event.text == Key.DownArrow {
                 area.content-y = max(area.content-y - root.step, root.bottom);
                 return accept;
@@ -458,17 +510,24 @@ component ReleaseList {
             return reject;
         }
     }
+    measured := NoteSpacing { }
     area := ListView {
         width: 100%;
         height: 100%;
-        // Only the releases in view exist; each is as tall as its notes.
-        for release[i] in AboutData.releases: ReleaseItem {
+        moved-by-user => {
+            root.pinned = false;
+        }
+        // Only the rows in view exist: the release headings and the lines
+        // of notes the list shows, each as tall as its line.
+        for row in AboutData.rows: ReleaseRow {
             width: area.visible-width - 4px;
-            release: release;
-            first: i == 0;
+            entry: row;
+            body-spaces: measured.body;
+            heading-spaces: measured.heading;
             // A link Tab reached is scrolled into view, with the room its
             // focus ring needs, as the update notes' box does.
             reveal(y, height) => {
+                root.pinned = false;
                 let top = area.absolute-position.y + 2px;
                 let bottom = area.absolute-position.y + area.visible-height - 2px;
                 if y < top {
