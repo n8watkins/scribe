@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.2 - 2026-12-16
+
+_Maintenance release: no user-facing changes._
+
 ## 0.21.1 - 2026-12-16
 
 _Maintenance release: no user-facing changes._
