@@ -7,7 +7,7 @@
 //
 // Reads the key from the GEMINI_API_KEY environment variable only, sends it in
 // a request header (never in the URL), and never prints it.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROMPTS_DIR, RESULTS_DIR } from './lib.mjs';
 import { renderAll } from './render-prompts.mjs';
@@ -71,11 +71,20 @@ async function generate(key, model, prompt) {
   const started = performance.now();
   let lastError = null;
   for (let attempt = 1; attempt <= 4; attempt++) {
-    const res = await fetch(`${API}/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify(body),
-    });
+    let res;
+    try {
+      res = await fetch(`${API}/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (err) {
+      // Network failure or timeout: retry like a 5xx.
+      lastError = scrub(`network: ${err.cause?.message ?? err.message}`, key);
+      await new Promise((r) => setTimeout(r, 2000 * attempt * attempt));
+      continue;
+    }
     if (res.ok) {
       const data = await res.json();
       const latency = Math.round(performance.now() - started);
@@ -128,17 +137,19 @@ async function main() {
 
   mkdirSync(RESULTS_DIR, { recursive: true });
   const outPath = join(RESULTS_DIR, `${args.model}.jsonl`);
-  const lines = [];
+  // Each result is appended as soon as it arrives, so a crash keeps the work done.
+  writeFileSync(outPath, '');
+  let count = 0;
   let failures = 0;
   for (const { id, file } of index) {
     const prompt = readFileSync(join(PROMPTS_DIR, file), 'utf8');
     const r = await generate(key, args.model, prompt);
     if (r.error) failures++;
-    lines.push(JSON.stringify({ id, model: args.model, ...r }));
+    appendFileSync(outPath, JSON.stringify({ id, model: args.model, ...r }) + '\n');
+    count++;
     process.stdout.write(`${id} ${r.error ? `ERROR ${r.error.slice(0, 120)}` : `${r.latency_ms} ms`}\n`);
   }
-  writeFileSync(outPath, lines.join('\n') + '\n');
-  console.log(`wrote ${lines.length} results (${failures} request errors) to ${outPath}`);
+  console.log(`wrote ${count} results (${failures} request errors) to ${outPath}`);
 }
 
 main().catch((err) => {
