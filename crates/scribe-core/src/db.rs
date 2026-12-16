@@ -17,6 +17,7 @@ const INITIAL_MIGRATION: &str = include_str!("../migrations/001_initial.sql");
 const AUDIO_CLIPS_MIGRATION: &str = include_str!("../migrations/002_audio_clips.sql");
 const NOTES_MIGRATION: &str = include_str!("../migrations/003_notes.sql");
 const NOTE_ANALYSIS_MIGRATION: &str = include_str!("../migrations/004_note_analysis.sql");
+const LEARNED_WORDS_MIGRATION: &str = include_str!("../migrations/005_learned_words.sql");
 const SETTINGS_KEY: &str = "app_settings";
 /// Where a corrupt `app_settings` value is preserved before self-healing to
 /// defaults. Fixed (not timestamped) so it can never accumulate without bound.
@@ -52,6 +53,12 @@ impl Database {
                 .filter(|folder| !folder.as_os_str().is_empty())
                 .map(Path::to_path_buf),
         })
+    }
+
+    /// The connection, for the engine's own stores in other modules
+    /// (`learned_words::store`).
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
     }
 
     #[cfg(test)]
@@ -823,10 +830,17 @@ impl Database {
         transcript.word_count = metadata.word_count;
         transcript.character_count = metadata.character_count;
 
+        // The first edit keeps what was dictated in original_text (the
+        // learned words engine compares the two); later edits leave it, and
+        // an edit that changes nothing does not count as the first.
         self.conn
             .execute(
                 "UPDATE transcripts
-                 SET text = ?2, word_count = ?3, character_count = ?4
+                 SET original_text = CASE
+                        WHEN text = ?2 THEN original_text
+                        ELSE COALESCE(original_text, text)
+                     END,
+                     text = ?2, word_count = ?3, character_count = ?4
                  WHERE id = ?1",
                 params![
                     id,
@@ -844,6 +858,20 @@ impl Database {
 
     /// Stores (or replaces) the local-LLM analysis of a transcript and
     /// returns the updated row.
+    /// What a transcript said before its first edit: `None` when it was
+    /// never edited (or the transcript is gone).
+    pub fn transcript_original_text(&self, id: &str) -> Result<Option<String>, CommandError> {
+        self.conn
+            .query_row(
+                "SELECT original_text FROM transcripts WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(CommandError::database)
+    }
+
     pub fn save_note_analysis(
         &self,
         id: &str,
@@ -1191,12 +1219,17 @@ impl Database {
 /// The schema version this build writes, stored in `PRAGMA user_version`.
 /// Versions 1 to 4 are the four files in `migrations/`; a later migration gets
 /// the next number and an entry in [`LATER_MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// Migrations after the version-4 baseline, as `(version, sql)`. Each runs in
 /// its own transaction together with the `user_version` bump, so an
 /// interrupted migration rolls back and runs again on the next launch.
-const LATER_MIGRATIONS: &[(i32, &str)] = &[];
+///
+/// They are additive only (new columns and tables), because the Tauri app
+/// and older builds open the same database and leave a newer schema as it is.
+/// Their `ALTER TABLE ... ADD COLUMN` statements are skipped when the column
+/// is already there, like the baseline's.
+const LATER_MIGRATIONS: &[(i32, &str)] = &[(5, LEARNED_WORDS_MIGRATION)];
 
 /// Brings the database up to [`SCHEMA_VERSION`].
 ///
@@ -1261,7 +1294,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
             continue;
         }
         run_in_transaction(conn, |tx| {
-            tx.execute_batch(sql)?;
+            run_additive_migration(tx, sql)?;
             tx.pragma_update(None, "user_version", *target)
         })?;
         log::info!("Applied database migration {}", target);
@@ -1282,6 +1315,30 @@ fn run_in_transaction(
             Err(CommandError::database(error))
         }
     }
+}
+
+/// Runs a later migration's statements in order, skipping an
+/// `ALTER TABLE ... ADD COLUMN` whose column is already there. Lines starting
+/// with `--` are comments; statements end at `;`.
+fn run_additive_migration(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
+    let without_comments: String = sql
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for statement in without_comments
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+    {
+        if let Some((table, column, _)) = add_column_statements(statement).first() {
+            if has_column(conn, table, column)? {
+                continue;
+            }
+        }
+        conn.execute_batch(statement)?;
+    }
+    Ok(())
 }
 
 /// Splits a migration made of `ALTER TABLE <table> ADD COLUMN <column> ...;`
@@ -1423,7 +1480,7 @@ fn write_restored_transcript(
             language = ?8, output_mode = ?9, paste_method = ?10,
             transcription_latency_ms = ?11, is_note = ?12,
             analysis = ?13, analysis_model = ?14,
-            analysis_created_at = ?15
+            analysis_created_at = ?15, original_text = NULL
          WHERE id = ?1"
     } else {
         "INSERT INTO transcripts (
@@ -2493,6 +2550,136 @@ mod tests {
 
         db.clear_transcript_history().unwrap();
         assert_eq!(db.get_basic_stats().unwrap(), BasicStats::default());
+    }
+
+    #[test]
+    fn the_first_edit_keeps_the_dictated_text() {
+        let mut db = Database::in_memory().unwrap();
+        let dictated = transcript_with_text("run pass end first");
+        db.save_last_transcript(&dictated).unwrap();
+        assert_eq!(db.transcript_original_text(&dictated.id).unwrap(), None);
+
+        // An edit that changes nothing is not the first edit.
+        db.update_transcript(&dictated.id, " run pass end first ")
+            .unwrap();
+        assert_eq!(db.transcript_original_text(&dictated.id).unwrap(), None);
+
+        db.update_transcript(&dictated.id, "run pass-env first")
+            .unwrap();
+        db.update_transcript(&dictated.id, "Run pass-env first.")
+            .unwrap();
+        assert_eq!(
+            db.transcript_original_text(&dictated.id)
+                .unwrap()
+                .as_deref(),
+            Some("run pass end first")
+        );
+        assert_eq!(
+            db.get_transcript_by_id(&dictated.id).unwrap().unwrap().text,
+            "Run pass-env first."
+        );
+
+        // A restore replaces the row, so its old original goes with it.
+        let mut restored = dictated.clone();
+        restored.text = "from the backup".into();
+        db.restore_transcripts(&[restored], true).unwrap();
+        assert_eq!(db.transcript_original_text(&dictated.id).unwrap(), None);
+
+        assert_eq!(db.transcript_original_text("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn the_original_text_goes_with_its_row() {
+        let db = Database::in_memory().unwrap();
+        let one = transcript_with_text("tray bay");
+        let two = transcript_with_text("nate bills");
+        db.save_last_transcript(&one).unwrap();
+        db.save_last_transcript(&two).unwrap();
+        db.update_transcript(&one.id, "Traybay").unwrap();
+        db.update_transcript(&two.id, "n8builds").unwrap();
+
+        db.delete_transcript(&one.id).unwrap();
+        db.clear_transcript_history().unwrap();
+
+        let left: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM transcripts WHERE original_text IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn version_4_databases_gain_the_learned_words_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        {
+            // A database as v0.21.0 leaves it: the baseline, stamped 4.
+            let conn = Connection::open(&path).unwrap();
+            apply_baseline_only(&conn);
+            conn.execute(
+                "INSERT INTO transcripts (id, text, created_at, word_count, character_count) \
+                 VALUES ('kept', 'tray bay works', '2026-12-01T00:00:00+00:00', 3, 14)",
+                [],
+            )
+            .unwrap();
+            assert_eq!(user_version(&conn), 4);
+        }
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(user_version(&db.conn), 5);
+        assert!(transcript_columns(&db.conn)
+            .iter()
+            .any(|name| name == "original_text"));
+        let rules: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM learned_rules", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rules, 0);
+        let kept = db.get_transcript_by_id("kept").unwrap().unwrap();
+        assert_eq!(kept.text, "tray bay works");
+        drop(db);
+
+        // Reopening is a no-op, and an older build's reads still work on it:
+        // every query names its columns.
+        let db = Database::open(&path).unwrap();
+        assert_eq!(user_version(&db.conn), 5);
+        assert_eq!(db.list_recent_transcripts(5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_later_migration_skips_a_column_that_is_already_there() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_baseline_only(&conn);
+        conn.execute_batch("ALTER TABLE transcripts ADD COLUMN original_text TEXT;")
+            .unwrap();
+        run_additive_migration(&conn, LEARNED_WORDS_MIGRATION).unwrap();
+        // Twice is fine too: the table is IF NOT EXISTS.
+        run_additive_migration(&conn, LEARNED_WORDS_MIGRATION).unwrap();
+        assert_eq!(
+            transcript_columns(&conn)
+                .iter()
+                .filter(|name| *name == "original_text")
+                .count(),
+            1
+        );
+    }
+
+    /// Migrations 1 to 4 and `user_version` 4, as a build before the
+    /// learned words left the database.
+    fn apply_baseline_only(conn: &Connection) {
+        for migration in [
+            INITIAL_MIGRATION,
+            AUDIO_CLIPS_MIGRATION,
+            NOTES_MIGRATION,
+            NOTE_ANALYSIS_MIGRATION,
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
     }
 
     #[test]
