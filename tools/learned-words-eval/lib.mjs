@@ -72,38 +72,39 @@ export function renderGlossary(projects) {
   return lines.join('\n');
 }
 
-export function renderPrompt(template, projects, transcript) {
-  const project = transcript.project ?? 'none (dictated outside any project)';
-  return template
-    .replace('{{GLOSSARY}}', renderGlossary(projects))
-    .replace('{{PROJECT}}', project)
-    .replace('{{TRANSCRIPT}}', transcript.text);
+/** Transcripts per prompt. Fixed for every model; see README "Prompt design". */
+export const BATCH_SIZE = 10;
+
+/** Split transcripts, in file order, into batches of BATCH_SIZE. */
+export function makeBatches(transcripts, size = BATCH_SIZE) {
+  const batches = [];
+  for (let i = 0; i < transcripts.length; i += size) {
+    const n = String(batches.length + 1).padStart(2, '0');
+    batches.push({ batch: `b${n}`, transcripts: transcripts.slice(i, i + size) });
+  }
+  return batches;
 }
 
-/**
- * Parse a model's raw reply. Accepts bare JSON, or JSON wrapped in one
- * Markdown code fence (models add these often; we do not penalize it).
- * Returns { ok, fixes, error }.
- */
-export function parseModelOutput(raw) {
-  if (typeof raw !== 'string') return { ok: false, fixes: [], error: 'no output' };
-  let text = raw.trim();
-  const fence = text.match(/^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```$/);
-  if (fence) text = fence[1].trim();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (err) {
-    return { ok: false, fixes: [], error: `invalid JSON: ${err.message}` };
-  }
-  if (!data || typeof data !== 'object' || !Array.isArray(data.fixes)) {
-    return { ok: false, fixes: [], error: 'missing "fixes" array' };
-  }
+export function renderTranscripts(transcripts) {
+  return transcripts
+    .map((t) => {
+      const project = t.project ?? 'none (dictated outside any project)';
+      return `<transcript id="${t.id}" project="${project}">\n${t.text}\n</transcript>`;
+    })
+    .join('\n');
+}
+
+export function renderPrompt(template, projects, transcripts) {
+  return template
+    .replace('{{GLOSSARY}}', renderGlossary(projects))
+    .replace('{{TRANSCRIPTS}}', renderTranscripts(transcripts));
+}
+
+function parseFixes(list) {
+  if (!Array.isArray(list)) return null;
   const fixes = [];
-  for (const f of data.fixes) {
-    if (!f || typeof f.span !== 'string' || typeof f.replacement !== 'string') {
-      return { ok: false, fixes: [], error: 'fix without string span/replacement' };
-    }
+  for (const f of list) {
+    if (!f || typeof f.span !== 'string' || typeof f.replacement !== 'string') return null;
     fixes.push({
       span: f.span,
       replacement: f.replacement,
@@ -111,7 +112,43 @@ export function parseModelOutput(raw) {
       reason: typeof f.reason === 'string' ? f.reason : '',
     });
   }
-  return { ok: true, fixes, error: null };
+  return fixes;
+}
+
+/**
+ * Parse a model's raw reply to one batch. Accepts bare JSON, or JSON wrapped
+ * in one Markdown code fence (models add these often; we do not penalize it).
+ * Returns { ok, byId: Map<id, fixes[]>, invalidIds: Map<id, reason>, error }.
+ * The whole batch is invalid when the reply is not a JSON object with a
+ * "results" array; a single entry is invalid when its fixes are malformed.
+ * An id missing from the reply is reported by the caller.
+ */
+export function parseModelOutput(raw) {
+  const fail = (error) => ({ ok: false, byId: new Map(), invalidIds: new Map(), error });
+  if (typeof raw !== 'string') return fail('no output');
+  let text = raw.trim();
+  const fence = text.match(/^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```$/);
+  if (fence) text = fence[1].trim();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    return fail(`invalid JSON: ${err.message}`);
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray(data.results)) {
+    return fail('missing "results" array');
+  }
+  const byId = new Map();
+  const invalidIds = new Map();
+  for (const entry of data.results) {
+    if (!entry || typeof entry.id !== 'string') continue;
+    const fixes = parseFixes(entry.fixes);
+    if (fixes === null) invalidIds.set(entry.id, 'malformed "fixes"');
+    else if (byId.has(entry.id)) invalidIds.set(entry.id, 'id given twice');
+    else byId.set(entry.id, fixes);
+  }
+  for (const id of invalidIds.keys()) byId.delete(id);
+  return { ok: true, byId, invalidIds, error: null };
 }
 
 function applyEdits(text, edits) {
@@ -219,14 +256,17 @@ export function scoreTranscript(t, predictions) {
 }
 
 /**
- * Score a whole model run. `results` is a list of result records
- * ({ id, raw, latency_ms, usage }); `transcripts` is the ground truth.
- * Missing ids count as invalid output.
+ * Score a whole model run. `results` is a list of batch result records
+ * ({ batch, ids, raw, error, latency_ms, usage }); `transcripts` is the ground
+ * truth. A transcript counts as invalid when its batch has no parseable reply
+ * or the reply has no well-formed entry for its id; it then scores as no fixes.
  */
 export function scoreRun(transcripts, results) {
-  const byId = new Map(results.map((r) => [r.id, r]));
+  const parsedById = new Map();
   const agg = {
     transcripts: transcripts.length,
+    batches: results.length,
+    batchesInvalid: 0,
     answered: 0,
     invalid: 0,
     tp: 0,
@@ -247,22 +287,27 @@ export function scoreRun(transcripts, results) {
     byKind: Object.fromEntries(KINDS.map((k) => [k, { gold: 0, found: 0 }])),
     perTranscript: [],
   };
+  for (const r of results) {
+    const p = r.raw == null ? { ok: false, error: r.error ?? 'no output' } : parseModelOutput(r.raw);
+    if (!p.ok) agg.batchesInvalid++;
+    if (typeof r.latency_ms === 'number') agg.latencies.push(r.latency_ms);
+    if (r.usage) {
+      agg.tokenRecords++;
+      agg.inputTokens += r.usage.input_tokens ?? 0;
+      agg.outputTokens += r.usage.output_tokens ?? 0;
+      agg.thoughtTokens += r.usage.thinking_tokens ?? 0;
+    }
+    for (const id of r.ids ?? []) {
+      if (!p.ok) parsedById.set(id, { ok: false, fixes: [], error: `batch ${r.batch}: ${p.error}` });
+      else if (p.byId.has(id)) parsedById.set(id, { ok: true, fixes: p.byId.get(id), error: null });
+      else parsedById.set(id, { ok: false, fixes: [], error: p.invalidIds.get(id) ?? 'id missing from reply' });
+    }
+  }
   for (const t of transcripts) {
     for (const f of t.fixes) agg.byKind[f.kind].gold++;
     if (t.fixes.length === 0) agg.cleanTranscripts++;
-    const r = byId.get(t.id);
-    let parsed = { ok: false, fixes: [], error: 'no result' };
-    if (r) {
-      agg.answered++;
-      parsed = r.error && r.raw == null ? { ok: false, fixes: [], error: r.error } : parseModelOutput(r.raw);
-      if (typeof r.latency_ms === 'number') agg.latencies.push(r.latency_ms);
-      if (r.usage) {
-        agg.tokenRecords++;
-        agg.inputTokens += r.usage.input_tokens ?? 0;
-        agg.outputTokens += r.usage.output_tokens ?? 0;
-        agg.thoughtTokens += r.usage.thinking_tokens ?? 0;
-      }
-    }
+    const parsed = parsedById.get(t.id) ?? { ok: false, fixes: [], error: 'no result' };
+    if (parsedById.has(t.id)) agg.answered++;
     if (!parsed.ok) agg.invalid++;
     const s = scoreTranscript(t, parsed.fixes);
     agg.tp += s.tp;

@@ -33,9 +33,9 @@ It exists to compare Gemini Flash models with Claude Haiku and Sonnet for the re
   Each fix is `{ span, replacement, kind }`, where `span` is the exact wrong text as written and `replacement` the glossary spelling.
   Each trap is `{ span, why }`: text that must not change.
   Kinds: `phonetic` (spelled by sound), `split_join` (split or joined words), `digits_as_words`, `case_hyphen` (wrong case, hyphen or underscore of an identifier), `person_name`, and `cross_project` (a term from a project other than the tagged one, whatever its surface error).
-- `prompt.md`: the one fixed instruction and output schema, with `{{GLOSSARY}}`, `{{PROJECT}}` and `{{TRANSCRIPT}}` placeholders.
+- `prompt.md`: the one fixed instruction and output schema, with `{{GLOSSARY}}` and `{{TRANSCRIPTS}}` placeholders.
 - `check-fixtures.mjs`: validates the fixtures and prints the dataset's makeup.
-- `render-prompts.mjs`: writes one full prompt per transcript to `out/prompts/<id>.txt` and their order to `out/prompts/index.jsonl`.
+- `render-prompts.mjs`: writes one full prompt per batch of 10 transcripts to `out/prompts/b01.txt` to `b08.txt`, and `out/prompts/index.jsonl` with one `{ batch, file, ids }` line per batch, in order.
 - `run-gemini.mjs`: runs the prompts through a Gemini model.
 - `score.mjs`: scores every `out/results/*.jsonl`.
 - `lib.mjs`, `score.test.mjs`: shared code and the scorer's tests.
@@ -44,14 +44,16 @@ It exists to compare Gemini Flash models with Claude Haiku and Sonnet for the re
 
 ## Prompt design
 
-One prompt per transcript, not batches.
-Each prompt holds the same instruction, the full glossary, the transcript's project tag and the transcript, and asks for JSON only:
+One prompt per batch of 10 transcripts, in file order (8 prompts in all).
+Each prompt holds the same instruction, the full glossary, and 10 transcripts, each in a `<transcript id="..." project="...">` tag, and asks for JSON only, one entry per transcript:
 
 ```json
-{"fixes":[{"span":"quill mate","replacement":"Quillmate","confidence":0.95,"reason":"product name split"}]}
+{"results":[{"id":"t001","fixes":[{"span":"quill mate","replacement":"Quillmate","confidence":0.95,"reason":"product name split"}]}]}
 ```
 
-One prompt per transcript keeps each judgement independent (a bad answer cannot spill into its neighbors), gives a latency per call that matches how Scribe would call the model after a dictation, and makes an invalid reply cost one transcript only.
+Batches, not one prompt per transcript, because the Gemini key is on the free tier, which allows 20 generate requests per model per day: 80 single prompts can never finish in a day, while 8 batches fit with room for retries.
+The price is that this is not quite how Scribe would call a model (one dictation at a time), that latency is per batch rather than per dictation, and that one unparseable reply loses 10 transcripts at once (the scorer reports that separately).
+The prompt tells the model to judge each transcript on its own.
 Every model gets the exact same rendered files.
 
 ## Scoring rule
@@ -62,7 +64,8 @@ One prediction that correctly covers two adjacent fixes counts for both.
 Each ground-truth fix can be matched once; a repeated prediction is a false positive.
 A prediction whose span is not in the transcript is a false positive, and one whose span equals its replacement is ignored.
 A wrong prediction that overlaps a trap also counts as a trap change.
-A reply is invalid when it is not a JSON object with a `fixes` array after stripping at most one Markdown code fence; an invalid or missing reply scores as no fixes.
+A batch reply is unparseable when it is not a JSON object with a `results` array after stripping at most one Markdown code fence.
+A transcript's reply is invalid when its batch is unparseable, its id is missing from `results`, or its entry has a malformed or repeated `fixes` list; an invalid reply scores as no fixes.
 
 ## Running
 
@@ -86,20 +89,25 @@ pass-env run -- node run-gemini.mjs --model gemini-3.5-flash
 node run-gemini.mjs --dry-run      # renders prompts, makes no network call
 ```
 
-`--only t001,t002` limits a run to some transcripts.
-Requests use `temperature: 0` and JSON response mode (`responseMimeType: application/json`), with the model's default thinking settings, and retry on 429 and 5xx.
+`--only b01,b02` limits a run to some batches.
+Requests use `temperature: 0` and JSON response mode (`responseMimeType: application/json`), with the model's default thinking settings.
+They retry network errors, 5xx and per-minute 429s; a per-day quota 429 stops the run at once (exit code 3), keeping the results written so far, since retries cannot help until the quota resets at midnight Pacific time.
+Each batch result is written to `out/results/<model>.jsonl.partial` as soon as it arrives, and that file replaces `out/results/<model>.jsonl` only when the run completes, so a failed rerun never wipes a good run.
+A run limited with `--only` is saved as `<model>.only.jsonl`, scored as its own entry.
+A full run is 8 requests, so on the free tier each model can be run about twice a day.
 
 ### Claude
 
 Claude models are run by the agent session, not by a script here.
 For each line of `out/prompts/index.jsonl`, in order, send the content of `out/prompts/<file>` as the single user message (no system prompt, temperature 0 where the client allows it) and record the reply.
-Write one file per model to `out/results/<model>.jsonl`, for example `out/results/claude-haiku-5-5.jsonl` and `out/results/claude-sonnet-5-5.jsonl`, one JSON object per line:
+Write one file per model to `out/results/<model>.jsonl`, for example `out/results/claude-haiku-5-5.jsonl` and `out/results/claude-sonnet-5-5.jsonl`, one JSON object per batch, per line:
 
 ```json
-{"id":"t001","model":"claude-haiku-5-5","raw":"{\"fixes\":[...]}","error":null,"latency_ms":812,"usage":{"input_tokens":1450,"output_tokens":60,"thinking_tokens":0}}
+{"batch":"b01","ids":["t001","t002","t003","t004","t005","t006","t007","t008","t009","t010"],"model":"claude-haiku-5-5","raw":"{\"results\":[...]}","error":null,"latency_ms":4120,"usage":{"input_tokens":1450,"output_tokens":600,"thinking_tokens":0}}
 ```
 
-- `id` (required): the transcript id.
+- `batch` (required): the batch name from `index.jsonl`.
+- `ids` (required): the batch's transcript ids, copied from `index.jsonl`.
 - `model` (required): the model name.
 - `raw` (required): the model's reply text exactly as returned, not parsed or cleaned up; `null` if the request failed.
 - `error`: `null`, or a short error message when the request failed.
@@ -107,7 +115,7 @@ Write one file per model to `out/results/<model>.jsonl`, for example `out/result
 - `usage`: `{ input_tokens, output_tokens, thinking_tokens }`, or `null` if not known.
 
 The scorer reads `raw` and does the parsing itself, so every model is judged by the same rule.
-A missing id counts as an invalid reply.
+A missing batch counts as invalid replies for all its transcripts.
 
 ### Scores
 

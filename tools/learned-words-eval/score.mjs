@@ -31,9 +31,11 @@ export function formatReport(model, s) {
     `  fixes: ${s.tp}/${s.tp + s.fn} found, ${s.correctPredictions}/${s.predictionCount} predictions correct, ${s.fp} false positives (${s.spanNotFound} with a span not in the transcript)`,
   );
   lines.push(`  traps changed: ${s.trapHits}/${s.trapCount}; clean transcripts touched: ${s.cleanTouched}/${s.cleanTranscripts}`);
-  lines.push(`  invalid JSON or no reply: ${s.invalid}/${s.transcripts} (${pct(s.invalidRate)})`);
   lines.push(
-    `  latency avg: ${s.avgLatencyMs == null ? 'n/a' : `${Math.round(s.avgLatencyMs)} ms`}; tokens: ${
+    `  invalid or missing replies: ${s.invalid}/${s.transcripts} transcripts (${pct(s.invalidRate)}); ${s.batchesInvalid}/${s.batches} batches unparseable`,
+  );
+  lines.push(
+    `  latency avg per batch request: ${s.avgLatencyMs == null ? 'n/a' : `${Math.round(s.avgLatencyMs)} ms`}; tokens: ${
       s.tokenRecords ? `${s.inputTokens} in, ${s.outputTokens} out, ${s.thoughtTokens} thinking` : 'n/a'
     }`,
   );

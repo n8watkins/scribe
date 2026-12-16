@@ -3,11 +3,14 @@
 // out/results/<model>.jsonl (format in README.md).
 //
 //   node run-gemini.mjs --list-models
-//   node run-gemini.mjs --model gemini-3.5-flash [--only t001,t002] [--dry-run]
+//   node run-gemini.mjs --model gemini-3.5-flash [--only b01,b02] [--dry-run]
+//
+// One request per batch of 10 transcripts (8 requests for a full run), which
+// fits the free tier's 20 requests per model per day.
 //
 // Reads the key from the GEMINI_API_KEY environment variable only, sends it in
 // a request header (never in the URL), and never prints it.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROMPTS_DIR, RESULTS_DIR } from './lib.mjs';
 import { renderAll } from './render-prompts.mjs';
@@ -103,7 +106,18 @@ async function generate(key, model, prompt) {
         attempts: attempt,
       };
     }
-    lastError = `HTTP ${res.status}: ${scrub(await res.text(), key).slice(0, 500)}`;
+    const text = scrub(await res.text(), key);
+    let message = text;
+    try {
+      message = JSON.parse(text).error?.message ?? text;
+    } catch {
+      // keep the raw body
+    }
+    lastError = `HTTP ${res.status}: ${message.replace(/\s+/g, ' ').slice(0, 400)}`;
+    // A per-day quota does not come back with retries: stop at once.
+    if (res.status === 429 && /per ?day/i.test(message)) {
+      return { raw: null, error: lastError, latency_ms: null, usage: null, attempts: attempt, quotaExhausted: true };
+    }
     if (res.status !== 429 && res.status < 500) break;
     await new Promise((r) => setTimeout(r, 2000 * attempt * attempt));
   }
@@ -118,8 +132,8 @@ async function generate(key, model, prompt) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const index = renderAll().filter((e) => !args.only || args.only.has(e.id));
-  console.log(`rendered ${index.length} prompts into ${PROMPTS_DIR}`);
+  const index = renderAll().filter((e) => !args.only || args.only.has(e.batch));
+  console.log(`rendered ${index.length} batch prompts into ${PROMPTS_DIR}`);
 
   if (args.dryRun) {
     console.log('dry run: stopping before any network call');
@@ -136,20 +150,30 @@ async function main() {
   }
 
   mkdirSync(RESULTS_DIR, { recursive: true });
-  const outPath = join(RESULTS_DIR, `${args.model}.jsonl`);
-  // Each result is appended as soon as it arrives, so a crash keeps the work done.
+  const finalPath = join(RESULTS_DIR, `${args.model}${args.only ? '.only' : ''}.jsonl`);
+  // Each result is appended to a .partial file as soon as it arrives, so a
+  // crash keeps the work done; it replaces the results file only once the run
+  // completes, so a failed rerun never wipes an earlier good run. The scorer
+  // reads only *.jsonl, and a run limited with --only gets its own name.
+  const outPath = `${finalPath}.partial`;
   writeFileSync(outPath, '');
   let count = 0;
   let failures = 0;
-  for (const { id, file } of index) {
+  for (const { batch, file, ids } of index) {
     const prompt = readFileSync(join(PROMPTS_DIR, file), 'utf8');
     const r = await generate(key, args.model, prompt);
     if (r.error) failures++;
-    appendFileSync(outPath, JSON.stringify({ id, model: args.model, ...r }) + '\n');
+    const { quotaExhausted, ...record } = r;
+    appendFileSync(outPath, JSON.stringify({ batch, ids, model: args.model, ...record }) + '\n');
     count++;
-    process.stdout.write(`${id} ${r.error ? `ERROR ${r.error.slice(0, 120)}` : `${r.latency_ms} ms`}\n`);
+    process.stdout.write(`${batch} ${r.error ? `ERROR ${r.error.slice(0, 200)}` : `${r.latency_ms} ms`}\n`);
+    if (quotaExhausted) {
+      console.error(`daily quota for ${args.model} is used up; stopping (results so far are in ${outPath})`);
+      process.exit(3);
+    }
   }
-  console.log(`wrote ${count} results (${failures} request errors) to ${outPath}`);
+  renameSync(outPath, finalPath);
+  console.log(`wrote ${count} batch results (${failures} request errors) to ${finalPath}`);
 }
 
 main().catch((err) => {
