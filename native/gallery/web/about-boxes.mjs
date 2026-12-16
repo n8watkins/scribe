@@ -47,7 +47,10 @@ export function pairs(scene, g, n) {
   }
   if (scene === "releases") {
     out.list = [g.releaseList, n["ReleaseList 0"]];
-    (g.releases ?? []).forEach((b, i) => (out[`release ${i}`] = [b, n[`ReleaseItem ${i}`]]));
+    // Each release from its heading's row down to the next release's, the
+    // list at its top (about_pictures.rs scrolls the list to measure the
+    // rows past its bottom, which it does not build).
+    (g.releases ?? []).forEach((b, i) => (out[`release ${i}`] = [b, n[`Release ${i}`]]));
     out.releasesOnGitHub = [g.releasesAll, n["Releases on GitHub (Button)"]];
   }
   if (scene === "features") (g.features ?? []).forEach((b, i) => (out[`feature ${i}`] = [b, n[`FeatureCard ${i}`]]));
@@ -88,15 +91,7 @@ try {
       let worst = 0;
       let worstPart = "";
       const missing = [];
-      const excused = [];
-      const list = g.releaseList;
       for (const [part, [t, nb]] of Object.entries(pairs(scene, g, n))) {
-        // The native list builds only the releases in its view; today's
-        // page gives its first three whatever the list shows.
-        if (!nb && t && part.startsWith("release ") && list && t[1] + t[3] > list[1] + list[3]) {
-          excused.push(`${part} (past the list's bottom; the native list builds only the releases in view)`);
-          continue;
-        }
         const d = apart(t, nb, scale);
         rows[part] = { today: t, native: nb, deviceApart: d };
         if (!d) missing.push(part);
@@ -107,8 +102,8 @@ try {
         if (d && Math.max(...d.map(Math.abs)) > 1) console.log(`${percent}% ${scene} ${part}: today ${JSON.stringify(t)} native ${JSON.stringify(nb)} apart ${JSON.stringify(d)}`);
       }
       const compared = Object.keys(rows).length - missing.length;
-      report[`${scene}-${percent}`] = { worstDevicePx: worst, worstPart, compared, missing, excused, parts: rows };
-      console.log(`${percent}% ${scene}: worst edge ${worst} device px (${worstPart}), ${compared} boxes compared${excused.length ? `; excused: ${excused.join(", ")}` : ""}${missing.length ? `; not measured: ${missing.join(", ")}` : ""}`);
+      report[`${scene}-${percent}`] = { worstDevicePx: worst, worstPart, compared, missing, parts: rows };
+      console.log(`${percent}% ${scene}: worst edge ${worst} device px (${worstPart}), ${compared} boxes compared${missing.length ? `; not measured: ${missing.join(", ")}` : ""}`);
     }
   }
   writeFileSync(OUT, JSON.stringify(report, null, 2));

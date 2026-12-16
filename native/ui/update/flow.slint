@@ -599,9 +599,86 @@ component NoteFlow {
     }
 }
 
-// `.release-notes`: blocks 8 px apart, a list's items 4 px apart, 13 px at
-// 1.5 lines; a heading is 12 px at 600 in capitals, 0.04em apart, with 4 px
-// more above it.
+// The space above a line of notes that follows `previous` (`.release-notes`:
+// blocks 8 px apart, a list's items 4 px apart, a heading 4 px more).
+export global NoteGaps {
+    public pure function above(line: NoteKind, previous: NoteKind) -> length {
+        return line == NoteKind.bullet && previous == NoteKind.bullet ? 4px
+            : line == NoteKind.heading ? 12px
+            : 8px;
+    }
+}
+
+// One line of `.release-notes` (a heading, a paragraph or a bullet), with
+// `above` of space over it: 13 px at 1.5 lines; a heading is 12 px at 600
+// in capitals, 0.04em apart. `ReleaseNotes` stacks them; About's release
+// list makes each its own row, so only the lines in view are built.
+export component NoteLineView {
+    in property <NoteLine> line;
+    in property <length> above;
+    in property <int> focus-link: -1;
+    in property <int> focus-asked;
+    callback reveal(y: length, height: length);
+    property <length> text-size: Theme.text-body;
+    preferred-height: layout.preferred-height;
+    min-height: layout.min-height;
+    max-height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding-top: root.above;
+        if root.line.kind == NoteKind.heading: NoteFlow {
+            words: root.line.words;
+            text: root.line.text;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 12px * 0.04;
+            color: Theme.p.text-muted;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
+        }
+        if root.line.kind == NoteKind.paragraph: NoteFlow {
+            words: root.line.words;
+            text: root.line.text;
+            font-size: root.text-size;
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
+            reveal(y, height) => {
+                root.reveal(y, height);
+            }
+        }
+        // The list's own padding (`padding-left: 18px`), with the disc in
+        // it in front of the first line.
+        if root.line.kind == NoteKind.bullet: HorizontalLayout {
+            spacing: 0px;
+            Rectangle {
+                width: 18px;
+                Rectangle {
+                    x: 6.5px;
+                    y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: Theme.p.text-secondary;
+                }
+            }
+            NoteFlow {
+                words: root.line.words;
+                text: root.line.text;
+                font-size: root.text-size;
+                focus-link: root.focus-link;
+                focus-asked: root.focus-asked;
+                reveal(y, height) => {
+                    root.reveal(y, height);
+                }
+            }
+        }
+    }
+}
+
+// `.release-notes`: its lines one under the other (`NoteLineView`).
 export component ReleaseNotes {
     in property <[NoteLine]> lines;
     // Each time `focus-asked` counts up, the link numbered `focus-link`
@@ -610,65 +687,18 @@ export component ReleaseNotes {
     in property <int> focus-asked;
     // A link in the notes took the focus, at `y` (in the window).
     callback reveal(y: length, height: length);
-    property <length> text-size: Theme.text-body;
     preferred-height: layout.preferred-height;
     min-height: layout.min-height;
 
     layout := VerticalLayout {
         spacing: 0px;
-        for line[i] in root.lines: VerticalLayout {
-            padding-top: i == 0 ? 0px
-                : line.kind == NoteKind.bullet && root.lines[i - 1].kind == NoteKind.bullet ? 4px
-                : line.kind == NoteKind.heading ? 12px
-                : 8px;
-            if line.kind == NoteKind.heading: NoteFlow {
-                words: line.words;
-                text: line.text;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 12px * 0.04;
-                color: Theme.p.text-muted;
-                focus-link: root.focus-link;
-                focus-asked: root.focus-asked;
-                reveal(y, height) => {
-                    root.reveal(y, height);
-                }
-            }
-            if line.kind == NoteKind.paragraph: NoteFlow {
-                words: line.words;
-                text: line.text;
-                font-size: root.text-size;
-                focus-link: root.focus-link;
-                focus-asked: root.focus-asked;
-                reveal(y, height) => {
-                    root.reveal(y, height);
-                }
-            }
-            // The list's own padding (`padding-left: 18px`), with the disc
-            // in it in front of the first line.
-            if line.kind == NoteKind.bullet: HorizontalLayout {
-                spacing: 0px;
-                Rectangle {
-                    width: 18px;
-                    Rectangle {
-                        x: 6.5px;
-                        y: (root.text-size * 1.5 - self.height) / 2 + 0.5px;
-                        width: 5px;
-                        height: 5px;
-                        border-radius: 2.5px;
-                        background: Theme.p.text-secondary;
-                    }
-                }
-                NoteFlow {
-                    words: line.words;
-                    text: line.text;
-                    font-size: root.text-size;
-                    focus-link: root.focus-link;
-                    focus-asked: root.focus-asked;
-                    reveal(y, height) => {
-                        root.reveal(y, height);
-                    }
-                }
+        for line[i] in root.lines: NoteLineView {
+            line: line;
+            above: i == 0 ? 0px : NoteGaps.above(line.kind, root.lines[i - 1].kind);
+            focus-link: root.focus-link;
+            focus-asked: root.focus-asked;
+            reveal(y, height) => {
+                root.reveal(y, height);
             }
         }
     }

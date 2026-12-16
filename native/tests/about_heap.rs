@@ -2,12 +2,14 @@
 //! Rust heap (the shell's own count, `heap::Counting`, which the binary
 //! installs too) with the window on App details and then on Release notes,
 //! drawn by Slint's software renderer in the bundled Inter at 1120 x 760, on
-//! the bundled changelog. The list builds only the releases in view; what
-//! they hold is the notes' elements, one per word (`ui/update/flow.slint`),
+//! the bundled changelog. The list is a row per release heading and per
+//! line of notes, and builds only the rows in view, so a release longer than
+//! the list (0.21.0) is built only as far as the list shows; what the rows
+//! hold is the notes' elements, one per word (`ui/update/flow.slint`),
 //! nearly all of it Slint's bindings and their dependencies and each drawn
-//! run's shaped text. So it is judged by the word: how many words the
-//! releases in view have depends on the changelog (one long release can
-//! fill the list on its own), what each word costs does not. Before the
+//! run's shaped text. So it is judged by the word: how many words the rows
+//! in view have depends on the changelog, what each word costs does not.
+//! Before the
 //! notes worked out each run's style once per line (2026-12-12) the three
 //! releases in view held 5.95 MB here; on Windows the About proof's figure
 //! (`scripts/about.ps1`, M memory) is the one judged against the standard
@@ -33,15 +35,15 @@ use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel};
 static ALLOCATOR: Counting = Counting;
 
 /// At most this much more Rust heap with Release notes shown than on App
-/// details, for each word of the releases built: 15.13 KB on the 440 words
-/// of 0.21.0 (2026-12-16), which alone fills the list; 18.48 KB before
+/// details, for each word of the rows built: 15.13 KB on the 440 words of
+/// 0.21.0 (2026-12-16), when a row was a whole release; 18.48 KB before
 /// the runs were measured without keeping their shaped glyphs
 /// (`NoteRunView`'s `measure`). The three shorter releases in view before
 /// 0.21.0 held 3.61 MB against the 4.5 MB this test allowed then.
 const WORD_KB: f64 = 17.0;
 
-/// And this much for the list itself and each release's heading, whatever
-/// its words.
+/// And this much for the list itself, the parsed changelog its rows are
+/// built from, and the releases' headings, whatever their words.
 const LIST_MB: f64 = 0.5;
 
 struct Headless {
@@ -117,16 +119,30 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
     settle();
     let releases = live_bytes();
     let built =
-        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "ReleaseItem")
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "ReleaseRow")
             .count();
-    // The list is at its top, so the releases built are the first ones;
-    // their rows are the ones the list keeps, read again without building.
-    let rows = ui.global::<AboutData>().get_releases();
-    let words: usize = (0..built)
-        .filter_map(|row| rows.row_data(row))
-        .flat_map(|release| release.notes.iter().collect::<Vec<_>>())
-        .map(|line| line.words.row_count())
+    // The list is at its top, so the rows built are the first ones (a
+    // release's heading, then its lines); they are the ones the list keeps,
+    // read again without building.
+    let rows = ui.global::<AboutData>().get_rows();
+    let shown: Vec<_> = (0..built).filter_map(|row| rows.row_data(row)).collect();
+    let words: usize = shown
+        .iter()
+        .filter(|row| !row.head)
+        .map(|row| row.line.words.row_count())
         .sum();
+    let heads = shown.iter().filter(|row| row.head).count();
+    // How many rows the releases in view have in all: the last of them
+    // runs on past the list's bottom, and its lines there are not built.
+    let releases_rows = (0..rows.row_count())
+        .filter_map(|row| rows.row_data(row))
+        .scan(0, |seen, row| {
+            *seen += usize::from(row.head);
+            Some(*seen)
+        })
+        .take_while(|seen| *seen <= heads)
+        .count();
+    drop(shown);
     drop(rows);
     page.set_tab(Tab::Details);
     settle();
@@ -135,17 +151,21 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
     let word_kb = (over as f64 / 1024.0 / words.max(1) as f64 * 100.0).round() / 100.0;
     let allowed = LIST_MB + words as f64 * WORD_KB / 1024.0;
     eprintln!(
-        "about_heap: App details {} MB, Release notes {} MB ({built} of {} releases built, {words} words, {word_kb} KB a word), back on App details {} MB",
+        "about_heap: App details {} MB, Release notes {} MB ({built} rows built, of {releases_rows} in the {heads} releases they start; {} releases; {words} words, {word_kb} KB a word), back on App details {} MB",
         mb(details),
         mb(releases),
         page.model().releases.len(),
         mb(back)
     );
     assert!(
-        built >= 1 && built < page.model().releases.len().min(10),
-        "only the releases in view are built: {built}"
+        heads >= 1 && heads < page.model().releases.len().min(10),
+        "only the releases in view are built: {heads}"
     );
-    assert!(words > 0, "the releases built have words");
+    assert!(
+        built < releases_rows,
+        "a release running past the list's bottom is built only as far as the list shows: {built} of its releases' {releases_rows} rows"
+    );
+    assert!(words > 0, "the rows built have words");
     assert!(
         mb(over) <= allowed,
         "Release notes hold {} MB over App details for {words} words, {word_kb} KB a word (at most {LIST_MB} MB and {WORD_KB} KB a word: {allowed:.2} MB)",

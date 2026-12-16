@@ -120,7 +120,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     {
         use slint::Model as _;
         let data = ui.global::<scribe_native::ui::AboutData>();
-        assert_eq!(data.get_releases().row_count(), 0);
+        assert_eq!(data.get_rows().row_count(), 0);
     }
 
     // ---- App details, the tab it opens on ----
@@ -319,10 +319,32 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     pump(&main);
     assert_eq!(open_tab(&main), Tab::Releases);
     assert!(with_role(&ui, "Release notes", AccessibleRole::List).is_some());
+    // A row per release heading and per line of notes: the invented
+    // changelog's four releases all fit, so every heading is built, each a
+    // list item, and every line under it.
     assert_eq!(
-        ElementHandle::find_by_element_type_name(&ui, "ReleaseItem").count(),
+        ElementHandle::find_by_element_type_name(&ui, "ReleaseHead").count(),
         4
     );
+    assert!(
+        ElementHandle::find_by_element_type_name(&ui, "ReleaseHead")
+            .all(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+    );
+    {
+        use slint::Model as _;
+        let rows = ui.global::<scribe_native::ui::AboutData>().get_rows();
+        assert_eq!(
+            ElementHandle::find_by_element_type_name(&ui, "ReleaseRow").count(),
+            rows.row_count(),
+            "every row of the invented changelog is in view"
+        );
+        assert_eq!(
+            (0..rows.row_count())
+                .filter(|r| rows.row_data(*r).is_some_and(|row| row.head))
+                .count(),
+            4
+        );
+    }
     let first = with_role(&ui, "0.9.0, Nov 20, 2026", AccessibleRole::ListItem)
         .expect("the newest release, dated");
     assert!(
@@ -370,7 +392,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     let releases = || {
         use slint::Model as _;
         ui.global::<scribe_native::ui::AboutData>()
-            .get_releases()
+            .get_rows()
             .row_count()
     };
     assert_eq!(releases(), 0, "the release list outlived the page");
@@ -399,7 +421,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     click(&tab(&ui, "Release notes"));
     pump(&main);
     let oldest = |ui: &Ui| {
-        ElementHandle::find_by_element_type_name(ui, "ReleaseItem")
+        ElementHandle::find_by_element_type_name(ui, "ReleaseHead")
             .filter_map(|e| e.accessible_label())
             .any(|l| l.starts_with("0.3.0"))
     };
@@ -412,7 +434,7 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
         .expect("the changelog has a release heading")
         .to_string();
     let newest = |ui: &Ui| {
-        ElementHandle::find_by_element_type_name(ui, "ReleaseItem")
+        ElementHandle::find_by_element_type_name(ui, "ReleaseHead")
             .filter_map(|e| e.accessible_label())
             .any(|l| l.starts_with(newest_version.as_str()))
     };
