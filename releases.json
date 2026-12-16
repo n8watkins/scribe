@@ -4,6 +4,196 @@
   "repository": "n8watkins/scribe",
   "releases": [
     {
+      "version": "0.21.0",
+      "tag": "v0.21.0",
+      "date": "2026-12-16",
+      "time": "2026-12-16T15:10:54Z",
+      "url": "https://github.com/n8watkins/scribe/releases/tag/v0.21.0",
+      "previous": "v0.20.0",
+      "summary": null,
+      "breaking": false,
+      "notes": [
+        {
+          "section": "new",
+          "type": "feat",
+          "scope": "app",
+          "text": "On macOS and Linux, Scribe now tells you the platform is paused: this version keeps working, and updates continue on Windows only for now.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "8dec61fb8afeb87749c2d88dc80001360f8c8744",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/8dec61fb8afeb87749c2d88dc80001360f8c8744"
+        },
+        {
+          "section": "new",
+          "type": "feat",
+          "scope": "core",
+          "text": "Scribe now pastes into the app you're in when you stop dictating, even if you started somewhere else; it still won't paste if you switch apps while it finishes.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "574a211e8e6fe1f7b4e8d16cb4ba124712ceb763",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/574a211e8e6fe1f7b4e8d16cb4ba124712ceb763"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "When your microphone's mute switch is on, Scribe now stops by itself right after you press the key, plays one error sound and shows a notification, instead of recording until you press again; an unplugged microphone mid-dictation is handled the same way.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "f559854017daa43805e8b0cd08d0388c27cec609",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/f559854017daa43805e8b0cd08d0388c27cec609"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Code in release notes shows inside its sentence, not on a line of its own",
+          "breaking": false,
+          "pr": 230,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/230",
+          "commit": "9a757fb68de543b2a910455fc6c5069d020a989d",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/9a757fb68de543b2a910455fc6c5069d020a989d"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "A crafted link in release notes can no longer open a GitHub page outside Scribe's own repository.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "09ef7a487ba5b92c48dad4286720e582e489d676",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/09ef7a487ba5b92c48dad4286720e582e489d676"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "dictation",
+          "text": "Pressing the dictation key and saying nothing no longer types phantom text like \"Thank you.\"; a recording with nothing heard is kept and can be transcribed anyway from the notice or History.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "2941544e35f287ec46f12e752b27e28109ca40f8",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/2941544e35f287ec46f12e752b27e28109ca40f8"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "models",
+          "text": "A model download you start from Models and language can now be canceled there, and a failed or canceled download goes back to Download or Retry without pressing Refresh.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "cfff732b7098dbd25d90f81e68da262ba567b454",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/cfff732b7098dbd25d90f81e68da262ba567b454"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "A file path pasted with quotes around it, as Explorer's \"Copy as path\" gives it, now works in Transcribe a file.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "67c90eec60169d89cca273d4c86b14c661919a8e",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/67c90eec60169d89cca273d4c86b14c661919a8e"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "dictation",
+          "text": "A custom word list no longer ends in a broken emoji or accent",
+          "breaking": false,
+          "pr": 263,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/263",
+          "commit": "d1239c3cda469dffdf19f864e0c9799a73408ab9",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/d1239c3cda469dffdf19f864e0c9799a73408ab9"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "With \"Save audio clips\" on, a dictation's recording is no longer lost if Scribe is closed or crashes right after you stop talking; it is kept in the failed recordings folder instead.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "23b94940d2d8a33c605ca4198fb6df3b6d2d4d6a",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/23b94940d2d8a33c605ca4198fb6df3b6d2d4d6a"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "If Scribe can't save a dictation that was not pasted, such as a note, its recording is now kept in the failed recordings folder instead of being deleted.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "0821fb58a1f58398da4793ea3dd6f4c8b7336089",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/0821fb58a1f58398da4793ea3dd6f4c8b7336089"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Long dictations no longer split words with a space (\"orche stration\", \"they 're\") or leave stray commas and periods where the live transcript joined its pieces.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "ed7b4bbc3f57c082b6b637050a7dc0ec4b6bcd4a",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/ed7b4bbc3f57c082b6b637050a7dc0ec4b6bcd4a"
+        },
+        {
+          "section": "faster",
+          "type": "perf",
+          "scope": "core",
+          "text": "Long dictations no longer use more memory the longer you talk.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "b8d81ffb3f4220e9f737d45291df6d93b239b068",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/b8d81ffb3f4220e9f737d45291df6d93b239b068"
+        },
+        {
+          "section": "faster",
+          "type": "perf",
+          "scope": "core",
+          "text": "Text appears sooner after you stop dictating: Scribe no longer waits for its extra silence check unless the words could be the speech model's filler for silence.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "bdc1f0e7664ac468b270148b1f8a16206d21eda3",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/bdc1f0e7664ac468b270148b1f8a16206d21eda3"
+        },
+        {
+          "section": "faster",
+          "type": "perf",
+          "scope": "core",
+          "text": "The first dictation after starting Scribe is ready sooner, because Scribe no longer re-checks your graphics card on every start, and Scribe does less work while it sits idle.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "62a9d20fc91c3e5ac94e5c2ac38c64a051324c7f",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/62a9d20fc91c3e5ac94e5c2ac38c64a051324c7f"
+        },
+        {
+          "section": "faster",
+          "type": "perf",
+          "scope": "core",
+          "text": "A dictation now survives the disk pausing for up to two minutes, a disk too slow to keep up is caught early instead of at the stop, a long recording is no longer marked failed because saving it took more than 10 seconds, and a recording Scribe was closed on before transcribing is kept instead of cleaned up.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "5c2cbfd4e4153d850d618a1e8b0d3c0a1d81aaee",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/5c2cbfd4e4153d850d618a1e8b0d3c0a1d81aaee"
+        }
+      ],
+      "source": "release",
+      "unattributed": 0
+    },
+    {
       "version": "0.17.0",
       "tag": "v0.17.0",
       "date": "2026-12-07",

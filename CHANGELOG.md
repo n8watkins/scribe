@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.21.0 - 2026-12-16
+
+### New
+
+- On macOS and Linux, Scribe now tells you the platform is paused: this version keeps working, and updates continue on Windows only for now.
+- Scribe now pastes into the app you're in when you stop dictating, even if you started somewhere else; it still won't paste if you switch apps while it finishes.
+
+### Fixed
+
+- When your microphone's mute switch is on, Scribe now stops by itself right after you press the key, plays one error sound and shows a notification, instead of recording until you press again; an unplugged microphone mid-dictation is handled the same way.
+- Code in release notes shows inside its sentence, not on a line of its own ([#230](https://github.com/n8watkins/scribe/pull/230))
+- A crafted link in release notes can no longer open a GitHub page outside Scribe's own repository.
+- Pressing the dictation key and saying nothing no longer types phantom text like "Thank you."; a recording with nothing heard is kept and can be transcribed anyway from the notice or History.
+- A model download you start from Models and language can now be canceled there, and a failed or canceled download goes back to Download or Retry without pressing Refresh.
+- A file path pasted with quotes around it, as Explorer's "Copy as path" gives it, now works in Transcribe a file.
+- A custom word list no longer ends in a broken emoji or accent ([#263](https://github.com/n8watkins/scribe/pull/263))
+- With "Save audio clips" on, a dictation's recording is no longer lost if Scribe is closed or crashes right after you stop talking; it is kept in the failed recordings folder instead.
+- If Scribe can't save a dictation that was not pasted, such as a note, its recording is now kept in the failed recordings folder instead of being deleted.
+- Long dictations no longer split words with a space ("orche stration", "they 're") or leave stray commas and periods where the live transcript joined its pieces.
+
+### Faster
+
+- Long dictations no longer use more memory the longer you talk.
+- Text appears sooner after you stop dictating: Scribe no longer waits for its extra silence check unless the words could be the speech model's filler for silence.
+- The first dictation after starting Scribe is ready sooner, because Scribe no longer re-checks your graphics card on every start, and Scribe does less work while it sits idle.
+- A dictation now survives the disk pausing for up to two minutes, a disk too slow to keep up is caught early instead of at the stop, a long recording is no longer marked failed because saving it took more than 10 seconds, and a recording Scribe was closed on before transcribing is kept instead of cleaned up.
+
 ## 0.20.0 - 2026-12-08
 
 Dictating over a full-screen game no longer minimizes it. The items under New are groundwork for the coming native Windows version and do not change the app yet.
