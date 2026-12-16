@@ -16,9 +16,13 @@
 //! and the page's boxes for the comparison with today's (`scripts/about.ps1
 //! -Look`, `gallery/web/about-boxes.mjs`): `<tab>-geometry-<percent>.json`
 //! for each tab at 100, 125 and 150 percent, at the window sizes the look
-//! uses, on the bundled changelog and the version today's capture shows;
+//! uses, on the frozen changelog (`fixtures::FROZEN_CHANGELOG`, which
+//! today's app is built with for the comparison) and the version today's
+//! capture shows;
 //! laid out in the shell's own font with `SCRIBE_ABOUT_FONT=system`
-//! (Segoe UI on Windows), else in the bundled Inter.
+//! (Segoe UI on Windows), else in the bundled Inter. Release notes' first
+//! three releases are measured whole (`release_boxes`), also past the
+//! list's bottom, where the list builds no rows until it is scrolled.
 //!
 //! Refresh with `SCRIBE_ABOUT_GOLDENS=1 cargo test --test about_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -242,10 +246,27 @@ fn draw_all() -> Vec<(String, Picture)> {
                 // After the window took its size (which sets the scale).
                 t.set_device_scale(scale);
                 advance(Duration::from_secs(1));
-                write_geometry(
-                    &ui,
-                    &folder.join(format!("{scene}-geometry-{}.json", (scale * 100.0) as u32)),
-                );
+                let mut found = geometry(&ui);
+                if tab == Tab::Releases {
+                    let physical = (
+                        (w as f32 * scale).round() as u32,
+                        (h as f32 * scale).round() as u32,
+                    );
+                    let settle = || {
+                        advance(Duration::from_secs(1));
+                        render(&window, physical);
+                    };
+                    settle();
+                    for (i, b) in release_boxes(&ui, settle, RELEASES_COMPARED)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        found.insert(format!("Release {i}"), serde_json::json!(b));
+                    }
+                }
+                let path = folder.join(format!("{scene}-geometry-{}.json", (scale * 100.0) as u32));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
                 main.close();
                 advance(Duration::from_millis(50));
             }
@@ -254,9 +275,115 @@ fn draw_all() -> Vec<(String, Picture)> {
     pictures
 }
 
+/// How many releases' boxes are compared with today's (its first three,
+/// `gallery/web/about-scenes.mjs`).
+const RELEASES_COMPARED: usize = 3;
+
+/// The first `count` releases' boxes in the list (logical px, the list at
+/// its top), each from its heading's row down to the next release's: a
+/// release is its heading and its lines, each a row of the list, and the
+/// list builds only the rows in view. A release that runs past the list's
+/// bottom has no rows there, so the list is scrolled down 40 px at a time,
+/// each step placed by a heading or a line in view before and after it
+/// (its accessible name, one of a kind in both), until the heading after
+/// the last release compared is found. The boxes are the rows as laid out,
+/// at the list's width, not worked out from anything else; the list is
+/// left scrolled.
+fn release_boxes(
+    ui: &scribe_native::ui::ScribeWindow,
+    settle: impl Fn(),
+    count: usize,
+) -> Vec<[f32; 4]> {
+    use i_slint_backend_testing::ElementHandle;
+    use std::collections::HashMap;
+    let list = ElementHandle::find_by_element_type_name(ui, "ReleaseList")
+        .next()
+        .expect("the release list");
+    let (top, bottom) = (
+        list.absolute_position().y,
+        list.absolute_position().y + list.size().height,
+    );
+    let in_view = |e: &ElementHandle| {
+        let y = e.absolute_position().y;
+        y + e.size().height > top && y < bottom
+    };
+    // The names in view that only one heading or line has.
+    let anchors = || {
+        let mut seen: HashMap<String, (f32, usize)> = HashMap::new();
+        for (kind, prefix) in [("ReleaseHead", "head"), ("NoteFlow", "line")] {
+            for e in ElementHandle::find_by_element_type_name(ui, kind).filter(in_view) {
+                if let Some(label) = e.accessible_label() {
+                    let entry = seen
+                        .entry(format!("{prefix} {label}"))
+                        .or_insert((e.absolute_position().y, 0));
+                    entry.1 += 1;
+                }
+            }
+        }
+        seen.into_iter()
+            .filter(|(_, (_, n))| *n == 1)
+            .map(|(k, (y, _))| (k, y))
+            .collect::<HashMap<_, _>>()
+    };
+    // Each heading's row, in the list's coordinates at its top, newest first.
+    let mut heads: Vec<(String, [f32; 4])> = Vec::new();
+    let mut scrolled = 0f32;
+    let mut before = anchors();
+    for _ in 0..1000 {
+        let rows: Vec<ElementHandle> =
+            ElementHandle::find_by_element_type_name(ui, "ReleaseRow").collect();
+        for head in ElementHandle::find_by_element_type_name(ui, "ReleaseHead") {
+            let label = head.accessible_label().unwrap_or_default().to_string();
+            if heads.iter().any(|(l, _)| *l == label) {
+                continue;
+            }
+            let y = head.absolute_position().y;
+            let row = rows
+                .iter()
+                .find(|r| {
+                    let ry = r.absolute_position().y;
+                    ry <= y && y < ry + r.size().height
+                })
+                .expect("a heading is in its row");
+            let (p, s) = (row.absolute_position(), row.size());
+            heads.push((label, [p.x, p.y + scrolled, s.width, s.height]));
+        }
+        heads.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+        if heads.len() > count {
+            break;
+        }
+        list.scroll(0.0, -40.0);
+        settle();
+        let after = anchors();
+        let shift = before
+            .iter()
+            .find_map(|(k, y)| after.get(k).map(|now| y - now))
+            .expect("a heading or a line in view before and after a 40 px step");
+        assert!(
+            shift > 0.0,
+            "the list stopped scrolling before release {count}"
+        );
+        scrolled += shift;
+        before = after;
+    }
+    assert!(
+        heads.len() > count,
+        "the heading after release {count} was not reached"
+    );
+    heads
+        .windows(2)
+        .take(count)
+        .map(|pair| {
+            let [x, y, w, _] = pair[0].1;
+            [x, y, w, pair[1].1[1] - y]
+        })
+        .collect()
+}
+
 /// Where the page's parts are (logical px), for the comparison with today's
-/// geometry (`gallery/web/about-scenes.mjs`, `geometry`).
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
+/// geometry (`gallery/web/about-scenes.mjs`, `geometry`). The releases'
+/// boxes are added by [`release_boxes`].
+fn geometry(ui: &scribe_native::ui::ScribeWindow) -> serde_json::Map<String, serde_json::Value> {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     let mut found = serde_json::Map::new();
     let mut put = |key: String, e: &ElementHandle| {
@@ -272,7 +399,6 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
         "Lead",
         "Block",
         "ReleaseList",
-        "ReleaseItem",
         "FeatureCard",
         "Step",
         "SlintAttribution",
@@ -295,8 +421,7 @@ fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
             put(format!("{name} (Tab)"), &e);
         }
     }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
+    found
 }
 
 fn goldens() -> PathBuf {
