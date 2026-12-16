@@ -2,9 +2,10 @@
 //! Rust heap (the shell's own count, `heap::Counting`, which the binary
 //! installs too) with the window on App details and then on Release notes,
 //! drawn by Slint's software renderer in the bundled Inter at 1120 x 760, on
-//! the bundled changelog. The list is a row per release heading and per
-//! line of notes, and builds only the rows in view, so a release longer than
-//! the list (0.21.0) is built only as far as the list shows; what the rows
+//! the proofs' frozen changelog (`fixtures::FROZEN_CHANGELOG`, 0.20.0
+//! newest). The list is a row per release heading and per line of notes,
+//! and builds only the rows in view, so a release longer than the list
+//! (0.21.0's) is built only as far as the list shows; what the rows
 //! hold is the notes' elements, one per word (`ui/update/flow.slint`),
 //! nearly all of it Slint's bindings and their dependencies and each drawn
 //! run's shaped text. So it is judged by the word: how many words the rows
@@ -118,9 +119,28 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
     page.set_tab(Tab::Releases);
     settle();
     let releases = live_bytes();
-    let built =
-        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "ReleaseRow")
-            .count();
+    use i_slint_backend_testing::ElementHandle;
+    let list = ElementHandle::find_by_element_type_name(&ui, "ReleaseList")
+        .next()
+        .expect("the release list");
+    let (top, bottom) = (
+        list.absolute_position().y,
+        list.absolute_position().y + list.size().height,
+    );
+    let row_elements: Vec<_> =
+        ElementHandle::find_by_element_type_name(&ui, "ReleaseRow").collect();
+    let built = row_elements.len();
+    // Every row built is at least partly in the list's view: the rows are
+    // headings and lines, so a release longer than the list is built only
+    // as far as the list shows.
+    let outside = row_elements
+        .iter()
+        .filter(|e| {
+            let y = e.absolute_position().y;
+            y + e.size().height <= top || y >= bottom
+        })
+        .count();
+    drop(row_elements);
     // The list is at its top, so the rows built are the first ones (a
     // release's heading, then its lines); they are the ones the list keeps,
     // read again without building.
@@ -132,16 +152,7 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
         .map(|row| row.line.words.row_count())
         .sum();
     let heads = shown.iter().filter(|row| row.head).count();
-    // How many rows the releases in view have in all: the last of them
-    // runs on past the list's bottom, and its lines there are not built.
-    let releases_rows = (0..rows.row_count())
-        .filter_map(|row| rows.row_data(row))
-        .scan(0, |seen, row| {
-            *seen += usize::from(row.head);
-            Some(*seen)
-        })
-        .take_while(|seen| *seen <= heads)
-        .count();
+    let all_rows = rows.row_count();
     drop(shown);
     drop(rows);
     page.set_tab(Tab::Details);
@@ -151,7 +162,7 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
     let word_kb = (over as f64 / 1024.0 / words.max(1) as f64 * 100.0).round() / 100.0;
     let allowed = LIST_MB + words as f64 * WORD_KB / 1024.0;
     eprintln!(
-        "about_heap: App details {} MB, Release notes {} MB ({built} rows built, of {releases_rows} in the {heads} releases they start; {} releases; {words} words, {word_kb} KB a word), back on App details {} MB",
+        "about_heap: App details {} MB, Release notes {} MB ({built} of {all_rows} rows built, {outside} of them out of view, in {heads} of {} releases; {words} words, {word_kb} KB a word), back on App details {} MB",
         mb(details),
         mb(releases),
         page.model().releases.len(),
@@ -162,8 +173,8 @@ fn release_notes_hold_only_what_is_shown_and_little_of_it() {
         "only the releases in view are built: {heads}"
     );
     assert!(
-        built < releases_rows,
-        "a release running past the list's bottom is built only as far as the list shows: {built} of its releases' {releases_rows} rows"
+        built > 0 && built < all_rows && outside == 0,
+        "only the rows in view are built: {built} of {all_rows}, {outside} out of view"
     );
     assert!(words > 0, "the rows built have words");
     assert!(

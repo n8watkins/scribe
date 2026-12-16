@@ -425,19 +425,24 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
             .filter_map(|e| e.accessible_label())
             .any(|l| l.starts_with("0.3.0"))
     };
-    // The newest release is the first "## X.Y.Z" heading of the bundled
-    // changelog, so every release keeps this test true without an edit.
-    let newest_version = include_str!("../../CHANGELOG.md")
-        .lines()
-        .find_map(|l| l.strip_prefix("## "))
-        .and_then(|h| h.split_whitespace().next())
-        .expect("the changelog has a release heading")
-        .to_string();
-    let newest = |ui: &Ui| {
+    // The proofs' changelog is the frozen one (0.20.0 newest); the real
+    // one is checked at the end.
+    let newest_of = |changelog: &str| {
+        changelog
+            .lines()
+            .find_map(|l| l.strip_prefix("## "))
+            .and_then(|h| h.split_whitespace().next())
+            .expect("the changelog has a release heading")
+            .to_string()
+    };
+    let newest_version = newest_of(fixtures::FROZEN_CHANGELOG);
+    assert_eq!(newest_version, "0.20.0");
+    let shows = |ui: &Ui, version: &str| {
         ElementHandle::find_by_element_type_name(ui, "ReleaseHead")
             .filter_map(|e| e.accessible_label())
-            .any(|l| l.starts_with(newest_version.as_str()))
+            .any(|l| l.starts_with(version))
     };
+    let newest = |ui: &Ui| shows(ui, newest_version.as_str());
     assert!(newest(&ui) && !oldest(&ui), "the list opens at the top");
     press(&ui, Key::Tab);
     press(&ui, Key::End);
@@ -453,6 +458,23 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
     pump(&main);
     assert!(oldest(&ui), "the wheel scrolls to the oldest");
     assert_eq!(fixtures::VERSION, "0.8.0");
+
+    // ---- the changelog the app really bundles still parses, and its
+    // newest release shows at the top of the list (a broken changelog is
+    // caught here, not in the proofs, which draw the frozen one) ----
+    let bundled = scribe_native::pages::about::engine::BUNDLED_CHANGELOG;
+    let releases = scribe_native::pages::about::model::release_history(bundled);
+    let bundled_newest = newest_of(bundled);
+    assert!(!releases.is_empty(), "the bundled changelog has releases");
+    assert_eq!(releases[0].version, bundled_newest);
+    main.use_about(Arc::new(FixtureAbout::bundled()));
+    fresh(&main);
+    click(&tab(&ui, "Release notes"));
+    pump(&main);
+    assert!(
+        shows(&ui, &bundled_newest),
+        "the bundled changelog's newest release, {bundled_newest}, shows"
+    );
 
     // ---- the window closes: the page's state goes ----
     main.close();

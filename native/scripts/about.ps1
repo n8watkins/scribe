@@ -1,6 +1,9 @@
 # The Stage 4 proofs of the native About page (docs/NATIVE-PHASE3.md), on a
 # hosted Windows runner: the release exe's real window on the fixture About
-# engine (`--frame-proof`: the bundled changelog, today's fixture version
+# engine (`--frame-proof`: the frozen changelog, CHANGELOG.md as 0.20.0
+# shipped it in native/tests/about-data, which today's app is built with
+# for the look too (today-baseline.ps1), so a release's notes move neither
+# the memory nor the pictures; today's fixture version
 # 0.8.0, a diagnostics report that reads nothing, a clipboard and a browser
 # that only take notes, every command written to about-calls.txt), driven
 # with real keys and mouse (SendInput), and Setup's buttons also through UI
@@ -326,8 +329,8 @@ function Run-Proofs {
   }
 
   Try-Check "A" "releases" "Release notes: every release, the running one marked, scrolled by keys and the wheel" {
-    # How long the tab takes to show the bundled changelog, from the click
-    # to the window answering again (every release is built at once).
+    # How long the tab takes to show the frozen changelog, from the click
+    # to the window answering again.
     Fresh-About $h
     $w = [Diagnostics.Stopwatch]::StartNew()
     Click-El (Tab-Of $h "Release notes")
@@ -434,7 +437,7 @@ function Run-Proofs {
     $detailsAt = Center (Tab-Of $hm "App details")
     $notesAt = Center (Tab-Of $hm "Release notes")
     Click-At $notesAt[0] $notesAt[1]; Mouse-Away; Start-Sleep -Seconds 2
-    $m3 = Heap-Sample "About open, Release notes (the bundled changelog), first"
+    $m3 = Heap-Sample "About open, Release notes (the frozen changelog), first"
     # Back on App details: what the list's rows and their elements gave
     # back while the page is still open.
     Click-At $detailsAt[0] $detailsAt[1]; Mouse-Away; Start-Sleep -Seconds 2

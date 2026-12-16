@@ -60,6 +60,69 @@ component SpaceWidth {
     }
 }
 
+// A space's width in a line's own style, in bold and in code
+// (`NoteFlow.spaces`).
+export struct NoteSpaces {
+    plain: length,
+    strong: length,
+    code: length,
+}
+
+// The spaces of one style of line: its font size, weight and letter
+// spacing (code in the 12 px monospace font, at the line's weight).
+component StyleSpaces {
+    in property <length> font-size;
+    in property <int> font-weight;
+    in property <length> letter-spacing;
+    out property <NoteSpaces> spaces: {
+        plain: plain.space,
+        strong: strong.space,
+        code: code.space,
+    };
+    width: 0px;
+    height: 0px;
+    plain := SpaceWidth {
+        family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+    }
+    strong := SpaceWidth {
+        family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: root.letter-spacing;
+    }
+    code := SpaceWidth {
+        family: Theme.mono-family;
+        font-size: 12px;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+    }
+}
+
+// The spaces of the notes' two styles of line, measured once for a whole
+// block of notes (a line measuring its own held about 35 KB a line,
+// `tests/about_heap.rs`): a paragraph's or a bullet's (`body`) and a
+// heading's (`heading`, 12 px at 600, 0.04em apart), as `NoteLineView`
+// draws them.
+export component NoteSpacing {
+    out property <NoteSpaces> body: body.spaces;
+    out property <NoteSpaces> heading: heading.spaces;
+    width: 0px;
+    height: 0px;
+    body := StyleSpaces {
+        font-size: Theme.text-body;
+        font-weight: 400;
+        letter-spacing: 0px;
+    }
+    heading := StyleSpaces {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 12px * 0.04;
+    }
+}
+
 // The pressable part of a link in the notes: a button named by its text,
 // with its address as the description (the button's `title`).
 component NoteLinkButton {
@@ -479,6 +542,9 @@ component NoteFlow {
     in property <brush> color: Theme.p.text-secondary;
     in property <length> letter-spacing;
     in property <float> line-height: 1.5;
+    // A space's width in the line's style, in bold and in code: measured
+    // once for all the lines of a style (`NoteSpacing`), not per line.
+    in property <NoteSpaces> spaces;
     in property <int> focus-link: -1;
     in property <int> focus-asked;
     callback reveal(y: length, height: length);
@@ -500,7 +566,7 @@ component NoteFlow {
             weight: root.font-weight,
             ink: root.color,
             stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? root.color : transparent,
-            space: space.space,
+            space: root.spaces.plain,
             top: root.baseline - root.font-size * Theme.ascent,
             height: root.font-size * (Theme.ascent + Theme.descent),
         },
@@ -512,7 +578,7 @@ component NoteFlow {
             weight: 600,
             ink: Theme.p.text,
             stroke: transparent,
-            space: strong-space.space,
+            space: root.spaces.strong,
             top: root.baseline - root.font-size * Theme.ascent,
             height: root.font-size * (Theme.ascent + Theme.descent),
         },
@@ -524,7 +590,7 @@ component NoteFlow {
             weight: root.font-weight,
             ink: Theme.p.accent-bright,
             stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? Theme.p.accent-bright : transparent,
-            space: code-space.space,
+            space: root.spaces.code,
             top: root.baseline - root.mono-size * Theme.mono-ascent,
             height: root.mono-size * (Theme.mono-ascent + Theme.mono-descent),
         },
@@ -536,7 +602,7 @@ component NoteFlow {
             weight: root.font-weight,
             ink: Theme.p.accent-bright,
             stroke: Theme.text-stroke > 0 && root.font-weight < 600 ? Theme.p.accent-bright : transparent,
-            space: space.space,
+            space: root.spaces.plain,
             top: root.baseline - root.font-size * Theme.ascent,
             height: root.font-size * (Theme.ascent + Theme.descent),
         },
@@ -554,33 +620,13 @@ component NoteFlow {
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
 
-    // A space's width in the line's style, in bold and in code, measured
-    // once for the line's words.
-    space := SpaceWidth {
-        family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-        letter-spacing: root.letter-spacing;
-    }
-    strong-space := SpaceWidth {
-        family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: 600;
-        letter-spacing: root.letter-spacing;
-    }
-    code-space := SpaceWidth {
-        family: Theme.mono-family;
-        font-size: root.mono-size;
-        font-weight: root.font-weight;
-        letter-spacing: root.letter-spacing;
-    }
     // Placed, not sized by its words, so the words can depend on the
     // line's width without a binding loop; `k` times as large as drawn.
     flow := FlexboxLayout {
         x: 0;
         y: 0;
         width: root.width * root.k;
-        spacing-horizontal: space.space * root.k;
+        spacing-horizontal: root.spaces.plain * root.k;
         spacing-vertical: 0px;
         padding: 0px;
         alignment: start;
@@ -616,6 +662,9 @@ export global NoteGaps {
 export component NoteLineView {
     in property <NoteLine> line;
     in property <length> above;
+    // The spaces of its style, from the block's one `NoteSpacing`.
+    in property <NoteSpaces> body-spaces;
+    in property <NoteSpaces> heading-spaces;
     in property <int> focus-link: -1;
     in property <int> focus-asked;
     callback reveal(y: length, height: length);
@@ -633,6 +682,7 @@ export component NoteLineView {
             font-weight: 600;
             letter-spacing: 12px * 0.04;
             color: Theme.p.text-muted;
+            spaces: root.heading-spaces;
             focus-link: root.focus-link;
             focus-asked: root.focus-asked;
             reveal(y, height) => {
@@ -643,6 +693,7 @@ export component NoteLineView {
             words: root.line.words;
             text: root.line.text;
             font-size: root.text-size;
+            spaces: root.body-spaces;
             focus-link: root.focus-link;
             focus-asked: root.focus-asked;
             reveal(y, height) => {
@@ -668,6 +719,7 @@ export component NoteLineView {
                 words: root.line.words;
                 text: root.line.text;
                 font-size: root.text-size;
+                spaces: root.body-spaces;
                 focus-link: root.focus-link;
                 focus-asked: root.focus-asked;
                 reveal(y, height) => {
@@ -690,11 +742,14 @@ export component ReleaseNotes {
     preferred-height: layout.preferred-height;
     min-height: layout.min-height;
 
+    measured := NoteSpacing { }
     layout := VerticalLayout {
         spacing: 0px;
         for line[i] in root.lines: NoteLineView {
             line: line;
             above: i == 0 ? 0px : NoteGaps.above(line.kind, root.lines[i - 1].kind);
+            body-spaces: measured.body;
+            heading-spaces: measured.heading;
             focus-link: root.focus-link;
             focus-asked: root.focus-asked;
             reveal(y, height) => {

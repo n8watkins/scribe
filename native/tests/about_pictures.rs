@@ -16,7 +16,9 @@
 //! and the page's boxes for the comparison with today's (`scripts/about.ps1
 //! -Look`, `gallery/web/about-boxes.mjs`): `<tab>-geometry-<percent>.json`
 //! for each tab at 100, 125 and 150 percent, at the window sizes the look
-//! uses, on the bundled changelog and the version today's capture shows;
+//! uses, on the frozen changelog (`fixtures::FROZEN_CHANGELOG`, which
+//! today's app is built with for the comparison) and the version today's
+//! capture shows;
 //! laid out in the shell's own font with `SCRIBE_ABOUT_FONT=system`
 //! (Segoe UI on Windows), else in the bundled Inter. Release notes' first
 //! three releases are measured whole (`release_boxes`), also past the

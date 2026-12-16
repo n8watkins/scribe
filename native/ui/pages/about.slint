@@ -20,7 +20,7 @@ import {
     Theme, IconName, Card, Tabs, Button, ButtonKind, Badge, BadgeKind, Label, WrapLabel, Icon,
     ScrollArea, Pressable, FocusRing,
 } from "../kit/kit.slint";
-import { NoteKind, NoteLine, NoteLineView, NoteGaps } from "../update/mod.slint";
+import { NoteKind, NoteLine, NoteLineView, NoteGaps, NoteSpaces, NoteSpacing } from "../update/mod.slint";
 
 // One row of the release list: a release's heading (its version, date and
 // "Installed"), or one line of its notes. The list is a row per heading and
@@ -349,6 +349,9 @@ component ReleaseHead {
 // line, 12 px, then a faint line at the bottom. 2 px in from each side.
 component ReleaseRow {
     in property <AboutRow> entry;
+    // The notes' spaces, measured once for the list (`NoteSpacing`).
+    in property <NoteSpaces> body-spaces;
+    in property <NoteSpaces> heading-spaces;
     // A link in the notes took the focus: where it is on the window.
     callback reveal(y: length, height: length);
     preferred-height: layout.preferred-height;
@@ -366,6 +369,8 @@ component ReleaseRow {
         if !root.entry.head: NoteLineView {
             line: root.entry.line;
             above: root.entry.starts ? 4px : NoteGaps.above(root.entry.line.kind, root.entry.previous);
+            body-spaces: root.body-spaces;
+            heading-spaces: root.heading-spaces;
             reveal(y, height) => {
                 root.reveal(y, height);
             }
@@ -505,6 +510,7 @@ component ReleaseList {
             return reject;
         }
     }
+    measured := NoteSpacing { }
     area := ListView {
         width: 100%;
         height: 100%;
@@ -516,6 +522,8 @@ component ReleaseList {
         for row in AboutData.rows: ReleaseRow {
             width: area.visible-width - 4px;
             entry: row;
+            body-spaces: measured.body;
+            heading-spaces: measured.heading;
             // A link Tab reached is scrolled into view, with the room its
             // focus ring needs, as the update notes' box does.
             reveal(y, height) => {

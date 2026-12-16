@@ -1,7 +1,7 @@
 //! A fixture engine for the About page's proofs and tests: a fixed version,
 //! a changelog, a diagnostics report that reads nothing real, and a
 //! clipboard and a browser that only take notes. A proof run
-//! (`--frame-proof`) gets it instead of the real engine, on the bundled
+//! (`--frame-proof`) gets it instead of the real engine, on the frozen
 //! changelog and today's fixture version, as the capture of today's app
 //! shows them (`mock-ipc.js` answers "0.8.0"); every command it hears is
 //! written, one per line, to its journal (`about-calls.txt` in the data
@@ -22,6 +22,15 @@ pub const VERSION: &str = "0.8.0";
 
 /// What the fixture's diagnostics report says.
 pub const REPORT: &str = "Scribe diagnostics\nApp: Scribe 0.8.0 (fixture)\n";
+
+/// The changelog the About proofs and their comparison with today's app
+/// are drawn on: the repository's CHANGELOG.md as 0.20.0 shipped it
+/// (`native/tests/about-data/changelog-0.20.0.md`, its newest release
+/// 0.20.0), so a release's notes change neither the proofs' memory nor
+/// their pictures. The app itself keeps bundling the real one
+/// ([`BUNDLED_CHANGELOG`]); `tests/about.rs` checks that it still parses
+/// and its newest release shows.
+pub const FROZEN_CHANGELOG: &str = include_str!("../../../tests/about-data/changelog-0.20.0.md");
 
 /// An invented changelog in the bundled one's shape: four releases, the
 /// running one (0.8.0) among them, with headings, a paragraph, bullets and
@@ -76,9 +85,17 @@ pub struct FixtureAbout {
 }
 
 impl FixtureAbout {
-    /// A proof run's: today's fixture version and the bundled changelog.
+    /// A proof run's: today's fixture version and the frozen changelog
+    /// ([`FROZEN_CHANGELOG`]), which today's app is built with for the
+    /// comparison too.
     pub fn new(journal: Option<PathBuf>) -> Self {
-        Self::with(VERSION, BUNDLED_CHANGELOG, journal)
+        Self::with(VERSION, FROZEN_CHANGELOG, journal)
+    }
+
+    /// The changelog the app really bundles ([`BUNDLED_CHANGELOG`]): the
+    /// test that a release's changelog still parses and shows.
+    pub fn bundled() -> Self {
+        Self::with(VERSION, BUNDLED_CHANGELOG, None)
     }
 
     /// The tests' and the golden pictures': [`CHANGELOG`], which no release

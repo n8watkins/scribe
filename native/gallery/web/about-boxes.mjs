@@ -23,6 +23,11 @@ if (!NATIVE || !OUT) throw new Error("usage: node about-boxes.mjs --native <fold
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MOCK = readFileSync(path.join(here, "mock-ipc.js"), "utf8");
 const INTER = readFileSync(path.join(here, "../fonts/Inter-VariableFont.ttf")).toString("base64");
+// The frozen changelog the native side is measured on (its fixture engine's
+// `FROZEN_CHANGELOG`): Vite serves today's `CHANGELOG.md?raw` import with
+// it instead of the repository's, so both sides show the same releases.
+const FROZEN = readFileSync(path.join(here, "../../tests/about-data/changelog-0.20.0.md"), "utf8");
+const FROZEN_NEWEST = /^## (\S+)/m.exec(FROZEN)[1];
 
 // The scales and the window sizes the Windows look uses at each.
 export const SCALES = [
@@ -76,6 +81,9 @@ try {
   for (const [percent, scale, width, height] of SCALES) {
     for (const scene of SCENES) {
       const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, timezoneId: "UTC", locale: "en-US" });
+      await context.route(/\/CHANGELOG\.md\?(?:[^/]*&)?raw\b/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: `export default ${JSON.stringify(FROZEN)};\n` }),
+      );
       const page = await context.newPage();
       const scenario = { theme: "midnight", developer: false, status: "Idle" };
       await page.addInitScript({ content: `window.__SCRIBE_SCENARIO=${JSON.stringify(scenario)};\n${MOCK}` });
@@ -84,6 +92,10 @@ try {
       await page.evaluate(() => document.fonts.ready);
       await page.locator("nav.nav-list button.nav-item").first().waitFor({ timeout: 30000 });
       await stage(page, scene, width, height);
+      if (scene === "releases") {
+        const newest = (await page.locator(".view-about .release-history-head strong").first().textContent())?.trim();
+        if (newest !== FROZEN_NEWEST) throw new Error(`today's release list starts at ${newest}, not the frozen changelog's ${FROZEN_NEWEST}`);
+      }
       const g = await geometry(page);
       await context.close();
       const n = JSON.parse(readFileSync(path.join(NATIVE, `${scene}-geometry-${percent}.json`), "utf8"));

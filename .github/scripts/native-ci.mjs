@@ -272,8 +272,10 @@ function changes() {
   });
 }
 
-/** Files under these roots, with their blob ids, are what today's app's pictures are made of. */
-const BASELINE_ROOTS = ["app", "crates", "Cargo.lock", "Cargo.toml", "native/gallery/web", "native/gallery/fonts", "native/scripts/today-baseline.ps1"];
+/** Files under these roots, with their blob ids, are what today's app's pictures are made of.
+ * About's are built on the frozen changelog in native/tests/about-data, not CHANGELOG.md
+ * (today-baseline.ps1). */
+const BASELINE_ROOTS = ["app", "crates", "Cargo.lock", "Cargo.toml", "native/gallery/web", "native/gallery/fonts", "native/scripts/today-baseline.ps1", "native/tests/about-data"];
 // Scripts in native/gallery/web that only read pictures, never take them.
 const NOT_CAPTURE = /^native\/gallery\/web\/(?:[^/]+-compare\.mjs|compare\.mjs|measure\.mjs|pairs\.mjs|proofs-page\.mjs|proofs-notes\.mjs|notes\.mjs|explore\.mjs|history-boxes\.mjs)$/;
 
