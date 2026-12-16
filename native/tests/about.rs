@@ -403,10 +403,18 @@ fn the_about_page_works_by_keyboard_and_by_mouse() {
             .filter_map(|e| e.accessible_label())
             .any(|l| l.starts_with("0.3.0"))
     };
+    // The newest release is the first "## X.Y.Z" heading of the bundled
+    // changelog, so every release keeps this test true without an edit.
+    let newest_version = include_str!("../../CHANGELOG.md")
+        .lines()
+        .find_map(|l| l.strip_prefix("## "))
+        .and_then(|h| h.split_whitespace().next())
+        .expect("the changelog has a release heading")
+        .to_string();
     let newest = |ui: &Ui| {
         ElementHandle::find_by_element_type_name(ui, "ReleaseItem")
             .filter_map(|e| e.accessible_label())
-            .any(|l| l.starts_with("0.20.0"))
+            .any(|l| l.starts_with(newest_version.as_str()))
     };
     assert!(newest(&ui) && !oldest(&ui), "the list opens at the top");
     press(&ui, Key::Tab);

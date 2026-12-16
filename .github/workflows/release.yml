@@ -304,8 +304,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm rebuild esbuild
           if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
-          npm audit
-          if ($LASTEXITCODE -ne 0) { throw "npm audit failed" }
+          # The same policy as CI's "Audit dependencies": shipped dependencies
+          # must be clean; dev-only tooling fails only on high or critical.
+          npm audit --omit=dev
+          if ($LASTEXITCODE -ne 0) { throw "npm audit (shipped dependencies) failed" }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { throw "npm audit (high or critical) failed" }
           npm run lint
           if ($LASTEXITCODE -ne 0) { throw "npm run lint failed" }
           npm test
