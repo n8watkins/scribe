@@ -4,6 +4,19 @@
   "repository": "n8watkins/scribe",
   "releases": [
     {
+      "version": "0.21.1",
+      "tag": "v0.21.1",
+      "date": "2026-12-16",
+      "time": "2026-12-16T19:49:57Z",
+      "url": "https://github.com/n8watkins/scribe/releases/tag/v0.21.1",
+      "previous": "v0.21.0",
+      "summary": null,
+      "breaking": false,
+      "notes": [],
+      "source": "release",
+      "unattributed": 0
+    },
+    {
       "version": "0.21.0",
       "tag": "v0.21.0",
       "date": "2026-12-16",

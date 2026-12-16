@@ -821,7 +821,10 @@ jobs:
           PAGES_JSON: ${{ needs.changes.outputs.pages }}
         run: |
           # Every page on a shared change; else the pages the change touched.
-          $pages = if ($env:SHARED -eq "true") { "" } else { @(ConvertFrom-Json $env:PAGES_JSON) -join "," }
+          # Windows PowerShell's ConvertFrom-Json writes a JSON array as one
+          # object, so @() alone would hold that array whole and -join would
+          # give "System.Object[]"; ForEach-Object hands on its items.
+          $pages = if ($env:SHARED -eq "true") { "" } else { @(ConvertFrom-Json $env:PAGES_JSON | ForEach-Object { $_ }) -join "," }
           Write-Host "Stage 6 pages: $(if ($pages) { $pages } else { 'every page' })"
           # -Pages only with pages: powershell.exe -File drops an empty "" and
           # then refuses -Pages for a missing argument.
