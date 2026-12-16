@@ -191,6 +191,13 @@ component NoteRunView {
         font-size: root.s.font-size * root.scale;
         font-weight: root.s.weight;
         letter-spacing: root.styles.letter-spacing * root.scale;
+        // Measured as a word-wrapping text, Slint keeps only its two
+        // widths (its longest word, and the whole run on one line, which
+        // is the preferred width read here) rather than its shaped
+        // glyphs, which a no-wrap text keeps for as long as it exists:
+        // about 3 KB a run, never drawn. The width is the same to the bit
+        // (`the_notes_boxes`, every scene at 100, 125 and 150 percent).
+        wrap: word-wrap;
         accessible-role: none;
     }
     // The chip (`.release-notes code`: the bright accent's soft border on

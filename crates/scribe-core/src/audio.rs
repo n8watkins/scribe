@@ -4872,15 +4872,19 @@ mod live_check_end_to_end {
                 [Cue::Start, Cue::Error],
                 "{how}: no stop cue"
             );
+            // From the start cue, so the time the press took to start the
+            // recording (76 ms on a slow Windows runner, which then went
+            // 3 ms over when this counted from the press) is not counted
+            // against the loss being noticed.
             let limit = if how == "error" {
                 1_200
             } else {
                 500 + 3_000 + 700
             };
+            let after_start = cues[1].1 - cues[0].1;
             assert!(
-                cues[1].1 < limit,
-                "{how}: after {} ms ({cues:?})",
-                cues[1].1
+                after_start < limit,
+                "{how}: {after_start} ms after the start cue ({cues:?})"
             );
             assert_eq!(
                 bench.notifications(),
