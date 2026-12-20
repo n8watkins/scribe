@@ -215,7 +215,7 @@ pub fn paths_mismatches<R: Runtime, M: Manager<R>>(app: &M, paths: &Paths) -> Ve
 // The tests that build a Tauri mock app (the folders against Tauri's
 // resolver, the emitted payloads) are in tests/tauri_host.rs: on Windows a
 // test executable that builds an app needs the Common Controls manifest,
-// which build.rs embeds into integration tests only.
+// which tauri-build links into test executables too.
 #[cfg(test)]
 mod tests {
     /// Tauri can move the app folders through `app > appDirectoriesOverride`;
