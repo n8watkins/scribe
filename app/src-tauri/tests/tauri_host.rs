@@ -4,8 +4,7 @@
 //!
 //! These live in an integration test because building a Tauri app on Windows
 //! loads Common Controls v6 entry points, which only a test executable with
-//! the app manifest can find; build.rs embeds it into integration tests only
-//! (the shipped binary gets its manifest from tauri-build as before).
+//! the app manifest can find; tauri-build links it into test executables too.
 
 use app_lib::{
     events::CoreEvent,
