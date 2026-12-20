@@ -26,7 +26,7 @@ from pathlib import Path
 # Copied from this wry version: a different one in Cargo.lock fails the build
 # until the arguments are checked against its src/webview2/mod.rs again.
 WRY_DEFAULT_ARGS = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
-WRY_DEFAULT_ARGS_VERSION = "0.57.1"
+WRY_DEFAULT_ARGS_VERSION = "0.58.2"
 
 
 def locked_versions(lock: Path, name: str) -> list[str]:

@@ -4,7 +4,7 @@
 //! calls sent them.
 //!
 //! An integration test, because building a Tauri app on Windows needs the app
-//! manifest that build.rs embeds into integration tests only.
+//! manifest, which tauri-build links into test executables too.
 
 use app_lib::{
     events::CoreEvent,
