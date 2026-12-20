@@ -203,16 +203,19 @@ impl Segmenter {
     }
 
     /// Final flush at stop: whatever is left, with no trailing-silence
-    /// requirement — but only when it actually contains speech.
-    fn take_tail(&mut self) -> Option<Vec<f32>> {
-        if self.speech_detected {
-            Some(self.take_segment())
-        } else {
-            self.samples.clear();
-            self.trailing_silence_samples = 0;
-            self.sound.clear();
-            None
+    /// requirement. `None` when nothing is left. A tail is only ever
+    /// kept from its first chunk with sound (silence never starts one), so
+    /// it always holds sound; [`Tail::quiet`] says none of it reached the
+    /// speech level.
+    fn take_tail(&mut self) -> Option<Tail> {
+        if self.samples.is_empty() {
+            return None;
         }
+        let quiet = !self.speech_detected;
+        Some(Tail {
+            samples: self.take_segment(),
+            quiet,
+        })
     }
 
     fn take_segment(&mut self) -> Vec<f32> {
@@ -248,6 +251,15 @@ impl Segmenter {
         self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
         segment
     }
+}
+
+/// What is left in the segmenter at the stop.
+struct Tail {
+    samples: Vec<f32>,
+    /// It has sound (at or above [`SILENCE_RMS_THRESHOLD`]) but no chunk at
+    /// the speech level ([`AUTO_STOP_SPEECH_RMS`]): a last phrase said
+    /// softly, or only a breath or a click.
+    quiet: bool,
 }
 
 /// Samples of sound before index `end`.
@@ -409,6 +421,16 @@ fn comparable_word(word: &str) -> String {
         .collect()
 }
 
+/// Whether a segment's text is added to the transcript. A quiet tail
+/// ([`Tail::quiet`]) may be only a breath or a click, for which the model
+/// writes its classic words for silence ("Thank you."); that text is
+/// dropped, as the stop does for a recording it is unsure holds a voice
+/// (`voice::Verdict::holds_back`). Short words a soft speaker ends on
+/// ("Thanks.", "Okay.") are kept.
+fn keeps_tail_text(quiet_tail: bool, text: &str) -> bool {
+    !quiet_tail || !crate::voice::is_silence_phrase(text, false)
+}
+
 /// Whether a segment's text may be dropped as an echo of the prompt: it
 /// was near-silent and transcribed by Whisper. Parakeet is not prompted
 /// with the text so far, so it never echoes it.
@@ -513,6 +535,9 @@ struct Segment {
     /// Under [`NEAR_SILENT_SPEECH_MS`] of speech: its text may be dropped
     /// as an echo of the prompt.
     near_silent: bool,
+    /// The quiet tail ([`Tail::quiet`]): its text is dropped when it is
+    /// only the model's words for silence.
+    quiet_tail: bool,
 }
 
 /// Live segments held in memory at once, queued or being transcribed: 2,
@@ -677,16 +702,27 @@ impl WorkerLink {
             return;
         }
         if let Some(segment) = self.segmenter.push_chunk(chunk) {
-            self.send_segment(segment);
+            self.send_segment(segment, false);
         }
     }
 
-    /// Flushes the tail segment (if it contains speech) and signals
-    /// end-of-stream so the coordinator assembles its result.
+    /// Flushes the tail segment and signals end-of-stream so the
+    /// coordinator assembles its result.
+    ///
+    /// A quiet tail ([`Tail::quiet`]) is sent too once a segment was: the
+    /// text so far is then not empty, so the dictation uses it and never
+    /// falls back to the full recording, and a soft last phrase dropped
+    /// here would be lost from the transcript. Its text is dropped when it
+    /// is only the model's words for silence (`run_coordinator`). With no
+    /// segment sent, a quiet tail is left out as before: the coordinator
+    /// then has no text, and the whole recording is transcribed, after
+    /// the stop's speech check.
     pub fn finish(mut self) {
         if !self.failed {
-            if let Some(tail) = self.segmenter.take_tail() {
-                self.send_segment(tail);
+            match self.segmenter.take_tail() {
+                Some(tail) if !tail.quiet => self.send_segment(tail.samples, false),
+                Some(tail) if self.next_segment > 0 => self.send_segment(tail.samples, true),
+                _ => {}
             }
         }
         let _ = self.msg_tx.send(Msg::Finish);
@@ -697,7 +733,8 @@ impl WorkerLink {
         let _ = self.msg_tx.send(Msg::Cancel);
     }
 
-    fn send_segment(&mut self, samples: Vec<f32>) {
+    /// `quiet_tail`: the samples are the quiet tail ([`Tail::quiet`]).
+    fn send_segment(&mut self, samples: Vec<f32>, quiet_tail: bool) {
         let mut normalized =
             audio::normalize_to_whisper_wav_samples(samples, self.segmenter.sample_rate);
         let pad_samples = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
@@ -717,9 +754,10 @@ impl WorkerLink {
                     wav: Some(WavBytes(Arc::new(wav))),
                     written: None,
                     near_silent,
+                    quiet_tail,
                 });
             }
-            self.spill(path, wav, near_silent)
+            self.spill(path, wav, near_silent, quiet_tail)
         });
         match segment {
             Ok(segment) => {
@@ -745,6 +783,7 @@ impl WorkerLink {
         path: PathBuf,
         wav: Vec<u8>,
         near_silent: bool,
+        quiet_tail: bool,
     ) -> Result<Segment, CommandError> {
         let behind = || {
             CommandError::new(
@@ -789,6 +828,7 @@ impl WorkerLink {
             wav: None,
             written: Some(written_rx),
             near_silent,
+            quiet_tail,
         })
     }
 }
@@ -928,7 +968,14 @@ fn run_coordinator(
                                 segment.near_silent,
                                 context.as_ref().map(|context| context.engine),
                             );
-                            append_segment(&mut joined, &text, droppable);
+                            if keeps_tail_text(segment.quiet_tail, &text) {
+                                append_segment(&mut joined, &text, droppable);
+                            } else {
+                                log::info!(
+                                    "Session {}: the quiet tail was only the model's words for silence; not adding it",
+                                    session_id
+                                );
+                            }
                             emit_partial_transcript(
                                 core.host().as_ref(),
                                 &session_id,
@@ -1086,6 +1133,13 @@ mod tests {
         ((RATE as u64 * TEST_PAUSE_MS / 1_000) as usize).div_ceil(CHUNK) * CHUNK
     }
 
+    /// The tail at the stop, which must hold speech.
+    fn speech_tail(segmenter: &mut Segmenter) -> Vec<f32> {
+        let tail = segmenter.take_tail().expect("a tail");
+        assert!(!tail.quiet, "the tail has no speech");
+        tail.samples
+    }
+
     /// Feeds samples in 20 ms chunks and collects every finalized segment.
     fn feed(segmenter: &mut Segmenter, samples: &[f32]) -> Vec<Vec<f32>> {
         samples
@@ -1131,7 +1185,7 @@ mod tests {
         );
         // It all flushes as one segment at stop: both speech runs plus the
         // hesitation between them, transcribed together.
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         assert_eq!(tail.len(), RATE as usize * 2 + pause.len());
     }
 
@@ -1150,7 +1204,7 @@ mod tests {
             segments.is_empty(),
             "pause-disabled must not cut on silence"
         );
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         // The whole thing — speech and the long pause — stays one segment.
         assert_eq!(tail.len(), RATE as usize * 4);
     }
@@ -1165,7 +1219,7 @@ mod tests {
 
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].len(), RATE as usize * 2);
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         assert_eq!(tail.len(), RATE as usize);
     }
 
@@ -1178,6 +1232,10 @@ mod tests {
         let segments = feed(&mut segmenter, &audio);
 
         assert!(segments.is_empty());
+        // What is left is a quiet tail: sound, but no speech.
+        let tail = segmenter.take_tail().expect("a tail");
+        assert!(tail.quiet);
+        assert_eq!(tail.samples.len(), RATE as usize * 3);
         assert!(segmenter.take_tail().is_none());
     }
 
@@ -1191,7 +1249,7 @@ mod tests {
         // Finalized at the 25 s cap (the first chunk that crosses it).
         assert_eq!(segments[0].len(), RATE as usize * 25);
         // The rest stays buffered as the next segment's start.
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         assert_eq!(tail.len(), RATE as usize * 2);
     }
 
@@ -1203,7 +1261,10 @@ mod tests {
 
         assert!(segments.is_empty());
         assert!(segmenter.samples.len() <= RATE as usize * 25 + CHUNK);
-        assert!(segmenter.take_tail().is_none());
+        // Only the bounded rest is left, as a quiet tail.
+        let tail = segmenter.take_tail().expect("a tail");
+        assert!(tail.quiet);
+        assert!(tail.samples.len() <= RATE as usize * 25 + CHUNK);
     }
 
     #[test]
@@ -1228,7 +1289,7 @@ mod tests {
         let segments = feed(&mut segmenter, &speech(300));
 
         assert!(segments.is_empty());
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         assert_eq!(tail.len(), 4_800);
         // The tail consumed the buffer; a second flush yields nothing.
         assert!(segmenter.take_tail().is_none());
@@ -1397,7 +1458,7 @@ mod tests {
         audio.extend(speech(500));
         assert_eq!(feed(&mut segmenter, &audio).len(), 1);
         assert_eq!(segmenter.taken_speech_ms, 24_500);
-        segmenter.take_tail().expect("tail contains speech");
+        speech_tail(&mut segmenter);
         assert_eq!(segmenter.taken_speech_ms, 500);
     }
 
@@ -1442,7 +1503,7 @@ mod tests {
         // Cut in the middle of the gap.
         assert_eq!(cuts[0].len(), RATE as usize * 22_100 / 1_000);
         assert_eq!(segmenter.taken_speech_ms, 22_000);
-        segmenter.take_tail().expect("tail contains speech");
+        speech_tail(&mut segmenter);
         assert_eq!(segmenter.taken_speech_ms, 2_900);
     }
 
@@ -1555,7 +1616,7 @@ mod tests {
         assert!(cut < RATE as usize * 25, "cut at the cap, inside the word");
         // The whole word is the next segment's start, which knows it
         // holds speech.
-        let tail = segmenter.take_tail().expect("tail contains speech");
+        let tail = speech_tail(&mut segmenter);
         assert_eq!(cut + tail.len(), audio.len());
         assert!(tail[word_starts - cut..].iter().all(|&s| s == 0.5));
     }
@@ -1678,7 +1739,7 @@ mod tests {
         let samples: Vec<f32> = (0..rate as usize * 2)
             .map(|index| 0.5 * (index as f32 * 0.05).sin())
             .collect();
-        link.send_segment(samples.clone());
+        link.send_segment(samples.clone(), false);
         let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
             panic!("no segment sent");
         };
@@ -1725,7 +1786,7 @@ mod tests {
     /// Sends a segment, then waits until the spill thread (if it has
     /// one queued) has taken it, so the queue's count is exact.
     fn send_and_hand_over(link: &mut WorkerLink, samples: &[f32]) {
-        link.send_segment(samples.to_vec());
+        link.send_segment(samples.to_vec(), false);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while link.spill.as_ref().is_some_and(|jobs| !jobs.is_empty()) {
             assert!(
@@ -1744,6 +1805,74 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect()
+    }
+
+    /// The owner's "it cuts off the end": a phrase, a pause that finalizes
+    /// it, then a last phrase said more softly (trailing off, turned away
+    /// from the microphone), and the stop. That last phrase is sound (over
+    /// [`SILENCE_RMS_THRESHOLD`]) but never reaches the speech level
+    /// ([`AUTO_STOP_SPEECH_RMS`]). It must still go to the coordinator:
+    /// the text so far is not empty, so nothing falls back to the full
+    /// recording, and a tail dropped here is lost from the transcript.
+    #[test]
+    fn a_soft_last_phrase_after_a_pause_is_still_transcribed() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(dir.path(), "soft-end", RATE, in_memory, None);
+        let mut audio = speech(1_000);
+        audio.extend(silence(TEST_PAUSE_MS as usize + 400));
+        audio.extend(quiet(600));
+        for chunk in audio.chunks(CHUNK) {
+            link.push_chunk(chunk);
+        }
+        link.finish();
+
+        let messages: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(matches!(messages.last(), Some(Msg::Finish)), "{messages:?}");
+        let segments: Vec<&Segment> = messages
+            .iter()
+            .filter_map(|message| match message {
+                Msg::Segment(segment) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segments.len(), 2, "the soft last phrase was dropped");
+        let pad = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
+        let wav = segments[1].wav.as_ref().expect("held in memory");
+        let samples = (wav.0.len() - 44) / 2;
+        assert_eq!(samples, RATE as usize * 600 / 1_000 + pad);
+        assert!(!segments[0].quiet_tail);
+        assert!(segments[1].quiet_tail);
+    }
+
+    /// A recording with no speech-level sound at all sends no segment: the
+    /// coordinator has no text, and the stop transcribes the whole
+    /// recording after its speech check, as before.
+    #[test]
+    fn a_quiet_tail_alone_is_left_to_the_whole_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_memory = Arc::new(AtomicUsize::new(0));
+        let (mut link, msg_rx) = test_link(dir.path(), "quiet-only", RATE, in_memory, None);
+        for chunk in quiet(800).chunks(CHUNK) {
+            link.push_chunk(chunk);
+        }
+        link.finish();
+
+        let messages: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(matches!(messages.as_slice(), [Msg::Finish]), "{messages:?}");
+    }
+
+    /// A quiet tail's text is kept unless it is only the model's classic
+    /// words for silence; any other segment's text is always kept.
+    #[test]
+    fn a_quiet_tail_drops_only_the_words_for_silence() {
+        assert!(keeps_tail_text(true, "Talk soon."));
+        assert!(keeps_tail_text(true, "Thanks."));
+        assert!(keeps_tail_text(true, "Okay."));
+        assert!(!keeps_tail_text(true, "Thank you."));
+        assert!(!keeps_tail_text(true, " you"));
+        assert!(!keeps_tail_text(true, ""));
+        assert!(keeps_tail_text(false, "Thank you."));
     }
 
     /// Transcription slower than speech: at most `SEGMENTS_IN_MEMORY`
@@ -1806,7 +1935,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
         // Room again: the next segment is held in memory.
-        link.send_segment(samples);
+        link.send_segment(samples, false);
         let Ok(Msg::Segment(segment)) = msg_rx.try_recv() else {
             panic!("no segment sent");
         };
@@ -1844,12 +1973,12 @@ mod tests {
             send_and_hand_over(&mut link, &samples);
         }
         for _ in 0..SPILL_QUEUE {
-            link.send_segment(samples.clone());
+            link.send_segment(samples.clone(), false);
         }
         assert!(!link.failed);
         // One more: the worker does not wait, the live transcript is
         // given up.
-        link.send_segment(samples.clone());
+        link.send_segment(samples.clone(), false);
         assert!(link.failed);
         let messages: Vec<Msg> = msg_rx.try_iter().collect();
         assert!(matches!(messages.last(), Some(Msg::Fail)), "{messages:?}");
