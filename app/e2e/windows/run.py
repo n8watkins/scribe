@@ -3763,8 +3763,13 @@ class Run:
         self.keys.hold(chord)
         self.keys.repeat(chord.key, 1.3)
         self.keys.release(chord)
-        check(target.text == TRANSFORM_SOURCE, f"Holding {chord} changed the text to {target.text!r}")
         wait_recording()
+        try:
+            check(target.text == TRANSFORM_SOURCE, f"Holding {chord} changed the text to {target.text!r}")
+        except CheckFailed:
+            # The recording goes on otherwise, and no later scenario can start.
+            self.keys.press(self.chord("discardDictation"))
+            raise
         wait_clip_played(played)
         self.keys.press(chord)
         wait_until("the transformed text", lambda: target.text == TRANSFORM_SOURCE.upper(), 120)
