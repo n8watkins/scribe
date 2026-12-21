@@ -239,22 +239,35 @@ fn transcribe_recording_checked(
             // Transcription failed (e.g. the whisper server AND its whisper-cli
             // fallback were both unavailable, or the model is corrupt). Deleting
             // the temp WAV here — the only copy of what the user just said —
-            // makes a transient failure unrecoverable. Quarantine the clip into
-            // the app-data `failed/` folder instead so the audio is not lost and
-            // can be recovered/inspected from disk. Fully best-effort: on any
-            // quarantine problem fall back to the normal delete, so we never
-            // leak temp files and never change the result.
-            if !quarantine_failed_recording(
+            // makes a transient failure unrecoverable.
+            keep_failed_recording(
                 &core.backend().dirs().data_dir,
                 &wav_path,
                 &recording.session_id,
                 &error.message,
-            ) {
-                cleanup.discard();
-            }
+                &cleanup,
+            );
         }
     }
     result
+}
+
+/// Keeps the recording of a failed dictation in the `failed/` folder, where
+/// it can be recovered. When it cannot be moved there it stays where it is
+/// with its marker, for a later start to keep: it is never deleted.
+fn keep_failed_recording(
+    data_dir: &Path,
+    wav_path: &Path,
+    session_id: &str,
+    reason: &str,
+    cleanup: &WavCleanup,
+) {
+    if !quarantine_failed_recording(data_dir, wav_path, session_id, reason) && wav_path.exists() {
+        log::warn!(
+            "Session {session_id}: the recording could not join the failed recordings; it stays in the temp folder for a later start"
+        );
+        cleanup.spare();
+    }
 }
 
 /// How many quarantined failed recordings to keep before pruning the oldest, so
@@ -264,9 +277,8 @@ const MAX_FAILED_RECORDINGS: usize = 20;
 /// Best-effort: moves a failed dictation's WAV out of the temp dir into a
 /// `failed/` quarantine folder under app-data, so the audio survives a
 /// transient transcription failure instead of being deleted. Returns true when
-/// the clip was preserved (the caller then skips its normal delete), false on
-/// any problem (the caller deletes as usual). Never errors and never affects
-/// the dictation result.
+/// the clip was preserved, false on any problem (the caller leaves it where it
+/// is). Never errors and never affects the dictation result.
 fn quarantine_failed_recording(
     data_dir: &Path,
     wav_path: &Path,
@@ -1603,8 +1615,8 @@ fn move_into_clip_by(
 /// source and this remove is a harmless no-op.
 struct WavCleanup {
     path: PathBuf,
-    /// Set when the WAV must stay where it is: a "Nothing heard" recording
-    /// that could be neither kept nor quarantined.
+    /// Set when the WAV must stay where it is: a recording that could be
+    /// neither kept nor quarantined.
     spared: std::cell::Cell<bool>,
     /// A speech check the text went out without, still reading the WAV.
     late: std::cell::RefCell<Option<LateCheck>>,
@@ -1643,20 +1655,6 @@ impl WavCleanup {
         let _ = fs::remove_file(&self.path);
         if let Some(session) = self.session() {
             recording_file::clear_pending(&self.path, session);
-        }
-    }
-
-    /// Deletes the WAV of a failed transcription that could not be kept;
-    /// its marker goes only with it, so a WAV that stays is kept at the
-    /// next start.
-    fn discard(&self) {
-        if self.spared.get() {
-            return;
-        }
-        if fs::remove_file(&self.path).is_ok() || !self.path.exists() {
-            if let Some(session) = self.session() {
-                recording_file::clear_pending(&self.path, session);
-            }
         }
     }
 
@@ -1848,7 +1846,6 @@ mod tests {
         let cleanup = super::WavCleanup::new(spared.clone());
         cleanup.spare();
         cleanup.remove();
-        cleanup.discard();
         assert!(spared.exists() && temp.join("spared.pending").exists());
         assert_eq!(kept_at_a_later_start(&temp, &data), 1);
 
@@ -2312,26 +2309,32 @@ mod engine_tests {
     #[test]
     fn a_broken_off_clip_copy_is_swept() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("clip-id.wav");
+        let dirs = crate::data_hygiene::DataDirs {
+            data_dir: dir.path().to_path_buf(),
+            cache_dir: dir.path().join("cache"),
+        };
+        fs::create_dir(dirs.clips()).unwrap();
+        let target = dirs.clips().join("clip-id.wav");
         let copying = clip_copy_name(&target);
-        assert_eq!(copying, dir.path().join("clip-id.copying.wav"));
+        assert_eq!(copying, dirs.clips().join("clip-id.copying.wav"));
         fs::write(&target, b"RIFF").unwrap();
         fs::write(&copying, b"RI").unwrap();
         let referenced = [target.to_string_lossy().into_owned()];
 
         // Inside the grace: kept, as a clip being saved would be.
-        crate::data_hygiene::sweep_orphan_clips(
-            dir.path(),
-            &referenced,
-            std::time::SystemTime::now() - Duration::from_secs(60 * 60),
-        );
+        let sweep = |older_than| {
+            crate::data_hygiene::set_orphan_clips_aside(
+                &dirs,
+                &referenced,
+                None,
+                older_than,
+                chrono::Local::now().date_naive(),
+            )
+        };
+        sweep(std::time::SystemTime::now() - Duration::from_secs(60 * 60));
         assert!(copying.exists());
 
-        crate::data_hygiene::sweep_orphan_clips(
-            dir.path(),
-            &referenced,
-            std::time::SystemTime::now() + Duration::from_secs(60),
-        );
+        sweep(std::time::SystemTime::now() + Duration::from_secs(60));
         assert!(!copying.exists(), "swept");
         assert!(target.exists(), "the referenced clip stays");
     }
@@ -2578,6 +2581,57 @@ mod kept_recording_tests {
         cleanup.remove();
 
         assert_eq!(fs::read(&wav).unwrap(), b"RIFF-said");
+        test.core.shutdown();
+    }
+
+    /// A failed dictation that cannot join the failed recordings (a full
+    /// disk, no permission) is the only copy of what was said: it stays
+    /// where it is with its marker, no sweep of old temp files takes it, and
+    /// a later start keeps it once the folder can be written.
+    #[test]
+    fn a_failed_dictation_that_cannot_be_moved_stays_for_a_later_start() {
+        let test = TestCore::new();
+        let backend = test.core.backend();
+        let dirs = backend.dirs().clone();
+        let failed = dirs.failed_recordings();
+        fs::create_dir_all(&dirs.data_dir).unwrap();
+        fs::write(&failed, b"a file where the folder goes").unwrap();
+        let temp = dirs.temp_recordings();
+        fs::create_dir_all(&temp).unwrap();
+        let wav = temp.join("s1.wav");
+        fs::write(&wav, b"RIFF-said").unwrap();
+        let marker = crate::recording_file::pending_marker(&temp, "s1");
+        fs::write(&marker, b"").unwrap();
+
+        keep_failed_recording(
+            &dirs.data_dir,
+            &wav,
+            "s1",
+            "engine failed",
+            &WavCleanup::new(wav.clone()),
+        );
+        assert_eq!(fs::read(&wav).unwrap(), b"RIFF-said");
+        assert!(marker.exists());
+
+        // Days later, the folder still blocked: the sweep leaves it.
+        let days_ago = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+        for file in [&wav, &marker] {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(days_ago)
+                .unwrap();
+        }
+        crate::data_hygiene::run_startup_maintenance(backend, None, false);
+        assert!(wav.exists() && marker.exists());
+
+        // The folder can be written again: a later start keeps it there.
+        fs::remove_file(&failed).unwrap();
+        backend.set_started(std::time::SystemTime::now() + Duration::from_secs(60 * 60));
+        crate::data_hygiene::run_startup_maintenance(backend, None, false);
+        assert_eq!(fs::read(failed.join("s1.wav")).unwrap(), b"RIFF-said");
+        assert!(!wav.exists() && !marker.exists());
         test.core.shutdown();
     }
 
@@ -3159,7 +3213,13 @@ mod voice_wait_tests {
             forget_clips_never_moved(backend);
         }
         let mut referenced = backend.db().unwrap().referenced_clip_paths().unwrap();
-        crate::data_hygiene::sweep_orphan_clips(&dirs.clips(), &referenced, later);
+        crate::data_hygiene::set_orphan_clips_aside(
+            dirs,
+            &referenced,
+            None,
+            later,
+            chrono::Local::now().date_naive(),
+        );
         // History and the Last Transcript Buffer point at the same clip.
         referenced.sort();
         referenced.dedup();
