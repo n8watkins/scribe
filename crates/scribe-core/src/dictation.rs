@@ -1144,7 +1144,7 @@ fn speech_verdict(core: &Core, wav: &Path) -> PendingVerdict {
 
 /// Tests: the voice detector's answer, in place of the bundled tool.
 #[cfg(test)]
-fn test_voice_detector(core: &Core) -> Option<Result<std::time::Duration, String>> {
+pub(crate) fn test_voice_detector(core: &Core) -> Option<Result<std::time::Duration, String>> {
     core.backend()
         .test_voice_detector
         .lock()
@@ -1153,7 +1153,7 @@ fn test_voice_detector(core: &Core) -> Option<Result<std::time::Duration, String
 }
 
 #[cfg(not(test))]
-fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, String>> {
+pub(crate) fn test_voice_detector(_core: &Core) -> Option<Result<std::time::Duration, String>> {
     None
 }
 

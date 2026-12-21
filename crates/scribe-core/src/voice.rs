@@ -198,7 +198,18 @@ pub struct SileroVad {
     model: PathBuf,
     /// Set to stop the tool at once (it then counts as not run).
     cancel: Arc<AtomicBool>,
+    timeout: Duration,
+    /// How sure it must be of a voice (0 to 1); `None` for the tool's
+    /// default, 0.5.
+    threshold: Option<f32>,
 }
+
+/// How sure the detector must be of a voice in a part of a dictation
+/// ([`SileroVad::for_live_parts`]).
+const LIVE_THRESHOLD: f32 = 0.35;
+/// Longest it may take there. Shorter than [`DETECTOR_TIMEOUT`]: the phrases
+/// after the part wait for it.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl SileroVad {
     /// The bundled tool and model, or why they aren't there.
@@ -225,7 +236,20 @@ impl SileroVad {
             executable,
             model,
             cancel: Arc::default(),
+            timeout: DETECTOR_TIMEOUT,
+            threshold: None,
         }
+    }
+
+    /// For one part of a dictation while it runs (`incremental`), where "no
+    /// voice" leaves the part out of the text without a notice: a voice is
+    /// found sooner than in a whole recording. Clicks, key presses and
+    /// breaths are still told apart with a wide margin
+    /// (`docs/VOICE-CHECK.md`, "While the person is talking").
+    pub(crate) fn for_live_parts(mut self) -> Self {
+        self.timeout = LIVE_TIMEOUT;
+        self.threshold = Some(LIVE_THRESHOLD);
+        self
     }
 
     /// Stops the tool as soon as `cancel` is set.
@@ -246,8 +270,11 @@ impl VoiceDetector for SileroVad {
             .arg(wav)
             .args(["--threads", "2", "--no-prints"])
             .args(["--vad-min-speech-duration-ms", &MIN_SPEECH_MS.to_string()]);
+        if let Some(threshold) = self.threshold {
+            command.args(["--vad-threshold", &threshold.to_string()]);
+        }
         crate::whisper::suppress_console_window(&mut command);
-        let output = run_with_timeout(command, DETECTOR_TIMEOUT, &self.cancel)?;
+        let output = run_with_timeout(command, self.timeout, &self.cancel)?;
         if !output.status.success() {
             return Err(format!(
                 "the voice detector failed ({}): {}",
