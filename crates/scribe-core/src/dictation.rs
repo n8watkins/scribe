@@ -576,6 +576,7 @@ fn transcribe_recording_inner(
     // Scribe's own window, or long past where they meant to type it.
     let mut delivered = false;
     if !transcript.is_note && !recording.disconnected && !recording.forced {
+        core.backend().next_dictation().wait_while_held();
         let outcome = output::handle_transcription_output(core, &transcript, &settings);
         if matches!(outcome, Ok(Some(_))) {
             log_stop_to_paste(&recording.session_id, stops);
@@ -768,6 +769,7 @@ fn finish_selection_transform(
     instruction: &str,
 ) -> Result<Option<DictationResult>, CommandError> {
     finish_selection_transform_in(Parts::of(core), settings, instruction, |text, captured| {
+        core.backend().next_dictation().wait_while_held();
         crate::selection_transform::apply_result(core, text, captured)
     })
 }

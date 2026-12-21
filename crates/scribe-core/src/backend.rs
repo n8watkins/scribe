@@ -62,6 +62,9 @@ pub struct Backend {
     /// one at a time (`dictation_worker`): a dictation's stop and its output
     /// can't interleave with another's.
     paste_target: Mutex<Option<output::StopTarget>>,
+    /// The dictation started while the one before it is still being
+    /// finished.
+    next_dictation: crate::next_dictation::NextDictation,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
@@ -134,12 +137,17 @@ impl BackendState {
             settings_writes: Mutex::new(()),
             pending_transform: Mutex::new(None),
             paste_target: Mutex::new(None),
+            next_dictation: Default::default(),
             unsaved_last_transcript: Mutex::new(None),
         }))
     }
 }
 
 impl Backend {
+    pub(crate) fn next_dictation(&self) -> &crate::next_dictation::NextDictation {
+        &self.next_dictation
+    }
+
     /// Records where the dictation that is stopping should paste. `None`
     /// clears it: a dictation starting, so nothing carries over.
     pub fn set_paste_target(&self, target: Option<output::StopTarget>) {

@@ -17,7 +17,8 @@
 //! Requests come in two shapes. An [`Intent`] is what a key or menu item means
 //! ("toggle", "start holding"); [`resolve`] turns it into a concrete
 //! [`DictationCommand`] against the status the user saw when they pressed it,
-//! so a press during Transcribing is ignored exactly as before. The worker then
+//! after [`next_dictation`] took the presses that start a dictation while the
+//! last one is still being finished. The worker then
 //! re-checks each command against the status at the moment it runs
 //! ([`admits`]), which keeps a queued command from acting on a state it was not
 //! meant for.
@@ -43,6 +44,7 @@ use crate::{
     core::{Core, CoreCell, CoreLookup},
     dictation,
     error::CommandError,
+    next_dictation::{self, TakenOver},
     output::{self, OutputResult},
 };
 
@@ -106,6 +108,9 @@ pub enum DictationCommand {
     /// Transcribe the kept "Nothing heard" recording anyway and save it to
     /// History (`dictation::transcribe_nothing_heard`).
     TranscribeNothingHeard,
+    /// The job before is done: take over the dictation that was started
+    /// meanwhile (`next_dictation`), and finish it when it was stopped too.
+    StartNext,
 }
 
 /// What a command produced, for callers that wait for it.
@@ -194,7 +199,8 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         | DictationCommand::PasteLast
         | DictationCommand::FinishTimedOut { .. }
         | DictationCommand::FinishDisconnected { .. }
-        | DictationCommand::FinishSilent { .. } => true,
+        | DictationCommand::FinishSilent { .. }
+        | DictationCommand::StartNext => true,
     }
 }
 
@@ -336,6 +342,9 @@ pub struct DictationWorker {
     /// its stop job, partly while the status reads Ready, so only this says
     /// for sure that no dictation is mid-way (the updater waits for it).
     jobs: Arc<AtomicUsize>,
+    /// Set while a job that finishes a dictation runs: its text may still
+    /// be on its way to the app while the status reads Ready.
+    finishing: Arc<AtomicBool>,
     /// Set while Scribe closes for an update's setup: new dictations and
     /// pastes are refused (see [`DictationWorker::close_for_update`]).
     closing: Arc<AtomicBool>,
@@ -399,13 +408,18 @@ impl DictationWorker {
         let pending = Arc::clone(&pending_starts);
         let jobs = Arc::new(AtomicUsize::new(0));
         let running = Arc::clone(&jobs);
+        let finishing = Arc::new(AtomicBool::new(false));
+        let is_finishing = Arc::clone(&finishing);
         thread::Builder::new()
             .name("scribe-dictation".to_string())
-            .spawn(move || worker_loop(find_executor, &receiver, &pending, &running))?;
+            .spawn(move || {
+                worker_loop(find_executor, &receiver, &pending, &running, &is_finishing)
+            })?;
         Ok(Self {
             sender,
             pending_starts,
             jobs,
+            finishing,
             closing: Arc::new(AtomicBool::new(false)),
             late_checks: Arc::default(),
         })
@@ -479,6 +493,17 @@ impl DictationWorker {
                 Ok(())
             }
         }
+    }
+
+    /// Whether a job that finishes a dictation is running.
+    fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::SeqCst)
+    }
+
+    /// Queues a command without waiting. `Err` when it is refused because
+    /// Scribe is closing for an update.
+    pub(crate) fn queue(&self, command: DictationCommand) -> Result<(), CommandError> {
+        self.enqueue(command, None)
     }
 
     /// Queues a command without waiting. Its error, if any, is reported as a
@@ -566,7 +591,25 @@ impl DictationWorker {
 /// Commands that start something the update's exit would cut off: a
 /// dictation (of any kind) or a paste.
 fn begins_output(command: &DictationCommand) -> bool {
-    is_start(command) || matches!(command, DictationCommand::PasteLast)
+    is_start(command)
+        || matches!(
+            command,
+            DictationCommand::PasteLast | DictationCommand::StartNext
+        )
+}
+
+/// Commands that end in a dictation's text: while one runs, a start records
+/// beside it (`next_dictation`).
+fn finishes_dictation(command: &DictationCommand) -> bool {
+    matches!(
+        command,
+        DictationCommand::Stop
+            | DictationCommand::FinishTimedOut { .. }
+            | DictationCommand::FinishDisconnected { .. }
+            | DictationCommand::FinishSilent { .. }
+            | DictationCommand::TranscribeNothingHeard
+            | DictationCommand::StartNext
+    )
 }
 
 fn closing_for_update() -> CommandError {
@@ -594,6 +637,7 @@ fn worker_loop<E: Executor>(
     receiver: &Receiver<Job>,
     pending_starts: &AtomicUsize,
     jobs: &AtomicUsize,
+    finishing: &AtomicBool,
 ) {
     // Jobs that arrived while the worker waited for its executor, in order.
     let mut backlog = VecDeque::new();
@@ -607,6 +651,7 @@ fn worker_loop<E: Executor>(
         };
         let start = is_start(&job.command);
         let finished = || {
+            finishing.store(false, Ordering::SeqCst);
             if start {
                 pending_starts.fetch_sub(1, Ordering::SeqCst);
             }
@@ -614,7 +659,10 @@ fn worker_loop<E: Executor>(
         };
         match wait_for_executor(&mut find_executor, receiver, &mut backlog) {
             // The executor, and the engine it holds, is dropped with its job.
-            Found::Ready(executor) => run_job(&executor, job, finished),
+            Found::Ready(executor) => {
+                finishing.store(finishes_dictation(&job.command), Ordering::SeqCst);
+                run_job(&executor, job, finished)
+            }
             Found::Gone => engine_gone(job, finished),
             // The channel closed while waiting: the app is shutting down.
             // Dropping the waiting jobs tells their callers the worker is
@@ -716,6 +764,12 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// command. Safe to call from any thread, including the main thread and the
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
+    let worker = core.dictation_worker();
+    match next_dictation::takes(core, intent, worker.finishing(), Instant::now()) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => return next_dictation::refuse(core, error),
+    }
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
         audio::emit_recording_error(core.host().as_ref(), error);
@@ -814,13 +868,23 @@ fn execute(
         DictationCommand::Start {
             request,
             allow_auto_stop,
-        } => Outcome::Started(audio::start_recording(core, request, allow_auto_stop)?),
+        } => Outcome::Started(audio::start_requested_recording(
+            core,
+            request,
+            allow_auto_stop,
+            requested,
+        )?),
         DictationCommand::StartNote => {
             let request = StartRecordingRequest {
                 is_note: true,
                 ..Default::default()
             };
-            Outcome::Started(audio::start_recording(core, Some(request), true)?)
+            Outcome::Started(audio::start_requested_recording(
+                core,
+                Some(request),
+                true,
+                requested,
+            )?)
         }
         DictationCommand::StartTransform => {
             start_transform(core)?;
@@ -863,6 +927,18 @@ fn execute(
             }
             Outcome::Done
         }
+        DictationCommand::StartNext => match next_dictation::take_over(core)? {
+            TakenOver::Nothing => Outcome::Skipped,
+            TakenOver::Recording => {
+                // As a start does.
+                core.warm_transcriber().prewarm();
+                Outcome::Done
+            }
+            TakenOver::Stopped(at) => {
+                stop_and_transcribe(core, Some(at))?;
+                Outcome::Done
+            }
+        },
         DictationCommand::TranscribeNothingHeard => {
             match dictation::transcribe_nothing_heard(core)? {
                 Some(result) => Outcome::Transcribed(Box::new(result)),
@@ -952,6 +1028,7 @@ mod tests {
             DictationCommand::FinishDisconnected { .. } => "disconnected",
             DictationCommand::FinishSilent { .. } => "silent",
             DictationCommand::TranscribeNothingHeard => "transcribe-nothing-heard",
+            DictationCommand::StartNext => "start-next",
         }
     }
 
@@ -1156,7 +1233,8 @@ mod tests {
                 DictationCommand::FinishTimedOut { .. }
                 | DictationCommand::FinishDisconnected { .. }
                 | DictationCommand::FinishSilent { .. }
-                | DictationCommand::TranscribeNothingHeard => {}
+                | DictationCommand::TranscribeNothingHeard
+                | DictationCommand::StartNext => {}
             }
             Ok(Outcome::Done)
         }
@@ -1561,6 +1639,7 @@ mod tests {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
+            finishing: Arc::default(),
             closing: Arc::new(AtomicBool::new(false)),
             late_checks: Arc::default(),
         };
@@ -1724,6 +1803,7 @@ mod tests {
             sender,
             pending_starts: Arc::new(AtomicUsize::new(0)),
             jobs: Arc::new(AtomicUsize::new(0)),
+            finishing: Arc::default(),
             closing: Arc::new(AtomicBool::new(false)),
             late_checks: Arc::default(),
         };

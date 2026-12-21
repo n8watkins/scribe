@@ -36,6 +36,7 @@ pub mod incremental;
 pub mod mic_check;
 pub mod model_manager;
 pub mod models;
+mod next_dictation;
 pub mod note_analysis;
 pub mod note_sync;
 pub mod nothing_heard;
