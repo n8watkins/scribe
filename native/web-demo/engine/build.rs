@@ -96,6 +96,7 @@ const PICKS: &[(&str, &str, &[&str])] = &[
         "replacements_file.rs",
         &[
             "REPLACEMENTS_CHANGED_EVENT",
+            "READ_FAILED",
             "AddReport",
             "ReplacementsInfo",
         ],

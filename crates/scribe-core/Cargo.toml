@@ -67,6 +67,8 @@ windows-registry = "0.6"
 windows = { version = "0.58", features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
+    # The ANSI code page a replacements.txt may be saved in (src/replacements_file.rs).
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     # The display adapters present now, with their driver versions: part of
     # the GPU probe's key (src/gpu.rs).
