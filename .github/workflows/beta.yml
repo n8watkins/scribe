@@ -104,6 +104,7 @@ jobs:
           COMMIT: ${{ inputs.commit }}
           WORKFLOW_REF: ${{ github.ref }}
           REF_TYPE: ${{ github.ref_type }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell }}
         run: |
           if ! printf '%s' "$VERSION" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*'; then
             echo "::error::'$VERSION' is not a beta version like 0.18.0-rc.1."
@@ -126,6 +127,9 @@ jobs:
             fi
             real=true
           fi
+          # A native beta is followed by native ones only: windows_shell is
+          # tauri unless it is given, so forgetting it stops here.
+          node .github/scripts/beta/native-beta.mjs "$VERSION" "$WINDOWS_SHELL"
           sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)" || sha=""
           if ! printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then
             echo "::error::'$COMMIT' is not a commit of $GITHUB_REPOSITORY."
