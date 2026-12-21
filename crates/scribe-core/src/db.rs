@@ -695,6 +695,10 @@ impl Database {
         }
 
         transaction.commit().map_err(CommandError::database)?;
+        // Replaced entries' old text must not stay in the backup.
+        if !replaced_ids.is_empty() {
+            self.history_rows_removed(crate::before_native::Rows::Ids(replaced_ids));
+        }
         // Nor in the one on GitHub. The restore is done: a note that cannot
         // be made leaves the old words there, and fails nothing here.
         for before in &replaced_entries {
@@ -704,10 +708,6 @@ impl Database {
                     error.message
                 );
             }
-        }
-        // Replaced entries' old text must not stay in the backup.
-        if !replaced_ids.is_empty() {
-            self.history_rows_removed(crate::before_native::Rows::Ids(replaced_ids));
         }
         Ok(ImportReport {
             imported,
