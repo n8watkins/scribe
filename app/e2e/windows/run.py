@@ -981,7 +981,9 @@ def setting_value(key_name: str) -> str | None:
 
 def patch_settings(patch: dict) -> None:
     """Changes stored settings the way the app's own patch does: named fields
-    only. The app reads settings from the database for every dictation."""
+    only, straight in the database. Only while Scribe is not running (setup,
+    between a stop and a launch, the native shell): with the app running, use
+    Run.patch_settings, which goes through the app's own patch."""
     with db() as connection:
         row = connection.execute("SELECT value FROM settings WHERE key = 'app_settings'").fetchone()
         if not row:
@@ -1971,6 +1973,31 @@ class Run:
         check(self.clipboard.read() == sentinel, "Could not set the clipboard")
         return Clipboard.sequence()
 
+    def patch_settings(self, patch: dict) -> None:
+        """Changes settings while Scribe runs, through the app's own
+        patch_settings command, as its Settings page does. A write straight
+        to the database goes around the app: it takes none of the app's
+        settings lock, so it can interleave with the app's own writes of the
+        same settings (the pill saves its position during dictations), and
+        no window hears of it, so each keeps its old copy. Twice the switch
+        back to clipboard paste after "Typed insertion" did not hold, every
+        later dictation was typed, and the tail of one landed in the next
+        scenario's box. Through the app, the write is serialized with the
+        app's own and announced to every window, and what it stored is
+        checked. The native shell has no page to call it through, and a
+        stopped app has no writer to race: those write the database."""
+        if NATIVE or not self.app.alive():
+            patch_settings(patch)
+            return
+        commands = self.commands or AppCommands(self.app.debug_port)
+        try:
+            stored = commands.invoke("patch_settings", {"patch": patch})
+        finally:
+            if commands is not self.commands:
+                commands.close()
+        changed = {name: stored.get(name) for name in patch}
+        check(changed == patch, f"The app stored {changed}, not {patch}")
+
     def toggle_dictation(self, clip: str, while_recording=None) -> dict:
         self.use_clip(clip)
         previous, played = last_transcript(), clips_finished()
@@ -2370,7 +2397,7 @@ class Run:
         stays("nothing pasted", lambda: target.text == "")
 
     def save_only(self) -> None:
-        patch_settings({"outputMode": "save_only"})
+        self.patch_settings({"outputMode": "save_only"})
         target = self.targets["A"]
         sentinel = "clipboard before save only"
         sequence = self.prepare(target, sentinel)
@@ -2384,7 +2411,7 @@ class Run:
         check(Clipboard.sequence() == sequence, "Save Only touched the clipboard")
 
     def copy_clipboard(self) -> None:
-        patch_settings({"outputMode": "copy_clipboard"})
+        self.patch_settings({"outputMode": "copy_clipboard"})
         target = self.targets["A"]
         self.prepare(target, "clipboard before copy")
         transcript = self.toggle_dictation("copy_clipboard")
@@ -2393,7 +2420,7 @@ class Run:
         stays("nothing pasted", lambda: target.text == "")
 
     def copy_and_paste(self) -> None:
-        patch_settings({"outputMode": "copy_and_paste"})
+        self.patch_settings({"outputMode": "copy_and_paste"})
         target = self.targets["A"]
         self.prepare(target, "clipboard before copy and paste")
         transcript = self.toggle_dictation("copy_and_paste")
@@ -2402,17 +2429,22 @@ class Run:
         stays("the transcript to stay on the clipboard", lambda: self.clipboard.read() == transcript["text"])
 
     def direct_insert(self) -> None:
-        patch_settings({"outputMode": "auto_paste", "pasteMethod": "direct_insert"})
-        target = self.targets["A"]
-        sentinel = "clipboard before typing"
-        sequence = self.prepare(target, sentinel)
-        transcript = self.toggle_dictation("direct_insert")
-        check_words(transcript["text"], key_words(CLIPS["direct_insert"]), "The transcript")
-        check(transcript["paste_method"] == "direct_insert", f"Saved with paste method {transcript['paste_method']}")
-        wait_until("the typed transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
-        check(self.clipboard.read() == sentinel, "Typing the transcript changed the clipboard")
-        check(Clipboard.sequence() == sequence, "Typing the transcript touched the clipboard")
-        patch_settings({"pasteMethod": "clipboard_paste"})
+        self.patch_settings({"outputMode": "auto_paste", "pasteMethod": "direct_insert"})
+        try:
+            target = self.targets["A"]
+            sentinel = "clipboard before typing"
+            sequence = self.prepare(target, sentinel)
+            transcript = self.toggle_dictation("direct_insert")
+            check_words(transcript["text"], key_words(CLIPS["direct_insert"]), "The transcript")
+            check(transcript["paste_method"] == "direct_insert", f"Saved with paste method {transcript['paste_method']}")
+            wait_until(
+                "the typed transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10
+            )
+            check(self.clipboard.read() == sentinel, "Typing the transcript changed the clipboard")
+            check(Clipboard.sequence() == sequence, "Typing the transcript touched the clipboard")
+        finally:
+            # Every later scenario pastes through the clipboard, also after a failure here.
+            self.patch_settings({"pasteMethod": "clipboard_paste"})
 
     def switch_apps(self) -> None:
         """The owner's case: a dictation started in one app, the user clicks
@@ -2666,6 +2698,10 @@ class Run:
         self.prepare(target, "clipboard after unmuting")
         transcript = self.toggle_dictation("jfk")
         check_words(transcript["text"], JFK_WORDS, "The dictation after unmuting")
+        # The whole dictation in the box, not only saved: typed output is
+        # still arriving after the save, and its tail would land in the next
+        # scenario's box.
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 10)
 
     def blocked_mic_hold(self) -> None:
         """Hold to talk while Windows blocks desktop apps from the microphone:
