@@ -833,6 +833,51 @@ impl WorkerLink {
     }
 }
 
+/// Tests outside this module: a link with no coordinator, and what it sent,
+/// each segment as the 16 kHz samples of its WAV (the trailing pad
+/// included), in order.
+#[cfg(test)]
+pub(crate) fn test_link(
+    dir: &std::path::Path,
+    session: &str,
+    rate: u32,
+    pause_ms: Option<u64>,
+    max_ms: u64,
+) -> (WorkerLink, impl Fn() -> Vec<Vec<i16>>) {
+    let (msg_tx, msg_rx) = unbounded::<Msg>();
+    let link = WorkerLink {
+        session_id: session.into(),
+        temp_dir: dir.to_path_buf(),
+        msg_tx,
+        segmenter: Segmenter::new(rate, pause_ms, max_ms),
+        next_segment: 0,
+        failed: false,
+        in_memory: Arc::new(AtomicUsize::new(0)),
+        spill: None,
+        spill_gate: None,
+    };
+    let sent = move || {
+        msg_rx
+            .try_iter()
+            .filter_map(|message| match message {
+                Msg::Segment(segment) => {
+                    let bytes = match &segment.wav {
+                        Some(wav) => wav.0.as_slice().to_vec(),
+                        None => {
+                            let _ = segment.written.as_ref().map(|written| written.recv());
+                            fs::read(&segment.path).unwrap()
+                        }
+                    };
+                    let reader = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+                    Some(reader.into_samples::<i16>().map(Result::unwrap).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    (link, sent)
+}
+
 /// Starts the per-session coordinator thread and registers its handle.
 /// Returns the worker's link, or None when the coordinator could not start
 /// (the caller then behaves exactly as if incremental were disabled).

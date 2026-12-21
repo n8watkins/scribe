@@ -3209,6 +3209,203 @@ mod tests {
 /// the test binary's counting allocator (`test_heap`) says how much more the
 /// process held at its peak, start to stop included. Each length runs in a
 /// test process of its own, so no other test's allocations are counted.
+/// The stop's timing: every sample captured before the stop reaches both
+/// the saved recording and the live transcript's last segment.
+#[cfg(test)]
+mod stop_timing {
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    /// A common microphone rate, so the sinc resampler is in the path.
+    const RATE: u32 = 48_000;
+    /// 10 ms, a typical WASAPI buffer.
+    const CHUNK: usize = 480;
+
+    fn tone(from: usize, len: usize, amplitude: f32) -> Vec<f32> {
+        (from..from + len)
+            .map(|index| {
+                let t = index as f32 / RATE as f32;
+                amplitude * (2.0 * std::f32::consts::PI * 180.0 * t).sin()
+            })
+            .collect()
+    }
+
+    fn room(len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|index| {
+                (((index.wrapping_mul(2_654_435_761) >> 7) % 2_001) as f32 / 1_000.0 - 1.0) * 1e-3
+            })
+            .collect()
+    }
+
+    /// The 16 kHz length of `len` samples at [`RATE`].
+    fn at_16k(len: usize) -> usize {
+        (len as f64 * TARGET_SAMPLE_RATE as f64 / RATE as f64).round() as usize
+    }
+
+    fn rms_i16(samples: &[i16]) -> f32 {
+        let floats: Vec<f32> = samples
+            .iter()
+            .map(|sample| *sample as f32 / i16::MAX as f32)
+            .collect();
+        chunk_rms(&floats)
+    }
+
+    /// Runs the recording worker as the audio service does, with a live
+    /// link: `audio` arrives in 10 ms buffers, then the stream goes and the
+    /// stop is sent. The saved WAV's samples and the live segments.
+    fn record(audio: &[f32], chunk: usize) -> (Vec<i16>, Vec<Vec<i16>>) {
+        let test = TestCore::new();
+        test.host.forget_level_events();
+        let temp_dir = test.dir.path().join("cache").join("recordings");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let info = RecordingSessionInfo {
+            session_id: format!("timing-{}", Uuid::new_v4()),
+            microphone_id: "probe".into(),
+            microphone_name: "Probe".into(),
+            sample_rate: RATE,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: 3_600_000,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        };
+        let limits = StopLimits {
+            silence_ms: None,
+            silence_from_start: false,
+            long_recording_ms: 3_600_000,
+            ceiling_ms: 3_600_000,
+        };
+        let live = LiveSetup {
+            watched: false,
+            memory: None,
+            device_id: "probe".into(),
+            start_cue_played: Arc::new(AtomicBool::new(true)),
+        };
+        let (link, sent) =
+            crate::incremental::test_link(&temp_dir, &info.session_id, RATE, Some(3_000), 25_000);
+        let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
+        let (control_tx, control_rx) = unbounded::<WorkerControl>();
+        let core = test.core.clone();
+        let worker = thread::spawn(move || {
+            recording_worker(
+                core,
+                info,
+                chunk_rx,
+                control_rx,
+                temp_dir,
+                RATE,
+                300,
+                true,
+                limits,
+                Some(link),
+                live,
+                StopClock::default(),
+            )
+        });
+        for samples in audio.chunks(chunk) {
+            chunk_tx.send(AudioChunk::new(samples.to_vec())).unwrap();
+        }
+        // As `finish_session` does: the stream goes, then the reason.
+        drop(chunk_tx);
+        control_tx
+            .send(WorkerControl::Stop(StopReason::Completed))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        let wav = result.wav_path.expect("a saved recording");
+        let saved = hound::WavReader::open(&wav)
+            .unwrap()
+            .into_samples::<i16>()
+            .map(Result::unwrap)
+            .collect();
+        let segments = sent();
+        test.core.shutdown();
+        (saved, segments)
+    }
+
+    /// The person is still talking at the stop: the last buffer before it
+    /// is speech. All of it is in the WAV, to its last sample, and in the
+    /// live transcript's last segment.
+    #[test]
+    fn every_sample_before_the_stop_reaches_the_wav_and_the_last_segment() {
+        for chunk in [CHUNK, 441, 1_000, 4_096 + 7] {
+            let quiet = RATE as usize / 2;
+            let talking = 2 * RATE as usize + 123;
+            let mut audio = room(quiet);
+            audio.extend(tone(quiet, talking, 0.3));
+            let (saved, segments) = record(&audio, chunk);
+
+            // The leading quiet is trimmed to the 300 ms padding (to the
+            // 20 ms window), the end is kept whole.
+            let window = RATE as usize / 50;
+            let start = (quiet / window) * window - RATE as usize * 3 / 10;
+            let kept = audio.len() - start;
+            let expected = at_16k(kept);
+            assert_eq!(saved.len(), expected, "chunk {chunk}: the WAV's length");
+            // Its last 10 ms is the speech, at its level: the reference is
+            // the same audio converted by straight interpolation, which has
+            // no filter delay.
+            let reference = resample_linear(&audio[start..], RATE, TARGET_SAMPLE_RATE);
+            let reference_rms = chunk_rms(&reference[reference.len() - 160..]);
+            let end_rms = rms_i16(&saved[saved.len() - 160..]);
+            assert!(
+                end_rms > reference_rms * 0.95,
+                "chunk {chunk}: the WAV's last 10 ms: {end_rms} against {reference_rms}"
+            );
+            let last_ms = rms_i16(&saved[saved.len() - 16..]);
+            let reference_last = chunk_rms(&reference[reference.len() - 16..]);
+            assert!(
+                last_ms > reference_last * 0.6,
+                "chunk {chunk}: the WAV's last 1 ms: {last_ms} against {reference_last}"
+            );
+
+            // The live transcript: one segment, the speech from its first
+            // buffer with sound to the stop, then the pad of silence.
+            assert_eq!(segments.len(), 1, "chunk {chunk}");
+            let segment = &segments[0];
+            let pad = TARGET_SAMPLE_RATE as usize * 300 / 1_000;
+            let speech = &segment[..segment.len() - pad];
+            assert!(segment[segment.len() - pad..].iter().all(|s| *s == 0));
+            let first_sound = (quiet / chunk) * chunk;
+            let tail = audio.len() - first_sound;
+            assert_eq!(
+                speech.len(),
+                at_16k(tail),
+                "chunk {chunk}: the last segment's length"
+            );
+            let end_rms = rms_i16(&speech[speech.len() - 160..]);
+            assert!(
+                end_rms > reference_rms * 0.95,
+                "chunk {chunk}: the last segment's last 10 ms: {end_rms} against {reference_rms}"
+            );
+        }
+    }
+
+    /// Where the sinc resampler puts an impulse: its output must be aligned
+    /// with its input, or the end of every recording is cut by the delay.
+    #[test]
+    fn the_resampler_does_not_delay_its_output() {
+        for at in [10_000usize, 47_999, 96_000 - 300] {
+            let mut audio = vec![0.0_f32; 96_000];
+            audio[at] = 1.0;
+            let out = normalize_to_whisper_wav_samples(audio, RATE);
+            let peak = out
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap()
+                .0;
+            let expected = at / 3;
+            assert!(
+                peak.abs_diff(expected) <= 1,
+                "impulse at {at} (16 kHz {expected}) came out at {peak}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod recording_memory {
     use super::*;
