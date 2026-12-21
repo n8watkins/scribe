@@ -853,7 +853,7 @@ fn paste_without_the_clipboard(
     output_mode: OutputMode,
     hold_to: Option<StopTarget>,
 ) -> Result<OutputResult, CommandError> {
-    if transcript.text.trim_end().contains(['\n', '\r']) {
+    if transcript.text.contains(['\n', '\r']) {
         return Err(CommandError::new(
             "clipboard_unavailable",
             "Scribe couldn't use the clipboard, because it couldn't have put back what you copied.",
@@ -2368,6 +2368,15 @@ mod tests {
         assert_eq!(error.code, "clipboard_unavailable");
         let calls = system.calls();
         assert_eq!(calls.last(), Some(&Sys::SaveClipboardSnapshot), "{calls:?}");
+
+        // One at the very end presses Enter just the same.
+        let transcript = Transcript {
+            text: "send\n".to_string(),
+            ..hello()
+        };
+        let mode = OutputMode::AutoPaste;
+        assert!(paste_without_the_clipboard(&system, &transcript, mode, None).is_err());
+        assert_eq!(system.calls(), calls, "nothing was typed");
         test.core.shutdown();
     }
 
