@@ -425,8 +425,8 @@ fn wait_for_modifier_release() {
 /// from switching the keyboard layout, as those keys do when pressed alone.
 const UNASSIGNED_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
-/// The modifiers in `held`, by side, that Windows wants marked as extended
-/// keys.
+/// Whether Windows wants a modifier marked as an extended key, which tells the
+/// right Ctrl and Alt from the left ones.
 fn is_extended(key: VIRTUAL_KEY) -> bool {
     [VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN].contains(&key)
 }

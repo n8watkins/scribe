@@ -1090,7 +1090,7 @@ A second review (at 75a5f1d) found what this branch then changed:
   - **Rebinding while watched:** a live rebind of the toggle key while its watcher runs needs the Hotkeys page (`native/scripts/hotkeys.ps1` rebinds there, without the watcher check); through the settings a rebind needs a restart.
   - **Taken keys:** rebinding to a key another app already holds is not pressed by any native proof.
   - **Parakeet:** dictation through Parakeet is not run, because the native jobs build no Parakeet sidecar and fetch no model; the owner's checklist switches engines (step 11).
-  - **Windows notifications:** a notification from the native shell reaching Windows is not checked (its notices inside the window are, `tests/toasts.rs`).
+  - **Windows notifications:** Windows accepting the native shell's notifications is checked from its log (a paste that did not happen, a failed copy, a failed Transform); their sending as the installed app is not.
   - **Open logs folder:** the button on Your data is not pressed on a runner (the runner presses keys and reads windows, but drives no UI Automation to reach a button).
   - **Sign-in entry and updates:** moving the sign-in entry the Tauri autostart plugin wrote, and an update waiting for a dictation, are the installed copy's and the `--updates` build's; the native job has no signed native test update.
 - Follow-ups the review listed, not done here:
