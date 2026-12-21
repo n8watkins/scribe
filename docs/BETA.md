@@ -123,13 +123,14 @@ Until then cut only patches: `npm run release` picks a minor version by itself a
 3. Release through a pull request:
 
    ```sh
-   npm run release -- patch --push --via-pr --pr-timeout 60
+   npm run release -- patch --push --via-pr
    ```
 
    With `--via-pr` (which does nothing without `--push`), release-kit pushes the release commit to a `release/vX.Y.Z` branch, opens a pull request, waits for main's required checks, merges it, and only then tags the merged commit.
    If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
    A plain `--push` from an admin's login sends the commit and the tag to main together, before any check has seen them, because main's rules let repository admins through; two versions were lost that way (v0.21.0 and v0.21.1).
-   The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup; that is why the wait is 60 minutes instead of the default 30.
+   The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
+   It waits 30 minutes at most; `--pr-timeout 60` waits longer when the runners are busy.
 
 Either way `npm run release:check` runs first and stops the release when:
 
