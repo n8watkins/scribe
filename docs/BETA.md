@@ -76,6 +76,7 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 - a commit that is not on main, or on which any check main's ruleset requires has not passed (cancelled, failed, still running or missing);
 - an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or one that does not descend from the latest stable tag (`v0.17.0` and every release since are in main's history, so this applies to every beta; only a tag left on a release branch that was never merged back would be skipped, and the first rule still applies then);
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
+- a Tauri build once a native beta of that version, or of an older one, is out (see "Once a native beta is out"), so a forgotten `windows_shell=native` stops at the start;
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
 It builds with the Release workflow's own Windows build and install test (`release.yml`, called with `flavor: beta`), setup only, with no key.
@@ -89,6 +90,55 @@ Never delete a beta's files while copies may be downloading them.
 
 A publish that fails partway is finished only with "Re-run failed jobs" on the same run: that run's files are reused, so they match what was already uploaded.
 A new run with the same version builds and signs again, gets different bytes, and is refused as soon as any of its files is already on the release; give it the next number instead.
+
+## Once a native beta is out
+
+`0.22.0` is newer than `0.22.0-rc.1`, so a Tauri `0.22.0` would put every copy on the native beta back on the Tauri app, and the version could not be used again.
+From the first published native beta on, `.github/scripts/beta/native-beta.mjs` refuses to build these as the Tauri app:
+
+- the beta's own version (`0.22.0`) and any other beta of it (`0.22.0-rc.2`);
+- every newer minor or major version (`0.23.0`), whatever has been released;
+- a patch of the beta's version (`0.22.1`) while `0.22.0` itself was never released.
+
+A version older than the beta (`0.21.3`) passes.
+So does a Tauri `0.22.1` after a native `0.22.0`: that is the planned way back from a native release (`docs/NATIVE-PHASE4.md`, "Rollback").
+
+It knows a native beta by its published SBOM, the only kind that lists the crates of `native/Cargo.lock`, and refuses when it cannot read one.
+It runs in three places:
+
+1. `npm run release`, before anything is written, committed or tagged (npm's `preversion` script, which gets the exact version, a forced `minor` included).
+2. The first job of the Release workflow on a tag, for a tag that was made another way.
+3. The first job of the Beta workflow.
+
+It does nothing until a native beta is published, and it does not choose the app: the switch of the default is a step of the native release itself.
+Until then cut only patches: `npm run release` picks a minor version by itself as soon as main has one `feat` commit.
+
+## Cutting a stable release
+
+`RELEASING.md` is release-kit's; these are Scribe's own steps around it.
+
+1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
+2. Run Release by hand from main ("Run workflow", or `gh workflow run release.yml -R n8watkins/scribe --ref main`).
+   It builds, installs and signs with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers.
+3. Release through a pull request:
+
+   ```sh
+   npm run release -- patch --push --via-pr --pr-timeout 60
+   ```
+
+   With `--via-pr` (which does nothing without `--push`), release-kit pushes the release commit to a `release/vX.Y.Z` branch, opens a pull request, waits for main's required checks, merges it, and only then tags the merged commit.
+   If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
+   A plain `--push` from an admin's login sends the commit and the tag to main together, before any check has seen them, because main's rules let repository admins through; two versions were lost that way (v0.21.0 and v0.21.1).
+   The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup; that is why the wait is 60 minutes instead of the default 30.
+
+Either way `npm run release:check` runs first and stops the release when:
+
+- a check main requires has not passed on the commit being released (`.github/scripts/required-checks.mjs`);
+- `npm audit` finds what the Release workflow would refuse (`npm run release:audit`, the same two commands).
+
+An update pull request that merges by itself starts no checks on main, because GitHub starts none for a merge made with a workflow's token.
+The Main checks workflow (`main-checks.yml`) starts them a moment later, so main's newest commit can be released or built as a beta.
+If it has not, run it by hand: `gh workflow run main-checks.yml -R n8watkins/scribe`.
 
 ## What repairs a broken beta
 
