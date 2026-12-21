@@ -13,7 +13,8 @@ use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS};
 use super::fixtures::{Dialogs, FixtureYourData};
 use super::model::{
     CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM, REMOVE_BACKUP_MESSAGE,
-    REMOVE_BACKUP_TITLE, YourDataModel, import_message, retention_index, switch_backup_note,
+    REMOVE_BACKUP_TITLE, YourDataModel, import_message, keep_older_label, older_message,
+    retention_index, shorter_confirm, switch_backup_note,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -85,11 +86,15 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     data.set_sync_error(model.sync_error.as_deref().unwrap_or_default().into());
     match &model.preview {
         Some(preview) => {
-            data.set_restore_message(import_message(preview).into());
-            data.set_restore_notes(preview.notes as i32);
-            data.set_restore_dictations(preview.dictations as i32);
-            data.set_restore_conflicts(preview.conflicts as i32);
+            let file = &preview.file;
+            data.set_restore_message(import_message(file).into());
+            data.set_restore_notes(file.notes as i32);
+            data.set_restore_dictations(file.dictations as i32);
+            data.set_restore_conflicts(file.conflicts as i32);
             data.set_replace(model.replace);
+            data.set_older_message(older_message(&preview.older).into());
+            data.set_keep_older_label(keep_older_label(&preview.older).into());
+            data.set_keep_older(model.keep_older);
             data.set_restore_open(true);
         }
         None => {
@@ -106,6 +111,8 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
 /// - `fail <message>`: the engine's next command fails;
 /// - `dialogs choose|cancel`: what its save and open dialogs answer;
 /// - `conflicts on|off`: whether the backup holds transcripts already here;
+/// - `older <dictations>`: how many of the backup's are past the window;
+/// - `past <entries> <recordings>`: what a shorter window would delete;
 /// - `reset`: today's defaults stored again (the next opening shows them);
 /// - `keep-history on|off`, `open <row>`, `export`, `choose`, `clear`:
 ///   the History card's first switch, a folder's open button, Export…,
@@ -120,6 +127,11 @@ pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words
             Dialogs::Choose
         }),
         (["conflicts", on], _) => fixture.set_no_conflicts(*on != "on"),
+        (["older", n], _) => fixture.set_older(n.parse().unwrap_or(0)),
+        (["past", entries, recordings], _) => fixture.set_past(
+            entries.parse().unwrap_or(0),
+            recordings.parse().unwrap_or(0),
+        ),
         (["reset"], _) => fixture.set_settings(FixtureYourData::new(None).stored()),
         (["keep-history", on], Some(data)) => {
             let on = *on == "on";
@@ -152,11 +164,37 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
         let weak = weak.clone();
         let _ = weak_ui.upgrade_in_event_loop(move |ui| {
             if let Some(controller) = weak.upgrade() {
-                show(&ui, &controller.model());
+                let model = controller.model();
+                show(&ui, &model);
+                if model.shorter.is_some() {
+                    ui.global::<YourDataData>().invoke_ask_shorter();
+                }
             }
         });
     });
     let data = ui.global::<YourDataData>();
+
+    // A shorter window that deletes something: the danger dialog first, with
+    // how much; the drop-down shows what is stored until it is confirmed.
+    let w = controller.downgrade();
+    let shorter_shell = shell.clone();
+    data.on_ask_shorter(move || {
+        let Some(shorter) = with(&w).and_then(|c| c.take_shorter()) else {
+            return;
+        };
+        let Some(confirm) = shorter_confirm(&shorter) else {
+            return;
+        };
+        let w = w.clone();
+        shorter_shell.confirm(
+            confirm,
+            true,
+            Box::new(move |done| match w.upgrade() {
+                Some(c) => c.set_confirmed(shorter.change, done),
+                None => done(),
+            }),
+        );
+    });
 
     let w = controller.downgrade();
     data.on_keep_history_changed(move |on| {
@@ -286,6 +324,12 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
     data.on_replace_changed(move |on| {
         if let Some(c) = with(&w) {
             c.set_replace(on);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_keep_older_changed(move |on| {
+        if let Some(c) = with(&w) {
+            c.set_keep_older(on);
         }
     });
     let w = controller.downgrade();

@@ -32,8 +32,11 @@ use std::time::Duration;
 
 use scribe_core::{error::CommandError, events::CoreEvent};
 
-use engine::{Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine};
-use model::{YourDataModel, error_text, report_text};
+use engine::{
+    Change, DataSettings, ExportFormat, ExportScope, Folder, OlderEntries, PastWindow,
+    YourDataEngine,
+};
+use model::{Save, Shorter, YourDataModel, error_text, report_text};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -94,6 +97,28 @@ impl Task {
     fn read_backup(&self) {
         let backup = self.engine.switch_backup();
         self.change(|m| m.switch_backup = backup);
+    }
+
+    /// Stores the change and shows the answer.
+    fn save(&self, save: Save) {
+        self.answer(save, self.engine.set(save.change));
+        // History off, or a shorter window, can remove the backup.
+        self.read_backup();
+    }
+
+    /// Shows what became of `save`.
+    fn answer(&self, save: Save, answer: Result<DataSettings, CommandError>) {
+        if let Err(error) = &answer {
+            let (key, _) = save.change.patch();
+            log::warn!("Could not change {key}. {}", error.message);
+        }
+        let again = self.change(|m| {
+            m.saved(save, answer);
+            m.read_again()
+        });
+        if again == Some(true) {
+            self.refresh();
+        }
     }
 
     /// Reads the stored settings and shows them, unless a settings event
@@ -286,28 +311,53 @@ impl YourDataController {
         self.run(|task| task.refresh());
     }
 
-    /// The user changed a setting.
+    /// The user changed a setting. A shorter window that would delete
+    /// something is not stored yet: the page asks first
+    /// ([`Self::take_shorter`]), and [`Self::set_confirmed`] stores it.
     pub fn set(&self, change: Change) {
-        let Some(save) = self.change(|m| m.change(change)) else {
+        let (shortens, save) = self.change(|m| (m.shortens(change), m.change(change)));
+        let Some(save) = save else {
             // Nothing to save; the control shows the model again.
             self.change(|_| ());
             return;
         };
         self.run(move |task| {
-            let answer = task.engine.set(save.change);
-            if let Err(error) = &answer {
-                let (key, _) = save.change.patch();
-                log::warn!("Could not change {key}. {}", error.message);
+            if !shortens {
+                return task.save(save);
             }
-            let again = task.change(|m| {
-                m.saved(save, answer);
-                m.read_again()
-            });
-            if again == Some(true) {
-                task.refresh();
+            match task.engine.past_window(change) {
+                Ok(past) if past == PastWindow::default() => task.save(save),
+                Ok(past) => {
+                    let again = task.change(|m| {
+                        m.ask_first(save, past);
+                        m.read_again()
+                    });
+                    if again == Some(true) {
+                        task.refresh();
+                    }
+                }
+                // What it deletes is not known, so nothing is.
+                Err(error) => task.answer(save, Err(error)),
             }
-            // History off, or a shorter window, can remove the backup.
-            task.read_backup();
+        });
+    }
+
+    /// The shorter window waiting for its dialog, once.
+    pub fn take_shorter(&self) -> Option<Shorter> {
+        lock(&self.inner.model).shorter.take()
+    }
+
+    /// The user agreed to what the shorter window deletes: it is stored.
+    /// `done` runs on the job thread when it is over (also when the page
+    /// closed meanwhile); a refusal goes to the page's error line.
+    pub fn set_confirmed(&self, change: Change, done: impl FnOnce() + Send + 'static) {
+        let Some(save) = self.change(|m| m.change(change)) else {
+            done();
+            return;
+        };
+        self.run(move |task| {
+            task.save(save);
+            done();
         });
     }
 
@@ -465,6 +515,7 @@ impl YourDataController {
                     Ok(Some(preview)) => {
                         m.preview = Some(preview);
                         m.replace = false;
+                        m.keep_older = true;
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -481,6 +532,15 @@ impl YourDataController {
         self.change(|m| {
             if !m.importing {
                 m.replace = on;
+            }
+        });
+    }
+
+    /// "Keep dictations forever" in the restore dialog.
+    pub fn set_keep_older(&self, on: bool) {
+        self.change(|m| {
+            if !m.importing {
+                m.keep_older = on;
             }
         });
     }
@@ -505,15 +565,20 @@ impl YourDataController {
             let preview = m.preview.clone()?;
             m.importing = true;
             m.sync_started();
-            Some((preview, m.replace))
+            let older = if m.keep_older {
+                OlderEntries::KeepForever
+            } else {
+                OlderEntries::FollowWindow
+            };
+            Some((preview.file, m.replace, older))
         });
-        let Some((preview, replace)) = asked else {
+        let Some((file, replace, older)) = asked else {
             return;
         };
         self.run(move |task| {
             let result = task
                 .engine
-                .restore(&preview.path, replace, &preview.fingerprint);
+                .restore(&file.path, replace, &file.fingerprint, older);
             // Today's `actions.refresh()` after a restore, for what this
             // page shows of it: the settings.
             if result.is_ok() {

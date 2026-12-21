@@ -10,10 +10,12 @@
 use std::path::Path;
 
 pub use scribe_core::before_native::BackupInfo;
+pub use scribe_core::db::{OlderEntries, PastWindow};
 use scribe_core::{
     before_native,
     core::Core,
     data_hygiene::{self, effective_data_dir, failed_recordings_dir, logs_dir, open_folder},
+    db::past_window,
     error::CommandError,
     import::{ImportReport, TranscriptImportPreview, load_transcript_import, verify_fingerprint},
     model_manager,
@@ -47,6 +49,30 @@ impl Change {
             Change::KeepNotes(r) => ("notesRetentionDays", days(r)),
             Change::SaveClips(on) => ("saveAudioClips", on.into()),
         }
+    }
+}
+
+/// The backup the user chose: what is in the file, and what of it "Keep
+/// dictations for" and "Keep notes for" would delete again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenBackup {
+    pub file: TranscriptImportPreview,
+    pub older: Older,
+}
+
+/// The entries of a backup older than the windows they would be restored
+/// into, and those windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Older {
+    pub dictations: u32,
+    pub keep_dictations: Retention,
+    pub notes: u32,
+    pub keep_notes: Retention,
+}
+
+impl Older {
+    pub fn any(&self) -> bool {
+        self.dictations > 0 || self.notes > 0
     }
 }
 
@@ -173,6 +199,11 @@ pub trait YourDataEngine: Send + Sync + 'static {
     fn settings(&self) -> Result<DataSettings, CommandError>;
     /// `patch_settings` with the one field: the stored settings after it.
     fn set(&self, change: Change) -> Result<DataSettings, CommandError>;
+    /// What a shorter "Keep dictations for" or "Keep notes for" deletes as
+    /// it is stored. Nothing by default, and for any other change.
+    fn past_window(&self, _change: Change) -> Result<PastWindow, CommandError> {
+        Ok(PastWindow::default())
+    }
     /// `get_data_dir`: the data folder the user chose, else the app's.
     fn data_dir(&self) -> Result<String, CommandError>;
     /// `get_logs_dir`.
@@ -198,13 +229,15 @@ pub trait YourDataEngine: Send + Sync + 'static {
     ) -> Result<Option<String>, CommandError>;
     /// `preview_transcript_import`: what the chosen backup holds, or `None`
     /// when the open dialog was cancelled.
-    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError>;
-    /// `restore_transcript_import`.
+    fn preview_import(&self) -> Result<Option<ChosenBackup>, CommandError>;
+    /// `restore_transcript_import`, with what the user answered about entries
+    /// older than the windows.
     fn restore(
         &self,
         path: &str,
         replace_existing: bool,
         fingerprint: &str,
+        older: OlderEntries,
     ) -> Result<ImportReport, CommandError>;
     /// The backup from before the native switch, if one is kept
     /// (`scribe_core::before_native::info`). None by default: an engine
@@ -234,6 +267,15 @@ impl YourDataEngine for CoreYourData {
         patch.insert(key.to_string(), value);
         let stored = scribe_core::settings_store::patch_settings_now(&self.0, &patch)?;
         Ok(DataSettings::from_settings(&stored))
+    }
+
+    fn past_window(&self, change: Change) -> Result<PastWindow, CommandError> {
+        let state = self.0.backend();
+        match change {
+            Change::KeepDictations(Some(days)) => data_hygiene::dictations_past(state, days),
+            Change::KeepNotes(Some(days)) => state.db()?.notes_past(days),
+            _ => Ok(PastWindow::default()),
+        }
     }
 
     fn data_dir(&self) -> Result<String, CommandError> {
@@ -300,31 +342,11 @@ impl YourDataEngine for CoreYourData {
         Ok(Some(path.to_string_lossy().into_owned()))
     }
 
-    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
+    fn preview_import(&self) -> Result<Option<ChosenBackup>, CommandError> {
         let Some(path) = pick::open_backup(&effective_data_dir(&self.0))? else {
             return Ok(None);
         };
-        let loaded = load_transcript_import(&path)?;
-        let conflicts = self
-            .0
-            .backend()
-            .db()?
-            .count_existing_transcripts(&loaded.prepared.transcripts)?;
-        Ok(Some(TranscriptImportPreview {
-            path: path.to_string_lossy().into_owned(),
-            file_name: path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Scribe backup.json")
-                .to_string(),
-            total: loaded.prepared.total,
-            notes: loaded.prepared.notes,
-            dictations: loaded.prepared.dictations,
-            conflicts,
-            audio_paths_removed: loaded.prepared.audio_paths_removed,
-            metadata_corrected: loaded.prepared.metadata_corrected,
-            fingerprint: loaded.fingerprint,
-        }))
+        preview_backup(&self.0, &path).map(Some)
     }
 
     fn restore(
@@ -332,13 +354,16 @@ impl YourDataEngine for CoreYourData {
         path: &str,
         replace_existing: bool,
         fingerprint: &str,
+        older: OlderEntries,
     ) -> Result<ImportReport, CommandError> {
         let loaded = load_transcript_import(Path::new(path))?;
         verify_fingerprint(&loaded.fingerprint, fingerprint)?;
-        self.0
-            .backend()
-            .db()?
-            .restore_transcripts(&loaded.prepared.transcripts, replace_existing)
+        data_hygiene::restore_backup(
+            &self.0,
+            &loaded.prepared.transcripts,
+            replace_existing,
+            older,
+        )
     }
 
     fn switch_backup(&self) -> Option<BackupInfo> {
@@ -355,6 +380,46 @@ impl YourDataEngine for CoreYourData {
                 )
             })
     }
+}
+
+/// What the backup at `path` holds, beside what is here
+/// (`preview_transcript_import`, after its dialog).
+pub fn preview_backup(core: &Core, path: &Path) -> Result<ChosenBackup, CommandError> {
+    let loaded = load_transcript_import(path)?;
+    let transcripts = &loaded.prepared.transcripts;
+    let db = core.backend().db()?;
+    let conflicts = db.count_existing_transcripts(transcripts)?;
+    let settings = DataSettings::from_settings(&db.get_settings()?);
+    drop(db);
+    let older = |note: bool, window: Retention| {
+        let past = transcripts
+            .iter()
+            .filter(|entry| entry.is_note == note && past_window(entry, window));
+        u32::try_from(past.count()).unwrap_or(u32::MAX)
+    };
+    Ok(ChosenBackup {
+        older: Older {
+            dictations: older(false, settings.keep_dictations),
+            keep_dictations: settings.keep_dictations,
+            notes: older(true, settings.keep_notes),
+            keep_notes: settings.keep_notes,
+        },
+        file: TranscriptImportPreview {
+            path: path.to_string_lossy().into_owned(),
+            file_name: path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Scribe backup.json")
+                .to_string(),
+            total: loaded.prepared.total,
+            notes: loaded.prepared.notes,
+            dictations: loaded.prepared.dictations,
+            conflicts,
+            audio_paths_removed: loaded.prepared.audio_paths_removed,
+            metadata_corrected: loaded.prepared.metadata_corrected,
+            fingerprint: loaded.fingerprint,
+        },
+    })
 }
 
 /// The rows for `scope`, rendered as `format` (the first half of

@@ -555,6 +555,30 @@ pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
     state.db()?.vacuum()
 }
 
+/// Restores a backup's entries, doing with those older than their window as
+/// `older` says, and tells every window when a window became Forever for it.
+/// Blocks; call it off the main thread.
+pub fn restore_backup(
+    core: &Core,
+    transcripts: &[crate::transcript::Transcript],
+    replace_existing: bool,
+    older: crate::db::OlderEntries,
+) -> Result<crate::import::ImportReport, CommandError> {
+    let state = core.backend();
+    // The restore may store a setting.
+    let _guard = crate::settings_store::lock(state.settings_writes());
+    let (report, before, after) = {
+        let mut db = state.db()?;
+        let before = db.get_settings()?;
+        let report = db.restore_transcripts_with(transcripts, replace_existing, older)?;
+        (report, before, db.get_settings()?)
+    };
+    if before != after {
+        crate::settings_store::emit_changed(core.host().as_ref(), &after);
+    }
+    Ok(report)
+}
+
 /// Saves `text` as a new History entry and the Last Transcript Buffer, as a
 /// dictation is saved; the save trims History to its window, and a saved
 /// "Nothing heard" recording follows the same window.

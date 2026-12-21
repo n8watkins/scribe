@@ -9,8 +9,10 @@ use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
 
 use super::engine::{
-    BackupInfo, Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, Retention,
+    BackupInfo, Change, ChosenBackup, DataSettings, ExportFormat, ExportScope, Folder, Older,
+    PastWindow, RETENTIONS, Retention,
 };
+use crate::pages::history::model::Confirm;
 use crate::pages::settings_sync::SettingsSync;
 
 /// Today's `commandErrorMessage` for these commands.
@@ -46,6 +48,66 @@ pub fn import_message(preview: &TranscriptImportPreview) -> String {
         preview.file_name,
         count(preview.total, "transcript")
     )
+}
+
+/// What the restore dialog adds when the backup holds entries older than
+/// their window: how many, and which window. "" when there are none.
+pub fn older_message(older: &Older) -> String {
+    [
+        (older.dictations, "dictation", older.keep_dictations),
+        (older.notes, "note", older.keep_notes),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .filter_map(|(n, what, window)| {
+        let are = if n == 1 { "is" } else { "are" };
+        window.map(|days| {
+            format!(
+                "{} {are} older than {days} days, which is how long Scribe keeps {what}s.",
+                count(n, what)
+            )
+        })
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// The choice under it: what stays forever when it is ticked.
+pub fn keep_older_label(older: &Older) -> String {
+    let what = match (older.dictations > 0, older.notes > 0) {
+        (true, true) => "dictations and notes",
+        (false, true) => "notes",
+        _ => "dictations",
+    };
+    format!("Keep {what} forever")
+}
+
+/// What the dialog says before a shorter window deletes anything.
+pub fn shorter_confirm(shorter: &Shorter) -> Option<Confirm> {
+    let (what, days, kept) = match shorter.change {
+        Change::KeepDictations(Some(days)) => ("dictation", days, " Saved notes are kept."),
+        Change::KeepNotes(Some(days)) => ("note", days, ""),
+        _ => return None,
+    };
+    let PastWindow {
+        entries,
+        recordings,
+    } = shorter.past;
+    let mut gone = Vec::new();
+    if entries > 0 {
+        gone.push(count(entries, what));
+    }
+    if recordings > 0 {
+        gone.push(count(recordings, "recording"));
+    }
+    Some(Confirm {
+        title: format!("Delete {what}s older than {days} days?"),
+        message: format!(
+            "This permanently deletes {} older than {days} days now.{kept} Choosing a longer time later doesn't bring them back.",
+            gone.join(" and ")
+        ),
+        confirm: format!("Delete older {what}s"),
+    })
 }
 
 /// What a restore did (`formatImportReport`).
@@ -140,9 +202,14 @@ pub struct YourDataModel {
     pub importing: bool,
     /// The backup chosen, shown in the restore dialog until it is restored
     /// or cancelled.
-    pub preview: Option<TranscriptImportPreview>,
+    pub preview: Option<ChosenBackup>,
     /// "Replace existing transcript data".
     pub replace: bool,
+    /// "Keep dictations forever", offered when the backup holds entries
+    /// older than their window; ticked until the user says otherwise.
+    pub keep_older: bool,
+    /// A shorter window that would delete something, until its dialog opens.
+    pub shorter: Option<Shorter>,
     /// The export and restore cards' last result line, and their error.
     pub notice: Option<String>,
     pub sync_error: Option<String>,
@@ -157,6 +224,13 @@ pub struct YourDataModel {
     /// The settings events heard (`pages::settings_sync`): an older answer
     /// or read does not undo another window's save.
     sync: SettingsSync<DataSettings>,
+}
+
+/// A shorter window the user picked, and what it would delete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shorter {
+    pub change: Change,
+    pub past: PastWindow,
 }
 
 /// What a setting change asks of the engine, if anything.
@@ -200,6 +274,32 @@ impl YourDataModel {
         self.sync.save_started();
         self.settings = after;
         Some(Save { change, before })
+    }
+
+    /// Whether `change` shortens one of the windows, so that storing it
+    /// deletes what is older.
+    pub fn shortens(&self, change: Change) -> bool {
+        let shorter = |to: Retention, from: Retention| match (to, from) {
+            (Some(to), Some(from)) => to < from,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        match change {
+            Change::KeepDictations(to) => shorter(to, self.settings.keep_dictations),
+            Change::KeepNotes(to) => shorter(to, self.settings.keep_notes),
+            _ => false,
+        }
+    }
+
+    /// The save waits for an answer about what it deletes: the setting shows
+    /// what is stored, and the dialog is asked for.
+    pub fn ask_first(&mut self, save: Save, past: PastWindow) {
+        self.saving = false;
+        self.settings = self.sync.answered(None).unwrap_or(save.before);
+        self.shorter = Some(Shorter {
+            change: save.change,
+            past,
+        });
     }
 
     /// The save's answer: the stored settings, or the refusal. The last
