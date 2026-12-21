@@ -84,7 +84,7 @@ use rubato::{
 };
 
 use crate::{
-    audio::{chunk_rms, FaintSound, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS, TARGET_SAMPLE_RATE},
+    audio::{FaintSound, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS, TARGET_SAMPLE_RATE},
     error::CommandError,
 };
 
@@ -1057,7 +1057,7 @@ impl Trim {
             padding: (source_rate as usize * TRIM_PADDING_MS as usize) / 1_000,
             window: Vec::with_capacity(window_len),
             window_start: 0,
-            sound: FaintSound::new(TRIM_WINDOW_MS),
+            sound: FaintSound::new(source_rate),
             heard: false,
             recent: VecDeque::new(),
             recent_start: 0,
@@ -1195,7 +1195,7 @@ impl RecordingFile {
         let end = start + trim.window.len();
         let loud = if trim.window.is_empty() {
             None
-        } else if trim.sound.hears(chunk_rms(&trim.window)) {
+        } else if trim.sound.hears(&trim.window) {
             let keep_until = end + trim.padding;
             Some(if trim.heard {
                 Loud::Again { keep_until }

@@ -59,34 +59,35 @@ pub(crate) struct FaintSound {
     /// The quietest window of the 5 s before `newest`, and of `newest`.
     older: f32,
     newest: f32,
-    /// Windows in `newest`, and how many make 5 s.
-    windows: usize,
-    windows_per_half: usize,
+    /// Samples in `newest`, and how many make 5 s.
+    counted: usize,
+    half: usize,
 }
 
 impl FaintSound {
-    /// For windows of `window_ms`.
-    pub(crate) fn new(window_ms: u32) -> Self {
+    pub(crate) fn new(sample_rate: u32) -> Self {
         Self {
             older: f32::INFINITY,
             newest: f32::INFINITY,
-            windows: 0,
-            windows_per_half: (5_000 / window_ms.max(1)) as usize,
+            counted: 0,
+            half: sample_rate as usize * 5,
         }
     }
 
-    /// Whether the next window, `rms` loud, is sound.
-    pub(crate) fn hears(&mut self, rms: f32) -> bool {
-        if self.windows >= self.windows_per_half {
+    /// Whether the next window is sound.
+    pub(crate) fn hears(&mut self, window: &[f32]) -> bool {
+        if self.counted >= self.half {
             self.older = std::mem::replace(&mut self.newest, f32::INFINITY);
-            self.windows = 0;
+            self.counted = 0;
         }
-        self.windows += 1;
+        let rms = chunk_rms(window);
+        self.counted += window.len();
         self.newest = self.newest.min(rms);
         let room = self.older.min(self.newest);
         rms >= (2.0 * room).clamp(FAINT_SOUND_RMS, SILENCE_RMS_THRESHOLD)
     }
 }
+
 /// How long capture keeps running after a user-initiated stop. People press
 /// stop while the last word is still leaving their mouth (and in WASAPI
 /// buffers); cutting the stream at the keypress clips it.
@@ -2273,10 +2274,10 @@ pub(crate) fn trim_silence(samples: Vec<f32>, sample_rate: u32, enabled: bool) -
     let window_len = ((sample_rate as usize * TRIM_WINDOW_MS as usize) / 1_000).max(1);
     let mut first_loud_sample = None;
     let mut loud_end_sample = 0usize;
-    let mut sound = FaintSound::new(TRIM_WINDOW_MS);
+    let mut sound = FaintSound::new(sample_rate);
 
     for (index, window) in samples.chunks(window_len).enumerate() {
-        if sound.hears(chunk_rms(window)) {
+        if sound.hears(window) {
             let window_start = index * window_len;
             if first_loud_sample.is_none() {
                 first_loud_sample = Some(window_start);
