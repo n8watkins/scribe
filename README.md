@@ -17,10 +17,12 @@ Scribe is free and open source under the MIT license.
   You can watch it build up on the pill.
 - **Floating pill:** a small always-on-top status pill shows recording/transcribing state even while the app is hidden in the tray, with a live waveform. Drag it anywhere; it remembers its spot. Click it to stop recording. Colors and background are configurable.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
-- **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and restores it exactly as it was (text, images, and files), so dictating never clobbers what you had copied.
+- **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
+  When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
+  When an app ignores the paste, the text stays on the clipboard and a notification says so.
   For apps that block paste, choose **Type it out** in Settings and Scribe types the text as keystrokes instead.
-- **Pastes where you stop:** the text goes into the app you're in when you stop dictating, even if you started somewhere else.
-  If you switch apps while it finishes, Scribe doesn't paste; the text stays on the clipboard and a notification says so.
+- **Pastes where you stop:** the text goes into the window you're in when you stop dictating, even if you started somewhere else.
+  If you switch to another window while it finishes, even one of the same app, Scribe doesn't paste; the text stays on the clipboard and a notification says so.
 
 **Make the text better**
 
@@ -124,6 +126,8 @@ Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\
 
 Dictated text reaches the app you're typing in through the clipboard.
 Scribe restores what you had copied afterwards, and marks the text it borrows the clipboard for so Windows clipboard history and cloud clipboard sync skip it.
+The same goes for text it leaves on the clipboard because a paste didn't happen.
+For selected-text transform, the app you're in copies the selection itself, so that copy can appear in clipboard history.
 Copy buttons and the **Copy only** setting still make a normal copy.
 
 The AI tools (selected-text transform and note analysis) are off by default.

@@ -33,16 +33,17 @@ pub enum OutputStatus {
     /// not be put back afterwards (the borrow-and-restore default). The paste
     /// itself succeeded; only the restore step failed.
     ClipboardRestoreFailed,
-    /// Scribe did not paste, because the window in front was not the one the
-    /// user stopped the dictation in, or Windows would have blocked the paste. The
-    /// text was left on the clipboard for the user to paste themselves.
+    /// There was no paste: the window in front was not the one the user
+    /// stopped the dictation in, Windows would have blocked it, or the app
+    /// took no notice of it. The text was left on the clipboard for the user
+    /// to paste themselves.
     PasteSkipped,
 }
 
 /// Why Scribe chose to leave the text on the clipboard instead of pasting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteBlock {
-    /// The user moved to another app after stopping the dictation, while it
+    /// The user moved to another window after stopping the dictation, while it
     /// finished transcribing.
     FocusChanged,
     /// The app in front runs as administrator. Windows silently drops input
@@ -55,6 +56,12 @@ pub enum PasteBlock {
     /// window could be read even after the last word's grace
     /// ([`StopTarget::NotAnApp`], [`StopTarget::Unknown`]).
     NoApp,
+    /// The paste was sent and no app read the text: a game, a window with no
+    /// text box, a terminal that pastes with other keys.
+    NotTaken,
+    /// The Paste last hotkey was still held down
+    /// ([`platform::paste_key_let_go`]).
+    KeyHeld,
 }
 
 impl PasteBlock {
@@ -66,6 +73,8 @@ impl PasteBlock {
                 "That window runs as administrator, which blocks Scribe from pasting."
             }
             PasteBlock::Unavailable(reason) => reason,
+            PasteBlock::NotTaken => "That app didn't take the paste.",
+            PasteBlock::KeyHeld => "The paste hotkey was still held down, so Scribe didn't paste.",
         };
         format!(
             "{reason} Copied. Press {} to paste.",
@@ -80,11 +89,14 @@ impl PasteBlock {
 /// when nothing was pinned at all (Paste last, Transform Selection), so there
 /// is nothing to hold to. `current` is the window in front now (`None` when
 /// it can't be read), and `current_elevated` says whether it runs at a higher
-/// integrity level than Scribe. Windows of the same app count as the same
-/// target, so switching tabs or panes inside one app still pastes.
+/// integrity level than Scribe. Another window of the same app is another
+/// document or conversation and gets nothing; only one that `belongs_to` the
+/// pinned window (a dialog of its, [`platform::belongs_to`]) counts as it.
+/// Tabs and panes inside one window can't be told apart.
 pub fn paste_block_reason(
     pinned: Option<StopTarget>,
     current: Option<PasteTarget>,
+    belongs_to: impl Fn(PasteTarget, PasteTarget) -> bool,
     current_elevated: bool,
 ) -> Option<PasteBlock> {
     if let Some(block) = pinned.and_then(no_app_block) {
@@ -97,10 +109,8 @@ pub fn paste_block_reason(
         // Nothing pinned, or a system that can't tell windows apart: nothing
         // to hold the paste to.
         (None | Some(StopTarget::Untracked), _) => None,
-        // A process id of 0 means unknown and never matches.
         (Some(StopTarget::App(pinned)), Some(current))
-            if pinned.window == current.window
-                || (pinned.process_id != 0 && pinned.process_id == current.process_id) =>
+            if pinned.window == current.window || belongs_to(current, pinned) =>
         {
             None
         }
@@ -124,8 +134,8 @@ fn no_app_block(pinned: StopTarget) -> Option<PasteBlock> {
 /// says so first (its reason is the true one, whatever the stop found, read
 /// from what is already known), then a stop that found no app; only then is
 /// the paste got ready (on Wayland the portal's permission dialog may show,
-/// never for a paste that won't happen), and the user's app brought forward
-/// and checked against the stop's target.
+/// never for a paste that won't happen), a held Paste last hotkey waited for,
+/// and the user's app brought forward and checked against the stop's target.
 fn guarded_paste_block<S: OutputPlatform>(
     system: &S,
     pinned: Option<StopTarget>,
@@ -138,6 +148,9 @@ fn guarded_paste_block<S: OutputPlatform>(
     }
     if let Some(reason) = system.prepare_paste() {
         return Ok(Some(PasteBlock::Unavailable(reason)));
+    }
+    if !system.paste_key_let_go() {
+        return Ok(Some(PasteBlock::KeyHeld));
     }
     system.ensure_foreign_focus()?;
     Ok(system.paste_block(pinned))
@@ -162,7 +175,7 @@ fn paste_block(pinned: Option<StopTarget>) -> Option<PasteBlock> {
     let elevated = current
         .map(|target| platform::runs_elevated_above_us(target.process_id))
         .unwrap_or(false);
-    paste_block_reason(pinned, current, elevated)
+    paste_block_reason(pinned, current, platform::belongs_to, elevated)
 }
 
 /// What the output paths do to the system: the focus guard, the paste
@@ -179,20 +192,31 @@ trait OutputPlatform {
 
     fn paste_unavailable(&self) -> Option<&'static str>;
     fn prepare_paste(&self) -> Option<&'static str>;
+    fn paste_key_let_go(&self) -> bool;
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
+    fn window_in_front(&self) -> Option<PasteTarget>;
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
-    fn type_text(&self, text: &str) -> Result<(), CommandError>;
+    /// Types the text, checking [`Self::paste_block`] right before each burst
+    /// of keys; returns the block that ended it.
+    fn type_text(
+        &self,
+        text: &str,
+        hold_to: Option<StopTarget>,
+    ) -> Result<Option<PasteBlock>, CommandError>;
     fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
     fn set_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
     fn send_paste_shortcut(&self) -> Result<(), CommandError>;
-    fn save_clipboard_snapshot(&self) -> Self::Snapshot;
+    fn save_clipboard_snapshot(&self) -> Result<Self::Snapshot, CommandError>;
     fn lend_clipboard_text(&self, text: &str) -> Result<Self::Loan, CommandError>;
+    /// The paste keystroke is next: reads from now on can be the paste.
+    fn keys_next(&self, loan: &Self::Loan);
     fn wait_for_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome;
+    /// Leaves the lent text on the clipboard for the user.
+    fn leave_lent_text(&self, loan: Self::Loan);
     fn restore_clipboard_snapshot(&self, snapshot: &Self::Snapshot) -> Result<(), CommandError>;
 }
 
-/// The real system: each call is the `platform` call the output paths made
-/// before the seam.
+/// The real system.
 struct SystemOutput;
 
 impl OutputPlatform for SystemOutput {
@@ -207,16 +231,28 @@ impl OutputPlatform for SystemOutput {
         platform::prepare_paste()
     }
 
+    fn paste_key_let_go(&self) -> bool {
+        platform::paste_key_let_go()
+    }
+
     fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
         platform::ensure_foreign_focus()
+    }
+
+    fn window_in_front(&self) -> Option<PasteTarget> {
+        platform::foreground_target()
     }
 
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
         paste_block(pinned)
     }
 
-    fn type_text(&self, text: &str) -> Result<(), CommandError> {
-        platform::type_text(text)
+    fn type_text(
+        &self,
+        text: &str,
+        hold_to: Option<StopTarget>,
+    ) -> Result<Option<PasteBlock>, CommandError> {
+        platform::type_text_while(text, || paste_block(hold_to))
     }
 
     fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
@@ -231,20 +267,31 @@ impl OutputPlatform for SystemOutput {
         platform::send_paste_shortcut()
     }
 
-    fn save_clipboard_snapshot(&self) -> Self::Snapshot {
-        platform::save_clipboard_snapshot()
+    fn save_clipboard_snapshot(&self) -> Result<Self::Snapshot, CommandError> {
+        platform::try_save_clipboard_snapshot()
     }
 
     fn lend_clipboard_text(&self, text: &str) -> Result<Self::Loan, CommandError> {
         platform::lend_clipboard_text(text)
     }
 
+    fn keys_next(&self, loan: &Self::Loan) {
+        loan.keys_next();
+    }
+
     fn wait_for_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome {
         loan.wait_for_read(timeout)
     }
 
+    fn leave_lent_text(&self, loan: Self::Loan) {
+        loan.leave();
+    }
+
     fn restore_clipboard_snapshot(&self, snapshot: &Self::Snapshot) -> Result<(), CommandError> {
-        platform::restore_clipboard_snapshot(snapshot)
+        // What the user copies while the restore waits for the clipboard is
+        // newer than the snapshot, and stays.
+        platform::restore_clipboard_if_unchanged(snapshot, platform::clipboard_sequence_number())
+            .map(|_| ())
     }
 }
 
@@ -341,14 +388,20 @@ fn handle_transcription_output_in(
 /// The text is wrapped in an ephemeral, never-persisted `Transcript` purely to
 /// reuse `paste_transcript_text`; nothing is saved to history. Output events
 /// (`scribe:output-*`) are suppressed because this is not a dictation.
-pub fn paste_text(core: &Core, text: &str) -> Result<OutputResult, CommandError> {
-    paste_text_in(core, &SystemOutput, text)
+/// `source` is the window the selection came from, the only one to paste into.
+pub fn paste_text(
+    core: &Core,
+    text: &str,
+    source: Option<PasteTarget>,
+) -> Result<OutputResult, CommandError> {
+    paste_text_in(core, &SystemOutput, text, source)
 }
 
 fn paste_text_in(
     core: &Core,
     system: &impl OutputPlatform,
     text: &str,
+    source: Option<PasteTarget>,
 ) -> Result<OutputResult, CommandError> {
     let transcript = Transcript::new_last_buffer(text, None, None, None).ok_or_else(|| {
         CommandError::new(
@@ -369,7 +422,7 @@ fn paste_text_in(
         &transcript,
         OutputMode::AutoPaste,
         paste_method,
-        None,
+        source.map(StopTarget::App),
         false,
     )
 }
@@ -497,36 +550,71 @@ fn paste_transcript_text(
             ));
         }
 
+        // The user can still move on before the keys are sent: the window
+        // just checked is the one they must go to.
+        let hold_to = pinned.or_else(|| system.window_in_front().map(StopTarget::App));
         match paste_method {
-            PasteMethod::DirectInsert => {
-                system.type_text(&transcript.text)?;
-                Ok(OutputResult {
-                    transcript_id: transcript.id.clone(),
-                    action: OutputAction::Paste,
-                    status: OutputStatus::Completed,
-                    output_mode,
-                    paste_method: Some(PasteMethod::DirectInsert),
-                    copied: false,
-                    pasted: true,
-                    clipboard_restored: None,
-                    clipboard_preservation: ClipboardPreservation::Untouched,
-                    clipboard_restore_error: None,
-                    message: "Inserted via keystrokes; clipboard untouched.".to_string(),
-                })
+            PasteMethod::DirectInsert => type_transcript(
+                system,
+                transcript,
+                output_mode,
+                hold_to,
+                "Inserted via keystrokes; clipboard untouched.",
+            ),
+            PasteMethod::ClipboardPaste => {
+                clipboard_paste(system, transcript, output_mode, hold_to)
             }
-            PasteMethod::ClipboardPaste => clipboard_paste(system, transcript, output_mode),
         }
     })();
 
-    finish_output(host, &transcript.id, result, emit_events)
+    finish_output(
+        host,
+        &transcript.id,
+        result,
+        emit_events,
+        PASTE_FAILED_TITLE,
+    )
+}
+
+/// Types the transcript into the app in front, without the clipboard.
+fn type_transcript(
+    system: &impl OutputPlatform,
+    transcript: &Transcript,
+    output_mode: OutputMode,
+    hold_to: Option<StopTarget>,
+    message: &str,
+) -> Result<OutputResult, CommandError> {
+    if let Some(block) = system.type_text(&transcript.text, hold_to)? {
+        system.set_private_clipboard_text(&transcript.text)?;
+        return Ok(paste_skipped_result(
+            transcript,
+            output_mode,
+            PasteMethod::DirectInsert,
+            block,
+        ));
+    }
+    Ok(OutputResult {
+        transcript_id: transcript.id.clone(),
+        action: OutputAction::Paste,
+        status: OutputStatus::Completed,
+        output_mode,
+        paste_method: Some(PasteMethod::DirectInsert),
+        copied: false,
+        pasted: true,
+        clipboard_restored: None,
+        clipboard_preservation: ClipboardPreservation::Untouched,
+        clipboard_restore_error: None,
+        message: message.to_string(),
+    })
 }
 
 /// Announces how an output ended, when `emit_events` is set (a dictation or
 /// a transcript the user picked; the selected-text transform sends nothing,
 /// and neither does its `scribe:output-started`, which each path sends only
 /// under the same flag):
-/// `scribe:output-completed` and, for a paste Scribe held back, the system
-/// notification after it; or `scribe:output-failed`, exactly once. The
+/// `scribe:output-completed` and, for a paste that did not happen, the system
+/// notification after it; or `scribe:output-failed`, exactly once, and the
+/// notification titled `failed_title`. The
 /// dictation relies on this being the only `scribe:output-failed` for its
 /// output (`dictation::settle_output`, #156). Returns `result` unchanged.
 fn finish_output(
@@ -534,6 +622,7 @@ fn finish_output(
     transcript_id: &str,
     result: Result<OutputResult, CommandError>,
     emit_events: bool,
+    failed_title: &str,
 ) -> Result<OutputResult, CommandError> {
     match result {
         Ok(result) => {
@@ -545,6 +634,9 @@ fn finish_output(
         Err(error) => {
             if emit_events {
                 emit_output_failed(host, transcript_id.to_string(), &error);
+                // Always shown, like a skipped paste: the user is in another
+                // app, often with Scribe's window closed.
+                notify(host, failed_title, &error.message);
             }
             Err(error)
         }
@@ -587,8 +679,8 @@ fn copy_transcript_text(
         })
     })();
 
-    // Always `Completed` on success, so no notification is raised.
-    finish_output(host, &transcript.id, result, emit_events)
+    // Always `Completed` on success, so only a failure raises a notification.
+    finish_output(host, &transcript.id, result, emit_events, COPY_FAILED_TITLE)
 }
 
 fn copy_and_paste_transcript_text(
@@ -646,13 +738,22 @@ fn copy_and_paste_transcript_text(
         })
     })();
 
-    finish_output(host, &transcript.id, result, emit_events)
+    finish_output(
+        host,
+        &transcript.id,
+        result,
+        emit_events,
+        PASTE_FAILED_TITLE,
+    )
 }
 
-/// Longest wait for the target app to read the pasted text before the user's
-/// clipboard is put back anyway. Generous, because restoring early pastes the
-/// user's old clipboard in place of the dictation (issue #105); an app that
-/// reads normally ends the wait as soon as it does.
+/// Titles of the notifications for an output that failed.
+const PASTE_FAILED_TITLE: &str = "Scribe couldn't paste";
+const COPY_FAILED_TITLE: &str = "Scribe couldn't copy";
+
+/// Longest wait for the target app to read the pasted text before Scribe
+/// takes it that no app will. Generous, for an app that is only slow
+/// (issue #105); one that reads normally ends the wait soon after it does.
 const PASTE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Default "Paste (keeps your clipboard)": borrow the clipboard to send a real
@@ -662,37 +763,56 @@ const PASTE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// permanently consuming the clipboard.
 ///
 /// Sequence: snapshot ALL current clipboard formats (raw Win32) -> lend the
-/// clipboard to the transcript text -> send Ctrl+V (which first waits for the
-/// paste-hotkey modifiers to release, so the chord can't combine with the
-/// injected V) -> wait until the target app has read the text (on Windows
-/// this is observed, see `platform::lend_clipboard_text`; elsewhere a short
-/// fixed wait) -> restore every snapshotted format.
+/// clipboard to the transcript text -> check again that the window the text is
+/// for (`hold_to`) is still in front -> send Ctrl+V -> wait until the target
+/// app has read the text (on Windows this is observed, see
+/// `platform::lend_clipboard_text`; elsewhere a short fixed wait) -> restore
+/// every snapshotted format. When the window has changed or no app reads the
+/// text, there is no restore: the text stays for the user to paste.
 ///
 /// FIDELITY: unlike the old text-only restore, this captures the full clipboard
 /// as raw bytes per format, so a previously-copied IMAGE or set of FILES
-/// survives the paste, not just text. See `save_clipboard_snapshot` for the
-/// formats that are captured vs. skipped (the skipped ones — raw GDI bitmap /
-/// metafile handles and delayed-render formats — virtually always co-occur with
+/// survives the paste, not just text. See `platform::try_save_clipboard_snapshot`
+/// for the formats that are captured vs. skipped (the skipped ones — raw GDI
+/// bitmap / metafile handles — virtually always co-occur with
 /// a GlobalAlloc-backed variant such as CF_DIB/CF_DIBV5/CF_HDROP that IS
 /// captured, so images and files still restore correctly).
 fn clipboard_paste(
     system: &impl OutputPlatform,
     transcript: &Transcript,
     output_mode: OutputMode,
+    hold_to: Option<StopTarget>,
 ) -> Result<OutputResult, CommandError> {
     // Borrow: snapshot every clipboard format the user currently has as raw
     // bytes so the full payload (text, image, files, ...) can be restored after
-    // the paste. A snapshot failure (e.g. another app is holding the clipboard)
-    // is treated as "nothing to restore" so the paste still proceeds.
-    let snapshot = system.save_clipboard_snapshot();
+    // the paste. What can't be read can't be put back, so it is not taken.
+    let snapshot = match system.save_clipboard_snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log::warn!(
+                "The clipboard can't be borrowed ({}): {}",
+                error.code,
+                error.message
+            );
+            return paste_without_the_clipboard(system, transcript, output_mode, hold_to);
+        }
+    };
 
     // The transcript is only borrowing the clipboard, so it is kept out of
     // Clipboard History, the cloud clipboard and clipboard managers.
     let loan = system.lend_clipboard_text(&transcript.text)?;
     // Let the clipboard write settle before the paste reads it.
     thread::sleep(Duration::from_millis(60));
-    // `send_paste_shortcut` waits for held modifiers to release before injecting
-    // Ctrl+V, so a still-held paste chord can't scramble the keystroke.
+    if let Some(block) = system.paste_block(hold_to) {
+        system.leave_lent_text(loan);
+        return Ok(paste_skipped_result(
+            transcript,
+            output_mode,
+            PasteMethod::ClipboardPaste,
+            block,
+        ));
+    }
+    system.keys_next(&loan);
     if let Err(error) = system.send_paste_shortcut() {
         // Nothing was pasted; don't leave the transcript in place of the
         // user's clipboard.
@@ -708,15 +828,44 @@ fn clipboard_paste(
     // or it pastes the old clipboard instead of the dictation.
     let outcome = system.wait_for_read(loan, PASTE_READ_TIMEOUT);
     if outcome == platform::LoanOutcome::NotRead {
-        log::warn!(
-            "The app in front didn't read the pasted text within {} s; restoring the clipboard anyway.",
-            PASTE_READ_TIMEOUT.as_secs()
-        );
+        // The loan left the text on the clipboard: it is nowhere else the
+        // user can see.
+        return Ok(paste_skipped_result(
+            transcript,
+            output_mode,
+            PasteMethod::ClipboardPaste,
+            PasteBlock::NotTaken,
+        ));
     }
 
     Ok(restore_result(transcript, output_mode, outcome, || {
         system.restore_clipboard_snapshot(&snapshot)
     }))
+}
+
+/// The paste while the clipboard can't be borrowed: the text is typed
+/// instead, and what is on the clipboard is left alone. Text with line breaks
+/// is not, because typed ones press Enter: that sends a chat message or runs
+/// a command.
+fn paste_without_the_clipboard(
+    system: &impl OutputPlatform,
+    transcript: &Transcript,
+    output_mode: OutputMode,
+    hold_to: Option<StopTarget>,
+) -> Result<OutputResult, CommandError> {
+    if transcript.text.trim_end().contains(['\n', '\r']) {
+        return Err(CommandError::new(
+            "clipboard_unavailable",
+            "Scribe couldn't use the clipboard, because it couldn't have put back what you copied.",
+        ));
+    }
+    type_transcript(
+        system,
+        transcript,
+        output_mode,
+        hold_to,
+        "Typed the text, because Scribe couldn't have put back what you copied.",
+    )
 }
 
 /// Puts the user's clipboard back after a paste (unless they copied
@@ -729,10 +878,10 @@ fn restore_result(
 ) -> OutputResult {
     // Something newer than the transcript is on the clipboard: the user's
     // own clipboard is already theirs again, and a restore would wipe it.
-    // When the snapshot was empty (nothing was there, or it couldn't be
-    // captured) the restore clears the clipboard so the transcript isn't
-    // left behind.
-    let restore = if outcome == platform::LoanOutcome::Replaced {
+    // When nothing was there before, the restore clears the clipboard so the
+    // transcript isn't left behind.
+    let replaced = outcome == platform::LoanOutcome::Replaced;
+    let restore = if replaced {
         log::info!("The clipboard changed during the paste; keeping the newer contents.");
         Ok(())
     } else {
@@ -753,7 +902,12 @@ fn restore_result(
             clipboard_restored: Some(true),
             clipboard_preservation: ClipboardPreservation::RestoredAfterPaste,
             clipboard_restore_error: None,
-            message: "Pasted transcript and restored your clipboard.".to_string(),
+            message: if replaced {
+                "Pasted transcript and kept what you copied meanwhile."
+            } else {
+                "Pasted transcript and restored your clipboard."
+            }
+            .to_string(),
         },
         // The paste already succeeded; only the restore failed. Report the
         // partial success honestly rather than erroring the whole operation.
@@ -875,7 +1029,7 @@ fn send_output_completed(host: &dyn Host, result: &OutputResult) {
     host.emit(CoreEvent::OutputCompleted(result.clone()));
 }
 
-/// The system notification for a paste Scribe held back. The text did not
+/// The system notification for a paste that did not happen. The text did not
 /// land where the user expected and they are in another window, so this is
 /// always shown, whatever the in-app notifications setting says.
 fn paste_skipped_notification(result: &OutputResult) -> Option<(&'static str, &str)> {
@@ -885,7 +1039,7 @@ fn paste_skipped_notification(result: &OutputResult) -> Option<(&'static str, &s
 
 /// Best-effort system notification, shown from the backend so it works with
 /// no window open. Showing does not block; failures are only logged.
-fn notify(host: &dyn Host, title: &str, body: &str) {
+pub(crate) fn notify(host: &dyn Host, title: &str, body: &str) {
     if let Err(error) = host.notify(title, body) {
         log::warn!("Could not show the \"{}\" notification: {}", title, error);
     }
@@ -1069,13 +1223,48 @@ mod tests {
         Some(StopTarget::App(target))
     }
 
+    /// The reason when the window in front is no dialog of the pinned one.
+    fn paste_block_reason(
+        pinned: Option<StopTarget>,
+        current: Option<PasteTarget>,
+        elevated: bool,
+    ) -> Option<PasteBlock> {
+        super::paste_block_reason(pinned, current, |_, _| false, elevated)
+    }
+
+    /// The end of a paste.
+    fn finish_output(
+        host: &dyn Host,
+        transcript_id: &str,
+        result: Result<OutputResult, CommandError>,
+        emit_events: bool,
+    ) -> Result<OutputResult, CommandError> {
+        super::finish_output(host, transcript_id, result, emit_events, PASTE_FAILED_TITLE)
+    }
+
     #[test]
     fn pastes_into_the_window_the_dictation_stopped_in() {
         assert_eq!(paste_block_reason(app(EDITOR), Some(EDITOR), false), None);
-        // Another window or tab of the same app still counts.
+    }
+
+    /// Another window of the same app is another document or conversation; a
+    /// dialog of the window the user stopped in is still that window.
+    #[test]
+    fn another_window_of_the_same_app_takes_the_text_only_as_a_dialog() {
         assert_eq!(
             paste_block_reason(app(EDITOR), Some(EDITOR_OTHER_WINDOW), false),
-            None
+            Some(PasteBlock::FocusChanged)
+        );
+        let owned = |current: PasteTarget, target: PasteTarget| {
+            (current, target) == (EDITOR_OTHER_WINDOW, EDITOR)
+        };
+        let with_dialog =
+            |pinned, current| super::paste_block_reason(app(pinned), Some(current), owned, false);
+        assert_eq!(with_dialog(EDITOR, EDITOR_OTHER_WINDOW), None);
+        // The dialog closed and its window came back: not a dialog of it.
+        assert_eq!(
+            with_dialog(EDITOR_OTHER_WINDOW, EDITOR),
+            Some(PasteBlock::FocusChanged)
         );
     }
 
@@ -1163,6 +1352,8 @@ mod tests {
             PasteBlock::Elevated,
             PasteBlock::Unavailable("Scribe can't paste into Wayland apps yet."),
             PasteBlock::NoApp,
+            PasteBlock::NotTaken,
+            PasteBlock::KeyHeld,
         ] {
             assert!(block.message().ends_with(&format!(
                 "Copied. Press {} to paste.",
@@ -1388,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_output_is_announced_exactly_once() {
+    fn a_failed_output_is_announced_exactly_once_then_notified() {
         let host = recording_host();
         let transcript = Transcript::new_last_buffer("hello", Some(100), None, None).unwrap();
 
@@ -1397,16 +1588,21 @@ mod tests {
         assert_eq!(error.code, "paste_failed");
         assert_eq!(
             host.sequence(),
-            [Recorded::Event(
-                "scribe:output-failed",
-                serde_json::json!({
-                    "transcriptId": transcript.id,
-                    "code": "paste_failed",
-                    "message": "Could not send the paste shortcut.",
-                })
-            )]
+            [
+                Recorded::Event(
+                    "scribe:output-failed",
+                    serde_json::json!({
+                        "transcriptId": transcript.id,
+                        "code": "paste_failed",
+                        "message": "Could not send the paste shortcut.",
+                    })
+                ),
+                Recorded::Call(HostCall::Notify {
+                    title: "Scribe couldn't paste".to_string(),
+                    body: "Could not send the paste shortcut.".to_string(),
+                }),
+            ]
         );
-        assert!(host.calls().is_empty());
     }
 
     #[test]
@@ -1537,11 +1733,7 @@ mod tests {
 
     #[test]
     fn restores_the_clipboard_once_the_paste_was_read() {
-        for outcome in [
-            LoanOutcome::Read,
-            LoanOutcome::NotRead,
-            LoanOutcome::Unobserved,
-        ] {
+        for outcome in [LoanOutcome::Read, LoanOutcome::Unobserved] {
             let (result, restored) = restore_with(outcome, true);
             assert!(restored, "{outcome:?} must restore the clipboard");
             assert_eq!(result.status, OutputStatus::Completed);
@@ -1603,7 +1795,9 @@ mod tests {
         SendPasteShortcut,
         SaveClipboardSnapshot,
         LendClipboardText(String),
+        KeysNext,
         WaitForRead,
+        LeaveLentText,
         RestoreClipboardSnapshot,
     }
 
@@ -1615,6 +1809,14 @@ mod tests {
         calls: Mutex<Vec<(Sys, usize)>>,
         failing: Option<std::mem::Discriminant<Sys>>,
         block: Option<PasteBlock>,
+        /// How many paste checks pass before `block` holds the paste back.
+        passes: usize,
+        /// The window in front.
+        front: Option<PasteTarget>,
+        /// What the app does with the paste.
+        outcome: LoanOutcome,
+        /// The Paste last hotkey is never let go.
+        key_held: bool,
         /// What `paste_unavailable` answers (a system that can't paste).
         unavailable: Option<&'static str>,
         /// How many times the paste was got ready (`prepare_paste`: on
@@ -1629,6 +1831,10 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 failing: None,
                 block: None,
+                passes: 0,
+                front: None,
+                outcome: LoanOutcome::Read,
+                key_held: false,
                 unavailable: None,
                 prepared: Default::default(),
             }
@@ -1686,17 +1892,34 @@ mod tests {
             None
         }
 
+        fn paste_key_let_go(&self) -> bool {
+            !self.key_held
+        }
+
         fn ensure_foreign_focus(&self) -> Result<(), CommandError> {
             self.record(Sys::EnsureForeignFocus)
         }
 
-        fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
-            let _ = self.record(Sys::PasteBlock(pinned));
-            self.block
+        fn window_in_front(&self) -> Option<PasteTarget> {
+            self.front
         }
 
-        fn type_text(&self, text: &str) -> Result<(), CommandError> {
-            self.record(Sys::TypeText(text.to_string()))
+        fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
+            let checked = |call: &Sys| matches!(call, Sys::PasteBlock(_));
+            let passed = self.calls().iter().filter(|call| checked(call)).count();
+            let _ = self.record(Sys::PasteBlock(pinned));
+            self.block.filter(|_| passed >= self.passes)
+        }
+
+        fn type_text(
+            &self,
+            text: &str,
+            hold_to: Option<StopTarget>,
+        ) -> Result<Option<PasteBlock>, CommandError> {
+            if let Some(block) = self.paste_block(hold_to) {
+                return Ok(Some(block));
+            }
+            self.record(Sys::TypeText(text.to_string())).map(|()| None)
         }
 
         fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
@@ -1711,17 +1934,25 @@ mod tests {
             self.record(Sys::SendPasteShortcut)
         }
 
-        fn save_clipboard_snapshot(&self) {
-            let _ = self.record(Sys::SaveClipboardSnapshot);
+        fn save_clipboard_snapshot(&self) -> Result<(), CommandError> {
+            self.record(Sys::SaveClipboardSnapshot)
         }
 
         fn lend_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
             self.record(Sys::LendClipboardText(text.to_string()))
         }
 
+        fn keys_next(&self, _loan: &()) {
+            let _ = self.record(Sys::KeysNext);
+        }
+
         fn wait_for_read(&self, _loan: (), _timeout: Duration) -> platform::LoanOutcome {
             let _ = self.record(Sys::WaitForRead);
-            platform::LoanOutcome::Read
+            self.outcome
+        }
+
+        fn leave_lent_text(&self, _loan: ()) {
+            let _ = self.record(Sys::LeaveLentText);
         }
 
         fn restore_clipboard_snapshot(&self, _snapshot: &()) -> Result<(), CommandError> {
@@ -1798,6 +2029,8 @@ mod tests {
                 "PasteBlock(None)",
                 "SaveClipboardSnapshot",
                 "LendClipboardText(\"hello\")",
+                "PasteBlock(None)",
+                "KeysNext",
                 "SendPasteShortcut",
                 "WaitForRead",
                 "RestoreClipboardSnapshot",
@@ -1827,6 +2060,7 @@ mod tests {
                     "scribe:app-state Pasting",
                     "EnsureForeignFocus",
                     "PasteBlock(None)",
+                    "PasteBlock(None)",
                     "TypeText(\"hello\")",
                     "scribe:app-state Ready",
                     "scribe:output-failed",
@@ -1855,6 +2089,8 @@ mod tests {
                     "PasteBlock(None)",
                     "SaveClipboardSnapshot",
                     "LendClipboardText(\"hello\")",
+                    "PasteBlock(None)",
+                    "KeysNext",
                     "SendPasteShortcut",
                     "RestoreClipboardSnapshot",
                     "scribe:app-state Ready",
@@ -1912,7 +2148,13 @@ mod tests {
             ),
         ];
 
-        for (settings, failing, expected) in cases {
+        for (settings, failing, mut expected) in cases {
+            // And told outside Scribe's window, which may be closed.
+            expected.push(if settings.output_mode == OutputMode::CopyClipboard {
+                "notify Scribe couldn't copy"
+            } else {
+                "notify Scribe couldn't paste"
+            });
             let test = TestCore::new();
             to_ready(test.core.backend());
             let system = FakeSystem::new(&test.host).failing(failing);
@@ -2007,6 +2249,143 @@ mod tests {
         }
     }
 
+    /// Dictates "hello" into `system`, with the default paste or by typing.
+    fn dictate(
+        system: impl FnOnce(FakeSystem) -> FakeSystem,
+        paste_method: PasteMethod,
+    ) -> (OutputResult, Vec<String>) {
+        let test = TestCore::new();
+        to_ready(test.core.backend());
+        let system = system(FakeSystem::new(&test.host));
+        let settings = settings(OutputMode::AutoPaste, paste_method);
+        let result = handle_transcription_output_in(&test.core, &system, &hello(), &settings)
+            .unwrap()
+            .unwrap();
+        let trace = trace(&test.host, &system);
+        test.core.shutdown();
+        (result, trace)
+    }
+
+    /// Nothing read the text after the keystroke: that is no paste. The text
+    /// stays on the clipboard (the loan leaves it there), the old clipboard
+    /// is not put back over it, and the user is told.
+    #[test]
+    fn a_paste_no_app_took_is_not_a_success() {
+        let (result, trace) = dictate(
+            |system| FakeSystem {
+                outcome: LoanOutcome::NotRead,
+                ..system
+            },
+            PasteMethod::ClipboardPaste,
+        );
+
+        assert_eq!(result.status, OutputStatus::PasteSkipped);
+        assert!(!result.pasted, "a failed save must keep the recording");
+        assert!(result.copied);
+        assert!(
+            result
+                .message
+                .starts_with("That app didn't take the paste."),
+            "{}",
+            result.message
+        );
+        assert!(!trace.contains(&"RestoreClipboardSnapshot".to_string()));
+        assert_eq!(
+            trace[trace.len() - 4..],
+            [
+                "WaitForRead",
+                "scribe:app-state Ready",
+                "scribe:output-completed",
+                "notify Scribe didn't paste",
+            ]
+        );
+    }
+
+    /// The user moved on between the first check and the keystroke (a large
+    /// clipboard takes time to save): no keys are sent, either way of
+    /// inserting, and the text is left copied.
+    #[test]
+    fn the_window_is_checked_again_right_before_the_keys() {
+        for (method, left_by) in [
+            (PasteMethod::ClipboardPaste, "LeaveLentText"),
+            (
+                PasteMethod::DirectInsert,
+                "SetPrivateClipboardText(\"hello\")",
+            ),
+        ] {
+            let (result, trace) = dictate(
+                |system| FakeSystem {
+                    passes: 1,
+                    front: Some(EDITOR),
+                    ..system.blocking(PasteBlock::FocusChanged)
+                },
+                method.clone(),
+            );
+
+            assert_eq!(result.status, OutputStatus::PasteSkipped, "{method:?}");
+            // With no window from a stop, the second check holds the paste to
+            // the one the first check saw.
+            let second = format!("PasteBlock({:?})", app(EDITOR));
+            let at = trace.iter().position(|call| *call == second);
+            let at = at.unwrap_or_else(|| panic!("no second check: {trace:?}"));
+            assert_eq!(trace[at + 1], left_by, "{trace:?}");
+            assert!(
+                !trace
+                    .iter()
+                    .any(|call| call == "SendPasteShortcut" || call.starts_with("TypeText")),
+                "{trace:?}"
+            );
+            assert!(!trace.contains(&"RestoreClipboardSnapshot".to_string()));
+        }
+    }
+
+    /// A clipboard that can't be read can't be put back, so it is neither
+    /// borrowed nor cleared: the text is typed. Typed line breaks press
+    /// Enter, so text with any fails instead, and the user is told.
+    #[test]
+    fn an_unreadable_clipboard_is_left_alone() {
+        let (result, trace) = dictate(
+            |system| system.failing(Sys::SaveClipboardSnapshot),
+            PasteMethod::ClipboardPaste,
+        );
+        assert_eq!(result.status, OutputStatus::Completed);
+        assert_eq!(
+            result.clipboard_preservation,
+            ClipboardPreservation::Untouched
+        );
+        assert_eq!(result.clipboard_restored, None);
+        assert!(trace.contains(&"TypeText(\"hello\")".to_string()));
+        assert!(
+            !trace
+                .iter()
+                .any(|call| call.contains("ClipboardText") || call.starts_with("Restore")),
+            "{trace:?}"
+        );
+
+        let test = TestCore::new();
+        let system = FakeSystem::new(&test.host).failing(Sys::SaveClipboardSnapshot);
+        let error = paste_text_in(&test.core, &system, "one\ntwo", None).unwrap_err();
+        assert_eq!(error.code, "clipboard_unavailable");
+        let calls = system.calls();
+        assert_eq!(calls.last(), Some(&Sys::SaveClipboardSnapshot), "{calls:?}");
+        test.core.shutdown();
+    }
+
+    #[test]
+    fn a_paste_hotkey_that_stays_down_copies_instead() {
+        let (result, trace) = dictate(
+            |system| FakeSystem {
+                key_held: true,
+                ..system
+            },
+            PasteMethod::ClipboardPaste,
+        );
+        assert_eq!(result.status, OutputStatus::PasteSkipped);
+        assert!(result.message.starts_with("The paste hotkey"));
+        assert!(!trace.contains(&"SendPasteShortcut".to_string()));
+        assert!(trace.contains(&"SetPrivateClipboardText(\"hello\")".to_string()));
+    }
+
     /// The window a dictation stopped in reaches the paste check of both
     /// paste paths, and is taken once whatever the mode, so a copy does not
     /// leave it for a later dictation.
@@ -2036,12 +2415,13 @@ mod tests {
                 .into_iter()
                 .filter(|call| matches!(call, Sys::PasteBlock(_)))
                 .collect::<Vec<_>>();
-            let expected = if checked {
-                vec![Sys::PasteBlock(app(EDITOR))]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(checks, expected, "{output_mode:?}");
+            assert_eq!(!checks.is_empty(), checked, "{output_mode:?}");
+            assert!(
+                checks
+                    .iter()
+                    .all(|check| *check == Sys::PasteBlock(app(EDITOR))),
+                "{output_mode:?}: {checks:?}"
+            );
             assert_eq!(test.core.backend().take_paste_target(), None);
             test.core.shutdown();
         }
@@ -2199,6 +2579,8 @@ mod tests {
                     "PasteBlock(None)",
                     "SaveClipboardSnapshot",
                     "LendClipboardText(\"rewritten\")",
+                    "PasteBlock(None)",
+                    "KeysNext",
                     "SendPasteShortcut",
                     "WaitForRead",
                     "RestoreClipboardSnapshot",
@@ -2222,7 +2604,7 @@ mod tests {
                 None => system,
             };
 
-            let result = paste_text_in(&test.core, &system, "rewritten");
+            let result = paste_text_in(&test.core, &system, "rewritten", None);
 
             assert_eq!(result.is_err(), failing.is_some());
             assert_eq!(trace(&test.host, &system), expected, "{failing:?}");
@@ -2233,7 +2615,7 @@ mod tests {
         // Even a paste held back raises no notification.
         let test = TestCore::new();
         let system = FakeSystem::new(&test.host).blocking(PasteBlock::Elevated);
-        let result = paste_text_in(&test.core, &system, "rewritten").unwrap();
+        let result = paste_text_in(&test.core, &system, "rewritten", None).unwrap();
         assert_eq!(result.status, OutputStatus::PasteSkipped);
         assert_eq!(
             trace(&test.host, &system),
@@ -2339,6 +2721,7 @@ mod tests {
         let paste = [
             "scribe:output-started",
             "EnsureForeignFocus",
+            "PasteBlock(None)",
             "PasteBlock(None)",
             "TypeText(\"hello\")",
             "scribe:output-completed",

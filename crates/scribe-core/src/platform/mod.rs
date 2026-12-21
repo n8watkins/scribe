@@ -8,12 +8,12 @@
 //! - Focus and identity: `foreground_window`, `foreground_target`,
 //!   `paste_target_at_stop` (a [`StopTarget`]), `follow_foreground`,
 //!   `is_own_window`, `is_console_window`,
-//!   `runs_elevated_above_us`, `ensure_foreign_focus`, `paste_unavailable`,
-//!   `prepare_paste`.
-//! - Keystrokes: `send_paste_shortcut`, `send_copy_shortcut`, `type_text`,
-//!   `can_capture_selection`.
-//! - Clipboard: `ClipboardSnapshot`, `save_clipboard_snapshot`,
-//!   `restore_clipboard_snapshot`, `clipboard_sequence_number`,
+//!   `belongs_to`, `runs_elevated_above_us`, `ensure_foreign_focus`,
+//!   `paste_unavailable`, `prepare_paste`.
+//! - Keystrokes: `paste_key_let_go`, `send_paste_shortcut`,
+//!   `send_copy_shortcut`, `type_text_while`, `can_capture_selection`.
+//! - Clipboard: `ClipboardSnapshot`, `try_save_clipboard_snapshot`,
+//!   `restore_clipboard_if_unchanged`, `clipboard_sequence_number`,
 //!   `set_private_clipboard_text`, `open_clipboard`, and `lend_clipboard_text`
 //!   with its `ClipboardLoan` (the paste's borrow of the clipboard, which
 //!   tells when the target has read it).
@@ -65,8 +65,8 @@ pub struct PasteTarget {
 pub enum LoanOutcome {
     /// An app read the dictation: the paste has been consumed.
     Read,
-    /// Nothing read it before the timeout (the app ignored the paste, or is
-    /// still busy). The restore goes ahead anyway.
+    /// Nothing read it before the timeout: the app ignored the paste. The
+    /// dictation is left on the clipboard, and there is no restore.
     NotRead,
     /// Another app, or the user, put something new on the clipboard first.
     /// A restore would overwrite that newer content, so there is none.
@@ -87,8 +87,62 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
     Ok(ClipboardLoan)
 }
 
+/// Whether a paste meant for `target` may go to `current`, another window: a
+/// dialog of its on Windows. The other systems only tell apps apart, so there
+/// any window of the same app counts. A process id of 0 means unknown and
+/// never matches.
+#[cfg(not(windows))]
+pub fn belongs_to(current: PasteTarget, target: PasteTarget) -> bool {
+    target.process_id != 0 && current.process_id == target.process_id
+}
+
+/// Whether the paste shortcut can be sent now. Only Windows has to wait for a
+/// held Paste last hotkey.
+#[cfg(not(windows))]
+pub fn paste_key_let_go() -> bool {
+    true
+}
+
+/// Types `text` unless `stop` gives a reason not to, which is returned.
+#[cfg(not(windows))]
+pub fn type_text_while<T>(
+    text: &str,
+    stop: impl Fn() -> Option<T>,
+) -> Result<Option<T>, CommandError> {
+    if let Some(reason) = stop() {
+        return Ok(Some(reason));
+    }
+    type_text(text).map(|()| None)
+}
+
+/// The user's clipboard, or an error when it can't be read and so could not
+/// be put back. Only Windows can tell.
+#[cfg(not(windows))]
+pub fn try_save_clipboard_snapshot() -> Result<ClipboardSnapshot, CommandError> {
+    Ok(save_clipboard_snapshot())
+}
+
+/// Puts `snapshot` back unless the clipboard has changed since `sequence`
+/// ([`clipboard_sequence_number`]); returns whether it did.
+#[cfg(not(windows))]
+pub fn restore_clipboard_if_unchanged(
+    snapshot: &ClipboardSnapshot,
+    sequence: u32,
+) -> Result<bool, CommandError> {
+    if clipboard_sequence_number() != sequence {
+        return Ok(false);
+    }
+    restore_clipboard_snapshot(snapshot).map(|()| true)
+}
+
 #[cfg(not(windows))]
 impl ClipboardLoan {
+    /// Nothing to note where the read can't be observed.
+    pub fn keys_next(&self) {}
+
+    /// The text is already an ordinary (private) clipboard item.
+    pub fn leave(self) {}
+
     /// Gives the target app a moment to read the clipboard.
     pub fn wait_for_read(self, _timeout: std::time::Duration) -> LoanOutcome {
         std::thread::sleep(std::time::Duration::from_millis(180));

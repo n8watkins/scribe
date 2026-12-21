@@ -32,14 +32,15 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_C, VK_CONTROL,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 /// Every modifier whose held state would otherwise combine with injected
@@ -237,6 +238,23 @@ pub fn paste_target_at_stop() -> StopTarget {
     choose_stop_target(foreground, behind)
 }
 
+/// Whether a paste meant for `target` may go to `current`, another window:
+/// only a dialog of that window (one it owns, directly or through another
+/// dialog), such as its Save As. Another window of the same app is another
+/// document or conversation.
+pub fn belongs_to(current: PasteTarget, target: PasteTarget) -> bool {
+    /// Dialogs over dialogs; also ends a chain that never would.
+    const DEEPEST: usize = 8;
+    let owner = |window: &HWND| {
+        unsafe { GetWindow(*window, GW_OWNER) }
+            .ok()
+            .filter(|owner| !owner.is_invalid())
+    };
+    std::iter::successors(owner(&HWND(current.window as *mut _)), owner)
+        .take(DEEPEST)
+        .any(|owner| owner.0 as WindowId == target.window)
+}
+
 /// The current foreground window as a plain HWND value.
 pub fn foreground_window() -> WindowId {
     unsafe { GetForegroundWindow() }.0 as isize
@@ -357,6 +375,31 @@ fn is_paste_target(hwnd: HWND) -> bool {
     !(cloak_query.is_ok() && cloaked != 0)
 }
 
+fn is_down(key: VIRTUAL_KEY) -> bool {
+    (unsafe { GetAsyncKeyState(key.0 as i32) } as u16) & 0x8000 != 0
+}
+
+/// Longest wait for a held Paste last hotkey (Ctrl+Alt+V) to be let go.
+const PASTE_KEY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Waits while V is held down together with a modifier, the way a hotkey is.
+/// The paste sends a V of its own: with the user's still down, Windows takes
+/// the key's next repeat for a new press, so the hotkey would fire over and
+/// over. Returns false when V is still down after [`PASTE_KEY_TIMEOUT`]. Only
+/// V: a hotkey on any other key stays held for Windows throughout the paste
+/// (`with_modifiers_lifted`), which goes ahead at once.
+pub fn paste_key_let_go() -> bool {
+    let deadline = std::time::Instant::now() + PASTE_KEY_TIMEOUT;
+    while is_down(VK_V) && MODIFIER_KEYS.iter().any(|key| is_down(*key)) {
+        if std::time::Instant::now() >= deadline {
+            log::warn!("The paste hotkey is still held down; not pasting");
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 /// Hotkey-triggered pastes can start while the user still physically
 /// holds the chord (e.g. Ctrl+Alt+V). Injected keystrokes then combine
 /// with the held modifiers in the target app — terminals turn a typed
@@ -365,9 +408,7 @@ fn is_paste_target(hwnd: HWND) -> bool {
 fn wait_for_modifier_release() {
     let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
     loop {
-        let held = MODIFIER_KEYS
-            .iter()
-            .any(|vk| (unsafe { GetAsyncKeyState(vk.0 as i32) } as u16) & 0x8000 != 0);
+        let held = MODIFIER_KEYS.iter().any(|key| is_down(*key));
         if !held {
             return;
         }
@@ -379,27 +420,68 @@ fn wait_for_modifier_release() {
     }
 }
 
-/// Defensive backstop to `wait_for_modifier_release`: synthesize an explicit
-/// key-up for every modifier still physically down. Even if the user keeps
-/// holding the paste chord past the wait deadline, this guarantees the
-/// modifiers are logically up before any character is injected, so a typed
-/// "," can never be seen as Ctrl+Alt+"," (which scrambles Windows Terminal
-/// and opens settings JSON). Sent as one burst, immediately before the text.
+/// A key Windows has no use for. Tapped after the modifiers go back down, it
+/// keeps letting go of them from opening the Start menu or a menu bar, or
+/// from switching the keyboard layout, as those keys do when pressed alone.
+const UNASSIGNED_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+/// The modifiers in `held`, by side, that Windows wants marked as extended
+/// keys.
+fn is_extended(key: VIRTUAL_KEY) -> bool {
+    [VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN].contains(&key)
+}
+
+/// `keys`, with the modifiers in `held` let go before them and put back down
+/// after them, all for one `SendInput` call.
 ///
-/// `error_code` and `release_context` name the failure in the caller's terms
-/// (a paste or a selection copy).
-fn release_held_modifiers(error_code: &str, release_context: &str) -> Result<(), CommandError> {
-    let releases: Vec<INPUT> = MODIFIER_KEYS
+/// Let go, so a held Ctrl+Alt can't combine with what is sent (which
+/// scrambles Windows Terminal and opens its settings JSON). Put back, because
+/// the user is still holding them: with Windows thinking they are up, a held
+/// Ctrl+Alt+R types "rrr" over the selection as the R repeats, and a second
+/// tap of V types "v". One call, because Windows lets no real key press in
+/// between, so the hotkey's own key never sees them up, and a real release
+/// that comes later still counts.
+fn with_modifiers_lifted(held: &[VIRTUAL_KEY], keys: Vec<INPUT>) -> Vec<INPUT> {
+    let press = |key: VIRTUAL_KEY, up: bool| {
+        let mut flags = KEYBD_EVENT_FLAGS::default();
+        if is_extended(key) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        keyboard_input(key, 0, flags)
+    };
+    let mut inputs: Vec<INPUT> = held.iter().map(|key| press(*key, true)).collect();
+    inputs.extend(keys);
+    // The keys by side only: Ctrl is down because its left or right key is.
+    let sided = |key: &&VIRTUAL_KEY| ![VK_CONTROL, VK_MENU, VK_SHIFT].contains(key);
+    let back: Vec<INPUT> = held
         .iter()
-        .filter(|vk| (unsafe { GetAsyncKeyState(vk.0 as i32) } as u16) & 0x8000 != 0)
-        .map(|vk| keyboard_input(*vk, 0, KEYEVENTF_KEYUP))
+        .filter(sided)
+        .map(|key| press(*key, false))
         .collect();
-
-    if releases.is_empty() {
-        return Ok(());
+    if !back.is_empty() {
+        inputs.extend(back);
+        inputs.push(press(UNASSIGNED_KEY, false));
+        inputs.push(press(UNASSIGNED_KEY, true));
     }
+    inputs
+}
 
-    send_inputs(&releases, error_code, release_context)
+/// Sends a shortcut past any modifiers the user holds
+/// ([`with_modifiers_lifted`]). They are read right before the call: one let
+/// go in between would be put back down with nobody holding it.
+fn send_shortcut(keys: Vec<INPUT>, error_code: &str, context: &str) -> Result<(), CommandError> {
+    let held = held_modifiers();
+    send_inputs(&with_modifiers_lifted(&held, keys), error_code, context)
+}
+
+fn held_modifiers() -> Vec<VIRTUAL_KEY> {
+    MODIFIER_KEYS
+        .into_iter()
+        .filter(|key| is_down(*key))
+        .collect()
 }
 
 /// Maximum INPUT events per `SendInput` call. The whole transcript is sent
@@ -409,11 +491,13 @@ fn release_held_modifiers(error_code: &str, release_context: &str) -> Result<(),
 /// INPUTs (key-down + key-up), so this caps a chunk at ~2000 characters.
 const MAX_INPUTS_PER_BURST: usize = 4000;
 
-pub fn type_text(text: &str) -> Result<(), CommandError> {
+/// Types `text` into the window in front. `stop` is asked right before each
+/// burst of keys and ends the typing with its reason, which is returned.
+pub fn type_text_while<T>(
+    text: &str,
+    stop: impl Fn() -> Option<T>,
+) -> Result<Option<T>, CommandError> {
     wait_for_modifier_release();
-    // Backstop: force-release anything still held so injected characters
-    // cannot combine into shortcuts in the target app.
-    release_held_modifiers(PASTE_FAILED, "modifier release input")?;
 
     // Build the INPUTs for the entire transcript up front so the common case
     // is a single SendInput call (one atomic insert).
@@ -427,16 +511,17 @@ pub fn type_text(text: &str) -> Result<(), CommandError> {
         ));
     }
 
-    if inputs.is_empty() {
-        return Ok(());
-    }
-
     // One call for normal-length transcripts; large chunks only if huge.
     for chunk in inputs.chunks(MAX_INPUTS_PER_BURST) {
-        send_inputs(chunk, PASTE_FAILED, "direct insert input")?;
+        if let Some(reason) = stop() {
+            return Ok(Some(reason));
+        }
+        // Past anything still held, so the characters cannot combine into
+        // shortcuts in the target app.
+        send_shortcut(chunk.to_vec(), PASTE_FAILED, "direct insert input")?;
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// Closes the clipboard on drop so every early return in the snapshot/
@@ -496,30 +581,27 @@ fn is_non_hglobal_format(format: u32) -> bool {
 /// Snapshots EVERY currently-available clipboard format as raw bytes so the
 /// full payload (text, image, files, ...) can be restored after a borrow.
 ///
-/// For each enumerated format: read its data handle; null handles are
-/// delayed-render placeholders (the data isn't materialized) and are
-/// skipped; raw GDI/handle formats (see `is_non_hglobal_format`) are skipped
-/// because they aren't HGLOBAL memory; everything else is treated as HGLOBAL
-/// and its bytes are copied out via GlobalLock/GlobalSize.
+/// For each enumerated format: read its data handle (which asks the owner for
+/// a format it only promised); a format nobody provides is skipped; raw
+/// GDI/handle formats (see `is_non_hglobal_format`) are skipped because they
+/// aren't HGLOBAL memory; everything else is treated as HGLOBAL and its bytes
+/// are copied out via GlobalLock/GlobalSize.
 ///
-/// Returns an empty vec on any failure (e.g. the clipboard couldn't be
-/// opened) so the caller can still paste; the worst case is that the
-/// previous clipboard is cleared rather than restored.
-pub fn save_clipboard_snapshot() -> ClipboardSnapshot {
-    let _guard = match open_clipboard_with_retry() {
-        Ok(guard) => guard,
-        Err(error) => {
-            log::warn!("Clipboard snapshot skipped: {}", error.message);
-            return ClipboardSnapshot::default();
-        }
-    };
+/// Fails when what is there could not be put back, so the caller must not
+/// take the clipboard: another program holds it, nothing on it could be read,
+/// or it holds files that exist only as a stream (`file_contents`).
+pub fn try_save_clipboard_snapshot() -> Result<ClipboardSnapshot, CommandError> {
+    let _guard = open_clipboard_with_retry()?;
 
+    let file_contents = unsafe { RegisterClipboardFormatW(w!("FileContents")) };
+    let mut offered = Vec::new();
     let mut snapshot: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut format = unsafe { EnumClipboardFormats(0) };
     while format != 0 {
+        offered.push(format);
         if !is_non_hglobal_format(format) {
-            // A null/invalid handle is GetClipboardData's Err case here and
-            // signals delayed rendering — there is nothing to copy.
+            // A null/invalid handle is GetClipboardData's Err case here: the
+            // owner did not provide the format, so there is nothing to copy.
             if let Ok(handle) = unsafe { GetClipboardData(format) } {
                 let hglobal = HGLOBAL(handle.0);
                 let ptr = unsafe { GlobalLock(hglobal) };
@@ -546,69 +628,101 @@ pub fn save_clipboard_snapshot() -> ClipboardSnapshot {
         format = unsafe { EnumClipboardFormats(format) };
     }
 
-    ClipboardSnapshot(snapshot)
+    let captured: Vec<u32> = snapshot.iter().map(|(format, _)| *format).collect();
+    if can_be_put_back(&offered, &captured, file_contents) {
+        Ok(ClipboardSnapshot(snapshot))
+    } else {
+        Err(CommandError::new(
+            "clipboard_unreadable",
+            "Scribe couldn't read what is on the clipboard.",
+        ))
+    }
 }
 
-/// Restores a snapshot produced by `save_clipboard_snapshot`: clears the
-/// clipboard, then republishes each captured format from a freshly allocated
-/// HGLOBAL.
+/// Whether a clipboard that offered these formats, of which these were
+/// captured, can be put back. An empty one can; one of which nothing was
+/// captured can't. Files copied from a zip folder, Outlook or a remote
+/// session are a list of names plus a "FileContents" stream only their own
+/// app can give: without it (and with no ordinary file list) a paste of them
+/// would give nothing.
+fn can_be_put_back(offered: &[u32], captured: &[u32], file_contents: u32) -> bool {
+    const CF_HDROP: u32 = 15;
+    if captured.is_empty() {
+        return offered.is_empty();
+    }
+    !offered.contains(&file_contents)
+        || captured.contains(&file_contents)
+        || captured.contains(&CF_HDROP)
+}
+
+/// Restores a snapshot produced by `try_save_clipboard_snapshot`, unless the
+/// clipboard has changed since `sequence`: clears the clipboard, then
+/// republishes each captured format from a freshly allocated HGLOBAL. Returns
+/// false when something newer is there, which is left alone.
+///
+/// The memory is made ready before the clipboard is cleared, so running out
+/// of it loses nothing, and one format Windows refuses does not cost the
+/// others.
 ///
 /// Ownership: after a SUCCESSFUL `SetClipboardData` the system owns the
 /// HGLOBAL and will free it, so it must NOT be freed here. The block is only
-/// freed when `SetClipboardData` fails (data never handed off).
-pub fn restore_clipboard_snapshot(snapshot: &ClipboardSnapshot) -> Result<(), CommandError> {
-    let _guard = open_clipboard_with_retry()?;
+/// freed when it was never handed off.
+pub fn restore_clipboard_if_unchanged(
+    snapshot: &ClipboardSnapshot,
+    sequence: u32,
+) -> Result<bool, CommandError> {
+    let mut blocks: Vec<(u32, HGLOBAL)> = Vec::with_capacity(snapshot.0.len());
+    let free = |blocks: &[(u32, HGLOBAL)]| {
+        for (_, block) in blocks {
+            let _ = unsafe { GlobalFree(*block) };
+        }
+    };
+    for (format, bytes) in &snapshot.0 {
+        match global_copy(bytes) {
+            Ok(block) => blocks.push((*format, block)),
+            Err(error) => {
+                free(&blocks);
+                return Err(error);
+            }
+        }
+    }
+
+    let _guard = match open_clipboard_with_retry() {
+        Ok(guard) => guard,
+        Err(error) => {
+            free(&blocks);
+            return Err(error);
+        }
+    };
+    // Checked with the clipboard open, so nobody can write to it in between.
+    if clipboard_sequence_number() != sequence {
+        free(&blocks);
+        log::info!(
+            "The clipboard changed before it could be put back; keeping the newer contents."
+        );
+        return Ok(false);
+    }
 
     // Take ownership of the clipboard and drop the transcript that is on it
     // before republishing the saved formats.
-    unsafe { EmptyClipboard() }.map_err(|error| {
-        CommandError::new(
+    if let Err(error) = unsafe { EmptyClipboard() } {
+        free(&blocks);
+        return Err(CommandError::new(
             "clipboard_clear_failed",
             format!("Could not clear the clipboard before restore. {}", error),
-        )
-    })?;
+        ));
+    }
 
-    for (format, bytes) in &snapshot.0 {
-        // Allocate at least one byte so GlobalLock is always valid, even for
-        // a (rare) zero-length format; only the real bytes are copied in.
-        let alloc_size = bytes.len().max(1);
-        let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE, alloc_size) }.map_err(|error| {
-            CommandError::new(
-                "clipboard_alloc_failed",
-                format!(
-                    "Could not allocate memory to restore the clipboard. {}",
-                    error
-                ),
-            )
-        })?;
-
-        let ptr = unsafe { GlobalLock(hglobal) };
-        if ptr.is_null() {
-            // Hand the just-allocated (never-published) block back to the OS.
-            let _ = unsafe { GlobalFree(hglobal) };
-            return Err(CommandError::new(
-                "clipboard_lock_failed",
-                "Could not lock memory to restore the clipboard.",
-            ));
-        }
-
-        if !bytes.is_empty() {
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-            }
-        }
-        let _ = unsafe { GlobalUnlock(hglobal) };
-
+    let mut refused = None;
+    let mut restored = 0;
+    for (format, block) in &blocks {
         // SetClipboardData takes ownership of the HGLOBAL on success.
-        match unsafe { SetClipboardData(*format, HANDLE(hglobal.0)) } {
-            Ok(_) => {}
+        match unsafe { SetClipboardData(*format, HANDLE(block.0)) } {
+            Ok(_) => restored += 1,
             Err(error) => {
-                // Data was not handed off, so we still own the block.
-                let _ = unsafe { GlobalFree(hglobal) };
-                return Err(CommandError::new(
-                    "clipboard_set_failed",
-                    format!("Could not restore a clipboard format. {}", error),
-                ));
+                let _ = unsafe { GlobalFree(*block) };
+                log::warn!("Could not restore clipboard format {format}: {error}");
+                refused = Some(error);
             }
         }
     }
@@ -617,7 +731,41 @@ pub fn restore_clipboard_snapshot(snapshot: &ClipboardSnapshot) -> Result<(), Co
     // it to Clipboard History or upload it again.
     mark_clipboard_private();
 
-    Ok(())
+    match refused {
+        Some(error) if restored == 0 => Err(CommandError::new(
+            "clipboard_set_failed",
+            format!("Could not restore the clipboard. {}", error),
+        )),
+        _ => Ok(true),
+    }
+}
+
+/// `bytes` in a new block of global memory, for `SetClipboardData`.
+fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, CommandError> {
+    // Allocate at least one byte so GlobalLock is always valid, even for
+    // a (rare) zero-length format; only the real bytes are copied in.
+    let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) }.map_err(|error| {
+        CommandError::new(
+            "clipboard_alloc_failed",
+            format!(
+                "Could not allocate memory to restore the clipboard. {}",
+                error
+            ),
+        )
+    })?;
+    let ptr = unsafe { GlobalLock(block) };
+    if ptr.is_null() {
+        let _ = unsafe { GlobalFree(block) };
+        return Err(CommandError::new(
+            "clipboard_lock_failed",
+            "Could not lock memory to restore the clipboard.",
+        ));
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        let _ = GlobalUnlock(block);
+    }
+    Ok(block)
 }
 
 /// Adds the formats that keep the current clipboard item out of Clipboard
@@ -654,33 +802,25 @@ fn mark_clipboard_private() {
 }
 
 pub fn send_paste_shortcut() -> Result<(), CommandError> {
-    // Paste fires on key-PRESS, not on release: rather than blocking until
-    // the user lets go of the whole paste chord (which made Ctrl+Alt+Shift+V
-    // feel like it only worked once every key was released), synthesize
-    // key-ups for any physically-held modifier so a held Ctrl/Alt/Shift/Win
-    // can't combine with the synthetic Ctrl+V below and scramble the target
-    // (e.g. Windows Terminal). The OS treats the modifiers as up until the
-    // held key's next auto-repeat (~250 ms away), so the Ctrl+V lands clean.
-    release_held_modifiers(PASTE_FAILED, "modifier release input")?;
-
-    let inputs = [
+    // The paste does not wait for the user to let go of the whole paste chord
+    // (which made Ctrl+Alt+Shift+V feel like it only worked once every key
+    // was released): held modifiers are lifted for the Ctrl+V only.
+    let keys = vec![
         keyboard_input(VK_CONTROL, 0, Default::default()),
         keyboard_input(VK_V, 0, Default::default()),
         keyboard_input(VK_V, 0, KEYEVENTF_KEYUP),
         keyboard_input(VK_CONTROL, 0, KEYEVENTF_KEYUP),
     ];
 
-    send_inputs(&inputs, PASTE_FAILED, "paste shortcut input")
+    send_shortcut(keys, PASTE_FAILED, "paste shortcut input")
 }
 
 /// Synthesizes the copy shortcut for the current selection: Ctrl+C, or
 /// Ctrl+Shift+C in a console, where a bare Ctrl+C interrupts the running
-/// program when nothing is selected. Releases held modifiers first so the
+/// program when nothing is selected. Held modifiers are lifted for it, so the
 /// chord that triggered the transform doesn't fuse with the injected C.
 pub fn send_copy_shortcut(console: bool) -> Result<(), CommandError> {
-    release_held_modifiers(SELECTION_COPY_FAILED, "modifier release")?;
-
-    let inputs: Vec<INPUT> = if console {
+    let keys: Vec<INPUT> = if console {
         vec![
             keyboard_input(VK_CONTROL, 0, Default::default()),
             keyboard_input(VK_SHIFT, 0, Default::default()),
@@ -697,7 +837,7 @@ pub fn send_copy_shortcut(console: bool) -> Result<(), CommandError> {
             keyboard_input(VK_CONTROL, 0, KEYEVENTF_KEYUP),
         ]
     };
-    send_inputs(&inputs, SELECTION_COPY_FAILED, "copy shortcut")
+    send_shortcut(keys, SELECTION_COPY_FAILED, "copy shortcut")
 }
 
 /// Windows can always send input; elevated windows are handled by
@@ -745,11 +885,7 @@ pub fn set_private_clipboard_text(
 const PASTE_FAILED: &str = "paste_failed";
 const SELECTION_COPY_FAILED: &str = "selection_copy_failed";
 
-fn keyboard_input(
-    virtual_key: VIRTUAL_KEY,
-    scan_code: u16,
-    flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS,
-) -> INPUT {
+fn keyboard_input(virtual_key: VIRTUAL_KEY, scan_code: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -865,5 +1001,60 @@ mod tests {
         assert!(!is_console_window_class("Chrome_WidgetWin_1"));
         assert!(!is_console_window_class("Notepad"));
         assert!(!is_console_window_class(""));
+    }
+
+    /// The keys of a burst: (virtual key, up, extended).
+    fn keys(inputs: &[INPUT]) -> Vec<(VIRTUAL_KEY, bool, bool)> {
+        inputs
+            .iter()
+            .map(|input| {
+                let key = unsafe { input.Anonymous.ki };
+                (
+                    key.wVk,
+                    key.dwFlags.contains(KEYEVENTF_KEYUP),
+                    key.dwFlags.contains(KEYEVENTF_EXTENDEDKEY),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn held_modifiers_are_lifted_for_a_shortcut_and_put_back() {
+        let shortcut = || vec![keyboard_input(VK_C, 0, Default::default())];
+        let sent = (VK_C, false, false);
+
+        assert_eq!(keys(&with_modifiers_lifted(&[], shortcut())), [sent]);
+        // Ctrl+Alt+R still down, Alt on the right.
+        let held = [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
+        assert_eq!(
+            keys(&with_modifiers_lifted(&held, shortcut())),
+            [
+                (VK_CONTROL, true, false),
+                (VK_LCONTROL, true, false),
+                (VK_MENU, true, false),
+                (VK_RMENU, true, true),
+                sent,
+                (VK_LCONTROL, false, false),
+                (VK_RMENU, false, true),
+                (UNASSIGNED_KEY, false, false),
+                (UNASSIGNED_KEY, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clipboard_that_could_not_be_put_back_is_not_taken() {
+        const TEXT: u32 = 13;
+        const METAFILE: u32 = 14;
+        const FILES: u32 = 15;
+        const NAMES: u32 = 0xC001;
+        const CONTENTS: u32 = 0xC002;
+        let ok = |offered: &[u32], captured: &[u32]| can_be_put_back(offered, captured, CONTENTS);
+
+        assert!(ok(&[], &[]), "an empty clipboard");
+        assert!(ok(&[TEXT, METAFILE], &[TEXT]));
+        assert!(ok(&[FILES, NAMES, CONTENTS], &[FILES, NAMES]));
+        assert!(!ok(&[METAFILE], &[]), "nothing on it could be read");
+        assert!(!ok(&[NAMES, CONTENTS], &[NAMES]), "files from a zip folder");
     }
 }

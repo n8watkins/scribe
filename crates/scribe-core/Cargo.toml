@@ -85,6 +85,9 @@ windows = { version = "0.58", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    # Which app a clipboard reader belongs to (src/platform/windows/clipboard_loan.rs);
+    # the tests count the process's threads (src/audio.rs, quick_dictations_leave_no_threads_behind).
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
@@ -150,10 +153,6 @@ uuid = { version = "1", features = ["v5"] }
 # Signs test updates the way `tauri signer sign` does (src/updates.rs checks
 # the plugin fallback's downloads with them), as n8-update's own tests do.
 minisign = "0.7"
-
-[target.'cfg(windows)'.dev-dependencies]
-# Counts the process's threads (src/audio.rs, quick_dictations_leave_no_threads_behind).
-windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A stand-in desktop portal on a private session bus, for the portal client

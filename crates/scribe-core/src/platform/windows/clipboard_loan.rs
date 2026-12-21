@@ -11,14 +11,23 @@
 //! moves on writes. So the dictation is published with delayed rendering:
 //! the clipboard announces `CF_UNICODETEXT` but holds no bytes yet, and the
 //! first app to ask for them makes Windows send the clipboard owner
-//! `WM_RENDERFORMAT`. Scribe hands the text over right there and treats that
-//! request as the paste being consumed. Only then (or after a generous
-//! timeout, for an app that never reads) is the user's clipboard put back.
+//! `WM_RENDERFORMAT`. Scribe hands the text over right there, and the paste
+//! has been taken. Only then is the user's clipboard put back. When nothing
+//! asks for the text before a generous timeout, no app took the paste, and
+//! the text stays on the clipboard for the user ([`ClipboardLoan::leave`]).
 //!
-//! Any reader counts, not only the window in front: browsers and WebView2
-//! apps read from a helper process, Store apps from their own process under
-//! ApplicationFrameHost, and remote desktops through rdpclip. Clipboard
-//! managers that honor the privacy formats set below never read it.
+//! Other programs ask too: a clipboard manager or remote-control tool that
+//! ignores the privacy formats set below reads every change. Once the text is
+//! handed to anyone Windows keeps it, and later readers go unseen, so those
+//! reads must not pass for the paste:
+//!
+//! - Before the keystroke ([`ClipboardLoan::keys_next`]) nobody the paste is
+//!   for has a reason to ask. Every reader is turned away with nothing, which
+//!   leaves the format waiting for the next one.
+//! - After it, everyone is served, because some apps read through a process
+//!   Scribe can't tell is theirs. A read by the window's own process (or its
+//!   known helper) ends the loan soon after; a read by any other holds the
+//!   text for the whole timeout, so a slow app still finds it.
 //!
 //! The owner is a message-only window on its own thread, because
 //! `WM_RENDERFORMAT` arrives synchronously while the reader waits inside
@@ -36,34 +45,53 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::core::w;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardOwner, GetOpenClipboardWindow,
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
-    RegisterClassW, SendMessageW, TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_DESTROYCLIPBOARD, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetGUIThreadInfo,
+    GetMessageW, GetWindowThreadProcessId, RegisterClassW, SendMessageW, TranslateMessage,
+    GUITHREADINFO, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROYCLIPBOARD,
+    WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSW,
 };
 
 const CF_UNICODETEXT: u32 = 13;
 /// Sent to the owner window to publish the pending text from its own thread.
 const WM_LEND: u32 = WM_APP + 1;
+/// Sent to the owner window to put the lent text itself on the clipboard, in
+/// place of the promise of it.
+const WM_LEAVE: u32 = WM_APP + 2;
 
 /// The text currently lent to the clipboard, shared with the owner thread.
 struct Loan {
     /// UTF-16, NUL-terminated, rendered on the first request.
     text: Vec<u16>,
     state: LoanState,
+    /// The processes the paste is for, known once the keystroke is next.
+    targets: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoanState {
+    /// Announced, and the paste keystroke has not been sent: readers are
+    /// turned away.
+    Announced,
+    /// The keystroke is on its way; nobody has read the text yet.
     Lent,
-    Read,
+    /// Read: by the app the paste is for, or by a process that may be
+    /// anyone's.
+    Read {
+        by_target: bool,
+    },
     Replaced,
 }
 
@@ -83,8 +111,10 @@ static CHANGED: Condvar = Condvar::new();
 /// why it couldn't be created.
 static OWNER: OnceLock<Result<isize, String>> = OnceLock::new();
 
-/// A dictation lent to the clipboard for one paste. Call `wait_for_read`
-/// after sending the paste keystroke, then restore the user's clipboard.
+/// A dictation lent to the clipboard for one paste. Call `keys_next` right
+/// before sending the paste keystroke and `wait_for_read` right after it, then
+/// restore the user's clipboard if the paste was taken; or `leave` the text
+/// there when there is no paste after all.
 pub struct ClipboardLoan {
     watched: bool,
 }
@@ -112,47 +142,189 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
 }
 
 impl ClipboardLoan {
-    /// Blocks until an app has read the lent text, someone else replaced
-    /// it, or `timeout` passes. Afterwards the text is no longer served.
+    /// The paste keystroke goes to the window in front now: from here on
+    /// readers get the text, and that window's app is the one it is for.
+    pub fn keys_next(&self) {
+        if !self.watched {
+            return;
+        }
+        let targets = processes_in_front();
+        if let Some(loan) = lock_shared().loan.as_mut() {
+            if loan.state == LoanState::Announced {
+                loan.state = LoanState::Lent;
+            }
+            loan.targets = targets;
+        }
+    }
+
+    /// Blocks until the paste was taken, someone else replaced the text, or
+    /// `timeout` passes (`NotRead`: the text then stays on the clipboard).
+    /// After any other outcome the text is no longer served.
     pub fn wait_for_read(self, timeout: Duration) -> LoanOutcome {
         if !self.watched {
             thread::sleep(UNOBSERVED_WAIT);
             return LoanOutcome::Unobserved;
         }
         let started = Instant::now();
-        let shared = lock_shared();
-        let (mut shared, _) = CHANGED
-            .wait_timeout_while(
-                shared,
-                timeout,
-                |shared| matches!(&shared.loan, Some(loan) if loan.state == LoanState::Lent),
-            )
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let outcome = match shared.loan.take().map(|loan| loan.state) {
-            Some(LoanState::Read) => LoanOutcome::Read,
-            Some(LoanState::Lent) => LoanOutcome::NotRead,
+        let mut state = wait_while(started + timeout, |state| state == LoanState::Lent);
+        let answered = started.elapsed();
+        if let Some(LoanState::Read { by_target }) = state {
+            // The text stays a little longer: the reader still holds the
+            // clipboard open while it copies, and some apps read in more than
+            // one pass. When the reader may have been another program, the
+            // app the paste is for may still be on its way.
+            let until = hold_until(by_target, started, Instant::now(), timeout);
+            state = wait_while(until, |state| matches!(state, LoanState::Read { .. }));
+        }
+        let outcome = match state {
+            Some(LoanState::Read { .. }) => LoanOutcome::Read,
+            Some(LoanState::Lent | LoanState::Announced) => LoanOutcome::NotRead,
             Some(LoanState::Replaced) | None => LoanOutcome::Replaced,
         };
-        drop(shared);
         log::info!(
-            "Paste clipboard: {:?} after {} ms",
+            "Paste clipboard: {:?} after {} ms, held for {} ms",
             outcome,
+            answered.as_millis(),
             started.elapsed().as_millis()
         );
-        if outcome == LoanOutcome::Read {
-            // The reader still holds the clipboard open while it copies the
-            // text, and some apps read in more than one pass; the restore's
-            // own open retries cover the rest.
-            thread::sleep(AFTER_READ_SETTLE);
+        if outcome == LoanOutcome::NotRead {
+            self.leave();
+        } else {
+            lock_shared().loan = None;
         }
         outcome
+    }
+
+    /// Leaves the text on the clipboard for the user, still marked private,
+    /// unless something newer is there. The text itself replaces the promise
+    /// of it, so it outlives Scribe.
+    pub fn leave(self) {
+        if !self.watched {
+            return;
+        }
+        let owner = {
+            let mut shared = lock_shared();
+            let Some(loan) = shared.loan.as_mut() else {
+                return;
+            };
+            if loan.state == LoanState::Announced {
+                loan.state = LoanState::Lent;
+            }
+            owner_window()
+        };
+        let left = owner.is_ok_and(|owner| {
+            unsafe { SendMessageW(owner, WM_LEAVE, WPARAM(0), LPARAM(0)) }.0 == 1
+        });
+        if left {
+            lock_shared().loan = None;
+        } else {
+            // The loan stays, so whoever asks for the text still gets it.
+            log::warn!(
+                "The text left on the clipboard is served by Scribe until something is copied"
+            );
+        }
+    }
+}
+
+/// Waits while the loan's state is one `keep` accepts, at most to `deadline`;
+/// returns the state then (`None`: no loan).
+fn wait_while(deadline: Instant, keep: impl Fn(LoanState) -> bool) -> Option<LoanState> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    let (shared, _) = CHANGED
+        .wait_timeout_while(
+            lock_shared(),
+            timeout,
+            |shared| matches!(&shared.loan, Some(loan) if keep(loan.state)),
+        )
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    shared.loan.as_ref().map(|loan| loan.state)
+}
+
+/// Until when the text stays on the clipboard after a read at `read`, for a
+/// keystroke sent at `sent`.
+fn hold_until(by_target: bool, sent: Instant, read: Instant, timeout: Duration) -> Instant {
+    if by_target {
+        (sent + MIN_HOLD).max(read + AFTER_READ_SETTLE)
+    } else {
+        sent + timeout
     }
 }
 
 /// Stand-in wait when the read can't be observed (the old fixed delay).
 const UNOBSERVED_WAIT: Duration = Duration::from_millis(180);
+/// The text stays at least this long after the keystroke, for an app that
+/// reads the clipboard more than once.
+const MIN_HOLD: Duration = Duration::from_millis(400);
 /// Grace after the read before the clipboard is reclaimed.
-const AFTER_READ_SETTLE: Duration = Duration::from_millis(50);
+const AFTER_READ_SETTLE: Duration = Duration::from_millis(150);
+
+/// The processes a keystroke sent now is for: the window in front's, the app
+/// inside it when it is a Universal Windows app's frame, and the one that
+/// owns the control with the keyboard focus.
+fn processes_in_front() -> Vec<u32> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return Vec::new();
+    }
+    let mut process_id = 0u32;
+    let thread = unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let mut focused = 0u32;
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() && !info.hwndFocus.is_invalid() {
+        unsafe { GetWindowThreadProcessId(info.hwndFocus, Some(&mut focused)) };
+    }
+    let mut processes = vec![process_id, super::target_of(window).process_id, focused];
+    processes.retain(|process| *process != 0);
+    processes.dedup();
+    processes
+}
+
+/// Processes that read the clipboard for the app that started them: the web
+/// view inside an app, and the host of a classic console window (whose window
+/// counts as the program running in it).
+const READING_HELPERS: [&str; 3] = ["msedgewebview2.exe", "conhost.exe", "openconsole.exe"];
+
+/// Whether a read by `reader` is the paste being taken. `describe` gives a
+/// process's parent and executable name.
+fn reads_for_the_paste(
+    reader: u32,
+    targets: &[u32],
+    describe: impl FnOnce(u32) -> Option<(u32, String)>,
+) -> bool {
+    if reader == 0 {
+        return false;
+    }
+    targets.contains(&reader)
+        || describe(reader).is_some_and(|(parent, name)| {
+            targets.contains(&parent)
+                && READING_HELPERS.contains(&name.to_ascii_lowercase().as_str())
+        })
+}
+
+/// A running process's parent and executable name.
+fn parent_and_name(process_id: u32) -> Option<(u32, String)> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = None;
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        if entry.th32ProcessID == process_id {
+            let length = entry.szExeFile.iter().position(|unit| *unit == 0);
+            let name = &entry.szExeFile[..length.unwrap_or(entry.szExeFile.len())];
+            found = Some((entry.th32ParentProcessID, String::from_utf16_lossy(name)));
+            break;
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+    found
+}
 
 fn lock_shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED
@@ -232,9 +404,10 @@ fn run_owner(ready: mpsc::Sender<Result<isize, String>>) {
 extern "system" fn owner_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_LEND => LRESULT(publish(hwnd) as isize),
+        WM_LEAVE => LRESULT(leave_text(hwnd) as isize),
         WM_RENDERFORMAT => {
             if wparam.0 as u32 == CF_UNICODETEXT {
-                render(true);
+                serve_reader();
             }
             LRESULT(0)
         }
@@ -244,7 +417,9 @@ extern "system" fn owner_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         WM_RENDERALLFORMATS => {
             if unsafe { OpenClipboard(hwnd) }.is_ok() {
                 if unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == hwnd) {
-                    render(false);
+                    if let Some(loan) = lock_shared().loan.as_ref() {
+                        render(&loan.text);
+                    }
                 }
                 let _ = unsafe { CloseClipboard() };
             }
@@ -253,12 +428,9 @@ extern "system" fn owner_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         // Someone emptied the clipboard: another app copied something, or
         // Scribe's own restore (by then the loan has ended).
         WM_DESTROYCLIPBOARD => {
-            let mut shared = lock_shared();
-            if let Some(loan) = shared.loan.as_mut() {
-                if loan.state == LoanState::Lent {
-                    loan.state = LoanState::Replaced;
-                    CHANGED.notify_all();
-                }
+            if let Some(loan) = lock_shared().loan.as_mut() {
+                loan.state = LoanState::Replaced;
+                CHANGED.notify_all();
             }
             LRESULT(0)
         }
@@ -280,7 +452,8 @@ fn publish(hwnd: HWND) -> bool {
     let published = unsafe { EmptyClipboard() }.is_ok() && {
         lock_shared().loan = Some(Loan {
             text,
-            state: LoanState::Lent,
+            state: LoanState::Announced,
+            targets: Vec::new(),
         });
         // A null handle announces the format without data. The binding
         // reports the null return as an error, so check the format instead.
@@ -296,38 +469,76 @@ fn publish(hwnd: HWND) -> bool {
     published
 }
 
-/// Runs on the owner thread inside `WM_RENDERFORMAT` (the clipboard is
-/// already open by the reader) or `WM_RENDERALLFORMATS`: hands the lent text
-/// over. `is_read` marks the loan as consumed.
-fn render(is_read: bool) {
+/// Runs on the owner thread for `WM_LEAVE`: puts the lent text itself on the
+/// clipboard. Returns whether the clipboard needs nothing more from the loan:
+/// the text is there, or something newer is.
+fn leave_text(hwnd: HWND) -> bool {
+    if !open_clipboard_with_retry(hwnd) {
+        return false;
+    }
+    let ours = unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == hwnd);
+    let shared = lock_shared();
+    let done = match shared.loan.as_ref() {
+        // Read: Windows already holds the text.
+        Some(loan) if ours && loan.state == LoanState::Lent => render(&loan.text),
+        _ => true,
+    };
+    drop(shared);
+    let _ = unsafe { CloseClipboard() };
+    done
+}
+
+/// Runs on the owner thread inside `WM_RENDERFORMAT`, while the reader has
+/// the clipboard open: hands it the lent text, or turns it away when the
+/// paste keystroke has not been sent yet.
+fn serve_reader() {
+    let reader = reader_process();
     let mut shared = lock_shared();
     let Some(loan) = shared.loan.as_mut() else {
         return;
     };
-    let bytes = loan.text.len() * size_of::<u16>();
+    if loan.state == LoanState::Announced {
+        log::info!("Paste clipboard: process {reader} asked before the paste; turned away");
+        return;
+    }
+    if !render(&loan.text) || loan.state != LoanState::Lent {
+        return;
+    }
+    let by_target = reads_for_the_paste(reader, &loan.targets, parent_and_name);
+    loan.state = LoanState::Read { by_target };
+    log::info!(
+        "Paste clipboard: read by process {reader} ({})",
+        if by_target {
+            "the app in front"
+        } else {
+            "another program"
+        }
+    );
+    CHANGED.notify_all();
+}
+
+/// Puts `text` on the clipboard, which is open and owned by Scribe's window.
+fn render(text: &[u16]) -> bool {
+    let bytes = std::mem::size_of_val(text);
     let Ok(hglobal) = (unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) }) else {
         log::warn!("Could not allocate memory for the pasted text");
-        return;
+        return false;
     };
     let ptr = unsafe { GlobalLock(hglobal) };
     if ptr.is_null() {
         let _ = unsafe { GlobalFree(hglobal) };
-        return;
+        return false;
     }
     unsafe {
-        std::ptr::copy_nonoverlapping(loan.text.as_ptr(), ptr as *mut u16, loan.text.len());
+        std::ptr::copy_nonoverlapping(text.as_ptr(), ptr as *mut u16, text.len());
         let _ = GlobalUnlock(hglobal);
     }
     if unsafe { SetClipboardData(CF_UNICODETEXT, HANDLE(hglobal.0)) }.is_err() {
         let _ = unsafe { GlobalFree(hglobal) };
         log::warn!("Could not hand the pasted text to the clipboard");
-        return;
+        return false;
     }
-    if is_read && loan.state == LoanState::Lent {
-        loan.state = LoanState::Read;
-        log::info!("Paste clipboard: read by process {}", reader_process());
-        CHANGED.notify_all();
-    }
+    true
 }
 
 /// The process that has the clipboard open (the reader), for the log.
@@ -350,4 +561,50 @@ fn open_clipboard_with_retry(hwnd: HWND) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EDITOR: u32 = 100;
+
+    fn process(parent: u32, name: &str) -> impl FnOnce(u32) -> Option<(u32, String)> {
+        let name = name.to_string();
+        move |_| Some((parent, name))
+    }
+
+    #[test]
+    fn only_the_app_in_front_or_its_helper_takes_the_paste() {
+        let reads =
+            |reader, parent, name| reads_for_the_paste(reader, &[EDITOR], process(parent, name));
+        assert!(reads(EDITOR, 1, "editor.exe"));
+        assert!(reads(200, EDITOR, "msedgewebview2.exe"));
+        assert!(reads(200, EDITOR, "conhost.exe"));
+        // A clipboard manager, even one started from the app in front.
+        assert!(!reads(200, 1, "clipboard-manager.exe"));
+        assert!(!reads(200, EDITOR, "clipboard-manager.exe"));
+        // Another app's web view, and a reader Windows doesn't name.
+        assert!(!reads(200, 300, "msedgewebview2.exe"));
+        assert!(!reads(0, EDITOR, "msedgewebview2.exe"));
+        // A process that has gone.
+        assert!(!reads_for_the_paste(200, &[EDITOR], |_| None));
+    }
+
+    #[test]
+    fn a_read_by_another_program_never_shortens_the_loan() {
+        let timeout = Duration::from_secs(3);
+        let sent = Instant::now();
+        let at = |ms| sent + Duration::from_millis(ms);
+        // The app itself: a minimum time, then a settle after the read.
+        assert_eq!(hold_until(true, sent, at(5), timeout), sent + MIN_HOLD);
+        assert_eq!(
+            hold_until(true, sent, at(1_000), timeout),
+            at(1_000) + AFTER_READ_SETTLE
+        );
+        // Anyone else: the whole time, whenever they read.
+        for read in [1, 1_000, 2_900] {
+            assert_eq!(hold_until(false, sent, at(read), timeout), sent + timeout);
+        }
+    }
 }

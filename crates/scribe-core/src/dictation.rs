@@ -782,15 +782,13 @@ fn finish_selection_transform_in(
 ) -> Result<Option<DictationResult>, CommandError> {
     let state = parts.backend;
 
-    // Taking the selection first means every early return below drops it,
-    // which restores the user's clipboard.
     let Some(captured) = state.take_pending_transform() else {
         log::warn!("Transform recording finished but no selection was captured.");
         transition_after_empty(parts);
-        parts.host.emit(CoreEvent::SelectionTransformFailed(
-            "No selected text was captured. Highlight text, then trigger Transform Selection."
-                .to_string(),
-        ));
+        crate::selection_transform::announce_failed(
+            parts.host.as_ref(),
+            "No selected text was captured. Highlight text, then trigger Transform Selection.",
+        );
         return Ok(None);
     };
 
@@ -816,9 +814,7 @@ fn finish_selection_transform_in(
         Err(error) => {
             transition_after_empty(parts);
             log::warn!("Selection transform failed: {}", error.message);
-            parts
-                .host
-                .emit(CoreEvent::SelectionTransformFailed(error.message));
+            crate::selection_transform::announce_failed(parts.host.as_ref(), &error.message);
         }
     }
     Ok(None)
@@ -2029,6 +2025,15 @@ mod engine_tests {
                 "scribe:selection-transform-failed",
                 json!("No selected text was captured. Highlight text, then trigger Transform Selection.")
             )
+        );
+        // And outside Scribe's window, which is usually closed by then.
+        assert_eq!(
+            fixture.recorder.calls(),
+            [crate::host::HostCall::Notify {
+                title: "Scribe couldn't transform the text".to_string(),
+                body: "No selected text was captured. Highlight text, then trigger Transform Selection."
+                    .to_string(),
+            }]
         );
     }
 
